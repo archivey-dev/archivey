@@ -82,9 +82,9 @@ row is the parser-facing API in `archivey.formats`.
 
 | Need | Helper |
 | --- | --- |
-| One read, with a stall (`None` from a non-blocking stream) raised as `BlockingIOError` | `read_blocking(stream, n)` |
+| One read, with a stall (`None` from a non-blocking stream) raised as `BlockingIOError`. The usual bounded read of a full-count inner (anything behind `ArchiveSource`), where a short return is the end | `read_blocking(stream, n)` |
 | Some bytes as soon as any have arrived, without waiting for all `n` | `read_arrived(stream, n)` |
-| Up to `n` bytes, asking again after a short read; fewer only at EOF | `read_exact(stream, n)` |
+| Up to `n` bytes, asking again after a short read; fewer only at EOF. Only where the inner may return short before its end and the caller will not read again, or a short read would split a unit (ADR 0014) | `read_exact(stream, n)` |
 | Fill a caller's buffer, using the stream's own `readinto` when it has a real one | `try_readinto(stream, b)`, then `readinto_via_read(stream, b)` when it returns `None` |
 | Discard `n` bytes of a forward-only stream, in bounded reads | `skip_forward(stream, n)` |
 | Exactly `n` bytes in a format parser, with `TruncatedError` when the data ends first | `ForwardStream.read_exact(n)` or `ReaderSource.read_exact(offset, n)` |

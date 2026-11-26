@@ -1716,3 +1716,19 @@ def test_for_stream_pipe_returns_an_archive_source_as_it_is() -> None:
     # which owns the view; wrapping it here as well would borrow it instead.
     inner = ArchiveSource.for_stream(io.BytesIO(b"abc"))
     assert ArchiveSource.for_stream(inner, pipe=True) is inner
+
+
+def test_open_archive_pipe_owns_an_archive_source_it_is_given() -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 3
+        tar.addfile(info, io.BytesIO(b"abc"))
+    src = ArchiveSource.for_stream(io.BytesIO(buf.getvalue()))
+    with open_archive(src, pipe=True) as archive:
+        names = [member.name for member, _ in archive.stream_members()]
+        assert not src.closed
+    assert names == ["a.txt"]
+    # Piped by ``read_as_pipe``, which owns its view and so closes the source, as
+    # the non-pipe path does.
+    assert src.closed

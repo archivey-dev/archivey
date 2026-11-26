@@ -3120,7 +3120,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 else:
                     # The walk has moved past the member: a view of its own, from the
                     # start, unlocked by its own open.
-                    stream = self._decoded_by_walk(decoded, 0, verdict=verdict)
+                    stream = self._decoded_by_walk(decoded, verdict=verdict)
             return self._decoded_parts(member, record, decoded, stream, verdict=verdict)
         shared = record.layer.shared
         assert shared is not None
@@ -3160,7 +3160,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             if not self._streaming:
                 winners: dict[tuple[object, ...], SavedWinner] = {}
                 stream = self._decoded_by_walk(
-                    decoded, 0, verdict=verdict, winners=winners
+                    decoded, verdict=verdict, winners=winners
                 )
                 if self._seek_declared():
                     # The caller asked for seekable members: a forward seek reads
@@ -3170,7 +3170,6 @@ class SequentialReaderAdapter(_PluginAdapter):
                         # unlocks with the first open's winners.
                         lambda: self._decoded_by_walk(
                             decoded,
-                            0,
                             allow_provider=False,
                             verdict=verdict,
                             winners=winners,
@@ -3243,13 +3242,12 @@ class SequentialReaderAdapter(_PluginAdapter):
     def _decoded_by_walk(
         self,
         decoded: _Decoded,
-        start: int,
         *,
         allow_provider: bool = True,
         verdict: list[PasswordConfirmVerdict | None] | None = None,
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
     ) -> BinaryIO:
-        """``decoded``'s data from ``start``, reached by a walk of its own (random
+        """``decoded``'s data, reached by a walk of its own (random
         access): the idle one, when it is not past the member yet, or one from the
         start of the archive. The members before it are read past, as the listing
         walk does: their decoded data drained, their stored data skipped. With
@@ -3306,11 +3304,6 @@ class SequentialReaderAdapter(_PluginAdapter):
             if winners is not None and allow_provider:
                 winners.clear()
                 winners.update(data_walk.walk.winners)
-            if start:
-                # Data that ends before ``start`` is short: the reader of the
-                # handed-off stream finds it so (TruncatedError).
-                with self._translated_errors(decoded.name), self._handle_guard():
-                    read_exact(target, start)
             return self._plugin_locked(_DataWalkStream(self, data_walk, target))
         except BaseException:
             if data_walk is not None:
