@@ -420,7 +420,19 @@ def test_ar_cut_and_gap(tmp_path: Path) -> None:
     ]
 
 
-@pytest.mark.skipif(shutil.which("ar") is None, reason="needs GNU ar")
+def _have_gnu_ar() -> bool:
+    """Whether the ``ar`` on PATH is GNU ar. macOS ships BSD ar, which writes long
+    names another way."""
+    if shutil.which("ar") is None:
+        return False
+    try:
+        out = subprocess.run(["ar", "--version"], capture_output=True, check=False)
+    except OSError:
+        return False
+    return b"GNU" in out.stdout
+
+
+@pytest.mark.skipif(not _have_gnu_ar(), reason="needs GNU ar")
 def test_ar_written_by_gnu_ar(tmp_path: Path) -> None:
     work = tmp_path / "w"
     work.mkdir()
