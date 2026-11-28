@@ -430,13 +430,15 @@ class DebReader(SequentialReader):
         """The control tar's members, under ``DEBIAN/``.
 
         ``control`` and ``md5sums`` are read whole on the way, for the archive info and
-        the data files' digests, so their spans are served from those held bytes.
+        the data files' digests, so their spans are served from those held bytes. Not
+        when ``settles`` is false (a tar past damage that nothing confirms): its members
+        are listed as they are, and it holds and charges nothing.
+
         ``open_nested(under=)`` refuses a member whose prefixed name extracts outside
         ``DEBIAN/`` (``../usr/x``), a hard link whose prefixed target does, and a
-        member under a symlink of the control tar. The folder is compared as spelled:
-        folding would accept ``../debian/x``, which is data on Linux. Not when ``settles`` is false
-        (a tar past damage that nothing confirms): its members are listed as they are,
-        and it holds and charges nothing.
+        member under a symlink of the control tar, whatever ``settles`` is. The folder
+        is compared as spelled: folding would accept ``../debian/x``, which is data on
+        Linux.
         """
         for span in self._context.open_nested(data, fmt, under=CONTROL_DIR):
             member = span.member
