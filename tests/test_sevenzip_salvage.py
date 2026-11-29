@@ -27,13 +27,11 @@ import pytest
 
 from archivey import (
     ArchiveyConfig,
-    DecoderLimits,
     DiagnosticCode,
     DiagnosticPolicy,
-    ListingLimits,
-    SalvageLimits,
     open_archive,
 )
+from archivey.config import DecoderLimits, ListingLimits, SalvageLimits
 from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import (
     ArchiveyError,

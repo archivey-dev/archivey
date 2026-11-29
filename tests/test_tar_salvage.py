@@ -28,11 +28,9 @@ from archivey import (
     ArchiveyConfig,
     DiagnosticCode,
     DiagnosticPolicy,
-    ListingLimits,
-    SalvageLimits,
     open_archive,
 )
-from archivey.config import DecoderLimits
+from archivey.config import DecoderLimits, ListingLimits, SalvageLimits
 from archivey.diagnostics import (
     Diagnostic,
     RegionSkippedContext,
