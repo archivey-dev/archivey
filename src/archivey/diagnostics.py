@@ -1436,25 +1436,36 @@ class SalvageScanContext(_JsonSafeContext):
       listed under a name archivey made (for 7z, a packed stream with no usable
       header). ``unchecked`` then always holds ``"name"``; 7z adds ``"filters"`` (a
       filter that followed the codec is not known) and ``"size"`` when the size is not
-      known.
+      known;
+    - ``"next_volume"``: the normal walk of a later volume of a multi-volume set,
+      which only salvage goes on to after a volume that ended in damage.
 
     ``offset`` is where the member's header starts, counted from the start of its
-    layer (``RegionSkippedContext.layer``); for 7z, where the end header used starts,
-    and for ``"content"``, where the content starts.
+    layer (``RegionSkippedContext.layer``), and in a multi-volume set from the start
+    of its volume; for 7z, where the end header used starts, and for ``"content"``,
+    where the content starts. ``volume_index`` is that volume's 0-based position in
+    the set (not the format's own volume number), or ``None`` for an archive in one
+    file.
 
     ``confirmed`` is ``True`` when the header after the member's data passes the same
-    checks, or is the format's clean end; for 7z, when a CRC-32 confirmed the end
-    header used. An unconfirmed member's sizes are checked by nothing, so its data may
-    run into other members' bytes. A ``"held_link"`` member has size 0 and no data of
-    its own, and the normal walk read its header whole: ``confirmed`` is ``False``
-    only because the header after it is the damage.
+    checks, or is the format's clean end. A format whose headers carry a 32-bit check
+    confirms a header by that check alone: RAR5 by its CRC-32, while RAR 1.5-4, with
+    a CRC16, needs the position after the data. A header that fails its own check is
+    confirmed only when the walk follows its sizes to a position that confirms, and
+    the message says so. For 7z, ``confirmed`` is ``True`` when a CRC-32 confirmed the
+    end header used. An unconfirmed member's sizes are checked by nothing, so its
+    data may run into other members' bytes. A ``"held_link"`` member has size 0 and
+    no data of its own, and the normal walk read its header whole: ``confirmed`` is
+    ``False`` only because the header after it is the damage.
 
     ``unchecked`` names the fields no check covers. For a format that searches for
     member headers it always holds ``"position"``: nothing says the member belongs at
     this level of the archive, since a header of an archive stored inside a member
     passes the checks too. A format adds the fields its damage could leave wrong, such
     as ``"name"`` when a long name may have been in the lost region. A 7z member
-    listed from an end header a CRC-32 confirmed has it empty.
+    listed from an end header a CRC-32 confirmed has it empty, and so does a
+    ``"next_volume"`` member: the walk read the header where the volume's own start
+    puts it.
     """
 
     kind: Literal["salvage_scan"] = "salvage_scan"
@@ -1462,12 +1473,13 @@ class SalvageScanContext(_JsonSafeContext):
     member_name: str = ""
     member_id: int | None = None
     format: str = ""
-    method: Literal["header_search", "held_link", "header_repair", "content"] = (
-        "header_search"
-    )
+    method: Literal[
+        "header_search", "held_link", "header_repair", "content", "next_volume"
+    ] = "header_search"
     offset: int = 0
     confirmed: bool = False
     unchecked: tuple[str, ...] = ("position",)
+    volume_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1477,7 +1489,10 @@ class RegionSkippedContext(_JsonSafeContext):
     ``format`` is the archive format's name. ``layer`` is ``"archive"`` for the
     archive's own bytes, or the name of the codec whose decoded stream was searched,
     such as ``"gzip"``. ``offset`` is where the range starts in that layer, and
-    ``length`` its length in bytes, or ``None`` when it is not known.
+    ``length`` its length in bytes, or ``None`` when it is not known. In a
+    multi-volume set ``offset`` counts from the start of the volume
+    ``volume_index`` names (its 0-based position in the set); ``volume_index`` is
+    ``None`` for an archive in one file.
 
     ``reason`` says why the range was skipped:
 
@@ -1499,6 +1514,7 @@ class RegionSkippedContext(_JsonSafeContext):
     offset: int = 0
     length: int | None = None
     reason: Literal["no_header", "search_limit", "report_limit"] = "no_header"
+    volume_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1787,7 +1803,9 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
             DiagnosticCode.SCAN_ENTRY_VANISHED: ("entry_kind", frozenset({"entry"})),
             DiagnosticCode.MEMBER_FOUND_BY_SCAN: (
                 "method",
-                frozenset({"header_search", "held_link", "header_repair"}),
+                frozenset(
+                    {"header_search", "held_link", "header_repair", "next_volume"}
+                ),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),
             DiagnosticCode.ENCODING_ARGUMENT_UNUSED: (

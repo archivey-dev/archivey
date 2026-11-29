@@ -198,7 +198,7 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   tools and archivey's default reading don't list. A header of an archive stored inside a member
   passes too, and a crafted file can put one anywhere. Extraction checks every found member as it
   checks any other, so the guarantees at the top of this page still hold. TAR (compressed or
-  not), CPIO, ar (a `.deb` package's outer layer among them) and 7z have salvage support;
+  not), CPIO, ar (a `.deb` package's outer layer among them), RAR and 7z have salvage support;
   every other format reads as it does without `salvage=True` and records
   `SALVAGE_UNAVAILABLE`.
 
