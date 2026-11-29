@@ -23,7 +23,9 @@ def _annotated() -> Iterator[tuple[str, Callable[..., object] | type]]:
             for attr, value in vars(obj).items():
                 if attr.startswith("_") and attr != "__init__":
                     continue
-                if isinstance(value, property) and value.fget is not None:
+                # A NamedTuple field is a property over operator.itemgetter on
+                # PyPy (a C descriptor on CPython): it has no annotations to read.
+                if isinstance(value, property) and inspect.isfunction(value.fget):
                     yield f"{name}.{attr}", value.fget
                 elif isinstance(value, (classmethod, staticmethod)):
                     yield f"{name}.{attr}", value.__func__
