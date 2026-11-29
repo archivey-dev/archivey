@@ -818,6 +818,53 @@ def test_a_volume_that_ends_in_damage_goes_on_to_the_next(tmp_path: Path) -> Non
     assert type(salvage.error) is CorruptionError
 
 
+def test_a_set_whose_first_volume_is_all_zeros_reads_its_later_volumes(
+    tmp_path: Path,
+) -> None:
+    """Volume 1 holds no header at all: salvage cannot read it, and goes on into
+    volume 2, whose own MAIN header gives the version and flags, as for a volume
+    after one that ended in damage. The default fails at open; salvage lists what
+    the later volumes hold and ends in the default's error (review A2 trigger 6 on
+    #1769)."""
+    size = len((_RAR / "tinyvol_cut.part1.rar").read_bytes())
+    path = _volumes(tmp_path, 1, 0, size)
+    default = _list(path)
+    assert default.names == []
+    assert type(default.error) is CorruptionError
+    salvage = _list(path, salvage=True)
+    # b.txt's first part was in volume 1: its continuation is listed, unreadable.
+    assert salvage.names == ["b.txt", "c.txt", "d.txt"]
+    found = salvage.found()
+    assert {name: c.method for name, c in found.items()} == dict.fromkeys(
+        ["b.txt", "c.txt", "d.txt"], "next_volume"
+    )
+    assert [c.volume_index for c in found.values()] == [1, 1, 2]
+    contents = dict(salvage.members)
+    assert contents["b.txt"] is None and contents["d.txt"] is None
+    assert (
+        contents["c.txt"]
+        == dict(_list(_RAR / "tinyvol_cut.part1.rar").members)["c.txt"]
+    )
+    assert type(salvage.error) is CorruptionError
+    assert "volume 1" in str(salvage.error)
+
+
+def test_a_set_with_no_readable_volume_ends_in_the_first_volumes_error(
+    tmp_path: Path,
+) -> None:
+    """No volume of the set holds a header: salvage lists nothing and raises the
+    error the default raises for volume 1."""
+    for number in range(1, 4):
+        size = len((_RAR / f"tinyvol_cut.part{number}.rar").read_bytes())
+        (tmp_path / f"v.part{number}.rar").write_bytes(bytes(size))
+    path = tmp_path / "v.part1.rar"
+    default = _list(path)
+    salvage = _list(path, salvage=True)
+    assert salvage.names == default.names == []
+    assert type(salvage.error) is type(default.error)
+    assert str(salvage.error) == str(default.error)
+
+
 def test_a_later_volume_with_a_damaged_main_header(tmp_path: Path) -> None:
     path = _volumes(tmp_path, 2, 20, 200)
     default = _list(path)
