@@ -19,10 +19,9 @@ from archivey import (
     ArchiveyConfig,
     DiagnosticCode,
     DiagnosticPolicy,
-    ListingLimits,
-    SalvageLimits,
     open_archive,
 )
+from archivey.config import ListingLimits, SalvageLimits
 from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.base_reader import BaseArchiveReader
