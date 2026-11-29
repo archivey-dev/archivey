@@ -802,8 +802,8 @@ def open_archive(
     else:
         effective_config = _DEFAULT_CONFIG
     # A ``parent=`` reader given a config of its own still reports to its parent's
-    # callbacks unless this call names others; without one it uses the parent's config,
-    # which already carries them.
+    # ``on_diagnostic`` unless this call names one; without one it uses the parent's
+    # config, which already carries it.
     effective_config = config_with_callbacks(
         effective_config,
         on_diagnostic=on_diagnostic,
@@ -831,8 +831,9 @@ def open_archive(
     )
     if pipe:
         resolved = _read_as_pipe(resolved)
-    # Every reader reports to its own config's callback; a ``parent=`` reader's
-    # reports say how deep it is; each reader counts reads of its own source.
+    # A reader reports its source's reads to this call's ``on_source_read``, or else to
+    # its parent's (``_source_reads``); a ``parent=`` reader's reports say how deep it
+    # is; each reader counts reads of its own source.
     source_reads = _source_reads(
         on_source_read,
         source_read_step,
