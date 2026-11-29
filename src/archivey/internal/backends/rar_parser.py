@@ -959,7 +959,12 @@ def parse_rar_volumes(
     start is lost is searched from its offset 0 with the earlier volumes' version
     and flags. A volume only salvage reads that cannot be read counts as one that
     ended in damage, and the listing ends in the default's error
-    (:attr:`RarArchive.default_stop`).
+    (:attr:`RarArchive.default_stop`). So does a first volume whose read ends in
+    damage (a ``CorruptionError``, as for a volume with no header): the set goes on
+    at the first later volume that reads, on that volume's own MAIN header, the
+    error naming each volume before it, and when none reads, the first volume's
+    error is raised. A first volume cut short, or one that is a later volume of its
+    set, raises as the default does.
     """
     if not volumes:
         raise ValueError("at least one RAR volume is required")
@@ -996,6 +1001,13 @@ def parse_rar_volumes(
     default_cut = default_damage = False
     # Set once a volume's walk searched: salvage read past where the default stops.
     searched = False
+    # In salvage mode, the error of the first volume when it is damage salvage can
+    # read past (a plain ``CorruptionError``, as for a volume with no header): the
+    # default fails there, and salvage goes on to the first later volume that
+    # reads, as after a volume that ended in damage. ``unread`` names each volume
+    # before that one, with its error.
+    first_error: CorruptionError | None = None
+    unread: list[tuple[int, str]] = []
     # A lone volume is a set too when its number says it is a later one.
     in_set = len(volumes) > 1 or volume_numbers[0] != 1
     missing: list[int] = list(range(1, volume_numbers[0]))
@@ -1045,6 +1057,27 @@ def parse_rar_volumes(
             located = wrong_password_error(exc.raw_message + where)
             raise located.with_traceback(exc.__traceback__) from exc.__cause__
         except (CorruptionError, UnsupportedFeatureError) as exc:
+            if (
+                merged is None
+                and salvage is not None
+                and len(volumes) > 1
+                and (first_error is not None or type(exc) is CorruptionError)
+            ):
+                # A first volume cut short (``TruncatedError``) or that is a later
+                # one (``UnsupportedFeatureError``) raises as the default does.
+                if first_error is None:
+                    assert isinstance(exc, CorruptionError)
+                    first_error = exc
+                unread.append((number, exc.raw_message))
+                if volume is volumes[-1]:
+                    raise first_error from None
+                # No volume read yet: the next one is read on its own MAIN
+                # header, its members flagged as past a damaged volume.
+                pos = volume.tell()
+                base_offset += volume.seek(0, 2)
+                volume.seek(pos)
+                past_damaged_volume = True
+                continue
             if not salvage_only or merged is None:
                 raise
             # Salvage mode: the members listed so far stay, and the volume counts
@@ -1085,6 +1118,25 @@ def parse_rar_volumes(
 
         if merged is None:
             merged = part
+            if first_error is not None:
+                # The default failed at open on the first volume: that is where it
+                # stops, in damage, and salvage alone reads this volume on.
+                damaged: str | None = None
+                for unread_number, message in unread:
+                    damaged = _add_damage(
+                        damaged,
+                        f"volume {unread_number} of the set could not be read: "
+                        f"{message}",
+                    )
+                assert damaged is not None
+                merged.damaged = (
+                    damaged
+                    if part.damaged is None
+                    else _add_damage(damaged, part.damaged)
+                )
+                default_reading = False
+                default_damage = True
+                salvage_reached = True
         else:
             _merge_volume(
                 merged,
@@ -2219,6 +2271,20 @@ def _solid_damage_after(
     if current == "service" or (service and data_size):
         return "service"
     return current if service else "member"
+
+
+def _restarts_solid(member: RarMemberInfo, *, damaged: bool) -> bool:
+    """Whether the decoder restarts at ``member``: a file with its own solid flag
+    clear. Nothing before it reaches its data or the data after it, so the walk's
+    solid-damage mark ends there and nothing before it marks its group. A directory
+    has no data and restarts nothing. A RAR 1.3-1.5 member (``UNP_VER`` 15 or lower)
+    never sets the flag (:func:`_settle_rar15_solid`), so it never restarts here.
+    A ``damaged`` header (one that failed its CRC) never restarts: its flag may be
+    the damaged byte."""
+    if damaged or member.file_solid or member.is_directory:
+        return False
+    version = member.extract_version
+    return version is None or version > 15
 
 
 def _solid_damage_after_unconfirmed(
@@ -4076,6 +4142,11 @@ class _Rar3Walk:
         its sizes. A ``FILE`` is listed flagged; a ``SUB`` is reported as a damaged
         service header and nothing in it is read, as ``unrar`` skips it.
         """
+        restarts = block.block_type == _RAR3_FILE and _restarts_solid(
+            member, damaged=damaged
+        )
+        if restarts:
+            self.solid_damage = None
         member.after_damaged_header = self.solid_damage
         self.resume_from = block.data_offset
         if damaged:
@@ -4125,8 +4196,13 @@ class _Rar3Walk:
                 )
                 member.after_lost, self.pending_lost = self.pending_lost, None
                 # The first member after a search's lost bytes, wherever the
-                # search landed (on it, or on a service header before it).
-                if self._may_be_solid and member.after_lost is not None:
+                # search landed (on it, or on a service header before it),
+                # unless it restarts the decoder.
+                if (
+                    self._may_be_solid
+                    and member.after_lost is not None
+                    and not restarts
+                ):
                     self.solid_damage = _solid_damage_after(self.solid_damage, False, 0)
             # The volume's last member decides; an intact end block overrides it.
             self.needs_next_volume = _emit_walked_member(
@@ -4260,6 +4336,10 @@ class _Rar3Walk:
                 probe = self._probe(
                     _packed_span_end(block.data_offset, member.compress_size)
                 )
+            if probe == _PROBE_CLEAN_END:
+                # The clean end confirms a damaged run here as it confirms one in
+                # :meth:`_follow_damage`.
+                return True
             if not isinstance(probe, int):
                 return False
             pos = probe
@@ -6019,6 +6099,11 @@ class _Rar5Walk:
         """
         source = self.source
         member = self._parse_file_block(block)
+        restarts = block.block_type == _RAR5_FILE and _restarts_solid(
+            member, damaged=damaged
+        )
+        if restarts:
+            self.solid_damage = None
         member.after_damaged_header = self.solid_damage
         if damaged:
             member.damaged_header = (self.volume_index, block.header_offset)
@@ -6051,8 +6136,13 @@ class _Rar5Walk:
                     )
                     member.after_lost, self.pending_lost = self.pending_lost, None
                     # The first member after a search's lost bytes, wherever the
-                    # search landed (on it, or on a service header before it).
-                    if self._may_be_solid and member.after_lost is not None:
+                    # search landed (on it, or on a service header before it),
+                    # unless it restarts the decoder.
+                    if (
+                        self._may_be_solid
+                        and member.after_lost is not None
+                        and not restarts
+                    ):
                         self.solid_damage = _solid_damage_after(
                             self.solid_damage, False, 0
                         )

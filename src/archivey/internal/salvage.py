@@ -30,7 +30,7 @@ import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from archivey.diagnostics import (
     DiagnosticCode,
@@ -503,6 +503,20 @@ def emit_salvage_unavailable(
     )
 
 
+class PaidBytes(Protocol):
+    """Bytes of a layer that a search counted already (``search_forward``'s
+    ``paid``)."""
+
+    def unpaid(self, low: int, high: int) -> int:
+        """How many bytes from ``low`` to ``high`` no search counted yet."""
+        ...
+
+    def reach(self, low: int, budget: int) -> int:
+        """The offset up to which ``budget`` pays for the bytes from ``low``: the
+        bytes counted already are free."""
+        ...
+
+
 def search_forward(
     state: SalvageState,
     read_at: Callable[[int, int], bytes],
@@ -517,6 +531,7 @@ def search_forward(
     volume_index: int | None = None,
     accept: Callable[[int], bool] | None = None,
     lookahead: SearchLookahead | None = None,
+    paid: PaidBytes | None = None,
 ) -> SearchResult:
     """Search ``layer`` forward from ``start`` for the next header that passes.
 
@@ -559,9 +574,27 @@ def search_forward(
     found, and a later search of the same layer that starts inside them reads only
     what lies after them (:class:`SearchLookahead`). Each byte of a layer is then read
     a bounded number of times, however close together its damage is.
+
+    ``paid``, when given, names bytes of the layer another search counted already:
+    the search examines them without counting them, and the budget reaches past them
+    (7z's tail searches, review K13). A byte counts as paid only where the search
+    examines it, so the bytes it examines and counts stay within the budget.
     """
     if not state.enabled:
         raise AssertionError("search_forward called on a reader that does not salvage")
+
+    def afford(at: int) -> int | None:
+        """How many bytes from ``at`` the budget lets the search examine."""
+        left = state.remaining_bytes()
+        if left is None or paid is None:
+            return left
+        return paid.reach(at, left) - at
+
+    def count_examined(low: int, high: int) -> None:
+        state._examined(layer, low, high, volume_index)
+        if paid is not None:
+            state.searched_bytes -= high - low - paid.unpaid(low, high)
+
     if start < base:
         raise AssertionError(f"search start {start} is before the base {base}")
     if end is not None and (end < start or end < state.position(layer, volume_index)):
@@ -584,7 +617,7 @@ def search_forward(
         _record_no_header(state, layer, region_start, end, volume_index)
         return SearchResult(found=None)
     examined_from = pos
-    remaining = state.remaining_bytes()
+    remaining = afford(pos)
     if remaining == 0:
         # Stop before reading: a read could only fetch bytes nobody may examine.
         state.limit_reached = True
@@ -655,7 +688,7 @@ def search_forward(
             elif end is not None and buf_end >= end:
                 at_end = True
 
-        remaining = state.remaining_bytes()
+        remaining = afford(pos)
         last, budget_bound = _last_position(
             pos, buf_end, at_end, remaining, step, search.max_header_size
         )
@@ -701,9 +734,7 @@ def search_forward(
                     found = search.find_header(examined, found + step, stop)
                     continue
                 after = header_at + step
-                state._examined(
-                    layer, pos, min(after, buf_end) if at_end else after, volume_index
-                )
+                count_examined(pos, min(after, buf_end) if at_end else after)
                 if header_at > region_start:
                     state.record_region(
                         layer=layer,
@@ -717,7 +748,7 @@ def search_forward(
             next_pos = examined_last + step
             if at_end and not budget_bound:
                 next_pos = min(next_pos, buf_end)
-            state._examined(layer, pos, next_pos, volume_index)
+            count_examined(pos, next_pos)
             pos = next_pos
             if window < window_size:
                 window = min(window * 2, window_size)
