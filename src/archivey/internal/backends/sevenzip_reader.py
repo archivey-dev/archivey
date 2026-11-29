@@ -410,6 +410,7 @@ HEADER_PASSWORD_REJECTED = "Password(s) rejected for the 7z header"
 # Omitting max_members on the archive-level entry point means the ListingLimits
 # default, as in sevenzip_parser and rar_parser. None is the explicit UNLIMITED opt-out.
 _DEFAULT_MAX_MEMBERS = ListingLimits().max_members
+_DEFAULT_MAX_METADATA_BYTES = ListingLimits().max_metadata_bytes
 
 
 class _ShiftedPaid:
@@ -425,9 +426,6 @@ class _ShiftedPaid:
 
     def reach(self, low: int, budget: int) -> int:
         return self._budget.reach(low - self._origin, budget) + self._origin
-
-
-_DEFAULT_MAX_METADATA_BYTES = ListingLimits().max_metadata_bytes
 
 
 def load_sevenzip_archive(
