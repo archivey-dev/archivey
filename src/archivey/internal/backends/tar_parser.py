@@ -67,6 +67,8 @@ from archivey.exceptions import (
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES
 from archivey.internal.overrides import override
 from archivey.internal.salvage import (
+    FIRST_WINDOW_SIZE,
+    WINDOW_SIZE,
     HeaderSearch,
     SalvageState,
     SearchResult,
@@ -1756,7 +1758,8 @@ class TarWalker:
         if end is not None and start >= end:
             # Nothing is left to search: a size that points past the archive's end.
             return SearchResult(found=None)
-        if not self._seekable or self._rewind_costly:
+        windowed = not self._seekable or self._rewind_costly
+        if windowed:
             self._window().keep_behind(_FORWARD_HOLD)
         result = search_forward(
             state,
@@ -1765,6 +1768,13 @@ class TarWalker:
             start=start,
             end=end,
             layer=layer,
+            # A walk through its window reads each search with one full window
+            # from the start: the confirmation after a found member skips the
+            # window forward and keeps only what that skip reads (_Window.skip_to),
+            # so the search floor depends on how far the search read ahead. The
+            # small first window lost members on a codec stream that the same
+            # plain tar lists.
+            first_window_size=WINDOW_SIZE if windowed else FIRST_WINDOW_SIZE,
         )
         found = result.found
         if found is not None:

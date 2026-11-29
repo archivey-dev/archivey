@@ -1592,13 +1592,13 @@ so 8 levels cannot use 8 times the caps:
   every byte an inner decode stage produces is drawn from the outer count, also when
   the outer walk drains an inner member's data, so one listing pass of the outermost
   archive decodes at most the cap across all its levels. The outer walk does not draw
-  that member data again (`_PluginAdapter._decoded_stream`, `HeldInnerData` for the
-  `.deb` control files it reads whole), so each byte counts once. A `.pkg` with many
+  that member data again (`_PluginAdapter._decoded_stream`, `ReaderContext.read_nested`
+  for the `.deb` control files it reads whole), so each byte counts once. A `.pkg` with many
   payloads otherwise decoded payload count times the cap, and a `.deb`'s tar headers
   went uncharged to the outer listing. An inner walk outside the outer listing (an
   `open_member` that reads a payload again) counts on its own count alone, as any
   reader's member read does. An inner reader over a seekable view of the outer
-  source (a `.deb`'s tars on a plain file, `ForwardStream._take_view`) reads the
+  source (a `.deb`'s tars on a plain file, `_view_of_taken`) reads the
   outer source's own bytes, not decoded ones: it charges what its codec decodes, and
   nothing for stored bytes, as a plain `.tar` does (maintainer ruling, 2026-11-22:
   bytes not read do not count). The outer walk does not drain that member data
@@ -1616,7 +1616,7 @@ counts it. These readers draw decoded bytes from the nest's account, and add not
 the nest ratio: their bytes are in the outer reader's number. Code:
 `archivey.internal.nesting`, `ListingLimitTracker._charge_outward`,
 `ListingDecodeCount` (its `parent`), `_PluginAdapter._nested_config`,
-`BaseArchiveReader._trusted_source_size`, `ForwardStream._take_view`,
+`BaseArchiveReader._trusted_source_size`, `_view_of_taken`,
 `_NestedData.on_demand`.
 
 ### Reads have no output bound

@@ -1006,15 +1006,15 @@ def test_a_reached_member_whose_end_is_no_header_is_searched_inside(
 @pytest.mark.parametrize("data", _PARITY_CASES)
 def test_a_deb_data_tar_lists_what_the_same_tar_lists(data: bytes) -> None:
     """A deb on a plain file hands its data.tar to the TAR reader as a seekable view
-    of the file (``ForwardStream._take_view``), and the TAR reader reads it with
-    random access: it lists the members, sizes, bytes and confirmations the plain tar
-    lists, exactly (maintainer ruling, 2026-11-22).
+    of the file (``open_nested`` over a ``take()`` stream, ``_view_of_taken``), and
+    the TAR reader reads it with random access: it lists the members, sizes, bytes
+    and confirmations the plain tar lists, exactly (maintainer ruling, 2026-11-22).
 
     Before, the data.tar was read forward-only: ``tar-inside-a-big-member`` listed
     ``big.bin`` unconfirmed with its size trusted, and ``headers-after-a-liar`` lost
     ``early`` and ``mid``, whose headers were more than 4 MiB before where the read
-    of the liar's claimed size ended (fails with ``take`` in place of
-    ``_take_view`` in ``DebReader.walk``)."""
+    of the liar's claimed size ended (fails when ``_view_of_taken`` returns its
+    argument)."""
     direct = _list(data, salvage=True)
     nested = _list(_as_deb(data), salvage=True)
     assert nested.names[0] == "DEBIAN/control"
@@ -1632,7 +1632,7 @@ def test_a_deb_whose_tar_is_cut_short_is_truncated(which: str, tmp_path: Path) -
     the seekable view is only taken when the file holds the tar's bytes, and
     ``take()`` raises at the cut. Before, the view read short and the deb listed
     and extracted the first members with no error (fails when
-    ``ForwardStream._take_view`` ignores ``None`` from ``_view_fn``)."""
+    ``_view_of_taken`` ignores ``None`` from ``_view_fn``)."""
     raw = _truncated_deb(which)
     # A cut control.tar raises at open, where the deb reads its control file.
     with pytest.raises(TruncatedError), open_archive(io.BytesIO(raw)) as reader:
@@ -1779,7 +1779,8 @@ def test_a_deb_s_damaged_data_tar_records_its_salvage_once() -> None:
         files = [m for m in reader.members_report().members if m.is_file]
         listed = list(seen)
         assert listed.count(DiagnosticCode.ARCHIVE_REGION_SKIPPED) == 1
-        assert listed.count(DiagnosticCode.SALVAGE_UNAVAILABLE) == 1
+        # The package's ar level has a search of its own, so nothing is unavailable.
+        assert listed.count(DiagnosticCode.SALVAGE_UNAVAILABLE) == 0
         for member in files:
             reader.read(member)
     assert seen == listed
