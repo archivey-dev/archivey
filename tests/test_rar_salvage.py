@@ -849,6 +849,45 @@ def test_a_set_whose_first_volume_is_all_zeros_reads_its_later_volumes(
     assert "volume 1" in str(salvage.error)
 
 
+def test_a_set_whose_first_two_volumes_have_no_header_names_both(
+    tmp_path: Path,
+) -> None:
+    """Volumes 1 and 2 hold no header: salvage reads volume 3, and the error names
+    each volume it could not read."""
+    _volumes(tmp_path, 1, 0, 0)
+    for number in (1, 2):
+        size = len((_RAR / f"tinyvol_cut.part{number}.rar").read_bytes())
+        (tmp_path / f"v.part{number}.rar").write_bytes(bytes(size))
+    salvage = _list(tmp_path / "v.part1.rar", salvage=True)
+    assert salvage.names == ["c.txt", "d.txt"]
+    assert type(salvage.error) is CorruptionError
+    assert "volume 1 of the set could not be read" in str(salvage.error)
+    assert "volume 2 of the set could not be read" in str(salvage.error)
+
+
+@pytest.mark.parametrize("shape", ["cut_in_its_signature", "a_later_volume"])
+def test_a_first_volume_that_is_not_damage_raises_as_the_default(
+    shape: str, tmp_path: Path
+) -> None:
+    """Only a first volume with no header is read past. One cut inside its
+    signature ends in the default's ``TruncatedError``, and a later volume in its
+    place in the default's ``UnsupportedFeatureError``: neither is damage salvage
+    could read past."""
+    data = (_RAR / "tinyvol_cut.part1.rar").read_bytes()
+    path = _volumes(tmp_path, 1, 0, 0)
+    if shape == "cut_in_its_signature":
+        path.write_bytes(data[:7])
+    else:
+        shutil.copy(tmp_path / "v.part2.rar", path)
+    default = _list(path)
+    salvage = _list(path, salvage=True)
+    assert salvage.names == default.names == []
+    assert type(salvage.error) is type(default.error)
+    assert type(default.error) is (
+        TruncatedError if shape == "cut_in_its_signature" else UnsupportedFeatureError
+    )
+
+
 def test_a_set_with_no_readable_volume_ends_in_the_first_volumes_error(
     tmp_path: Path,
 ) -> None:
