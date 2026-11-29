@@ -472,6 +472,14 @@ def _rar3_stored(
     return crc + body(len(data) if pack_size is None else pack_size) + data
 
 
+def _rar3_damaged(name: str, data: bytes) -> bytes:
+    """:func:`_rar3_stored` with the first byte of the name changed to ``X`` after
+    the CRC16 is computed: the header fails its CRC, and its sizes still hold."""
+    header = bytearray(_rar3_stored(name, data))
+    header[header.index(name.encode())] = ord("X")
+    return bytes(header)
+
+
 def _rar3_start() -> bytes:
     main = struct.pack("<BHH", 0x73, 0, 13) + bytes(6)
     return b"Rar!\x1a\x07\x00" + struct.pack("<H", zlib.crc32(main) & 0xFFFF) + main
@@ -517,31 +525,45 @@ def test_rar4_a_damaged_second_header_that_leads_to_the_clean_end_confirms() -> 
     """The header after a damaged one passes, and the one after that is damaged too,
     with sizes that lead to an intact end block with only zeros after it. That clean
     end confirms the second damaged header, as it confirms a first one, so the walk
-    follows both (review A8 on #1769: the clean end counted only right after the
-    first damaged header)."""
-
-    def damaged(name: str, data: bytes) -> bytes:
-        header = bytearray(_rar3_stored(name, data))
-        header[header.index(name.encode())] = ord("X")
-        return bytes(header)
-
+    follows both, in default and in salvage mode."""
     data = (
         _rar3_start()
         + _rar3_stored("a.txt", b"a")
-        + damaged("b.txt", b"bb")
+        + _rar3_damaged("b.txt", b"bb")
         + _rar3_stored("c.txt", b"ccc")
-        + damaged("d.txt", b"dddd")
+        + _rar3_damaged("d.txt", b"dddd")
         + _rar3_end()
         + bytes(16)
     )
+    expected = ["a.txt", "X.txt", "c.txt", "X.txt"]
     archive = _parse(data)
-    assert [m.filename for m in archive.members] == [
-        "a.txt",
-        "X.txt",
-        "c.txt",
-        "X.txt",
-    ]
+    assert [m.filename for m in archive.members] == expected
     assert [m.header_damaged for m in archive.members] == [False, True, False, True]
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    assert names == expected
+
+
+def test_rar4_a_found_header_whose_next_damaged_header_leads_to_the_clean_end() -> None:
+    """Salvage finds an intact header past bytes it cannot follow. The header after
+    it is damaged, with sizes that lead to the clean end: that confirms the found
+    header, as an intact second header would, and the damaged one is followed."""
+    data = (
+        _rar3_start()
+        + _rar3_stored("a.txt", b"a")
+        + bytes(40)
+        + _rar3_stored("c.txt", b"ccc")
+        + _rar3_damaged("d.txt", b"dddd")
+        + _rar3_end()
+        + bytes(16)
+    )
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+        raw = {m.filename: m for m in reader._archive.members}  # type: ignore[attr-defined]
+    assert names == ["a.txt", "c.txt", "X.txt"]
+    found = raw["c.txt"].found
+    assert found is not None
+    assert found.confirmed
 
 
 def test_rar4_a_landing_whose_data_runs_past_the_end_is_not_followed() -> None:
