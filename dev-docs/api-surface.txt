@@ -1076,14 +1076,14 @@ field archivey.diagnostics.RegionSkippedContext.offset: int = 0
 field archivey.diagnostics.RegionSkippedContext.reason: Literal['no_header', 'search_limit', 'report_limit'] = 'no_header'
 method archivey.diagnostics.RegionSkippedContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.SalvageScanContext(_JsonSafeContext)
-init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'header_repair', 'content'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',)) -> None
+init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'held_link', 'header_repair', 'content'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',)) -> None
 field archivey.diagnostics.SalvageScanContext.archive_name: str | None = None
 field archivey.diagnostics.SalvageScanContext.confirmed: bool = False
 field archivey.diagnostics.SalvageScanContext.format: str = ''
 field archivey.diagnostics.SalvageScanContext.kind: Literal['salvage_scan'] = 'salvage_scan'
 field archivey.diagnostics.SalvageScanContext.member_id: int | None = None
 field archivey.diagnostics.SalvageScanContext.member_name: str = ''
-field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'header_repair', 'content'] = 'header_search'
+field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'held_link', 'header_repair', 'content'] = 'header_search'
 field archivey.diagnostics.SalvageScanContext.offset: int = 0
 field archivey.diagnostics.SalvageScanContext.unchecked: tuple[str, ...] = ('position',)
 method archivey.diagnostics.SalvageScanContext.to_dict(self) -> dict[str, object]
@@ -1355,7 +1355,8 @@ property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None
 method archivey.formats.ReaderContext.normalize_name(self, name: str, member_type: MemberType) -> str
-method archivey.formats.ReaderContext.open_nested(self, data: BinaryIO | io.RawIOBase, format: ArchiveFormat) -> Iterator[MemberSpan]
+method archivey.formats.ReaderContext.open_nested(self, data: BinaryIO | io.RawIOBase, format: ArchiveFormat, *, under: str | None = None, keep_out: Iterable[str] = ()) -> Iterator[MemberSpan]
+method archivey.formats.ReaderContext.read_nested(self, span: MemberSpan) -> tuple[bytes, MemberSpan]
 method archivey.formats.ReaderContext.report(self, code: DiagnosticCode, message: str, details: DiagnosticContext, *, member: ArchiveMember | None = None) -> None
 method archivey.formats.ReaderContext.set_dos_time(self, member: ArchiveMember, field: TimeField, stamp: int, *, source: str) -> None
 method archivey.formats.ReaderContext.set_unix_time(self, member: ArchiveMember, field: TimeField, seconds: int, *, nanoseconds: int = 0, source: str) -> None
@@ -1386,6 +1387,8 @@ method archivey.formats.SequentialReader.translate_exception(self, exc: Exceptio
 method archivey.formats.SequentialReader.walk(self, stream: ForwardStream) -> Iterator[MemberSpan] | Generator[MemberSpan | NeedsPassword[Any, Any], Any, None]
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
+function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
+function archivey.formats.extracted_segments(name: str) -> list[str]
 function archivey.formats.register_codec(handler: type[CodecHandler]) -> None
 function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler]) -> None
 function archivey.formats.str_retained_bytes(value: str) -> int

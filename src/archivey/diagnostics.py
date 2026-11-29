@@ -288,12 +288,15 @@ class DiagnosticCode(StrEnum):
     to a symlink. archivey reads it as the format's own tool does; another reader may
     write another tree or refuse it. Advisory: the shapes come from real archives."""
     MEMBER_FOUND_BY_SCAN = "member_found_by_scan"
-    """A reader opened with ``open_archive(salvage=True)`` found this member by
-    searching past damage, or listed it from a header it repaired (a 7z start or
-    end header), not by the format's normal walk. Its header passed the format's own
-    checks, but nothing says it belongs at this level of the archive: a header of an
-    archive stored inside a member passes too. The context says which fields no check
-    covers. Reported once per member, at listing. Salvage only."""
+    """A reader opened with ``open_archive(salvage=True)`` listed this member past
+    damage the format's normal walk stops at: a search found its header, the walk
+    reached it by walking on from a member the search found, it is a hard link the
+    walk read before the damage and held for data no link before the damage carried,
+    or it comes from a header salvage repaired (a 7z start or end header)
+    (``SalvageScanContext.method``). Its header passed the format's own checks, but
+    nothing says it belongs at this level of the archive: a header of an archive
+    stored inside a member passes too. The context says which fields no check covers.
+    Reported once per member, at listing. Salvage only."""
     ARCHIVE_REGION_SKIPPED = "archive_region_skipped"
     """A salvage search (``open_archive(salvage=True)``) stepped over a range of the
     archive in which no header passed the format's checks, or stopped at a
@@ -1414,14 +1417,18 @@ class ReaderDisagreementContext(_JsonSafeContext):
 @dataclass(frozen=True)
 class SalvageScanContext(_JsonSafeContext):
     """A salvage search found a member past damage (``MEMBER_FOUND_BY_SCAN``), or
-    content no header names (``MEMBER_NAME_UNKNOWN``).
+    the walk reached it from a member the search found, or content no header names
+    (``MEMBER_NAME_UNKNOWN``).
 
     ``format`` is the archive format's name. ``method`` says how the member was
     found:
 
-    - ``"header_search"``: a search for a header that passes the format's checks (for
-      7z, an end header found by a search of the file's tail, or a copy of the header
-      found in the packed area);
+    - ``"header_search"``: a search for a header that passes the format's checks, and
+      the walk on from the header it found (for 7z, an end header found by a search
+      of the file's tail, or a copy of the header found in the packed area);
+    - ``"held_link"``: a hard link whose header the normal walk read whole before the
+      damage and held for data a later link carries (CPIO ``newc`` and ``crc``), which
+      no link before the damage did;
     - ``"header_repair"``: a header whose stored fields salvage corrected under a CRC,
       or used although it fails its own CRC (7z: the start header, or the end header
       when its parse and decode check it);
@@ -1438,7 +1445,9 @@ class SalvageScanContext(_JsonSafeContext):
     ``confirmed`` is ``True`` when the header after the member's data passes the same
     checks, or is the format's clean end; for 7z, when a CRC-32 confirmed the end
     header used. An unconfirmed member's sizes are checked by nothing, so its data may
-    run into other members' bytes.
+    run into other members' bytes. A ``"held_link"`` member has size 0 and no data of
+    its own, and the normal walk read its header whole: ``confirmed`` is ``False``
+    only because the header after it is the damage.
 
     ``unchecked`` names the fields no check covers. For a format that searches for
     member headers it always holds ``"position"``: nothing says the member belongs at
@@ -1453,7 +1462,9 @@ class SalvageScanContext(_JsonSafeContext):
     member_name: str = ""
     member_id: int | None = None
     format: str = ""
-    method: Literal["header_search", "header_repair", "content"] = "header_search"
+    method: Literal["header_search", "held_link", "header_repair", "content"] = (
+        "header_search"
+    )
     offset: int = 0
     confirmed: bool = False
     unchecked: tuple[str, ...] = ("position",)
@@ -1776,7 +1787,7 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
             DiagnosticCode.SCAN_ENTRY_VANISHED: ("entry_kind", frozenset({"entry"})),
             DiagnosticCode.MEMBER_FOUND_BY_SCAN: (
                 "method",
-                frozenset({"header_search", "header_repair"}),
+                frozenset({"header_search", "held_link", "header_repair"}),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),
             DiagnosticCode.ENCODING_ARGUMENT_UNUSED: (
