@@ -4260,6 +4260,10 @@ class _Rar3Walk:
                 probe = self._probe(
                     _packed_span_end(block.data_offset, member.compress_size)
                 )
+            if probe == _PROBE_CLEAN_END:
+                # The clean end confirms a damaged run here as it confirms one in
+                # :meth:`_follow_damage`.
+                return True
             if not isinstance(probe, int):
                 return False
             pos = probe
