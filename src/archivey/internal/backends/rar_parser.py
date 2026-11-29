@@ -2273,6 +2273,20 @@ def _solid_damage_after(
     return current if service else "member"
 
 
+def _restarts_solid(member: RarMemberInfo, *, damaged: bool) -> bool:
+    """Whether the decoder restarts at ``member``: a file with its own solid flag
+    clear. Nothing before it reaches its data or the data after it, so the walk's
+    solid-damage mark ends there and nothing before it marks its group. A directory
+    has no data and restarts nothing. A RAR 1.3-1.5 member (``UNP_VER`` 15 or lower)
+    never sets the flag (:func:`_settle_rar15_solid`), so it never restarts here.
+    A ``damaged`` header (one that failed its CRC) never restarts: its flag may be
+    the damaged byte."""
+    if damaged or member.file_solid or member.is_directory:
+        return False
+    version = member.extract_version
+    return version is None or version > 15
+
+
 def _solid_damage_after_unconfirmed(
     current: Literal["member", "service", "unconfirmed"] | None,
 ) -> Literal["member", "service", "unconfirmed"]:
@@ -4128,6 +4142,11 @@ class _Rar3Walk:
         its sizes. A ``FILE`` is listed flagged; a ``SUB`` is reported as a damaged
         service header and nothing in it is read, as ``unrar`` skips it.
         """
+        restarts = block.block_type == _RAR3_FILE and _restarts_solid(
+            member, damaged=damaged
+        )
+        if restarts:
+            self.solid_damage = None
         member.after_damaged_header = self.solid_damage
         self.resume_from = block.data_offset
         if damaged:
@@ -4177,8 +4196,13 @@ class _Rar3Walk:
                 )
                 member.after_lost, self.pending_lost = self.pending_lost, None
                 # The first member after a search's lost bytes, wherever the
-                # search landed (on it, or on a service header before it).
-                if self._may_be_solid and member.after_lost is not None:
+                # search landed (on it, or on a service header before it),
+                # unless it restarts the decoder.
+                if (
+                    self._may_be_solid
+                    and member.after_lost is not None
+                    and not restarts
+                ):
                     self.solid_damage = _solid_damage_after(self.solid_damage, False, 0)
             # The volume's last member decides; an intact end block overrides it.
             self.needs_next_volume = _emit_walked_member(
@@ -6075,6 +6099,11 @@ class _Rar5Walk:
         """
         source = self.source
         member = self._parse_file_block(block)
+        restarts = block.block_type == _RAR5_FILE and _restarts_solid(
+            member, damaged=damaged
+        )
+        if restarts:
+            self.solid_damage = None
         member.after_damaged_header = self.solid_damage
         if damaged:
             member.damaged_header = (self.volume_index, block.header_offset)
@@ -6107,8 +6136,13 @@ class _Rar5Walk:
                     )
                     member.after_lost, self.pending_lost = self.pending_lost, None
                     # The first member after a search's lost bytes, wherever the
-                    # search landed (on it, or on a service header before it).
-                    if self._may_be_solid and member.after_lost is not None:
+                    # search landed (on it, or on a service header before it),
+                    # unless it restarts the decoder.
+                    if (
+                        self._may_be_solid
+                        and member.after_lost is not None
+                        and not restarts
+                    ):
                         self.solid_damage = _solid_damage_after(
                             self.solid_damage, False, 0
                         )
