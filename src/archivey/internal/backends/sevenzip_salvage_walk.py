@@ -252,7 +252,30 @@ def scan_chain(
     first_lzma_unpacked = 0
     have_props = False
     first = True
-    steps: list[_Step] = []
+    # The chain's whole chunks so far, and the records it keeps for ``known``: one
+    # every :data:`_SAMPLE_EVERY` chunks (``pending`` until an LZMA chunk ahead
+    # settles what they need).
+    count = 0
+    samples: list[_Sample] = []
+    pending: list[_Sample] = []
+
+    def whole(chunk_pos: int, control: int, chunk_end: int, size: int) -> None:
+        """Note the whole chunk at ``chunk_pos``, before ``unpacked`` counts it."""
+        nonlocal count
+        if known is not None and count % _SAMPLE_EVERY == 0:
+            sample = _Sample(chunk_pos, have_props, unpacked, lzma_chunks)
+            samples.append(sample)
+            pending.append(sample)
+        count += 1
+        if control >= 0x80 and pending:
+            # This LZMA chunk is the first ahead of each pending record.
+            for sample in pending:
+                sample.props_free = control >= 0xC0
+                sample.first_lzma = (
+                    chunk_end,
+                    unpacked + size - sample.unpacked_before,
+                )
+            pending.clear()
 
     def stop(
         status: ChainStatus,
@@ -278,7 +301,7 @@ def scan_chain(
         if rest is not None:
             chain = rest[0].joined(chain, rest[1])
         if known is not None:
-            known.add(chain, steps, rest, free=not props_decide)
+            known.add(chain, samples, pending, unpacked, rest, free=not props_decide)
         return chain
 
     while True:
@@ -286,7 +309,7 @@ def scan_chain(
             rest = known.at(pos, have_props)
             if rest is not None:
                 if first_lzma_end is None:
-                    lead = rest[0].first_lzma[rest[1]]
+                    lead = rest[0].samples[rest[1]].first_lzma
                     if lead is not None:
                         first_lzma_end = lead[0]
                         first_lzma_unpacked = unpacked + lead[1]
@@ -309,7 +332,7 @@ def scan_chain(
             chunk_end = pos + 3 + size
             if chunk_end > end:
                 return stop("cut", declared=size)
-            steps.append(_Step(pos, control, have_props, size, chunk_end))
+            whole(pos, control, chunk_end, size)
             unpacked += size
         elif control >= 0x80:
             header_size = 6 if control >= 0xC0 else 5
@@ -330,7 +353,7 @@ def scan_chain(
             chunk_end = pos + header_size + packed
             if chunk_end > end:
                 return stop("cut", declared=size, props_decide=prop is None)
-            steps.append(_Step(pos, control, have_props, size, chunk_end))
+            whole(pos, control, chunk_end, size)
             have_props = True
             unpacked += size
             lzma_chunks += 1
@@ -345,80 +368,49 @@ def scan_chain(
         first = False
 
 
-@dataclass(frozen=True)
-class _Step:
-    """One whole chunk of a scanned chain: where it starts, its control byte,
-    whether the chain had its properties before it, its unpacked size and where it
-    ends."""
+# A scanned chain keeps a record of one chunk in this many for later candidates. A
+# later chain that runs into it reads at most this many chunk headers more before it
+# reaches a record, and a chain of tiny chunks keeps a small, fixed amount per byte
+# (review K12: a record per chunk held about 95 bytes per byte of the area).
+_SAMPLE_EVERY = 32
+
+
+@dataclass
+class _Sample:
+    """The record :class:`KnownChains` keeps of one chunk of a scanned chain: where it
+    starts, whether the chain had its properties before it, the unpacked bytes and
+    LZMA chunks before it, whether the rest of the chain is the same with or without
+    the properties, and where the first LZMA chunk from it on ends with the bytes
+    unpacked up to there."""
 
     pos: int
-    control: int
     had_props: bool
-    unpacked: int
-    end: int
+    unpacked_before: int
+    lzma_before: int
+    props_free: bool = False
+    first_lzma: tuple[int, int] | None = None
 
 
 class _Scanned:
-    """A chain :class:`KnownChains` keeps, by its chunks: for the ``i``-th, the
-    unpacked bytes and LZMA chunks before it, whether the chain had its properties
-    before it, whether the rest of the chain is the same with or without them, and
-    where the first LZMA chunk from it on ends with the bytes unpacked up to there."""
+    """A chain :class:`KnownChains` keeps, by the chunks it keeps a record of."""
 
-    def __init__(
-        self,
-        chain: Chain,
-        steps: list[_Step],
-        rest: tuple[_Scanned, int] | None,
-        free: bool,
-    ) -> None:
+    def __init__(self, chain: Chain, samples: list[_Sample]) -> None:
         self.chain = chain
-        self.unpacked_before: list[int] = []
-        self.lzma_before: list[int] = []
-        self.had_props: list[bool] = []
-        unpacked = lzma_chunks = 0
-        for step in steps:
-            self.unpacked_before.append(unpacked)
-            self.lzma_before.append(lzma_chunks)
-            self.had_props.append(step.had_props)
-            unpacked += step.unpacked
-            lzma_chunks += step.control >= 0x80
-        # Backwards: from the chunk where the scan stopped (or took the rest of a
-        # chain from), whether the properties it has matter, and the first LZMA
-        # chunk ahead.
-        if rest is not None:
-            free = rest[0].props_free[rest[1]]
-            ahead = rest[0].first_lzma[rest[1]]
-        else:
-            ahead = None
-        self.props_free: list[bool] = [False] * len(steps)
-        self.first_lzma: list[tuple[int, int] | None] = [None] * len(steps)
-        for index in range(len(steps) - 1, -1, -1):
-            step = steps[index]
-            if step.control >= 0xC0:
-                free = True
-            elif step.control >= 0x80:
-                free = False
-            if step.control >= 0x80:
-                ahead = (step.end, step.unpacked)
-            elif ahead is not None:
-                ahead = (ahead[0], step.unpacked + ahead[1])
-            self.props_free[index] = free
-            self.first_lzma[index] = ahead
+        self.samples = samples
 
     def joined(self, prefix: Chain, index: int) -> Chain:
-        """``prefix``, which reached this chain's ``index``-th chunk, with the rest
-        of this chain after it."""
-        unpacked = self.chain.unpacked - self.unpacked_before[index]
+        """``prefix``, which reached the chunk of this chain's ``index``-th record,
+        with the rest of this chain after it."""
+        sample = self.samples[index]
+        unpacked = self.chain.unpacked - sample.unpacked_before
         return replace(
             self.chain,
             start=prefix.start,
             unpacked=prefix.unpacked + unpacked,
-            declared=prefix.unpacked
-            + self.chain.declared
-            - self.unpacked_before[index],
+            declared=prefix.unpacked + self.chain.declared - sample.unpacked_before,
             lzma_chunks=prefix.lzma_chunks
             + self.chain.lzma_chunks
-            - self.lzma_before[index],
+            - sample.lzma_before,
             first_lzma_end=prefix.first_lzma_end,
             first_lzma_unpacked=prefix.first_lzma_unpacked,
         )
@@ -436,30 +428,47 @@ class KnownChains:
         self._at: dict[int, tuple[_Scanned, int]] = {}
 
     def at(self, pos: int, have_props: bool) -> tuple[_Scanned, int] | None:
-        """The kept chain with a chunk at ``pos`` and its index, when a chain that
-        reaches it with ``have_props`` goes on as that one does."""
+        """The kept chain with a record at ``pos`` and the record's index, when a
+        chain that reaches it with ``have_props`` goes on as that one does."""
         found = self._at.get(pos)
         if found is None:
             return None
         scanned, index = found
-        if scanned.had_props[index] != have_props and not scanned.props_free[index]:
+        sample = scanned.samples[index]
+        if sample.had_props != have_props and not sample.props_free:
             return None
         return found
 
     def add(
         self,
         chain: Chain,
-        steps: list[_Step],
+        samples: list[_Sample],
+        pending: list[_Sample],
+        unpacked: int,
         rest: tuple[_Scanned, int] | None,
         *,
         free: bool,
     ) -> None:
-        """Keep ``chain`` by its whole chunks ``steps``; ``rest`` is the kept chain it
-        took the rest from, and ``free`` whether the chunk it stopped at stops it
-        whatever properties it had."""
-        scanned = _Scanned(chain, steps, rest, free)
-        for index, step in enumerate(steps):
-            self._at[step.pos] = (scanned, index)
+        """Keep ``chain`` by the records ``samples`` its scan kept. ``pending`` are
+        those no LZMA chunk of the scan settled, ``unpacked`` what the scan's own
+        chunks unpack, ``rest`` the kept chain it took the rest from, and ``free``
+        whether the chunk it stopped at stops it whatever properties it had."""
+        if rest is not None:
+            ahead_sample = rest[0].samples[rest[1]]
+            free = ahead_sample.props_free
+            ahead = ahead_sample.first_lzma
+        else:
+            ahead = None
+        for sample in pending:
+            sample.props_free = free
+            sample.first_lzma = (
+                None
+                if ahead is None
+                else (ahead[0], unpacked - sample.unpacked_before + ahead[1])
+            )
+        scanned = _Scanned(chain, samples)
+        for index, sample in enumerate(samples):
+            self._at[sample.pos] = (scanned, index)
 
 
 def first_lzma_chunk_decodes(

@@ -1054,7 +1054,8 @@ def test_a_chain_of_dictionary_resets_is_scanned_once(
     """A cut chain of small LZMA chunks that each reset the dictionary: each chunk is
     a stream the search finds, unconfirmed, and the search goes on inside it. Each
     chunk header is read a bounded number of times, not once per stream found before
-    it (review C1: 8 000 chunks took 29 s)."""
+    it (review C1: 8 000 chunks took 29 s): a stream's chain reads on until it
+    reaches a record an earlier chain kept, one every ``_SAMPLE_EVERY`` chunks."""
     reads = 0
     real = CachedReader.read
 
@@ -1069,7 +1070,27 @@ def test_a_chain_of_dictionary_resets_is_scanned_once(
     count = 2_000
     listing = _salvage(_search_bait(chunk * count))
     assert len(listing.names) == count
-    assert reads <= 4 * count
+    assert reads <= (sevenzip_salvage_walk._SAMPLE_EVERY + 4) * count
+
+
+def test_a_long_chain_of_tiny_chunks_keeps_little_per_chunk() -> None:
+    """One LZMA chunk, then 250 000 uncompressed chunks of one byte each: the search
+    finds the stream and scans its chain to the area's end. What it keeps of the
+    chain for later candidates is a record every few chunks, not one per chunk
+    (review K12: 102 MB for this 1 MB file, about 95 bytes per input byte)."""
+    import tracemalloc
+
+    lead = lzma2_stream(b"hello world " * 20)[:-1]
+    body = lead + b"\x02\x00\x00\x41" * 250_000 + b"\x00"
+    data = _search_bait(body)
+    tracemalloc.start()
+    try:
+        listing = _salvage(data)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(listing.names) == 1
+    assert peak < 8 * len(data)
 
 
 def _lzma1_bomb(size: int) -> bytes:
