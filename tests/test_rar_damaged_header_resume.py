@@ -513,6 +513,37 @@ def test_rar4_a_landing_followed_by_the_clean_end_is_followed(tail: str) -> None
     assert [m.header_damaged for m in archive.members] == [False, True, False]
 
 
+def test_rar4_a_damaged_second_header_that_leads_to_the_clean_end_confirms() -> None:
+    """The header after a damaged one passes, and the one after that is damaged too,
+    with sizes that lead to an intact end block with only zeros after it. That clean
+    end confirms the second damaged header, as it confirms a first one, so the walk
+    follows both (review A8 on #1769: the clean end counted only right after the
+    first damaged header)."""
+
+    def damaged(name: str, data: bytes) -> bytes:
+        header = bytearray(_rar3_stored(name, data))
+        header[header.index(name.encode())] = ord("X")
+        return bytes(header)
+
+    data = (
+        _rar3_start()
+        + _rar3_stored("a.txt", b"a")
+        + damaged("b.txt", b"bb")
+        + _rar3_stored("c.txt", b"ccc")
+        + damaged("d.txt", b"dddd")
+        + _rar3_end()
+        + bytes(16)
+    )
+    archive = _parse(data)
+    assert [m.filename for m in archive.members] == [
+        "a.txt",
+        "X.txt",
+        "c.txt",
+        "X.txt",
+    ]
+    assert [m.header_damaged for m in archive.members] == [False, True, False, True]
+
+
 def test_rar4_a_landing_whose_data_runs_past_the_end_is_not_followed() -> None:
     """The landing passes its CRC16, and its own packed size points past the end of
     the file. The read there is empty, as at the end, but only the end itself stands
