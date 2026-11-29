@@ -9,8 +9,10 @@ problem's error, carrying the whole report.
 
 from __future__ import annotations
 
+import copy
 import io
 import os
+import pickle
 import zipfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -194,13 +196,34 @@ def test_an_old_keyword_warns_and_keeps_its_behaviour(
         assert not (tmp_path / "out" / "last.txt").exists()
 
 
+@pytest.mark.parametrize(
+    "duplicate",
+    [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy],
+    ids=["pickle", "deepcopy"],
+)
+def test_the_error_raised_with_its_report_survives_pickle_and_copy(
+    tmp_path: Path, duplicate: object
+) -> None:
+    # The report holds the error that carries it, a cycle the copy must keep.
+    src = _zip(tmp_path / "a.zip", damaged=True)
+    with open_archive(src) as reader, pytest.raises(CorruptionError) as caught:
+        reader.extract_all(tmp_path / "out")
+    dup = duplicate(caught.value)  # type: ignore[operator]
+    assert str(dup) == str(caught.value)
+    assert dup.report is not None
+    assert _statuses(dup.report) == _statuses(caught.value.report)
+    assert next(r.error for r in dup.report.results if r.error) is dup
+
+
 def test_an_old_keyword_beside_on_problem_is_a_usage_error(tmp_path: Path) -> None:
     src = _zip(tmp_path / "a.zip")
     with (
         open_archive(src) as reader,
-        pytest.raises(ArchiveyUsageError, match="on_problem"),
+        pytest.raises(ArchiveyUsageError, match="on_problem") as caught,
     ):
         reader.extract_all(tmp_path / "out", on_problem="continue", on_blocked="skip")
+    # A refused combination of usable values is a ValueError (DR-15).
+    assert isinstance(caught.value, ValueError)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
