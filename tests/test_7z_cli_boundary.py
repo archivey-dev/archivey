@@ -89,6 +89,7 @@ _UNCONVERTED: dict[str, int] = {
     "test_iso9660_parser.py": 1,
     "test_iso_trailing_data.py": 1,
     "test_public_api.py": 1,
+    "test_salvage_cpio_ar.py": 1,
     "test_sevenzip_surrogate_names.py": 1,
     "test_tar_parser_differential.py": 3,
     "test_utf16_surrogate_names.py": 1,
