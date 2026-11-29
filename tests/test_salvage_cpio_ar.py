@@ -467,7 +467,7 @@ def test_ar_written_by_a_real_writer(tmp_path: Path, writer: str) -> None:
     subprocess.run([*command, "x.a", *names], cwd=work, check=True)
     raw = (work / "x.a").read_bytes()
     headers = _ar_member_headers(raw)
-    assert "short2.o" in headers, headers
+    assert "short2.o" in headers, (headers, len(raw), raw[:600])
     at = headers["short2.o"]
     damaged = bytearray(raw)
     damaged[at + 58] = ord("?")
