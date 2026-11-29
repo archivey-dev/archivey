@@ -2221,6 +2221,19 @@ def _solid_damage_after(
     return current if service else "member"
 
 
+def _restarts_solid(member: RarMemberInfo) -> bool:
+    """Whether the decoder restarts at ``member``: a file with its own solid flag
+    clear. Damage before it says nothing about its data or the data after it, so
+    the walk's solid-damage mark ends there. A directory has no data and restarts
+    nothing. A RAR 1.3-1.5 member (``UNP_VER`` 15 or lower) never sets the flag
+    (:func:`_settle_rar15_solid`), so it never restarts here. Only an intact header
+    is trusted: a damaged one's flag may be the damaged byte."""
+    if member.file_solid or member.is_directory:
+        return False
+    version = member.extract_version
+    return version is None or version > 15
+
+
 def _solid_damage_after_unconfirmed(
     current: Literal["member", "service", "unconfirmed"] | None,
 ) -> Literal["member", "service", "unconfirmed"]:
@@ -4076,6 +4089,8 @@ class _Rar3Walk:
         its sizes. A ``FILE`` is listed flagged; a ``SUB`` is reported as a damaged
         service header and nothing in it is read, as ``unrar`` skips it.
         """
+        if not damaged and block.block_type == _RAR3_FILE and _restarts_solid(member):
+            self.solid_damage = None
         member.after_damaged_header = self.solid_damage
         self.resume_from = block.data_offset
         if damaged:
@@ -6019,6 +6034,8 @@ class _Rar5Walk:
         """
         source = self.source
         member = self._parse_file_block(block)
+        if not damaged and block.block_type == _RAR5_FILE and _restarts_solid(member):
+            self.solid_damage = None
         member.after_damaged_header = self.solid_damage
         if damaged:
             member.damaged_header = (self.volume_index, block.header_offset)

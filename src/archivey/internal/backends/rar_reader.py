@@ -2230,12 +2230,17 @@ class RarReader(BaseArchiveReader):
         """Members a solid decode reaches only through an encrypted one, by ``id``.
 
         That is everything after the first member that is encrypted, or possibly
-        encrypted. Empty for a non-solid archive. Read by ``_member_needs_password``.
+        encrypted, up to the next member that restarts the decoder: a file with its
+        own solid flag clear (a directory has no data and restarts nothing), which
+        starts a new solid group. Empty for a non-solid archive. Read by
+        ``_member_needs_password``.
         """
         behind: set[int] = set()
         if self._archive.is_solid:
             seen_encrypted = False
             for info in self._archive.members:
+                if not info.file_solid and not info.is_directory:
+                    seen_encrypted = False
                 if seen_encrypted:
                     behind.add(id(info))
                 seen_encrypted = (

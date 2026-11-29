@@ -391,16 +391,23 @@ def _block(body: bytes) -> bytes:
 
 
 def _stored(
-    name: str, data: bytes, *, crc: bool = True, header_flags: int = 0x02
+    name: str,
+    data: bytes,
+    *,
+    crc: bool = True,
+    header_flags: int = 0x02,
+    solid: bool = False,
 ) -> bytes:
     """A stored RAR5 FILE header and its data; ``crc=False`` stores no digest.
-    ``header_flags`` are the common header flags (``0x02``: a data area)."""
+    ``header_flags`` are the common header flags (``0x02``: a data area).
+    ``solid`` sets the file's own solid flag: it decodes on top of the members
+    before it."""
     fields = (
         _vint(4 if crc else 0)  # file flags: CRC32
         + _vint(len(data))
         + _vint(0o100644)
         + (struct.pack("<I", zlib.crc32(data)) if crc else b"")
-        + _vint(0)  # stored
+        + _vint(0x40 if solid else 0)  # stored, and the file's solid flag
         + _vint(1)  # Unix
         + _vint(len(name))
         + name.encode()
@@ -638,7 +645,7 @@ def test_a_digest_less_solid_member_after_the_damage(
     data = _archive(
         _stored("a.txt", b"aaaa"),
         second,
-        _stored("c.txt", b"cccc", crc=False),
+        _stored("c.txt", b"cccc", crc=False, solid=True),
         solid=True,
     )
     if damaged_type == "member":
@@ -654,6 +661,35 @@ def test_a_digest_less_solid_member_after_the_damage(
             assert reader.read(last) == b"cccc"
             codes = [d.code for d in reader.diagnostics.retained]
             assert DiagnosticCode.DIGEST_UNVERIFIABLE in codes
+
+
+@pytest.mark.parametrize("damaged_type", ["member", "service"])
+@requires_binary("unrar")
+def test_a_new_solid_group_after_the_damage_reads_as_intact(
+    damaged_type: str,
+) -> None:
+    """A member with its own solid flag clear starts a new solid stream: the
+    decoder restarts there, so damage before it says nothing about its data. A
+    digest-less member that starts or continues the new group reads with no
+    ``DIGEST_UNVERIFIABLE``, after a damaged member or a skipped SERVICE header."""
+    second = _stored("b.txt", b"bbbb")
+    if damaged_type == "service":
+        second = _flip(second, 5, value=3)
+    data = _archive(
+        _stored("a.txt", b"aaaa"),
+        second,
+        _stored("c.txt", b"cccc", crc=False),
+        _stored("d.txt", b"dddd", crc=False, solid=True),
+        solid=True,
+    )
+    if damaged_type == "member":
+        data = _damage_name(data, "b.txt")
+    with open_archive(io.BytesIO(data)) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        assert reader.read(members["c.txt"]) == b"cccc"
+        assert reader.read(members["d.txt"]) == b"dddd"
+        codes = [d.code for d in reader.diagnostics.retained]
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in codes
 
 
 # ---------------------------------------------------------------------------
@@ -1006,3 +1042,37 @@ def test_a_cleared_split_after_does_not_ask_for_another_volume(version: str) -> 
     assert [name for name, _, _ in seen] == ["a.txt", "X.txt", "c.txt"]
     assert isinstance(error, CorruptionError)
     assert not isinstance(error, TruncatedError)
+
+
+def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
+    """A solid decode restarts at a file with its own solid flag clear, so a
+    member at or after that restart does not decode through an encrypted member
+    of an earlier group, and a read of it needs no password for that member. A
+    directory restarts nothing."""
+    from types import SimpleNamespace
+
+    from archivey.internal.backends.rar_reader import RarReader
+
+    def member(
+        *, solid: bool, encrypted: bool = False, directory: bool = False
+    ) -> SimpleNamespace:
+        return SimpleNamespace(
+            file_solid=solid,
+            is_directory=directory,
+            is_encrypted=encrypted,
+            encryption_unknown=False,
+        )
+
+    secret = member(solid=False, encrypted=True)
+    after_secret = member(solid=True)
+    folder = member(solid=False, directory=True)
+    still_after = member(solid=True)
+    restart = member(solid=False)
+    in_new_group = member(solid=True)
+    reader = object.__new__(RarReader)
+    reader._archive = SimpleNamespace(  # type: ignore[assignment]
+        is_solid=True,
+        members=[secret, after_secret, folder, still_after, restart, in_new_group],
+    )
+    behind = reader._members_behind_encryption()
+    assert behind == {id(after_secret), id(folder), id(still_after)}
