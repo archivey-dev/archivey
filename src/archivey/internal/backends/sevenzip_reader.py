@@ -350,7 +350,8 @@ class _SalvageOutcome:
     end header it found (``find``) or from the streams of the packed area
     (``content``), whether a CRC-32 confirmed that header, where the start header
     puts the next header when it passes or was repaired (the packed area ends
-    there), and whether ``SalvageLimits.max_search_bytes`` stopped a search."""
+    there), whether ``SalvageLimits.max_search_bytes`` stopped a search, and where
+    the stream search's decode bound left candidates untried."""
 
     archive: SevenZipArchive | None = None
     find: EndHeaderFind | None = None
@@ -360,6 +361,9 @@ class _SalvageOutcome:
     #: The streams of the packed area listed as content members, when no end header
     #: was usable (``__salvaged__/7z-stream-NNNN.bin``), in archive order.
     content: list[ContentStream] | None = None
+    #: The range, in the source, where the checks of a stream-search window ran
+    #: out and its candidates were not tried (``WalkResult.work_cut``).
+    work_cut: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -1313,6 +1317,8 @@ class SevenZipReader(BaseArchiveReader):
             read_at, end, search=search, claim=claim, cap=cap, max_header=max_header
         )
         outcome.limit_reached = state.limit_reached
+        if walk.work_cut is not None:
+            outcome.work_cut = (origin + walk.work_cut[0], origin + walk.work_cut[1])
         if walk.copy is not None:
             find = EndHeaderFind(walk.copy.start, walk.copy.data, "copy", False)
             if self._try_salvage_load(view, signature, find, outcome, end_offset=end):
@@ -1527,6 +1533,12 @@ class SevenZipReader(BaseArchiveReader):
             notes.append(
                 "SalvageLimits.max_search_bytes stopped the search, so nothing after "
                 "that point is listed"
+            )
+        if outcome.work_cut is not None and outcome.find is None:
+            low, high = outcome.work_cut
+            notes.append(
+                "the stream search's decode bound stopped its checks from offset "
+                f"{low} to {high}, so a stream that starts there may not be listed"
             )
         message = (
             f"{raw_message_of(error).rstrip('.')}. In salvage mode, "

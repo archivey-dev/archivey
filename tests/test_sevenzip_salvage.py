@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import lzma
 import random
+import re
 import struct
 import time
 import zlib
@@ -1046,6 +1047,37 @@ def test_the_checks_of_a_window_decode_a_bounded_amount(
     assert listing.names == []
     assert decoded
     assert sum(decoded) <= LEAD_WORK_FACTOR * (len(body) + 64)
+
+
+def test_a_window_whose_checks_ran_out_says_so() -> None:
+    """When the checks of a window run out, the candidates left in it are not
+    tried. The error says the bound stopped them and names the range, as it does
+    for ``max_search_bytes`` (review K14: the region said they had failed)."""
+    chunk = bytearray(lzma2_stream(b"a" * 100)[:-1])
+    chunk[0] = 0xC0
+    chunk[-1] ^= 0xFF
+    body = b"\x01\x00\x00\x01" * 40_000 + bytes(chunk)
+    body += lzma2_stream(b"hello world " * 2000)
+    listing = _salvage(_search_bait(body))
+    message = str(listing.error)
+    assert "the stream search's decode bound stopped its checks" in message
+    match = re.search(r"from offset (\d+) to (\d+)", message)
+    assert match is not None, message
+    low, high = int(match[1]), int(match[2])
+    assert 33 <= low < high <= 33 + len(body)
+
+
+def test_a_window_whose_checks_did_not_run_out_says_nothing() -> None:
+    """Ten candidates do not reach the bound: the stream after them is listed and
+    no note names the bound."""
+    chunk = bytearray(lzma2_stream(b"a" * 100)[:-1])
+    chunk[0] = 0xC0
+    chunk[-1] ^= 0xFF
+    body = b"\x01\x00\x00\x01" * 10 + bytes(chunk)
+    body += lzma2_stream(b"hello world " * 2000)
+    listing = _salvage(_search_bait(body))
+    assert len(listing.names) == 1
+    assert "decode bound" not in str(listing.error)
 
 
 def test_a_chain_of_dictionary_resets_is_scanned_once(

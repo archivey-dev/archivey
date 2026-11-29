@@ -584,6 +584,11 @@ class WalkResult:
 
     streams: list[ContentStream] = field(default_factory=list)
     copy: HeaderCopy | None = None
+    #: Where the stream search left candidates untried because the checks of their
+    #: window ran out (:data:`LEAD_WORK_FACTOR`): from the first such candidate to
+    #: the end of the last such window, in area offsets; ``None`` when no window
+    #: ran out (review K14).
+    work_cut: tuple[int, int] | None = None
 
 
 def stream_from_chain(
@@ -917,7 +922,8 @@ class StreamFinder:
     that finds nothing is followed by one that starts at its ``stop`` (the step is
     1): that places each window in the area, and the whole chain is read through
     the area's own reader. :meth:`begin` starts a search. :attr:`chains` keeps each
-    passing chain.
+    passing chain. :attr:`work_cut` spans the candidates left untried where the
+    checks of a window ran out.
     """
 
     def __init__(
@@ -931,6 +937,7 @@ class StreamFinder:
         # a search's first read.
         self._window_start: int | None = None
         self.chains: dict[int, Chain] = {}
+        self.work_cut: tuple[int, int] | None = None
         self._known = KnownChains()
         self.search = HeaderSearch(
             find_header=self.find, step=1, max_header_size=_STREAM_HEADER_SPAN
@@ -961,7 +968,8 @@ class StreamFinder:
             work -= lead[0] - index
             if work < 0:
                 # The checks of this window's candidates are spent: the rest of its
-                # candidates are not tried.
+                # candidates are not tried, and the listing says so.
+                self._cut(base + index, base + stop)
                 break
             if not _lead_decodes(local, index, *lead, self._cap):
                 continue
@@ -972,6 +980,12 @@ class StreamFinder:
             return index
         self._window_start = base + stop
         return None
+
+    def _cut(self, low: int, high: int) -> None:
+        if self.work_cut is not None:
+            low = min(low, self.work_cut[0])
+            high = max(high, self.work_cut[1])
+        self.work_cut = (low, high)
 
 
 def _walk_from(
@@ -1061,6 +1075,7 @@ def walk_packed_area(
             continue
         result.streams.append(stream_from_chain(chain, end))
         resume = _walk_from(reader, read_at, chain.end, end, result, header, cap)
+    result.work_cut = finder.work_cut
     return result
 
 
