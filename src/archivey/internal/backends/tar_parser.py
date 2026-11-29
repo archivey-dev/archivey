@@ -3195,9 +3195,13 @@ class _Window:
             self._restart(offset)
             return
         self._max_end = max(self._max_end, self.end)
-        # Nothing before the read is kept, past what ``keep`` asks for.
-        self._start = self.end
-        self._buf = bytearray()
+        # Nothing is kept past what ``keep`` asks for, held bytes included: those
+        # it covers stay, so a skip just past them, or past the stream's end, gives
+        # none back that the window already had.
+        drop = len(self._buf) - keep
+        if drop > 0:
+            del self._buf[:drop]
+            self._start += drop
         while self.end < offset:
             data = self._inner.read(min(offset - self.end, 1 << 20))
             if not data:

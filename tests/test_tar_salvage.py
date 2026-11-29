@@ -1228,6 +1228,31 @@ class _Restarts:
         return target if self.ahead else None
 
 
+@pytest.mark.parametrize(("held", "ahead"), [(4096, 500), (1 << 20, 8 << 20)])
+def test_a_window_skip_keeps_the_held_bytes_its_hold_covers(
+    held: int, ahead: int
+) -> None:
+    """``_Window.skip_to`` keeps the last ``keep`` bytes before where it stops,
+    held ones included: a skip a little past the held bytes, or past the stream's
+    end, gives back none of what it already held (review A1 on #1774: it dropped
+    them, so pass 2 lost members inside the hold and pass 1 searched again over
+    bytes it had)."""
+    data = bytes(range(256)) * 4096  # 1 MiB
+    inner = _SeekCounting(data)
+    window = tar_parser._Window(
+        inner,  # type: ignore[arg-type]
+        0,
+        head=b"",
+        seekable=False,
+    )
+    window.peek(0, held)
+    end = window.end
+    window.skip_to(end + ahead, keep=4096)
+    stop = min(end + ahead, len(data))
+    assert (window.start, window.end) == (stop - 4096, stop)
+    assert window.peek(stop - 4096, 4096) == data[stop - 4096 : stop]
+
+
 @pytest.mark.parametrize("indexed", [True, False])
 def test_the_window_seeks_to_a_restart_point_and_otherwise_reads_through(
     indexed: bool,
