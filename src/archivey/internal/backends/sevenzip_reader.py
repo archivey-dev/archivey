@@ -406,6 +406,23 @@ HEADER_PASSWORD_REJECTED = "Password(s) rejected for the 7z header"
 # Omitting max_members on the archive-level entry point means the ListingLimits
 # default, as in sevenzip_parser and rar_parser. None is the explicit UNLIMITED opt-out.
 _DEFAULT_MAX_MEMBERS = ListingLimits().max_members
+
+
+class _ShiftedPaid:
+    """A :class:`TailBudget`, which counts from the 7z's own start, as the
+    ``PaidBytes`` of a search that counts in the source, from ``origin``."""
+
+    def __init__(self, budget: TailBudget, origin: int) -> None:
+        self._budget = budget
+        self._origin = origin
+
+    def unpaid(self, low: int, high: int) -> int:
+        return self._budget.unpaid(low - self._origin, high - self._origin)
+
+    def reach(self, low: int, budget: int) -> int:
+        return self._budget.reach(low - self._origin, budget) + self._origin
+
+
 _DEFAULT_MAX_METADATA_BYTES = ListingLimits().max_metadata_bytes
 
 
@@ -1261,27 +1278,23 @@ class SevenZipReader(BaseArchiveReader):
         # R3 and R4 claimed the file's tail already: the walk's tail search and its
         # stream search count only the bytes no claim counted.
 
+        paid = _ShiftedPaid(budget, origin)
+
         def search(
             start: int, stop: int, finder: HeaderSearch, read: ReadAt
         ) -> int | None:
-            # The bytes a claim counted are not counted again by the driver: they
-            # are taken off before it runs, and what it did not reach is put back.
-            first = max(start, state.position() - origin)
-            state.searched_bytes -= budget.paid(first, stop)
-            try:
-                # The search driver counts in the source, as the regions it records
-                # do.
-                result = search_forward(
-                    state,
-                    lambda offset, size: read(offset - origin, size),
-                    finder,
-                    start=origin + start,
-                    end=origin + stop,
-                    base=origin,
-                )
-            finally:
-                reached = max(first, state.position() - origin)
-                state.searched_bytes += budget.paid(reached, stop)
+            # The search driver counts in the source, as the regions it records do.
+            # The bytes a claim counted are free to it, where it examines them
+            # (review K13: credit given before it ran paid for unclaimed bytes).
+            result = search_forward(
+                state,
+                lambda offset, size: read(offset - origin, size),
+                finder,
+                start=origin + start,
+                end=origin + stop,
+                base=origin,
+                paid=paid,
+            )
             return None if result.found is None else result.found - origin
 
         def claim(lo: int, stop: int) -> int:

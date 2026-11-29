@@ -1264,6 +1264,45 @@ def test_the_walk_does_not_count_a_claimed_tail_again() -> None:
     assert "max_search_bytes" not in str(report.error)
 
 
+def test_a_claimed_tail_does_not_pay_for_bytes_before_it() -> None:
+    """A cut 7z of five 1 MB streams, the second one's start zeroed, under a cap
+    of 1.5 MiB: the tail search claims the area's last 1 MiB, and the stream search
+    runs from the damage. The claimed bytes are free only where the search examines
+    them, so the bytes counted stay within the cap (review K13: 2 621 440, the cap
+    plus the claim, because the credit paid for bytes before the claim)."""
+    rng = random.Random(5)
+    data = write_7z({f"f{i}.bin": rng.randbytes(1_000_000) for i in range(5)})
+    damaged, _ = _zero_second_stream(data, len(data) * 8 // 10)
+    cap = 1_572_864
+    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=cap))
+    with open_archive(io.BytesIO(damaged), salvage=True, config=config) as reader:
+        reader.members_report()
+        searched = reader._salvage_mode.searched_bytes
+        assert reader._salvage_mode.limit_reached
+    assert searched <= cap
+
+
+def test_the_tail_budget_reaches_past_what_it_claimed() -> None:
+    from archivey.internal.diagnostics_collector import DiagnosticCollector
+    from archivey.internal.salvage import SalvageState
+
+    state = SalvageState(
+        requested=True,
+        enabled=True,
+        limits=SalvageLimits(max_search_bytes=1000),
+        collector=DiagnosticCollector(),
+        archive_name="x.7z",
+        format_name="7Z",
+    )
+    budget = sevenzip_salvage.TailBudget(state)
+    budget.claim(600, 1000)
+    assert budget.unpaid(100, 1200) == 700
+    assert budget.reach(100, 400) == 500
+    assert budget.reach(100, 500) == 1000
+    assert budget.reach(100, 550) == 1050
+    assert budget.reach(700, 10) == 1010
+
+
 def test_the_tail_budget_counts_each_byte_once() -> None:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.salvage import SalvageState

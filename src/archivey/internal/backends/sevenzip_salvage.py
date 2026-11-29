@@ -175,9 +175,10 @@ class TailBudget:
     ``claim(lo, end)`` gives the lowest offset the search may examine below ``end``:
     ``lo`` when the budget pays for every byte from there to ``end``, else as far back
     from ``end`` as the budget reaches. Bytes already claimed are not counted again.
-    :meth:`paid` says how many bytes of a range are claimed, so that a search through
-    the shared driver can leave them uncounted (review C2). When the budget fell
-    short, :meth:`stopped` records the ``search_limit`` region.
+    :meth:`paid` says how many bytes of a range are claimed, and :meth:`unpaid` and
+    :meth:`reach` let a search through the shared driver examine them uncounted, as
+    it reaches them (``PaidBytes``; reviews C2 and K13). When the budget fell short,
+    :meth:`stopped` records the ``search_limit`` region.
     """
 
     def __init__(self, state: SalvageState) -> None:
@@ -241,6 +242,24 @@ class TailBudget:
         return sum(
             max(0, min(high, stop) - max(low, start)) for start, stop in self._ranges
         )
+
+    def unpaid(self, low: int, high: int) -> int:
+        """The bytes from ``low`` to ``high`` no claim counted (``PaidBytes``)."""
+        return high - low - self.paid(low, high)
+
+    def reach(self, low: int, budget: int) -> int:
+        """The offset up to which ``budget`` pays for the bytes from ``low``, the
+        claimed ones free (``PaidBytes``)."""
+        pos = low
+        for start, stop in self._ranges:
+            if stop <= pos:
+                continue
+            if start > pos:
+                if start - pos > budget:
+                    return pos + budget
+                budget -= start - pos
+            pos = stop
+        return pos + budget
 
     def stopped(self, end: int) -> None:
         """Record that the budget stopped the tail search below ``end``, once."""
