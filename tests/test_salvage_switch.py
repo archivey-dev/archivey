@@ -2,10 +2,10 @@
 
 Salvage needs a seekable file, so ``streaming=True`` is refused before the source is
 read. A format without a salvage search (ZIP here) reads exactly as the default and
-records ``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, CPIO, ar, deb)
-records none. ``salvage=False`` records none of the salvage codes. The searches
-themselves are tested in ``tests/test_tar_salvage.py`` and
-``tests/test_salvage_cpio_ar.py``.
+records ``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, CPIO, ar, deb,
+RAR) records none on an intact archive. ``salvage=False`` records none of the salvage
+codes. The searches themselves are tested in ``tests/test_tar_salvage.py``,
+``tests/test_salvage_cpio_ar.py`` and ``tests/test_rar_salvage.py``.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import shutil
 import tarfile
 import zipfile
 from pathlib import Path
@@ -38,6 +39,8 @@ from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState, emit_salvage_unavailable
 
+_RAR_FIXTURE = Path(__file__).parent / "fixtures" / "rar" / "basic_nonsolid__.rar"
+
 SALVAGE_CODES = {
     DiagnosticCode.MEMBER_FOUND_BY_SCAN,
     DiagnosticCode.ARCHIVE_REGION_SKIPPED,
@@ -58,6 +61,11 @@ def _tar(path: Path) -> Path:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
+    return path
+
+
+def _rar(path: Path) -> Path:
+    shutil.copyfile(_RAR_FIXTURE, path)
     return path
 
 
@@ -83,8 +91,8 @@ def _deb(path: Path) -> Path:
 
 
 # The formats with a salvage search, and the suffix each one's file takes.
-_SALVAGING = [(_tar, "tar"), (_cpio, "cpio"), (_ar, "a"), (_deb, "deb")]
-_SALVAGING_IDS = ["tar", "cpio", "ar", "deb"]
+_SALVAGING = [(_tar, "tar"), (_cpio, "cpio"), (_ar, "a"), (_deb, "deb"), (_rar, "rar")]
+_SALVAGING_IDS = ["tar", "cpio", "ar", "deb", "rar"]
 
 
 def _listing(path: Path, **kwargs: object) -> list[tuple[object, ...]]:
@@ -268,6 +276,32 @@ def test_config_refuses_a_salvage_limits_that_is_not_one() -> None:
                 offset=512,
                 length=None,
                 reason="search_limit",
+            ),
+        ),
+        (
+            DiagnosticCode.MEMBER_FOUND_BY_SCAN,
+            SalvageScanContext(
+                archive_name="x.part1.rar",
+                member_name="a",
+                member_id=0,
+                format="RAR",
+                method="next_volume",
+                offset=20,
+                confirmed=True,
+                unchecked=(),
+                volume_index=2,
+            ),
+        ),
+        (
+            DiagnosticCode.ARCHIVE_REGION_SKIPPED,
+            RegionSkippedContext(
+                archive_name="x.part1.rar",
+                format="RAR",
+                layer="archive",
+                offset=7,
+                length=100,
+                reason="no_header",
+                volume_index=1,
             ),
         ),
         (
