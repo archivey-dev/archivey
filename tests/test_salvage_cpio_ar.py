@@ -445,9 +445,11 @@ def _ar_member_headers(raw: bytes) -> dict[str, int]:
 
 
 # Each ``ar`` writer to test, when installed: the system ``ar`` (GNU ar on Linux, BSD
-# ar on macOS) and llvm-ar writing each dialect.
+# ar on macOS) and llvm-ar writing each dialect. ``S`` skips the symbol table: macOS
+# ar builds it with ranlib, which drops every member that is not a Mach-O object and
+# left an archive of the table alone.
 AR_WRITERS = {
-    "system-ar": ["ar", "rc"],
+    "system-ar": ["ar", "rcS"],
     "llvm-ar-gnu": ["llvm-ar", "rc", "--format=gnu"],
     "llvm-ar-bsd": ["llvm-ar", "rc", "--format=bsd"],
 }
