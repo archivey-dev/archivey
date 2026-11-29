@@ -31,11 +31,13 @@ from archivey import (
     ArchiveyConfig,
     DiagnosticCode,
     DiagnosticPolicy,
+    open_archive,
+)
+from archivey.config import (
     ListingLimits,
     RarDecompressor,
     SalvageLimits,
     SpoolLimits,
-    open_archive,
 )
 from archivey.diagnostics import (
     Diagnostic,
@@ -952,7 +954,7 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
     header search cannot run: ``SALVAGE_UNAVAILABLE`` with ``forward_only_reader``,
     recorded once. Reading a member builds the inner reader again, and that repeat
     reader records nothing."""
-    from archivey import PluginContainer, StreamFormat
+    from archivey import StreamFormat
     from archivey.formats import (
         ForwardStream,
         Magic,
@@ -963,6 +965,7 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
         register_format,
     )
     from archivey.internal.format_adapter import registration_scope
+    from archivey.types import PluginContainer
 
     class Box(PluginContainer):
         RARBOX = "rarbox"
