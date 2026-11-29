@@ -8,7 +8,6 @@ listing, member by member, and the default's diagnostics come first, unchanged.
 
 from __future__ import annotations
 
-import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -421,6 +420,30 @@ def test_ar_cut_and_gap(tmp_path: Path) -> None:
     ]
 
 
+def _ar_member_headers(raw: bytes) -> dict[str, int]:
+    """Where each member's header starts in an intact ``ar`` archive, by name, in
+    whichever spelling its writer used: GNU ``name/`` or ``/N`` into the ``//``
+    table, BSD ``name`` or ``#1/N`` with the name first in the data."""
+    out: dict[str, int] = {}
+    table = b""
+    at = 8
+    while at + 60 <= len(raw):
+        field = raw[at : at + 16].rstrip(b" ")
+        size = int(raw[at + 48 : at + 58])
+        data = raw[at + 60 : at + 60 + size]
+        if field == b"//":
+            table = data
+        elif field.startswith(b"#1/"):
+            out[data[: int(field[3:])].rstrip(b"\0").decode()] = at
+        elif field[:1] == b"/" and field[1:].isdigit():
+            start = int(field[1:])
+            out[table[start : table.index(b"/\n", start)].decode()] = at
+        elif field not in (b"/", b"/SYM64/"):
+            out[field.rstrip(b"/").decode()] = at
+        at += 60 + size + (size & 1)
+    return out
+
+
 # Each ``ar`` writer to test, when installed: the system ``ar`` (GNU ar on Linux, BSD
 # ar on macOS) and llvm-ar writing each dialect.
 AR_WRITERS = {
@@ -443,11 +466,9 @@ def test_ar_written_by_a_real_writer(tmp_path: Path, writer: str) -> None:
         names.append(name)
     subprocess.run([*command, "x.a", *names], cwd=work, check=True)
     raw = (work / "x.a").read_bytes()
-    # GNU ar writes "short2.o/" in the header. BSD ar writes "short2.o " there, or
-    # "#1/N" with the name first in the data, just after the header's "`\n".
-    found = re.search(rb"short2\.o[/ ]|(?<=`\n)short2\.o", raw)
-    assert found is not None
-    at = found.start() - (60 if raw[found.start() - 2 : found.start()] == b"`\n" else 0)
+    headers = _ar_member_headers(raw)
+    assert "short2.o" in headers, headers
+    at = headers["short2.o"]
     damaged = bytearray(raw)
     damaged[at + 58] = ord("?")
     path = _write(tmp_path, bytes(damaged), "x.a")
