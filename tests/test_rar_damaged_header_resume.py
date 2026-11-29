@@ -1044,35 +1044,92 @@ def test_a_cleared_split_after_does_not_ask_for_another_volume(version: str) -> 
     assert not isinstance(error, TruncatedError)
 
 
+@requires_binary("unrar")
+def test_a_new_solid_group_after_lost_bytes_reads_as_intact() -> None:
+    """Salvage searches past bytes it cannot follow and finds a file that starts a
+    new solid group. The lost bytes cannot reach that group's data, so a
+    digest-less member later in the group reads with no ``DIGEST_UNVERIFIABLE``."""
+    data = _archive(
+        _stored("a.txt", b"aaaa"),
+        _stored("c.txt", b"cccc", crc=False),
+        _stored("d.txt", b"dddd", crc=False, solid=True),
+        solid=True,
+    )
+    # 37 bytes no header search can follow, just before c.txt's header.
+    at = data.rindex(_stored("c.txt", b"cccc", crc=False)[:8])
+    data = data[:at] + bytes(37) + data[at:]
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        assert reader.read(members["d.txt"]) == b"dddd"
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in codes
+
+
+def test_a_rar4_solid_group_after_lost_bytes_is_not_marked() -> None:
+    """The RAR 1.5-4 walk: a file found past lost bytes that starts a new solid group
+    is not marked, and neither is the next member of its group."""
+    main = struct.pack("<BHH", 0x73, 0x0008, 13) + bytes(6)  # MAIN: solid
+    start = b"Rar!\x1a\x07\x00" + struct.pack("<H", zlib.crc32(main) & 0xFFFF) + main
+    data = (
+        start
+        + _rar3_stored("a.txt", b"a")
+        + bytes(40)
+        + _rar3_stored("c.txt", b"cc")
+        + _rar3_stored("d.txt", b"ddd", flags=0x10)
+        + _rar3_end()
+    )
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        reader.members_report()
+        raw = {m.filename: m for m in reader._archive.members}  # type: ignore[attr-defined]
+    assert raw["c.txt"].found is not None
+    assert raw["c.txt"].after_damaged_header is None
+    assert raw["d.txt"].after_damaged_header is None
+
+
 def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
     """A solid decode restarts at a file with its own solid flag clear, so a
     member at or after that restart does not decode through an encrypted member
     of an earlier group, and a read of it needs no password for that member. A
-    directory restarts nothing."""
+    directory restarts nothing, and neither does a damaged header: its flag may be
+    the damaged byte."""
     from types import SimpleNamespace
 
     from archivey.internal.backends.rar_reader import RarReader
 
     def member(
-        *, solid: bool, encrypted: bool = False, directory: bool = False
+        *,
+        solid: bool,
+        encrypted: bool = False,
+        directory: bool = False,
+        damaged: bool = False,
     ) -> SimpleNamespace:
         return SimpleNamespace(
             file_solid=solid,
             is_directory=directory,
             is_encrypted=encrypted,
             encryption_unknown=False,
+            damaged_header=(0, 100) if damaged else None,
         )
 
     secret = member(solid=False, encrypted=True)
     after_secret = member(solid=True)
     folder = member(solid=False, directory=True)
     still_after = member(solid=True)
+    damaged = member(solid=False, damaged=True)
     restart = member(solid=False)
     in_new_group = member(solid=True)
     reader = object.__new__(RarReader)
     reader._archive = SimpleNamespace(  # type: ignore[assignment]
         is_solid=True,
-        members=[secret, after_secret, folder, still_after, restart, in_new_group],
+        members=[
+            secret,
+            after_secret,
+            folder,
+            still_after,
+            damaged,
+            restart,
+            in_new_group,
+        ],
     )
     behind = reader._members_behind_encryption()
-    assert behind == {id(after_secret), id(folder), id(still_after)}
+    assert behind == {id(after_secret), id(folder), id(still_after), id(damaged)}

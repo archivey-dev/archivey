@@ -512,6 +512,16 @@ def _unrar_finds_exactly(
     return True
 
 
+def _restarts_decoder(info: RarMemberInfo) -> bool:
+    """Whether a solid decode starts fresh at this member: a file with its own solid
+    flag clear, whose header passed its CRC. A directory has no data and restarts
+    nothing. A damaged header (``damaged_header``) restarts nothing either: its flag
+    may be the damaged byte, so the decode is taken to run on through it. The parser's
+    walk follows the same rule (``rar_parser._restarts_solid``); a RAR 1.3-1.5
+    member's flag is already settled here (``_settle_rar15_solid``)."""
+    return not info.file_solid and not info.is_directory and info.damaged_header is None
+
+
 def _data_is_in_one_place(info: RarMemberInfo) -> bool:
     """Whether the member's packed data is one run starting at ``data_offset``.
 
@@ -2230,16 +2240,15 @@ class RarReader(BaseArchiveReader):
         """Members a solid decode reaches only through an encrypted one, by ``id``.
 
         That is everything after the first member that is encrypted, or possibly
-        encrypted, up to the next member that restarts the decoder: a file with its
-        own solid flag clear (a directory has no data and restarts nothing), which
-        starts a new solid group. Empty for a non-solid archive. Read by
-        ``_member_needs_password``.
+        encrypted, up to the next member that restarts the decoder
+        (:func:`_restarts_decoder`), which starts a new solid group. Empty for a
+        non-solid archive. Read by ``_member_needs_password``.
         """
         behind: set[int] = set()
         if self._archive.is_solid:
             seen_encrypted = False
             for info in self._archive.members:
-                if not info.file_solid and not info.is_directory:
+                if _restarts_decoder(info):
                     seen_encrypted = False
                 if seen_encrypted:
                     behind.add(id(info))
@@ -4172,12 +4181,11 @@ class RarReader(BaseArchiveReader):
         Decided from the listing, before any program runs, by the members' own solid
         flags, which the decoder follows whatever the main header says. A stored
         plaintext or stored encrypted member is read by archivey itself before this is
-        asked. From the member back, the first member that restarts the decoder ends the
-        stream: one with its own solid flag clear that is not a directory (which has no
-        data, so restarts nothing). Lost bytes before any member up to that one, that
-        one excluded, break the stream. An unconfirmed member claims nothing, so the
-        member found after it is past lost bytes too (``after_lost``): a stream through
-        it is refused here, before any program runs.
+        asked. From the member back, the first member that restarts the decoder
+        (:func:`_restarts_decoder`) ends the stream. Lost bytes before any member up
+        to that one, that one excluded, break the stream. An unconfirmed member claims
+        nothing, so the member found after it is past lost bytes too (``after_lost``):
+        a stream through it is refused here, before any program runs.
         """
         if info.found is None:
             return None
@@ -4185,8 +4193,7 @@ class RarReader(BaseArchiveReader):
         position = self._member_position(member)
         while True:
             current = members[position]
-            restarts = not current.file_solid and not current.is_directory
-            if restarts:
+            if _restarts_decoder(current):
                 return None
             lost = current.after_lost
             if lost is not None:
