@@ -513,12 +513,14 @@ def _unrar_finds_exactly(
 
 
 def _restarts_decoder(info: RarMemberInfo) -> bool:
-    """Whether a solid decode starts fresh at this member: a file with its own solid
-    flag clear, whose header passed its CRC. A directory has no data and restarts
-    nothing. A damaged header (``damaged_header``) restarts nothing either: its flag
-    may be the damaged byte, so the decode is taken to run on through it. The parser's
-    walk follows the same rule (``rar_parser._restarts_solid``); a RAR 1.3-1.5
-    member's flag is already settled here (``_settle_rar15_solid``)."""
+    """Whether a solid decode surely starts fresh at this member, for the password:
+    a file with its own solid flag clear, whose header passed its CRC. A directory has
+    no data and restarts nothing. A damaged header (``damaged_header``) counts as no
+    restart here, the cautious side for a password (one the read did not need at
+    worst): its flag may be the damaged byte. The parser's walk marks members by the
+    same rule (``rar_parser._restarts_solid``); a RAR 1.3-1.5 member's flag is
+    already settled here (``_settle_rar15_solid``). :meth:`RarReader._lost_chain_error`
+    asks where the decoder restarts and reads a damaged header's flag as written."""
     return not info.file_solid and not info.is_directory and info.damaged_header is None
 
 
@@ -4181,8 +4183,11 @@ class RarReader(BaseArchiveReader):
         Decided from the listing, before any program runs, by the members' own solid
         flags, which the decoder follows whatever the main header says. A stored
         plaintext or stored encrypted member is read by archivey itself before this is
-        asked. From the member back, the first member that restarts the decoder
-        (:func:`_restarts_decoder`) ends the stream. Lost bytes before any member up
+        asked. From the member back, the first member that restarts the decoder ends
+        the stream: one with its own solid flag clear that is not a directory (which
+        has no data, so restarts nothing). A damaged header's flag ends it too:
+        ``unrar`` decodes from the header as read, and that member's data is still
+        checked by its own CRC and the walk's damage mark. Lost bytes before any member up
         to that one, that one excluded, break the stream. An unconfirmed member claims
         nothing, so the member found after it is past lost bytes too (``after_lost``):
         a stream through it is refused here, before any program runs.
@@ -4193,7 +4198,7 @@ class RarReader(BaseArchiveReader):
         position = self._member_position(member)
         while True:
             current = members[position]
-            if _restarts_decoder(current):
+            if not current.file_solid and not current.is_directory:
                 return None
             lost = current.after_lost
             if lost is not None:

@@ -1065,6 +1065,30 @@ def test_a_new_solid_group_after_lost_bytes_reads_as_intact() -> None:
     assert DiagnosticCode.DIGEST_UNVERIFIABLE not in codes
 
 
+def test_a_damaged_header_that_restarts_ends_a_found_members_stream() -> None:
+    """``unrar`` decodes a damaged header from its fields as read, its solid flag
+    among them. So a found stream that runs through lost bytes is refused only up
+    to the damaged header that restarts the decoder: the members from it on are not
+    refused before any program runs (their data is still checked by their CRCs and
+    the walk's damage mark)."""
+    data = _archive(
+        _stored("a.txt", b"aaaa"),
+        _stored("x.txt", b"xxxx", solid=True),
+        _stored("d.txt", b"dddd"),
+        _stored("e.txt", b"eeee", solid=True),
+        solid=True,
+    )
+    at = data.index(_stored("x.txt", b"xxxx", solid=True))
+    data = _damage_name(data[:at] + bytes(37) + data[at:], "d.txt")
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        refused = {
+            name: reader._lost_chain_error(member, member._raw) is not None  # type: ignore[attr-defined]
+            for name, member in members.items()
+        }
+    assert refused == {"a.txt": False, "x.txt": True, "X.txt": False, "e.txt": False}
+
+
 def test_a_rar4_solid_group_after_lost_bytes_is_not_marked() -> None:
     """The RAR 1.5-4 walk: a file found past lost bytes that starts a new solid group
     is not marked, and neither is the next member of its group."""
