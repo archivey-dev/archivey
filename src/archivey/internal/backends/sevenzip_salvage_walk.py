@@ -57,6 +57,7 @@ from archivey.internal.backends.sevenzip_parser import (
 from archivey.internal.config import check_decoder_memory
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import HeaderSearch
+from archivey.internal.streams.native_memory import end_lzma_decoder
 
 ReadAt = Callable[[int, int], bytes]
 #: ``search(start, end, finder, read)``: the shared search driver over the area from
@@ -497,15 +498,14 @@ def _lead_decodes(
     :func:`first_lzma_chunk_decodes`)."""
     if lzma_end - start > _STREAM_HEADER_SPAN:
         return False
-    decoder = lzma.LZMADecompressor(
-        lzma.FORMAT_RAW,
-        filters=[{"id": lzma.FILTER_LZMA2, "dict_size": cap.dictionary(size)}],
-    )
     data = reader.read(start, lzma_end - start)
+    decoder = _lzma2_decoder(cap.dictionary(size))
     try:
         out = decoder.decompress(data, max_length=size + 1)
     except lzma.LZMAError:
         return False
+    finally:
+        end_lzma_decoder(decoder)
     return len(out) == size
 
 
@@ -540,6 +540,8 @@ def lzma1_starts_at(
         out = decoder.decompress(data, max_length=_LZMA1_PROBE_OUTPUT)
     except lzma.LZMAError:
         return False
+    finally:
+        end_lzma_decoder(decoder)
     return bool(out)
 
 
@@ -661,7 +663,18 @@ def _check_copy(
     return HeaderCopy(start, data[:consumed])
 
 
+def _lzma2_decoder(dict_size: int) -> lzma.LZMADecompressor:
+    """A raw LZMA2 decoder for a trial decode. The caller ends it with
+    :func:`end_lzma_decoder` when done: on PyPy a dropped decoder keeps its native
+    buffers until a major collection, and a search builds one per candidate."""
+    return lzma.LZMADecompressor(
+        lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": dict_size}]
+    )
+
+
 def _lzma1_decoder(dict_size: int) -> lzma.LZMADecompressor:
+    """A raw LZMA1 decoder with 7-Zip's properties; the caller ends it, as for
+    :func:`_lzma2_decoder`."""
     return lzma.LZMADecompressor(
         lzma.FORMAT_RAW,
         filters=[
@@ -675,10 +688,13 @@ def _lzma1_header_start(data: bytes, cap: DecoderCap) -> bool:
     first two bytes (``kHeader``, then a section)."""
     if not _range_coder_start(data):
         return False
+    decoder = _lzma1_decoder(cap.dictionary(2))
     try:
-        out = _lzma1_decoder(cap.dictionary(2)).decompress(data, max_length=2)
+        out = decoder.decompress(data, max_length=2)
     except lzma.LZMAError:
         return False
+    finally:
+        end_lzma_decoder(decoder)
     return len(out) == 2 and out[0] == 0x01 and out[1] in _HEADER_SECOND
 
 
@@ -703,28 +719,32 @@ def decode_lzma1_prefix(
 
     decoder = _lzma1_decoder(dict_size)
     out = bytearray()
-    for at in range(0, len(data), _LZMA1_PIECE):
-        fed = min(len(data), at + _LZMA1_PIECE)
-        try:
-            more = feed(decoder, data[at:fed], out)
-        except lzma.LZMAError:
-            # Decode the input before the failing piece again, then the piece one
-            # byte at a time, so its bytes before the failure are kept.
-            decoder = _lzma1_decoder(dict_size)
-            out = bytearray()
-            if at:
-                feed(decoder, data[:at], out)
-            for byte_at in range(at, fed):
-                try:
-                    if not feed(decoder, data[byte_at : byte_at + 1], out):
+    try:
+        for at in range(0, len(data), _LZMA1_PIECE):
+            fed = min(len(data), at + _LZMA1_PIECE)
+            try:
+                more = feed(decoder, data[at:fed], out)
+            except lzma.LZMAError:
+                # Decode the input before the failing piece again, then the piece one
+                # byte at a time, so its bytes before the failure are kept.
+                end_lzma_decoder(decoder)
+                decoder = _lzma1_decoder(dict_size)
+                out = bytearray()
+                if at:
+                    feed(decoder, data[:at], out)
+                for byte_at in range(at, fed):
+                    try:
+                        if not feed(decoder, data[byte_at : byte_at + 1], out):
+                            break
+                    except lzma.LZMAError:
                         break
-                except lzma.LZMAError:
-                    break
-                if decoder.eof:
-                    break
-            break
-        if not more or decoder.eof:
-            break
+                    if decoder.eof:
+                        break
+                break
+            if not more or decoder.eof:
+                break
+    finally:
+        end_lzma_decoder(decoder)
     return bytes(out)
 
 

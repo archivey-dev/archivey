@@ -15,6 +15,7 @@ import lzma
 import random
 import re
 import struct
+import sys
 import time
 import zlib
 from collections.abc import Callable
@@ -1047,6 +1048,46 @@ def test_the_checks_of_a_window_decode_a_bounded_amount(
     assert listing.names == []
     assert decoded
     assert sum(decoded) <= LEAD_WORK_FACTOR * (len(body) + 64)
+
+
+def test_every_trial_decoder_of_the_walk_is_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each trial decode of the walk and the stream search ends its liblzma decoder
+    at once. On PyPy a dropped decoder keeps its native buffers until a major
+    collection, and the search builds one per candidate: 40 000 candidates held
+    2.3 GB there, which ran the merge queue's PyPy job out of memory."""
+    made: list[lzma.LZMADecompressor] = []
+    ended: set[int] = set()
+    real = lzma.LZMADecompressor
+
+    def recording(*args: object, **kwargs: object) -> lzma.LZMADecompressor:
+        decoder = real(*args, **kwargs)  # type: ignore[arg-type]
+        if sys._getframe(1).f_globals["__name__"] == sevenzip_salvage_walk.__name__:
+            made.append(decoder)
+        return decoder
+
+    monkeypatch.setattr(lzma, "LZMADecompressor", recording)
+    monkeypatch.setattr(
+        sevenzip_salvage_walk,
+        "end_lzma_decoder",
+        lambda decoder: ended.add(id(decoder)),
+        raising=False,
+    )
+    # The stream search's lead decodes: bait chunks, then a real stream.
+    chunk = bytearray(lzma2_stream(b"a" * 100)[:-1])
+    chunk[0] = 0xC0
+    chunk[-1] ^= 0xFF
+    body = b"\x01\x00\x00\x01" * 50 + bytes(chunk)
+    _salvage(_search_bait(body + lzma2_stream(b"hello world " * 200)))
+    searched = len(made)
+    # The LZMA1 probe at offset 32.
+    _salvage(_lzma1_area(b"hello " * 1000))
+    probed = len(made)
+    # The tail search for a header copy: its LZMA1 start check and prefix decode.
+    _salvage(NONSOLID[:32] + b"\xaa" * 100 + _lzma1_bomb(1 << 16))
+    assert 0 < searched < probed < len(made)
+    assert [id(d) for d in made if id(d) not in ended] == []
 
 
 def test_a_window_whose_checks_ran_out_says_so() -> None:
