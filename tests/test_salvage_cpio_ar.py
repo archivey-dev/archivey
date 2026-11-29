@@ -8,6 +8,7 @@ listing, member by member, and the default's diagnostics come first, unchanged.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -420,29 +421,33 @@ def test_ar_cut_and_gap(tmp_path: Path) -> None:
     ]
 
 
-def _have_gnu_ar() -> bool:
-    """Whether the ``ar`` on PATH is GNU ar. macOS ships BSD ar, which writes long
-    names another way."""
-    if shutil.which("ar") is None:
-        return False
-    try:
-        out = subprocess.run(["ar", "--version"], capture_output=True, check=False)
-    except OSError:
-        return False
-    return b"GNU" in out.stdout
+# Each ``ar`` writer to test, when installed: the system ``ar`` (GNU ar on Linux, BSD
+# ar on macOS) and llvm-ar writing each dialect.
+AR_WRITERS = {
+    "system-ar": ["ar", "rc"],
+    "llvm-ar-gnu": ["llvm-ar", "rc", "--format=gnu"],
+    "llvm-ar-bsd": ["llvm-ar", "rc", "--format=bsd"],
+}
 
 
-@pytest.mark.skipif(not _have_gnu_ar(), reason="needs GNU ar")
-def test_ar_written_by_gnu_ar(tmp_path: Path) -> None:
+@pytest.mark.parametrize("writer", list(AR_WRITERS))
+def test_ar_written_by_a_real_writer(tmp_path: Path, writer: str) -> None:
+    command = AR_WRITERS[writer]
+    if shutil.which(command[0]) is None:
+        pytest.skip(f"needs {command[0]}")
     work = tmp_path / "w"
     work.mkdir()
     names = []
     for name, data in AR_FILES:
         (work / name).write_bytes(data)
         names.append(name)
-    subprocess.run(["ar", "rc", "x.a", *names], cwd=work, check=True)
+    subprocess.run([*command, "x.a", *names], cwd=work, check=True)
     raw = (work / "x.a").read_bytes()
-    at = raw.index(b"short2.o/")
+    # GNU ar writes "short2.o/" in the header. BSD ar writes "short2.o " there, or
+    # "#1/N" with the name first in the data, just after the header's "`\n".
+    found = re.search(rb"short2\.o[/ ]|(?<=`\n)short2\.o", raw)
+    assert found is not None
+    at = found.start() - (60 if raw[found.start() - 2 : found.start()] == b"`\n" else 0)
     damaged = bytearray(raw)
     damaged[at + 58] = ord("?")
     path = _write(tmp_path, bytes(damaged), "x.a")
