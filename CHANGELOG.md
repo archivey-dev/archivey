@@ -16,10 +16,12 @@ line. How to write the entry: see
 ### Added
 
 - `open_archive(salvage=True)` opts into salvage mode, capped by the new `SalvageLimits`
-  (`ArchiveyConfig.salvage_limits`): TAR, CPIO, ar (a `.deb` package's outer layer
+  (`ArchiveyConfig.salvage_limits`). TAR, CPIO, ar (a `.deb` package's outer layer
   too) and RAR search past damage for the next header and list what they find, flagged
-  (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost; other formats read as
-  before and record `SALVAGE_UNAVAILABLE`.
+  (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. 7z repairs a damaged
+  start or end header, reads a cut archive's header from the copy in its packed area,
+  or else lists its packed streams under `__salvaged__/` (`MEMBER_NAME_UNKNOWN`), each
+  member flagged. Other formats read as before and record `SALVAGE_UNAVAILABLE`.
 - A format or codec plugin can use archivey-speedups' fast decoders:
   `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
   can't run. Their interfaces are in the new `archivey.speedups` module.
@@ -34,6 +36,9 @@ line. How to write the entry: see
 - **Breaking:** `from archivey import *` and `from archivey.core import *` bind only the
   names their `__all__` lists now, 30 and 6, with no warning about the others. Import a
   moved name by name, from its submodule (see Deprecated).
+- A 7z whose start header is zero, as an interrupted 7-Zip write leaves it, now opens as
+  7-Zip opens it, with `ARCHIVE_STRUCTURE_INCONSISTENT`, instead of raising
+  `CorruptionError`.
 - **Breaking:** a plugin's `probe` (on `FormatHandler` and `CodecHandler`) returns a
   verdict, not a bool: the new `DetectionConfidence.REJECTED` for no,
   `DetectionConfidence.GUESS` for a weak match, `DetectionConfidence.PROBABLE` for a
