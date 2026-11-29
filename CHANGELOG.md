@@ -16,9 +16,12 @@ line. How to write the entry: see
 ### Added
 
 - `open_archive(salvage=True)` opts into salvage mode, capped by the new `SalvageLimits`
-  (`ArchiveyConfig.salvage_limits`): TAR searches past damage for the next header and
-  lists what it finds, flagged, even when the archive's start is lost; other formats
-  read as before and record `SALVAGE_UNAVAILABLE`.
+  (`ArchiveyConfig.salvage_limits`). TAR, CPIO, ar (a `.deb` package's outer layer
+  too) and RAR search past damage for the next header and list what they find, flagged
+  (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. 7z repairs a damaged
+  start or end header, reads a cut archive's header from the copy in its packed area,
+  or else lists its packed streams under `__salvaged__/` (`MEMBER_NAME_UNKNOWN`), each
+  member flagged. Other formats read as before and record `SALVAGE_UNAVAILABLE`.
 - `ArchiveyConfig(format_options=[...])` holds the settings of single formats, one
   object per format: `archivey.config.RarOptions` for RAR, and a plugin's format can
   have its own. A reader asks for its own with `ReaderContext.options(cls)`.
@@ -50,6 +53,9 @@ line. How to write the entry: see
 - **Breaking:** `from archivey import *` and `from archivey.core import *` bind only the
   names their `__all__` lists now, 31 and 6, with no warning about the others. Import a
   moved name by name, from its submodule (see Deprecated).
+- A 7z whose start header is zero, as an interrupted 7-Zip write leaves it, now opens as
+  7-Zip opens it, with `ARCHIVE_STRUCTURE_INCONSISTENT`, instead of raising
+  `CorruptionError`.
 - **Breaking:** a plugin's `probe` (on `FormatHandler` and `CodecHandler`) returns a
   verdict, not a bool: the new `DetectionConfidence.REJECTED` for no,
   `DetectionConfidence.GUESS` for a weak match, `DetectionConfidence.PROBABLE` for a
@@ -57,6 +63,9 @@ line. How to write the entry: see
   extension names the format. A probe that returns a bool, `None` or `CERTAIN` counts as
   no match and logs a warning; replace `True` with `DetectionConfidence.PROBABLE` and
   `False` with `DetectionConfidence.REJECTED`.
+- RAR5: a header whose size field is longer than 3 bytes is refused with
+  `CorruptionError`, as the RAR5 technical note requires ("must not be longer than 3
+  bytes") and as salvage's header search already did; it was read as a header.
 - **Breaking:** with `concurrent_operations=True`, `stream_members()`, `extract_all()`
   and `verify_all()` no longer run beside other calls: while a pass runs, `open()`,
   `read()`, `get()`, `members()`, `members_report()`, iteration or another pass raises
