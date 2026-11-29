@@ -105,7 +105,9 @@ members, and hands each tar to `open_nested` through `stream.take(size)`:
   against #1531: "Refuse those symlinks too"). Extraction writes a member through a
   symlink the archive made, so `foo -> DEBIAN` then `foo/control` overwrote
   `DEBIAN/control` under `overwrite="replace"`, and a read of `x -> DEBIAN/control`
-  returned the control file. `deb_reader._DataTree` keeps the data tar's symlinks in a
+  returned the control file. Core makes these checks for any reader that asks
+  (`ReaderContext.open_nested(under=, keep_out=)`, `internal/nested_borders.py`; the
+  deb port, plugin plan step 0). Its `LinkTree` keeps the data tar's symlinks in a
   trie of folded names and resolves each path one segment at a time: `..` climbs, a
   segment that names a symlink is replaced by its target (from the symlink's directory,
   or from the root when the target is rooted), and at most 40 targets are followed, as
@@ -228,6 +230,10 @@ Nothing deb-specific: `open_nested` hands each inner member's decoded stream thr
 - A wrong MD5 raises `CorruptionError` when a read reaches the member's end.
 - A malformed `md5sums` line (not 32 hex digits, a space and a name) is skipped:
   `dpkg --verify` skips it too, and the file it would cover is then listed with no digest.
+- With `open_archive(salvage=True)`, a damaged ar header after `debian-binary` starts
+  the ar search (`dev-docs/formats/ar.md` §2.2): a found `control.tar*` or `data.tar*`
+  is read, and each of its members is listed with `MEMBER_FOUND_BY_SCAN`. The tars
+  themselves are read as they are.
 
 ## 4. Tests
 

@@ -21,6 +21,7 @@ from archivey.diagnostics import (
     LocalHeaderContext,
     MemberNameControlsContext,
     NameEncodingContext,
+    SalvageScanContext,
     UnconfirmedFormatContext,
     UnusedArgumentContext,
     validate_code_context,
@@ -79,6 +80,18 @@ _MATCHED: list[tuple[DiagnosticCode, DiagnosticContext]] = [
     (DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS, LocalHeaderContext(field="method")),
     (DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS, LocalHeaderContext(field="offset")),
     (DiagnosticCode.MEMBER_LOCAL_CRC_USED, LocalHeaderContext(field="crc32")),
+    (
+        DiagnosticCode.MEMBER_FOUND_BY_SCAN,
+        SalvageScanContext(member_name="a", format="7z", method="header_search"),
+    ),
+    (
+        DiagnosticCode.MEMBER_FOUND_BY_SCAN,
+        SalvageScanContext(member_name="a", format="7z", method="header_repair"),
+    ),
+    (
+        DiagnosticCode.MEMBER_NAME_UNKNOWN,
+        SalvageScanContext(member_name="a", format="7z", method="content"),
+    ),
     (
         DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
         NameEncodingContext(fallback_encoding="cp437"),
@@ -148,4 +161,5 @@ def test_mismatches_cover_all_six_shared_kinds() -> None:
         "archive_eof",
         "local_header",
         "name_encoding",
+        "salvage_scan",
     }

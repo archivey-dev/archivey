@@ -25,27 +25,40 @@ lists comes first and unchanged.
 
 from __future__ import annotations
 
+import copy
 import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from archivey.diagnostics import (
     DiagnosticCode,
     RegionSkippedContext,
+    SalvageScanContext,
     SalvageUnavailableContext,
 )
+from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.logs import backends as logger
 from archivey.internal.overrides import override
+from archivey.internal.streams.callers_source import from_source_callback
+from archivey.terminal import escape_control_chars
 
 if TYPE_CHECKING:
     from archivey.config import SalvageLimits
+    from archivey.formats import ForwardStream, ReaderContext
     from archivey.internal.diagnostics_collector import DiagnosticCollector
+    from archivey.types import ArchiveMember
 
 # Bytes one window of the search holds beyond the overlap. 1 MiB keeps a read large
 # enough to be cheap on a file and on a range-request source, and small enough to hold.
 WINDOW_SIZE = 1 << 20
+# The first window of each search call; each later one doubles, up to WINDOW_SIZE. A
+# walk that lists a found member it cannot confirm searches again just after it, and
+# the next header is often close: a search that started with a full window would
+# read, and on a decoded layer decode and charge, a megabyte for each such restart.
+FIRST_WINDOW_SIZE = 4 << 10
 
 # The layer name of the archive's own bytes, as opposed to a codec's decoded stream.
 ARCHIVE_LAYER = "archive"
@@ -60,7 +73,8 @@ class SalvageRequest:
     (``ReadBackend.SUPPORTS_SALVAGE``), whether the archive's start may be lost, and
     whether the reader reads again what an earlier reader of the same archive
     reported. ``lost_start`` is set when the format came from ``format=`` or the
-    source name's extension, not from the archive's own bytes (design decision 9).
+    source name's extension, not from the archive's own bytes (decision 9 of
+    ``openspec/changes/salvage-mode/design.md``).
     ``repeat`` marks an inner archive built again by a walk started over to reach
     member data: a repeat reader salvages as the first one did, and records none of
     the salvage codes, since the first one recorded them."""
@@ -122,10 +136,14 @@ class HeaderSearch:
     ``find_header(window, start, stop)`` returns the index in ``window`` of the first
     candidate position at or after ``start`` and before ``stop`` where a header
     passes the format's own checks, or ``None``. It is pure on the bytes it is given.
-    ``window[0]`` is always at a candidate position, so the candidate positions are
-    ``start``, ``start + step``, ``start + 2 * step`` and so on, up to ``stop``; a
-    ``find_header`` that returns any other index is a bug, and the search raises
-    ``AssertionError``. It examines no candidate position at or after ``stop``: the
+    ``window[start]`` is always at a candidate position, so the candidate positions
+    are ``start``, ``start + step``, ``start + 2 * step`` and so on, up to ``stop``;
+    a ``find_header`` that returns any other index is a bug, and the search raises
+    ``AssertionError``. The bytes before ``start`` are ones an earlier search of the
+    layer read and examined: the window may hold them, so that successive searches
+    reuse one window (:class:`SearchLookahead`), and they are not examined again. A
+    ``find_header`` may keep what it learned about a window for its next call on the
+    same window object. It examines no candidate position at or after ``stop``: the
     search gives those to a later window, or the budget does not pay for them. The
     window holds ``max_header_size - 1`` bytes past ``stop`` where the layer has
     them, so each candidate before ``stop`` can be checked whole. A header that does
@@ -169,6 +187,26 @@ class SearchResult:
     limit_reached: bool = False
 
 
+class SearchLookahead:
+    """The bytes one search of a layer read past the header it found, kept for the
+    layer's next search (:func:`search_forward`).
+
+    A walk that lists the header found and meets damage again a few bytes later
+    starts its next search inside these bytes, so that search reads only what lies
+    past them. Without it, each search reads a whole window again, and a layer with
+    damage every few bytes is read about ``window_size / spacing`` times over. One
+    object serves one layer of one source: ``data`` are the layer's bytes from
+    ``base``, and ``at_end`` says the layer ends after them.
+    """
+
+    __slots__ = ("at_end", "base", "data")
+
+    def __init__(self) -> None:
+        self.base = 0
+        self.data = b""
+        self.at_end = False
+
+
 class SalvageState:
     """One reader's salvage mode: whether it salvages, its limits, the search budget,
     each layer's search position and the ``ARCHIVE_REGION_SKIPPED`` records.
@@ -177,8 +215,10 @@ class SalvageState:
     is whether it salvages, which also needs its backend to have a salvage search.
     A reader asks ``enabled`` before it searches, and reads ``limits`` for the caps.
     ``lost_start`` says the format came from ``format=`` or the name's extension, so
-    the archive's first header may be lost (design decision 9), for a format whose
-    search depends on it (CPIO's and ar's, in a later PR; TAR does not read it).
+    the archive's first header may be lost (decision 9 of
+    ``openspec/changes/salvage-mode/design.md``), for a format whose search depends
+    on it: a RAR reader whose first header does not parse searches for one from the
+    start (CPIO's and ar's search will read it too, in a later PR; TAR does not).
 
     A format calls :func:`search_forward` with this state, and :meth:`finish` when its
     walk ends, which records the ``report_limit`` record if any range went
@@ -209,6 +249,8 @@ class SalvageState:
     ) -> None:
         self.requested = requested
         self.enabled = enabled
+        # Whether the reader starts with a search from offset 0 when its first
+        # header fails there (``SalvageRequest.lost_start``).
         self.lost_start = enabled and lost_start
         self.limits = limits
         self._collector = collector
@@ -224,41 +266,56 @@ class SalvageState:
         A walk that starts over only to reach a member's data, beside a listing that
         stays, does not call this: it searches with a :class:`QuietSalvageState` of
         its own, which finds the same members, charges nothing to this state and
-        records nothing."""
+        records nothing.
+
+        Records :meth:`hold` kept back are dropped: they describe the walk that is
+        forgotten. A state that holds goes on holding, for the walk that starts
+        over."""
+        # Records held back for a walk that may start over (``hold``), or ``None``.
+        holding = getattr(self, "_held", None) is not None
+        self._held: list[tuple[RegionSkippedContext, str]] | None = (
+            [] if holding else None
+        )
         # Bytes the searches have examined, all layers together.
         self.searched_bytes = 0
         # Set once max_search_bytes stops a search; every later search stops at once.
         self.limit_reached = False
-        # Per layer, the first candidate position no search has examined yet.
-        self._positions: dict[str, int] = {}
+        # Per layer, and per volume of a set, the first candidate position no
+        # search has examined yet.
+        self._positions: dict[tuple[str, int | None], int] = {}
         # ARCHIVE_REGION_SKIPPED records made, and the ranges past the cap: their
         # count and where the first of them starts.
         self._reported_regions = 0
         self._unreported_regions = 0
-        self._first_unreported: tuple[str, int] | None = None
+        self._first_unreported: tuple[str, int, int | None] | None = None
         self._finished = False
 
-    def position(self, layer: str = ARCHIVE_LAYER) -> int:
+    def position(
+        self, layer: str = ARCHIVE_LAYER, volume_index: int | None = None
+    ) -> int:
         """The first position in ``layer`` that no search has examined yet (``0``
-        when none has searched it)."""
-        return self._positions.get(layer, 0)
+        when none has searched it). In a multi-volume set each volume is its own
+        offset space, so ``volume_index`` names which one."""
+        return self._positions.get((layer, volume_index), 0)
 
     def remaining_bytes(self) -> int | None:
         """Bytes the searches may still examine, or ``None`` for no cap."""
         cap = self.limits.max_search_bytes
         return None if cap is None else max(0, cap - self.searched_bytes)
 
-    def _examined(self, layer: str, start: int, stop: int) -> None:
+    def _examined(
+        self, layer: str, start: int, stop: int, volume_index: int | None = None
+    ) -> None:
         """Count the bytes from ``start`` to ``stop`` as examined, and move the
         layer's position to ``stop``. The position never moves back: a byte behind it
         was examined already, and examining it again would count it twice."""
-        if stop < self.position(layer) or stop < start:
+        before = self.position(layer, volume_index)
+        if stop < before or stop < start:
             raise AssertionError(
-                f"the {layer} search position would move back, from "
-                f"{self.position(layer)} to {stop}"
+                f"the {layer} search position would move back, from {before} to {stop}"
             )
         self.searched_bytes += stop - start
-        self._positions[layer] = stop
+        self._positions[layer, volume_index] = stop
 
     def record_region(
         self,
@@ -266,17 +323,18 @@ class SalvageState:
         layer: str,
         offset: int,
         length: int | None,
+        volume_index: int | None = None,
     ) -> None:
         """Record one ``ARCHIVE_REGION_SKIPPED`` with ``reason="no_header"``, within
         ``max_reported_regions``. A range past the cap is counted for :meth:`finish`
         instead."""
         if self._reported_regions >= self.limits.max_reported_regions:
             if self._first_unreported is None:
-                self._first_unreported = (layer, offset)
+                self._first_unreported = (layer, offset, volume_index)
             self._unreported_regions += 1
             return
         self._reported_regions += 1
-        self._emit(
+        self._record(
             RegionSkippedContext(
                 archive_name=self._archive_name,
                 format=self._format_name,
@@ -284,15 +342,21 @@ class SalvageState:
                 offset=offset,
                 length=length,
                 reason="no_header",
+                volume_index=volume_index,
             ),
             f"Salvage skipped {length} {'byte' if length == 1 else 'bytes'} at offset "
-            f"{offset}{_in_layer(layer)} of "
-            f"the {self._format_name} archive: no header passes the format's checks "
-            "in it.",
+            f"{offset}{_in_layer(layer, volume_index)} of the {self._format_name} "
+            "archive: no header passes the format's checks in it.",
         )
 
     def record_search_limit(
-        self, *, layer: str, started_at: int, examined_from: int, stopped_at: int
+        self,
+        *,
+        layer: str,
+        started_at: int,
+        examined_from: int,
+        stopped_at: int,
+        volume_index: int | None = None,
     ) -> None:
         """Record the ``ARCHIVE_REGION_SKIPPED`` with ``reason="search_limit"`` for a
         search that started at ``started_at`` and that ``max_search_bytes`` stopped at
@@ -304,7 +368,7 @@ class SalvageState:
         else:
             stop = "stopped before examining a byte"
         searched = "" if layer == ARCHIVE_LAYER else f"the {layer} stream of "
-        self._emit(
+        self._record(
             RegionSkippedContext(
                 archive_name=self._archive_name,
                 format=self._format_name,
@@ -312,11 +376,13 @@ class SalvageState:
                 offset=started_at,
                 length=None,
                 reason="search_limit",
+                volume_index=volume_index,
             ),
             f"Salvage stopped searching {searched}the {self._format_name} "
             f"archive: SalvageLimits.max_search_bytes "
             f"({self.limits.max_search_bytes}) ran out. The search started at offset "
-            f"{started_at} and {stop}; nothing after it is listed.",
+            f"{started_at}{_in_volume(volume_index)} and {stop}; nothing after it is "
+            "listed.",
         )
 
     def finish(self) -> None:
@@ -327,10 +393,10 @@ class SalvageState:
         self._finished = True
         if self._first_unreported is None:
             return
-        layer, offset = self._first_unreported
+        layer, offset, volume_index = self._first_unreported
         count = self._unreported_regions
         ranges = "range" if count == 1 else "ranges"
-        self._emit(
+        self._record(
             RegionSkippedContext(
                 archive_name=self._archive_name,
                 format=self._format_name,
@@ -338,12 +404,32 @@ class SalvageState:
                 offset=offset,
                 length=None,
                 reason="report_limit",
+                volume_index=volume_index,
             ),
             f"Salvage skipped {count} more {ranges} of the {self._format_name} "
-            f"archive, from offset {offset}{_in_layer(layer)}, that are not reported "
-            f"one by one: SalvageLimits.max_reported_regions is "
+            f"archive, from offset {offset}{_in_layer(layer, volume_index)}, that are "
+            f"not reported one by one: SalvageLimits.max_reported_regions is "
             f"{self.limits.max_reported_regions}.",
         )
+
+    def hold(self) -> None:
+        """Keep the records the walks make from now on, for a walk that may start
+        over (:meth:`restart` drops them) or stand (:meth:`release` records them).
+        A reader holds over every walk its open may start over: a retry with a
+        password, a file read again as a later volume."""
+        self._held = []
+
+    def release(self) -> None:
+        """Record what :meth:`hold` kept back, and stop holding."""
+        held, self._held = self._held, None
+        for context, message in held or ():
+            self._emit(context, message)
+
+    def _record(self, context: RegionSkippedContext, message: str) -> None:
+        if self._held is not None:
+            self._held.append((context, message))
+        else:
+            self._emit(context, message)
 
     def _emit(self, context: RegionSkippedContext, message: str) -> None:
         self._collector.emit(
@@ -354,8 +440,13 @@ class SalvageState:
         )
 
 
-def _in_layer(layer: str) -> str:
-    return "" if layer == ARCHIVE_LAYER else f" of its {layer} stream"
+def _in_layer(layer: str, volume_index: int | None = None) -> str:
+    stream = "" if layer == ARCHIVE_LAYER else f" of its {layer} stream"
+    return stream + _in_volume(volume_index)
+
+
+def _in_volume(volume_index: int | None) -> str:
+    return "" if volume_index is None else f" in volume {volume_index + 1}"
 
 
 # ``SalvageUnavailableContext.reason``.
@@ -394,6 +485,20 @@ def emit_salvage_unavailable(
     )
 
 
+class PaidBytes(Protocol):
+    """Bytes of a layer that a search counted already (``search_forward``'s
+    ``paid``)."""
+
+    def unpaid(self, low: int, high: int) -> int:
+        """How many bytes from ``low`` to ``high`` no search counted yet."""
+        ...
+
+    def reach(self, low: int, budget: int) -> int:
+        """The offset up to which ``budget`` pays for the bytes from ``low``: the
+        bytes counted already are free."""
+        ...
+
+
 def search_forward(
     state: SalvageState,
     read_at: Callable[[int, int], bytes],
@@ -404,6 +509,11 @@ def search_forward(
     base: int = 0,
     layer: str = ARCHIVE_LAYER,
     window_size: int = WINDOW_SIZE,
+    first_window_size: int = FIRST_WINDOW_SIZE,
+    volume_index: int | None = None,
+    accept: Callable[[int], bool] | None = None,
+    lookahead: SearchLookahead | None = None,
+    paid: PaidBytes | None = None,
 ) -> SearchResult:
     """Search ``layer`` forward from ``start`` for the next header that passes.
 
@@ -418,6 +528,11 @@ def search_forward(
     when ``end`` is not known and the budget pays for every byte read, to see
     whether the layer ends there), and with no budget left it reads nothing.
 
+    The first window holds ``first_window_size`` bytes (``window_size`` when that is
+    smaller), and each later one twice the one before, up to ``window_size``: a call
+    reads about twice the bytes up to the header it finds, plus one header, not a
+    full window, so a search started again just after a header costs what it reads.
+
     The candidate positions are ``base + k * search.step``. The search starts at the
     first one at or after ``start``, or at the first one this layer's earlier
     searches have not examined, whichever is later: no position is examined twice in
@@ -429,20 +544,50 @@ def search_forward(
     ``"search_limit"`` record with no length. A format that lists the found member
     and finds it unconfirmed searches again from the next candidate position after
     it; one that walks on from the member searches again only at the next damage.
+
+    ``volume_index`` names the volume of a multi-volume set the layer is in: each
+    volume has its own positions, and the records name it. ``accept(offset)``, when
+    given, is asked about each header found: ``False`` passes it over without ending
+    the range, so one record covers the bytes on both sides of it, as for a copy of
+    a header that is not a member (the search counts the position examined and goes
+    on from the next one).
+
+    ``lookahead``, when given, keeps the bytes this search read past the header it
+    found, and a later search of the same layer that starts inside them reads only
+    what lies after them (:class:`SearchLookahead`). Each byte of a layer is then read
+    a bounded number of times, however close together its damage is.
+
+    ``paid``, when given, names bytes of the layer another search counted already:
+    the search examines them without counting them, and the budget reaches past them
+    (7z's tail searches, review K13). A byte counts as paid only where the search
+    examines it, so the bytes it examines and counts stay within the budget.
     """
     if not state.enabled:
         raise AssertionError("search_forward called on a reader that does not salvage")
+
+    def afford(at: int) -> int | None:
+        """How many bytes from ``at`` the budget lets the search examine."""
+        left = state.remaining_bytes()
+        if left is None or paid is None:
+            return left
+        return paid.reach(at, left) - at
+
+    def count_examined(low: int, high: int) -> None:
+        state._examined(layer, low, high, volume_index)
+        if paid is not None:
+            state.searched_bytes -= high - low - paid.unpaid(low, high)
+
     if start < base:
         raise AssertionError(f"search start {start} is before the base {base}")
-    if end is not None and (end < start or end < state.position(layer)):
+    if end is not None and (end < start or end < state.position(layer, volume_index)):
         raise AssertionError(
             f"search end {end} is before the start {start} or before the "
-            f"{layer} search position {state.position(layer)}"
+            f"{layer} search position {state.position(layer, volume_index)}"
         )
     if state.limit_reached:
         return SearchResult(found=None, limit_reached=True)
     step = search.step
-    region_start = max(start, state.position(layer))
+    region_start = max(start, state.position(layer, volume_index))
     if end is not None and region_start >= end:
         # An empty range: nothing to examine or record, and the position stays.
         return SearchResult(found=None)
@@ -450,16 +595,20 @@ def search_forward(
     pos = base + -(-(region_start - base) // step) * step
     if end is not None and pos >= end:
         # No candidate position is left before the end: nothing to examine.
-        state._examined(layer, end, end)
-        _record_no_header(state, layer, region_start, end)
+        state._examined(layer, end, end, volume_index)
+        _record_no_header(state, layer, region_start, end, volume_index)
         return SearchResult(found=None)
     examined_from = pos
-    remaining = state.remaining_bytes()
+    remaining = afford(pos)
     if remaining == 0:
         # Stop before reading: a read could only fetch bytes nobody may examine.
         state.limit_reached = True
         state.record_search_limit(
-            layer=layer, started_at=region_start, examined_from=pos, stopped_at=pos
+            layer=layer,
+            started_at=region_start,
+            examined_from=pos,
+            stopped_at=pos,
+            volume_index=volume_index,
         )
         return SearchResult(found=None, limit_reached=True)
     if end is None and pos > region_start:
@@ -469,8 +618,8 @@ def search_forward(
         gap = read_at(region_start, pos - region_start)
         if len(gap) < pos - region_start:
             layer_end = region_start + len(gap)
-            state._examined(layer, layer_end, layer_end)
-            _record_no_header(state, layer, region_start, layer_end)
+            state._examined(layer, layer_end, layer_end, volume_index)
+            _record_no_header(state, layer, region_start, layer_end, volume_index)
             return SearchResult(found=None)
     # With a budget, no read goes past the last header the budget lets the search
     # reach: the bytes it may examine, plus the rest of a header that starts there.
@@ -478,27 +627,50 @@ def search_forward(
         None if remaining is None else pos + remaining + search.max_header_size - 1
     )
 
-    span = window_size + search.max_header_size - 1
-    # The bytes read so far, from ``pos``; ``buf_end`` is the layer offset after them.
+    window = min(first_window_size, window_size)
+    span = window + search.max_header_size - 1
+    # The bytes read so far: ``buf`` holds the layer's bytes from ``buf_base``, and
+    # ``buf_end`` is the layer offset after them. A lookahead from the layer's last
+    # search that holds ``pos`` is reused, so its bytes are not read again.
     buf = b""
-    buf_end = pos
+    buf_base = pos
     at_end = False
-    while True:
-        want = span - len(buf)
-        if end is not None:
-            want = min(want, end - buf_end)
-        if read_limit is not None:
-            want = min(want, read_limit - buf_end)
-        if want > 0 and not at_end:
-            chunk = read_at(buf_end, want)
-            buf += chunk
-            buf_end += len(chunk)
-            if len(chunk) < want or (end is not None and buf_end >= end):
-                at_end = True
-        elif end is not None and buf_end >= end:
-            at_end = True
+    if (
+        lookahead is not None
+        and lookahead.base <= pos <= lookahead.base + len(lookahead.data)
+        and (end is None or lookahead.base + len(lookahead.data) <= end)
+    ):
+        buf = lookahead.data
+        buf_base = lookahead.base
+        at_end = lookahead.at_end
+    buf_end = buf_base + len(buf)
 
-        remaining = state.remaining_bytes()
+    def keep(result: SearchResult) -> SearchResult:
+        if lookahead is not None:
+            lookahead.base, lookahead.data, lookahead.at_end = buf_base, buf, at_end
+        return result
+
+    while True:
+        # Read only when no position is left to examine in the bytes held: a search
+        # that starts in a lookahead examines those first.
+        if not at_end and buf_end - pos < search.max_header_size:
+            want = span - (buf_end - pos)
+            if end is not None:
+                want = min(want, end - buf_end)
+            if read_limit is not None:
+                want = min(want, read_limit - buf_end)
+            if want > 0:
+                chunk = read_at(buf_end, want)
+                # The bytes before ``pos`` were examined: drop them.
+                buf = buf[pos - buf_base :] + chunk
+                buf_base = pos
+                buf_end += len(chunk)
+                if len(chunk) < want or (end is not None and buf_end >= end):
+                    at_end = True
+            elif end is not None and buf_end >= end:
+                at_end = True
+
+        remaining = afford(pos)
         last, budget_bound = _last_position(
             pos, buf_end, at_end, remaining, step, search.max_header_size
         )
@@ -522,43 +694,54 @@ def search_forward(
             )
 
         if last >= pos:
-            # The candidate positions this window may examine are those before
-            # ``stop``; the window keeps the bytes a header at the last one needs.
-            stop = last - pos + 1
-            window = buf[: stop - 1 + search.max_header_size]
-            found = search.find_header(window, 0, stop)
-            if found is not None:
-                if found < 0 or found % step or found >= stop:
+            # The candidate positions this window may examine are those from
+            # ``first`` and before ``stop``; the window keeps the bytes a header at
+            # the last one needs, and no more.
+            first = pos - buf_base
+            stop = last - buf_base + 1
+            limit = stop - 1 + search.max_header_size
+            examined = buf if limit >= len(buf) else buf[:limit]
+            found = search.find_header(examined, first, stop)
+            while found is not None:
+                if found < first or (found - first) % step or found >= stop:
                     raise AssertionError(
                         f"find_header returned {found}, which is not a candidate "
-                        f"position (a multiple of {step} at or after 0 and before "
+                        f"position ({first} plus a multiple of {step}, before "
                         f"{stop})"
                     )
-                header_at = pos + found
+                header_at = buf_base + found
+                if accept is not None and not accept(header_at):
+                    # Passed over inside the same range: look on from the next
+                    # position in the bytes already read.
+                    found = search.find_header(examined, found + step, stop)
+                    continue
                 after = header_at + step
-                state._examined(layer, pos, min(after, buf_end) if at_end else after)
+                count_examined(pos, min(after, buf_end) if at_end else after)
                 if header_at > region_start:
                     state.record_region(
                         layer=layer,
                         offset=region_start,
                         length=header_at - region_start,
+                        volume_index=volume_index,
                     )
-                return SearchResult(found=header_at)
+                return keep(SearchResult(found=header_at))
             # The last candidate position examined, then the first one after it.
             examined_last = pos + (last - pos) // step * step
             next_pos = examined_last + step
             if at_end and not budget_bound:
                 next_pos = min(next_pos, buf_end)
-            state._examined(layer, pos, next_pos)
-            buf = buf[next_pos - pos :]
+            count_examined(pos, next_pos)
             pos = next_pos
+            if window < window_size:
+                window = min(window * 2, window_size)
+                span = window + search.max_header_size - 1
 
         if at_end and pos >= buf_end and not budget_bound:
             # The layer ends here, so no later search of it has anything to examine,
             # even when this one examined no candidate position.
-            state._examined(layer, buf_end, buf_end)
-            _record_no_header(state, layer, region_start, buf_end)
-            return SearchResult(found=None)
+            state._examined(layer, buf_end, buf_end, volume_index)
+            _record_no_header(state, layer, region_start, buf_end, volume_index)
+            return keep(SearchResult(found=None))
         if budget_bound:
             state.limit_reached = True
             state.record_search_limit(
@@ -566,8 +749,9 @@ def search_forward(
                 started_at=region_start,
                 examined_from=examined_from,
                 stopped_at=pos,
+                volume_index=volume_index,
             )
-            return SearchResult(found=None, limit_reached=True)
+            return keep(SearchResult(found=None, limit_reached=True))
 
 
 def _last_position(
@@ -594,14 +778,36 @@ def _last_position(
 
 
 def _record_no_header(
-    state: SalvageState, layer: str, region_start: int, layer_end: int
+    state: SalvageState,
+    layer: str,
+    region_start: int,
+    layer_end: int,
+    volume_index: int | None = None,
 ) -> None:
     if layer_end > region_start:
         state.record_region(
             layer=layer,
             offset=region_start,
             length=layer_end - region_start,
+            volume_index=volume_index,
         )
+
+
+def noting_search_limit(state: SalvageState, error: ArchiveyError) -> ArchiveyError:
+    """The damage error that ends a salvage pass: ``error`` itself, or, when
+    ``SalvageLimits.max_search_bytes`` stopped a search, a copy of it whose message
+    says so."""
+    if not state.limit_reached:
+        return error
+    noted = copy.copy(error)
+    raw = (
+        f"{error.raw_message}; salvage stopped there: SalvageLimits.max_search_bytes "
+        f"({state.limits.max_search_bytes}) stopped the search"
+    )
+    noted.raw_message = raw
+    noted.message = escape_control_chars(raw)
+    noted.args = (noted.message, *error.args[1:])
+    return noted
 
 
 class QuietSalvageState(SalvageState):
@@ -614,3 +820,257 @@ class QuietSalvageState(SalvageState):
     @override
     def _emit(self, context: RegionSkippedContext, message: str) -> None:
         pass
+
+
+# The step of a probe that reads forward through a decoded layer (``WalkSalvage``).
+_PROBE_STEP = 1 << 20
+
+
+class WalkSalvage:
+    """What a sequential reader's walk uses to search past damage in the layer it
+    reads: built by archivey for each layer a random-access walk reads, and handed
+    out by ``ReaderContext._salvage(stream)`` (``None`` when the reader does not
+    salvage, or reads the layer forward only).
+
+    ``read_at`` and :meth:`search` read the layer through views of their own and do
+    not move the walk's stream; :meth:`seek` moves it, back as well as forward, to a
+    header the search found. :meth:`found` records ``MEMBER_FOUND_BY_SCAN`` for a
+    member about to be yielded. When the walk ends, :meth:`ending` gives the error
+    to raise, after :meth:`SalvageState.finish`.
+    """
+
+    def __init__(
+        self,
+        *,
+        state: SalvageState,
+        layer: str,
+        size: int | None,
+        read_at: Callable[[int, int], bytes],
+        open_reader: Callable[
+            [int], tuple[Callable[[int, int], bytes], Callable[[], None]]
+        ],
+        seek: Callable[[int], None],
+        position: Callable[[], int],
+        report_found: Callable[[ArchiveMember, SalvageScanContext, str], None] | None,
+        format_name: str,
+    ) -> None:
+        self.state = state
+        self.layer = layer
+        self.size = size
+        self._read_at = read_at
+        self._open_reader = open_reader
+        self.seek = seek
+        self._position = position
+        # On a layer of unknown size: how far the probes have read, and the layer's
+        # end once one reached it (``read_at``).
+        self._held_to = 0
+        self._end: int | None = None
+        # The member about to be yielded is one the walk could not confirm, so it
+        # moves back into its data after it (``moves_back``).
+        self._moves_back = False
+        self._report_found = report_found
+        self._format_name = format_name
+
+    @property
+    def lost_start(self) -> bool:
+        """The reader was asked to find its first header by a search from 0."""
+        return self.state.lost_start
+
+    def search(
+        self, search: HeaderSearch, *, start: int, base: int = 0
+    ) -> SearchResult:
+        """:func:`search_forward` over this layer from ``start``. A start past the
+        layer's end (a header's sizes that point past it) has nothing left to
+        search: the search starts at the end."""
+        self._moves_back = False
+        if self.size is not None:
+            start = min(start, self.size)
+        read, close = self._open_reader(start)
+        try:
+            return search_forward(
+                self.state,
+                read,
+                search,
+                start=start,
+                end=self.size,
+                base=base,
+                layer=self.layer,
+            )
+        finally:
+            close()
+
+    def moves_back(self) -> bool:
+        """Whether the walk moves back into the data of the member it yielded last,
+        to search on, so the skip past that data can wait (``_skip_data`` in the
+        adapter). Asked once per member: it answers ``False`` again after."""
+        moves_back, self._moves_back = self._moves_back, False
+        return moves_back
+
+    def after(self, header: int) -> int:
+        """Where a search starts that must not find the header at ``header`` again
+        (a member past the damage that nothing confirms): the search rounds it up to
+        the next candidate position."""
+        return header + 1
+
+    def read_at(self, offset: int, n: int) -> bytes:
+        """Up to ``n`` bytes of the layer from ``offset``, for a check of a header
+        the search did not read: the next one, or the first one's magic.
+
+        On a decoded layer of unknown size, a probe past the bytes known to be there
+        reads forward to ``offset`` rather than seeking there. A decoder that has not
+        reached its end takes a seek to any offset, and the decoded-bytes budget would
+        charge the whole gap, up to an offset a damaged size field gave, without
+        decoding it. The walk keeps how far its probes have read (``_held_to``) and,
+        once one reaches it, the layer's end (``_end``): a later probe reads forward
+        only past ``_held_to``, a probe behind it reads its bytes where they are, and
+        a probe at or past ``_end`` reads nothing. So the walk's probes together read
+        forward through the layer at most once, however many headers the search finds.
+
+        A probe the decoding limits refuse (the ratio limit, or the listing's budget)
+        reads as nothing: the candidate fails its check, and the pass ends in the first
+        damage, not in the limit. So does a probe past damage in a decoded layer (a
+        codec stream cut or corrupt before ``offset``): the layer ends there for the
+        probes. An exception ``on_source_read`` raised is not damage and propagates.
+        """
+        if self.size is not None:
+            return self._read_at_refused_as_nothing(offset, n)
+        if n <= 0 or (self._end is not None and offset >= self._end):
+            return b""
+        start = max(self._position(), self._held_to)
+        if offset <= start:
+            data = self._read_at_refused_as_nothing(offset, n)
+        else:
+            data = self._read_forward(start, offset, n)
+        if data:
+            self._held_to = max(self._held_to, offset + len(data))
+        else:
+            # The layer ends at ``offset`` or before, or the limits refuse a read
+            # there: a later probe there reads nothing either, without a read.
+            self._end = offset if self._end is None else min(self._end, offset)
+        return data
+
+    def _read_at_refused_as_nothing(self, offset: int, n: int) -> bytes:
+        try:
+            return self._read_at(offset, n)
+        except AlwaysStopResourceLimitError:
+            return b""
+        except CorruptionError as exc:
+            # A decoded layer damaged before ``offset`` (a codec stream cut or
+            # corrupt there): the probe reads nothing, as at the layer's end. The
+            # walk's own read reaches that damage, if anything does.
+            if not self.is_damage(exc):
+                raise
+            return b""
+
+    def _read_forward(self, start: int, offset: int, n: int) -> bytes:
+        """``read_at`` past ``start``, the furthest offset known to be there: read
+        forward from it, noting how far the layer goes."""
+        at = start
+        read, close = self._open_reader(start)
+        try:
+            while at < offset:
+                got = len(read(at, min(offset - at, _PROBE_STEP)))
+                if not got:
+                    return b""
+                at += got
+                self._held_to = max(self._held_to, at)
+            return read(offset, n)
+        except AlwaysStopResourceLimitError:
+            return b""
+        except CorruptionError as exc:
+            # The decoded layer is damaged past ``at``: it ends there for the
+            # probes, so a later one does not decode up to the damage again.
+            if not self.is_damage(exc):
+                raise
+            self._end = at if self._end is None else min(self._end, at)
+            return b""
+        finally:
+            close()
+
+    def holds(self, end: int) -> bool:
+        """Whether the layer has bytes up to ``end``: a member past the damage whose
+        data runs past the layer's end is not listed, since reading it would stop the
+        pass. On a decoded layer of unknown size, ``end`` within what the probes have
+        read is held without a read, and a probe the limits refuse is not held."""
+        if self.size is not None:
+            return end <= self.size
+        if end <= max(self._held_to, self._position()):
+            return True
+        return len(self.read_at(end - 1, 1)) == 1
+
+    def found(
+        self,
+        member: ArchiveMember,
+        *,
+        offset: int,
+        confirmed: bool,
+        unchecked: tuple[str, ...] = ("position",),
+        searched: bool = True,
+        held: bool = False,
+    ) -> None:
+        """Record ``MEMBER_FOUND_BY_SCAN`` for ``member``, before it is yielded:
+        found by the search (``searched``), walked on to after a member the search
+        found, or (``held``) a hard link the walk read whole before the damage and
+        held for data that no link before the damage carried (``"held_link"``)."""
+        if not held:
+            # A held link has no data to move back into.
+            self._moves_back = not confirmed
+        if self._report_found is None:
+            return
+        if held:
+            where = (
+                "as a hard link: the walk read its header whole before the damage, "
+                "but its data never came with a later link before the damage"
+            )
+        elif searched:
+            where = "by a header search"
+        else:
+            where = "by walking on from a member a header search found"
+        if held:
+            # Size 0, read whole by the normal walk: no sizes of its own to check.
+            how = (
+                "the header after it passes too"
+                if confirmed
+                else "the header after it is the damage"
+            )
+        elif confirmed:
+            how = "the header after its data passes too"
+        else:
+            how = "nothing after it confirms it, so its sizes are unchecked"
+        self._report_found(
+            member,
+            SalvageScanContext(
+                member_name=member.name,
+                format=self._format_name,
+                method="held_link" if held else "header_search",
+                offset=offset,
+                confirmed=confirmed,
+                unchecked=unchecked,
+            ),
+            f"Salvage found {self._format_name} member {member.name!r} {where}, "
+            f"at offset {offset}{_in_layer(self.layer)}; {how}.",
+        )
+
+    @staticmethod
+    def is_damage(error: BaseException) -> bool:
+        """Whether ``error``, a ``CorruptionError`` the walk caught, is damage the
+        search may go past. An exception ``ArchiveyConfig.on_source_read`` raised is
+        the caller's own, whatever its type: the walk raises it unchanged."""
+        return not from_source_callback(error)
+
+    def ending(self, error: ArchiveyError) -> ArchiveyError:
+        """Finish the walk's salvage records and give the damage error to raise."""
+        self.state.finish()
+        return noting_search_limit(self.state, error)
+
+
+def walk_salvage(context: ReaderContext, stream: ForwardStream) -> WalkSalvage | None:
+    """The salvage search of the layer ``stream`` reads, or ``None`` when the caller did
+    not ask for salvage. A reader's walk calls this once, before its first header.
+
+    It is the one place a reader reaches the context's salvage hook, so that readers
+    bound for a plugin package read no private attribute of ``ReaderContext``. Plugins
+    get salvage later through a hook of their own (openspec/changes/salvage-mode,
+    design decision 4)."""
+    search = context._salvage
+    return search(stream) if search is not None else None
