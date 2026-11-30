@@ -43,7 +43,9 @@ if TYPE_CHECKING:
 
 
 def _restore_exception(
-    cls: type[BaseException], args: tuple[object, ...], state: dict[str, object]
+    cls: type[BaseException],
+    args: tuple[object, ...],
+    state: dict[str, object] | None = None,
 ) -> BaseException:
     """Rebuild a pickled or copied exception without calling its ``__init__``.
 
@@ -52,10 +54,17 @@ def _restore_exception(
     escapes it again, and a subclass with a required keyword argument
     (:class:`DiagnosticRaisedError`) cannot be rebuilt at all. Restoring ``args`` and
     the instance state directly avoids both.
+
+    ``__reduce__`` passes the state as the third item, not as an argument here, so
+    ``pickle`` and ``copy`` record the new exception before they copy the state: a
+    state that refers back to it (an ``extract_all()`` report whose result holds the
+    raised error) then gets this object, not a second copy. ``state`` is accepted
+    here for pickles made before that.
     """
     exc = cls.__new__(cls)
     exc.args = args
-    exc.__dict__.update(state)
+    if state is not None:
+        exc.__dict__.update(state)
     return exc
 
 
@@ -142,7 +151,7 @@ class ArchiveyError(Exception):
     @override
     def __reduce__(self) -> tuple[object, ...]:
         # Pickle and copy without re-running __init__; see _restore_exception.
-        return (_restore_exception, (type(self), self.args, self.__dict__))
+        return (_restore_exception, (type(self), self.args), self.__dict__)
 
     @override
     def __str__(self) -> str:
@@ -503,7 +512,7 @@ class ArchiveyUsageError(Exception):
     @override
     def __reduce__(self) -> tuple[object, ...]:
         # Pickle and copy without re-running __init__; see _restore_exception.
-        return (_restore_exception, (type(self), self.args, self.__dict__))
+        return (_restore_exception, (type(self), self.args), self.__dict__)
 
     @override
     def __str__(self) -> str:

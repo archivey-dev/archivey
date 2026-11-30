@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from archivey import CorruptionError, ResourceLimitError
-from archivey.exceptions import FilterRejectionError
+from archivey.exceptions import ExtractionError, FilterRejectionError
 
 RECIPES = Path(__file__).resolve().parents[1] / "docs" / "recipes.md"
 
@@ -71,7 +71,8 @@ _BIG = b"x" * 4096
             FilterRejectionError,
         ),
         ([("a.txt", b"a"), ("big.bin", _BIG), ("z.txt", b"z")], _BIG, CorruptionError),
-        ([("a.txt", b"a"), ("A.txt", b"b")], b"", Exception),
+        # Names that differ only by case collide on every OS (ADR 0013).
+        ([("a.txt", b"a"), ("A.txt", b"b")], b"", ExtractionError),
     ],
     ids=["refused", "damaged", "same-path"],
 )
@@ -83,14 +84,6 @@ def test_a_bad_upload_leaves_nothing(
     parent = tmp_path / "out"
     parent.mkdir()
     dest = parent / "upload-1"
-    if members[1][0] == "A.txt":
-        # Only a case-insensitive destination puts these two at one path.
-        probe = parent / "Probe"
-        probe.write_bytes(b"")
-        folds = (parent / "probe").exists()
-        probe.unlink()
-        if not folds:
-            pytest.skip("the filesystem is case-sensitive")
     with pytest.raises(error):
         extract_upload(upload, dest)
     assert not dest.exists()

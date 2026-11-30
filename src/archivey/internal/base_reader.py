@@ -430,7 +430,7 @@ def _problem_handling(
     ]
     if old:
         if on_problem is not None:
-            raise _UsageTypeError(
+            raise _UsageValueError(
                 f"extract_all(): pass on_problem= alone; {old[0]}= is its deprecated "
                 "spelling and cannot be combined with it"
             )
