@@ -1678,6 +1678,11 @@ class ArchiveMember:
     not a link buffer, change ``type``. Cleared once the backend has looked, found or
     not. Read it through :attr:`~archivey.ArchiveMember.member_state_final`. Not part
     of the public contract."""
+    _name_fallback_reported: bool = field(default=False, repr=False, compare=False)
+    """Set once a reader reported ``MEMBER_NAME_FALLBACK_ENCODING`` for this member, so
+    a listing that hands the member on (a TAR inside a makeself) adds no second report.
+    Kept apart from ``diagnostics``, which a zero retention cap leaves empty. Not part
+    of the public contract."""
     _size_unread: bool = field(default=False, repr=False, compare=False)
     """Set while ``size`` is ``None`` and a full read of the member would fill it in.
 

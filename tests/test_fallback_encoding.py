@@ -153,6 +153,42 @@ def test_the_file_system_encoding_argument_warns(tmp_path) -> None:
         fs.close()
 
 
+class _FalseyConfig(ArchiveyConfig):
+    """A valid config that tests false, so a truth test would drop it."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+def test_the_file_system_encoding_argument_keeps_the_callers_config(tmp_path) -> None:
+    pytest.importorskip("fsspec")
+    from archivey.fsspec import ArchiveyFileSystem
+
+    path = tmp_path / "a.zip"
+    path.write_bytes(_zip_with_name(_RAW))
+    config = _FalseyConfig(max_retained_diagnostic_references=7)
+    with pytest.warns(DeprecationWarning, match="fallback_encoding"):
+        fs = ArchiveyFileSystem(str(path), encoding="cp1252", config=config)
+    try:
+        used = fs.reader._config  # pyright: ignore[reportAttributeAccessIssue]
+        assert used.max_retained_diagnostic_references == 7
+        assert used.fallback_encoding == "cp1252"
+    finally:
+        fs.close()
+
+
+def test_the_file_system_encoding_argument_does_not_skip_the_config_check(
+    tmp_path,
+) -> None:
+    pytest.importorskip("fsspec")
+    from archivey.fsspec import ArchiveyFileSystem
+
+    path = tmp_path / "a.zip"
+    path.write_bytes(_zip_with_name(_RAW))
+    with pytest.raises(ArchiveyUsageError, match="config"):
+        ArchiveyFileSystem(str(path), encoding="cp1252", config={})  # type: ignore[arg-type]
+
+
 def _ar_with_name(raw: bytes) -> bytes:
     """A one-member ``ar`` archive (System V names, ``/``-terminated) named ``raw``."""
     data = b"data"
@@ -245,6 +281,23 @@ def test_a_tar_inside_a_makeself_reports_a_name_once() -> None:
 
     data = _with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
     assert _fallbacks(data) == ["surrogateescape"]
+
+
+def test_a_tar_inside_a_makeself_reports_a_name_once_without_retention() -> None:
+    """The listing tells the nested reader's report apart without reading the
+    member's retained diagnostics, which a zero retention cap leaves empty."""
+    import gzip
+
+    from tests.test_makeself import _with_payloads
+
+    data = _with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
+    seen: list[archivey.Diagnostic] = []
+    config = ArchiveyConfig(max_retained_diagnostic_references=0)
+    with archivey.open_archive(
+        io.BytesIO(data), config=config, on_diagnostic=seen.append
+    ) as reader:
+        reader.members()
+    assert [d.code for d in seen].count(_FALLBACK) == 1
 
 
 _MISMATCH = archivey.DiagnosticCode.MEMBER_NAME_ENCODING_MISMATCH

@@ -916,8 +916,8 @@ index itself can bound that work by `config.listing_limits`. archivey applies th
 limits to the members it is handed in any case.
 
 A format with settings of its own gives them an options class: a frozen dataclass whose
-fields hold plain values (text, numbers, booleans, a named choice or a path) and all have
-defaults. The caller passes one object of it in
+fields hold plain values (text, numbers, booleans, a named choice or a path; a config
+with any other value is refused) and all have defaults. The caller passes one object of it in
 `ArchiveyConfig(format_options=[MyFormatOptions(...)])`, and the reader reads it with
 `context.options(MyFormatOptions)`, which returns the caller's object, or
 `MyFormatOptions()` when there is none. The lookup matches the class exactly, so a

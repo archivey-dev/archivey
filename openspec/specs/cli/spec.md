@@ -484,9 +484,9 @@ could not be delivered (see the codes `128` and above below). Operational failur
 (unreadable, unsupported, or corrupt archive; read/integrity failure; member
 extraction `FAILED`; incomplete listing whose `MemberListReport.error` is set;
 an early abort under `--stop-on-error` on a failed or refused member, or any always-stop
-/ hoist failure) SHALL exit `1`. When `extract` **completes** (under CONTINUE or STOP)
-with one or more members `BLOCKED` by safety policy and no member `FAILED`, the system
-SHALL exit `3` (refused by safety policy — safe members are on disk). Exit `3` MUST NOT
+/ hoist failure) SHALL exit `1`. When `extract` **completes** with one or more
+members `BLOCKED` by safety policy and no member `FAILED`, the system SHALL exit `3`
+(refused by safety policy — safe members are on disk). Exit `3` MUST NOT
 be used for a run that stopped early, including a `--stop-on-error` stop at a refused
 member. Exit codes `4` to `127` SHALL remain reserved. Codes `128` and above follow the
 shell's `128 + N` convention for signal `N` and are not in the reserved range: a command

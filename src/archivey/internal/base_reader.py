@@ -430,7 +430,7 @@ def _problem_handling(
     ]
     if old:
         if on_problem is not None:
-            raise _UsageTypeError(
+            raise _UsageValueError(
                 f"extract_all(): pass on_problem= alone; {old[0]}= is its deprecated "
                 "spelling and cannot be combined with it"
             )
@@ -3622,6 +3622,7 @@ class BaseArchiveReader(ArchiveReader):
             attach_to_member=True,
             logger=logger,
         )
+        member._name_fallback_reported = True
 
     def _emit_name_encoding_mismatch(
         self, member: ArchiveMember, member_id: int, *, codec: str

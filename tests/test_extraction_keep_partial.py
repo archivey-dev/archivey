@@ -409,11 +409,15 @@ def test_a_kept_member_counts_once_toward_the_ratio(tmp_path: Path, mode: str) -
 
 
 class _SlottedOSError(OSError):
-    """An ``OSError`` that refuses new attributes, so nothing can mark it."""
+    """An ``OSError`` that refuses new attributes, so nothing can mark it. Python's
+    own (``__traceback__``, which ``contextlib`` sets) it still takes."""
 
     __slots__ = ()
 
     def __setattr__(self, name: str, value: object) -> None:
+        if name.startswith("__"):
+            super().__setattr__(name, value)
+            return
         raise AttributeError(name)
 
 
@@ -423,7 +427,8 @@ def test_a_progress_callback_error_keeps_nothing(
     tmp_path: Path, mode: str, error: type[OSError]
 ) -> None:
     # The caller's on_progress raises OSError part-way through a member's copy. That
-    # says nothing about the member's data, so nothing lands: the existing file stays.
+    # says nothing about the member's data: the run stops on it, and nothing lands, so
+    # the existing file stays. An exception that refuses new attributes too.
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.writestr("big.bin", _PAYLOAD)
@@ -442,18 +447,16 @@ def test_a_progress_callback_error_keeps_nothing(
             raise error("disk of the progress log is full")
 
     source, streaming = _source(src, mode)
-    report = open_and_extract(
-        source,
-        dest,
-        streaming=streaming,
-        on_problem="keep_partial",
-        overwrite=OverwritePolicy.REPLACE,
-        on_progress=on_progress,
-    )
-    (result,) = report.results
+    with pytest.raises(error, match="progress log"):
+        open_and_extract(
+            source,
+            dest,
+            streaming=streaming,
+            on_problem="keep_partial",
+            overwrite=OverwritePolicy.REPLACE,
+            on_progress=on_progress,
+        )
     assert raised
-    assert result.status is ExtractionStatus.FAILED
-    assert result.path is None
     assert (dest / "big.bin").read_bytes() == b"mine"
     assert not list(dest.rglob(".archivey-tmp-*"))
 

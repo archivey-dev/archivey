@@ -1406,7 +1406,8 @@ class _PluginAdapter(BaseArchiveReader):
         )
         # Decided from the stored bytes, so it holds whichever bytes the reader passed
         # to decode_name. A member a nested built-in reader listed (a TAR inside a
-        # makeself or deb) carries that reader's report already, and a built-in reader
+        # makeself or deb) carries that reader's report already (marked on the member,
+        # whatever the retention cap keeps), and a built-in reader
         # whose raw_name can be another encoding (ISO's Joliet and UDF) reports itself.
         codec = (
             self._reader_context._fallback_codec(member.raw_name)
@@ -1415,10 +1416,7 @@ class _PluginAdapter(BaseArchiveReader):
             and not self._plugin._reports_own_name_fallback
             else None
         )
-        if codec is not None and not any(
-            d.code is DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING
-            for d in member.diagnostics
-        ):
+        if codec is not None and not member._name_fallback_reported:
             self._emit_name_fallback_encoding(
                 member, index, codec=codec, format_label=self._format.display_name
             )
@@ -1814,6 +1812,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     # The inner listing settled the target (an empty one it reported): the outer
     # listing does not look for it in the data, nor report it again.
     copy._link_target_resolved = member._link_target_resolved
+    copy._name_fallback_reported = member._name_fallback_reported
     return copy
 
 
