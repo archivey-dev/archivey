@@ -1396,14 +1396,16 @@ dataclass instances that are not other archivey config classes or subclasses of
 `ArchiveyUsageError` at construction. A format's reader SHALL read its settings from the
 object of its class, or from the class's defaults when there is none
 (`ReaderContext.options(cls)` for a plugin). Option fields SHALL hold plain values only:
-text, numbers, booleans, a named choice or a path. The deprecated fields
+text, numbers, booleans, a named choice or a path, or `None`; a field holding anything
+else SHALL raise `ArchiveyUsageError` at construction. The deprecated fields
 `rar_decompressor`, `unrar_path` and `unar_path`
 (0.6.0, removed in 0.7.0) SHALL default to unset; a caller who sets one SHALL get a
 `DeprecationWarning` at their line, its value SHALL move into its options object in
 `format_options`, and the field SHALL read back as unset, so a `dataclasses.replace` copy
 keeps the setting only through `format_options`.
-Setting one beside an options object of its class that says otherwise SHALL raise
-`ArchiveyUsageError`.
+Setting one beside an options object of its class SHALL keep that object when it holds
+the same value in each field the caller set, and SHALL raise `ArchiveyUsageError` when
+one differs.
 
 `fallback_encoding` SHALL name the codec for a member name that declares no encoding its
 bytes fit and whose bytes are not valid UTF-8, in every format that reads it (ZIP, TAR,

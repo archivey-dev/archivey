@@ -148,9 +148,10 @@ line. How to write the entry: see
 - `ArchiveyConfig.use_indexed_bzip2` keeps working in 0.6 with a `DeprecationWarning`,
   and decides bzip2 alone while it is set; use `use_rapidgzip`. 0.7.0 removes it.
 - `ArchiveyConfig(on_diagnostic=)` keeps working in 0.6 with a `DeprecationWarning`;
-  pass `on_diagnostic=` to `open_archive`, `open_stream` or `detect_format`. A reader
-  opened with `parent=` reports to its parent's callback unless its call passes another,
-  also when it has a `config=` of its own. 0.7.0 removes the field.
+  pass `on_diagnostic=` to `open_archive`, `open_stream`, `detect_format` or
+  `ArchiveyFileSystem` (also as a chained URL's option). A reader opened with `parent=`
+  reports to its parent's callback unless its call passes another, also when it has a
+  `config=` of its own. 0.7.0 removes the field.
 
 ### Removed
 

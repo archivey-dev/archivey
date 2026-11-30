@@ -30,8 +30,9 @@ from fsspec.core import OpenFile
 
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
 from archivey.core import open_archive
-from archivey.diagnostics import DiagnosticCode, PathRefusedContext
+from archivey.diagnostics import DiagnosticCode, OnDiagnostic, PathRefusedContext
 from archivey.exceptions import DiagnosticRaisedError, FilterRejectionError
+from archivey.internal.arg_checks import check_config
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.internal.config_copy import copy_config_quietly
 from archivey.internal.enum_args import coerce_enum
@@ -516,7 +517,8 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
 
     The archive is opened once, with ``seekable_members=True`` and
     ``concurrent_operations=True``, and the reader is :attr:`reader`. ``format``,
-    ``password`` and ``config`` are :func:`~archivey.open_archive`'s. ``encoding`` is
+    ``password``, ``config`` and ``on_diagnostic`` are :func:`~archivey.open_archive`'s,
+    so a chained URL's options can carry each of them. ``encoding`` is
     deprecated since 0.6.0: it warns and sets ``config``'s ``fallback_encoding``, and
     archivey 0.7.0 removes it.
 
@@ -590,6 +592,7 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         password: PasswordInput = None,
         encoding: str | None = None,
         config: ArchiveyConfig | None = None,
+        on_diagnostic: OnDiagnostic | None = None,
         policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT,
         **kwargs: Any,
     ) -> None:
@@ -609,6 +612,9 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         else:
             source = fo
         if encoding is not None:
+            # Checked before the copy below, which would otherwise take a value that
+            # is not a config.
+            check_config(config, call="ArchiveyFileSystem(config=…)")
             warnings.warn(
                 "ArchiveyFileSystem(encoding=) is deprecated: pass "
                 "config=ArchiveyConfig(fallback_encoding=...). archivey 0.7.0 removes "
@@ -618,13 +624,15 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                 stacklevel=3,
             )
             config = copy_config_quietly(
-                config or DEFAULT_ARCHIVEY_CONFIG, fallback_encoding=encoding
+                DEFAULT_ARCHIVEY_CONFIG if config is None else config,
+                fallback_encoding=encoding,
             )
         reader = open_archive(
             cast("Any", source),
             format=cast("Any", format),
             password=password,
             config=config,
+            on_diagnostic=on_diagnostic,
             seekable_members=True,
             concurrent_operations=True,
         )

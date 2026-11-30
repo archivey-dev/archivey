@@ -3622,6 +3622,7 @@ class BaseArchiveReader(ArchiveReader):
             attach_to_member=True,
             logger=logger,
         )
+        member._name_fallback_reported = True
 
     def _emit_name_encoding_mismatch(
         self, member: ArchiveMember, member_id: int, *, codec: str

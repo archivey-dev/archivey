@@ -162,3 +162,42 @@ def test_a_bad_old_field_is_refused_under_the_name_the_caller_used(
             ArchiveyConfig(**{old: value})
     assert isinstance(caught.value, ArchiveyUsageError)
     assert "RarOptions(" in str(caught.value)
+
+
+def test_an_old_field_that_agrees_with_its_options_object_keeps_that_object() -> None:
+    # Only the fields the caller wrote are compared: the object's other fields are
+    # the caller's too, so they stay.
+    rar = RarOptions(decompressor="unar", unar_path=_ABS)
+    with pytest.warns(DeprecationWarning, match="RarOptions"):
+        config = ArchiveyConfig(rar_decompressor="unar", format_options=[rar])
+    assert format_options_of(config, RarOptions) is rar
+
+
+@dataclasses.dataclass(frozen=True)
+class _ListOptions:
+    names: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass(frozen=True)
+class _PlainOptions:
+    text: str = "a"
+    number: float = 1.5
+    count: int = 2
+    flag: bool = True
+    choice: RarDecompressor = RarDecompressor.AUTO
+    path: os.PathLike[str] | None = None
+    unset: str | None = None
+
+
+def test_an_options_field_that_is_not_a_plain_value_is_refused() -> None:
+    with pytest.raises(ArchiveyUsageError, match="names"):
+        ArchiveyConfig(format_options=[_ListOptions(names=["a"])])
+
+
+def test_every_plain_value_is_taken() -> None:
+    import pathlib
+
+    options = _PlainOptions(path=pathlib.Path(_ABS))
+    config = ArchiveyConfig(format_options=[options])
+    assert format_options_of(config, _PlainOptions) is options
+    hash(config)

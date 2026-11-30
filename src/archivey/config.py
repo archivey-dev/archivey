@@ -23,7 +23,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from archivey.detection_cost import (
     BALANCED_BUDGET,
@@ -1176,8 +1176,9 @@ class ArchiveyConfig:
 
     on_diagnostic: OnDiagnostic | None = None
     """Deprecated since 0.6.0: pass ``on_diagnostic=`` to :func:`~archivey.open_archive`,
-    :func:`~archivey.open_stream` or :func:`~archivey.detect_format`. Setting it warns;
-    the call's keyword wins over it. archivey 0.7.0 removes it."""
+    :func:`~archivey.open_stream`, :func:`~archivey.detect_format` or
+    :class:`~archivey.fsspec.ArchiveyFileSystem`. Setting it warns; the call's keyword
+    wins over it. archivey 0.7.0 removes it."""
 
     formats: FormatPolicy = field(default_factory=FormatPolicy)
     """Which formats this call may open. See :class:`~archivey.FormatPolicy`.
@@ -1577,6 +1578,7 @@ def _convert_format_options(config: ArchiveyConfig, moved: list[str]) -> None:
                 f"ArchiveyConfig(format_options=) got two {type(item).__name__} "
                 "objects; pass one."
             )
+        _check_plain_fields(item)
         by_class[type(item)] = item
     folded: dict[type, dict[str, object]] = {}
     for name in moved:
@@ -1593,16 +1595,38 @@ def _convert_format_options(config: ArchiveyConfig, moved: list[str]) -> None:
     for cls, fields in folded.items():
         made = cls(**fields)
         given = by_class.get(cls)
-        if given is not None and given != made:
+        if given is None:
+            by_class[cls] = made
+        elif any(getattr(given, f) != getattr(made, f) for f in fields):
+            # Only the fields the caller wrote: the object's others are its own.
             old = ", ".join(n for n in moved if _MOVED_TO_OPTIONS[n][0] is cls)
             raise _UsageValueError(
                 f"ArchiveyConfig() got {old}= beside a {cls.__name__} in "
                 f"format_options=; pass the {cls.__name__} alone."
             )
-        by_class[cls] = made
     for name in moved:
         object.__setattr__(config, name, None)
     object.__setattr__(config, "format_options", tuple(by_class.values()))
+
+
+# What an options field may hold (archive-reading spec): text, a number, a boolean, a
+# named choice or a path, or nothing. Each is immutable, so a config stays hashable
+# and no caller can change one after it is built.
+_PLAIN_VALUE_TYPES: tuple[type, ...] = (str, int, float, Enum, pathlib.PurePath)
+
+
+def _check_plain_fields(item: object) -> None:
+    """Raise ``ArchiveyUsageError`` unless each field of the options object ``item``
+    holds a plain value."""
+    # Only a frozen dataclass instance reaches here (``_convert_format_options``).
+    for f in dataclasses.fields(cast("Any", item)):
+        value = getattr(item, f.name)
+        if value is not None and not isinstance(value, _PLAIN_VALUE_TYPES):
+            raise _UsageTypeError(
+                f"ArchiveyConfig(format_options=) got a {type(item).__name__} whose "
+                f"{f.name} is a {type(value).__name__}; an options field holds text, "
+                "a number, a boolean, a named choice or a path."
+            )
 
 
 def _fold_zip_fallback_encoding(config: ArchiveyConfig) -> None:
