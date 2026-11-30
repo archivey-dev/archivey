@@ -31,13 +31,33 @@ def marker(n: int, sha: str, verdict: str) -> dict:
 
 
 def review(
-    model: str, verdict: str, sha: str, at: str = "2026-11-29T10:00:00Z"
+    model: str,
+    verdict: str,
+    sha: str,
+    at: str = "2026-11-29T10:00:00Z",
+    author: str = "davitf",
 ) -> dict:
     return {
-        "author": {"login": "davitf"},
+        "author": {"login": author},
         "body": f"## Round 1 · {verdict}\n\n**{model}** · GPT-6 · `code-review-skill`\n\nText",
         "commit": {"oid": sha},
         "submittedAt": at,
+    }
+
+
+def check(
+    name: str,
+    *,
+    conclusion: str | None = "SUCCESS",
+    status: str = "COMPLETED",
+    at: str = "2026-11-29T10:00:00Z",
+) -> dict:
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": status,
+        "conclusion": conclusion,
+        "startedAt": at,
     }
 
 
@@ -57,6 +77,7 @@ def node(
     commits: list[str] | None = None,
     labeled: list[tuple[str, str]] | None = None,
     draft: bool = False,
+    checks: list[dict] | None = None,
 ) -> dict:
     commits = SHAS if commits is None else commits
     return {
@@ -82,7 +103,21 @@ def node(
             ]
         },
         "headCommit": {
-            "nodes": [{"commit": {"statusCheckRollup": {"state": ci} if ci else None}}]
+            "nodes": [
+                {
+                    "commit": {
+                        "statusCheckRollup": {
+                            "contexts": {
+                                "nodes": checks
+                                if checks is not None
+                                else [check("tests", conclusion=ci)]
+                            }
+                        }
+                        if ci or checks
+                        else None
+                    }
+                }
+            ]
         },
         "timelineItems": {
             "nodes": [
@@ -175,6 +210,20 @@ def test_deep_needs_a_second_model_from_its_latest_review() -> None:
     assert not row.approved
 
 
+def test_reviews_count_only_from_trusted_authors_and_known_models() -> None:
+    comments = [marker(1, SHAS[4], "clean")]
+    spoof = [review("Codex", "✅ Approve", SHAS[4], author="someone")]
+    row = dash.summarize(node(labels=("risk: deep",), comments=comments, reviews=spoof))
+    assert row.approvals == {"opus": 0}
+    odd = [review("Codex | @x", "✅ Approve", SHAS[4])]
+    row = dash.summarize(node(labels=("risk: deep",), comments=comments, reviews=odd))
+    assert row.approvals == {"opus": 0}
+    fable = [review("Fable", "✅ Approve", SHAS[4])]
+    row = dash.summarize(node(labels=("risk: deep",), comments=comments, reviews=fable))
+    assert row.approvals == {"opus": 0, "fable": 0}
+    assert not row.approved
+
+
 def test_ok_labels_count_as_approval_with_commits_after_the_label() -> None:
     # The label went on between the third and fourth commits.
     row = dash.summarize(
@@ -205,6 +254,23 @@ def test_ci_and_merge_state() -> None:
     assert (row.ci, row.conflict, row.behind) == ("failure", True, False)
     row = dash.summarize(node(ci=None, merge_state="BEHIND"))
     assert (row.ci, row.conflict, row.behind) == ("none", False, True)
+
+
+def test_ci_keeps_the_latest_run_of_each_check_and_ignores_its_own() -> None:
+    checks = [
+        check("lint", conclusion="CANCELLED", at="2026-11-29T09:00:00Z"),
+        check("lint", conclusion="SUCCESS", at="2026-11-29T10:00:00Z"),
+        check("tests", conclusion="SKIPPED"),
+        check("Update the PR dashboard", conclusion=None, status="IN_PROGRESS"),
+        {"__typename": "StatusContext", "context": "ext", "state": "SUCCESS"},
+    ]
+    assert dash.summarize(node(checks=checks)).ci == "success"
+    checks[1] = check("lint", conclusion="FAILURE", at="2026-11-29T10:00:00Z")
+    assert dash.summarize(node(checks=checks)).ci == "failure"
+    checks[1] = check("lint", conclusion=None, status="QUEUED")
+    assert dash.summarize(node(checks=checks)).ci == "pending"
+    only_neutral = [check("lint", conclusion="CANCELLED")]
+    assert dash.summarize(node(checks=only_neutral)).ci == "none"
 
 
 def test_stacked_on_names_the_base_pr() -> None:

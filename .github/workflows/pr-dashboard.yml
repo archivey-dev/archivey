@@ -9,13 +9,18 @@ name: PR dashboard
 #
 # It runs on the events that change a row, and every 30 minutes as a backstop for those
 # that raise no event here (a CI run finishing, `main` moving under a pull request, a
-# review thread resolved: Actions has no trigger for that).
+# review thread resolved: Actions has no trigger for that, a review by hand).
+#
+# No trigger may attach this job to a pull request's head commit: its check would sit
+# there in progress, or cancelled, which turns that commit's status red. So pull request
+# events come through `pull_request_target` (which runs the default branch's copy and
+# checks it out, never the pull request's code), there is no `pull_request_review`
+# trigger (a review-loop round ends with a closing comment, which `issue_comment`
+# catches), and nothing is cancelled: a newer event only replaces a queued run.
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, reopened, closed, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft, edited, review_requested, review_request_removed]
-  pull_request_review:
-    types: [submitted, dismissed]
   issue_comment:
     types: [created]
   schedule:
@@ -29,21 +34,17 @@ permissions:
   checks: read
   statuses: read
 
-# One writer at a time. A burst of events (a review posts many comments) collapses to the
-# last run, which reads everything afresh anyway.
+# One writer at a time. A burst of events queues at most one run behind the running one,
+# and that run reads everything afresh.
 concurrency:
   group: pr-dashboard
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   dashboard:
     name: Update the PR dashboard
-    # A fork's run has a read-only token, so it could not write the issue; the next run
-    # from this repository covers its row. A comment on a plain issue changes no row.
-    if: >-
-      (github.event.pull_request == null ||
-       github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'issue_comment' || github.event.issue.pull_request != null)
+    # A comment on a plain issue changes no row.
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request != null
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -53,6 +54,4 @@ jobs:
 
       - name: Update the PR dashboard
         run: |
-          # Let a burst of events settle, so that the cancel above keeps only the last run.
-          if [ "${{ github.event_name }}" != schedule ]; then sleep 20; fi
           python3 scripts/review/pr_dashboard.py | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep one "PR dashboard" issue listing where every open pull request stands.
 
-`.github/workflows/pr-dashboard.yml` runs this on pull request, review and comment
+`.github/workflows/pr-dashboard.yml` runs this on pull request and comment
 events, and every 30 minutes as a backstop. It reads all open pull requests with one
 GraphQL query (paged) and rewrites the body of the open issue whose body carries
 `MARKER`, creating the issue when there is none. Pin it once by hand.
@@ -52,6 +52,17 @@ APPROVING_ROUND = frozenset({"clean", "approved", "conditional"})
 SECOND_MODELS = ("codex", "antigravity", "cursor")
 #: The name a review's `**<Reviewer>**` line gives, to the short name used here.
 REVIEWERS = {"claude code": "opus", "claude": "opus"}
+#: Every model a review may name; a review naming another is ignored, so a body's text
+#: never reaches the table.
+KNOWN_MODELS = frozenset({"opus", "fable", *SECOND_MODELS})
+#: Who posts second-model reviews: agents post through the maintainer's account, Cursor
+#: as its own app. A review by anyone else is not an approval, since anyone can post a
+#: COMMENT review on a public repository.
+TRUSTED_REVIEWERS = frozenset({MAINTAINER, "cursor", "cursor[bot]"})
+#: This workflow's own job, which is in progress on the head it was started for.
+OWN_CHECK = "Update the PR dashboard"
+#: Conclusions that say nothing about the code: a cancelled run is usually superseded.
+NEUTRAL = frozenset({"CANCELLED", "SKIPPED", "NEUTRAL", "STALE"})
 UPDATED_PREFIX = "_Updated "
 
 _FIELD = re.compile(r"(\w+)=(\S+)")
@@ -151,7 +162,10 @@ def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
     latest: dict[str, tuple[str, str, str]] = {}
     for r in _nodes(pr, "reviews"):
         parsed = parse_review(r.get("body") or "")
-        if not parsed or parsed[0] == "opus":  # the loop's rounds are read above
+        if _login(r) not in TRUSTED_REVIEWERS:
+            continue
+        # The loop's rounds are read above.
+        if not parsed or parsed[0] == "opus" or parsed[0] not in KNOWN_MODELS:
             continue
         model, verdict = parsed
         at = r.get("submittedAt") or ""
@@ -185,6 +199,42 @@ def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
     return approvals
 
 
+def ci_state(rollup: dict | None) -> str:
+    """The head's CI: the latest run of each check, this workflow and neutral results
+    left out. GitHub's own rollup state counts a cancelled run as a failure even when a
+    later run of the same check passed."""
+    latest: dict[str, tuple[str, str]] = {}
+    for c in _nodes(rollup, "contexts"):
+        if c.get("__typename") == "StatusContext":
+            name, at = c.get("context", ""), c.get("createdAt") or ""
+            state = c.get("state") or ""
+            result = {
+                "SUCCESS": "success",
+                "PENDING": "pending",
+                "EXPECTED": "pending",
+            }.get(state, "failure")
+        else:
+            name, at = c.get("name", ""), c.get("startedAt") or ""
+            if name == OWN_CHECK:
+                continue
+            conclusion = c.get("conclusion")
+            if c.get("status") != "COMPLETED" or not conclusion:
+                result = "pending"
+            elif conclusion in NEUTRAL:
+                result = "neutral"
+            elif conclusion == "SUCCESS":
+                result = "success"
+            else:
+                result = "failure"
+        if name not in latest or at >= latest[name][0]:
+            latest[name] = (at, result)
+    results = {r for _, r in latest.values()}
+    for state in ("failure", "pending", "success"):
+        if state in results:
+            return state
+    return "none"
+
+
 def summarize(pr: dict) -> Row:
     """One pull request's row, without the cross-PR `stacked_on`."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
@@ -214,7 +264,7 @@ def summarize(pr: dict) -> Row:
         ),
         approvals=_approvals(pr, commits),
         needed=needed,
-        ci=(rollup.get("state") or "none").lower(),
+        ci=ci_state(rollup),
         conflict=pr.get("mergeable") == "CONFLICTING"
         or pr.get("mergeStateStatus") == "DIRTY",
         behind=pr.get("mergeStateStatus") == "BEHIND",
@@ -356,7 +406,19 @@ query($owner: String!, $name: String!, $after: String) {
         comments(last: 100) { nodes { author { login } body } }
         commits(last: 100) { nodes { commit { oid committedDate } } }
         headCommit: commits(last: 1) {
-          nodes { commit { statusCheckRollup { state } } }
+          nodes {
+            commit {
+              statusCheckRollup {
+                contexts(first: 100) {
+                  nodes {
+                    __typename
+                    ... on CheckRun { name status conclusion startedAt }
+                    ... on StatusContext { context state createdAt }
+                  }
+                }
+              }
+            }
+          }
         }
         timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
           nodes { ... on LabeledEvent { createdAt label { name } } }
