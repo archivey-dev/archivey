@@ -8,15 +8,14 @@ name: PR dashboard
 # writes that one issue. Pin the issue once by hand after the first run creates it.
 #
 # It runs on the events that change a row, and every 30 minutes as a backstop for those
-# that raise no event here (a CI run finishing, `main` moving under a pull request).
+# that raise no event here (a CI run finishing, `main` moving under a pull request, a
+# review thread resolved: Actions has no trigger for that).
 
 on:
   pull_request:
     types: [opened, reopened, closed, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft, edited, review_requested, review_request_removed]
   pull_request_review:
     types: [submitted, dismissed]
-  pull_request_review_thread:
-    types: [resolved, unresolved]
   issue_comment:
     types: [created]
   schedule:
