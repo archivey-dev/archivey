@@ -1,0 +1,69 @@
+name: PR dashboard
+
+# Keeps one issue, titled "PR dashboard", listing every open pull request with its review
+# tier, review rounds, open review threads, approvals got/needed (and commits since each),
+# CI, conflict or behind main, the pull request it is stacked on, and what waits on the
+# maintainer. `scripts/review/pr_dashboard.py` reads GitHub and writes the issue; its
+# docstring says where each column comes from. It only reads pull requests and only
+# writes that one issue. Pin the issue once by hand after the first run creates it.
+#
+# It runs on the events that change a row, and every 30 minutes as a backstop for those
+# that raise no event here (a CI run finishing, `main` moving under a pull request, a
+# review thread resolved: Actions has no trigger for that, a review by hand).
+#
+# No trigger may attach this job to a pull request's head commit: its check would sit
+# there in progress, or cancelled, which turns that commit's status red. So pull request
+# events come through `pull_request_target`, which runs the base branch's copy and checks
+# it out, never the pull request's code; stacked pull requests are skipped, so that copy
+# is always the default branch's. There is no `pull_request_review` trigger, and nothing
+# is cancelled: a newer event only replaces a queued run.
+#
+# The review loop's closing comment and labels, and the `risk:` label, are made with
+# `GITHUB_TOKEN`, whose events start no workflow run. Those rows refresh when the
+# `Review loop` or `Risk label` run finishes, through `workflow_run`.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, closed, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft, edited, review_requested, review_request_removed]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: [Review loop, Risk label]
+    types: [completed]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+  checks: read
+  statuses: read
+
+# One writer at a time. A burst of events queues at most one run behind the running one,
+# and that run reads everything afresh.
+concurrency:
+  group: pr-dashboard
+  cancel-in-progress: false
+
+jobs:
+  dashboard:
+    name: Update the PR dashboard
+    # A comment on a plain issue changes no row. A stacked pull request's base branch
+    # holds its own, possibly unmerged, copy of this workflow; the next run from the
+    # default branch covers its row.
+    if: >-
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) &&
+      (github.event_name != 'pull_request_target' ||
+       github.event.pull_request.base.ref == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update the PR dashboard
+        run: |
+          python3 scripts/review/pr_dashboard.py | tee -a "$GITHUB_STEP_SUMMARY"
