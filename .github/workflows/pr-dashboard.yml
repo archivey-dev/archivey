@@ -13,16 +13,23 @@ name: PR dashboard
 #
 # No trigger may attach this job to a pull request's head commit: its check would sit
 # there in progress, or cancelled, which turns that commit's status red. So pull request
-# events come through `pull_request_target` (which runs the default branch's copy and
-# checks it out, never the pull request's code), there is no `pull_request_review`
-# trigger (a review-loop round ends with a closing comment, which `issue_comment`
-# catches), and nothing is cancelled: a newer event only replaces a queued run.
+# events come through `pull_request_target`, which runs the base branch's copy and checks
+# it out, never the pull request's code; stacked pull requests are skipped, so that copy
+# is always the default branch's. There is no `pull_request_review` trigger, and nothing
+# is cancelled: a newer event only replaces a queued run.
+#
+# The review loop's closing comment and labels, and the `risk:` label, are made with
+# `GITHUB_TOKEN`, whose events start no workflow run. Those rows refresh when the
+# `Review loop` or `Risk label` run finishes, through `workflow_run`.
 
 on:
   pull_request_target:
     types: [opened, reopened, closed, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft, edited, review_requested, review_request_removed]
   issue_comment:
     types: [created]
+  workflow_run:
+    workflows: [Review loop, Risk label]
+    types: [completed]
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
@@ -43,8 +50,13 @@ concurrency:
 jobs:
   dashboard:
     name: Update the PR dashboard
-    # A comment on a plain issue changes no row.
-    if: github.event_name != 'issue_comment' || github.event.issue.pull_request != null
+    # A comment on a plain issue changes no row. A stacked pull request's base branch
+    # holds its own, possibly unmerged, copy of this workflow; the next run from the
+    # default branch covers its row.
+    if: >-
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) &&
+      (github.event_name != 'pull_request_target' ||
+       github.event.pull_request.base.ref == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
