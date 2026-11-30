@@ -17,7 +17,9 @@ One row per pull request:
   approval. The loop's approval is the last round's verdict at the commit it names;
   a second model's is its latest `## Round N · <verdict>` review, whose
   `**<Reviewer>**` line names it; an `ok:<model>` label also counts, with the commits
-  made after the label went on. Light and standard need the loop's approval; deep also
+  made after the label went on. That count goes by commit date, so a commit made
+  before the label but pushed after it is missed, until step 2 records the approved
+  commit's SHA with the label. Light and standard need the loop's approval; deep also
   needs one of `SECOND_MODELS`.
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
@@ -215,7 +217,8 @@ def ci_state(rollup: dict | None) -> str:
                 "EXPECTED": "pending",
             }.get(state, "failure")
         else:
-            name, at = c.get("name", ""), c.get("startedAt") or ""
+            # A run not started yet is the newest one; "~" sorts after any timestamp.
+            name, at = c.get("name", ""), c.get("startedAt") or "~"
             if name == OWN_CHECK:
                 continue
             conclusion = c.get("conclusion")

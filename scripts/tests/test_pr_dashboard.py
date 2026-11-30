@@ -269,6 +269,12 @@ def test_ci_keeps_the_latest_run_of_each_check_and_ignores_its_own() -> None:
     assert dash.summarize(node(checks=checks)).ci == "failure"
     checks[1] = check("lint", conclusion=None, status="QUEUED")
     assert dash.summarize(node(checks=checks)).ci == "pending"
+    # A queued re-run has no start time yet and still replaces the failed run.
+    rerun = [
+        check("lint", conclusion="FAILURE"),
+        {**check("lint", conclusion=None, status="QUEUED"), "startedAt": None},
+    ]
+    assert dash.summarize(node(checks=rerun)).ci == "pending"
     only_neutral = [check("lint", conclusion="CANCELLED")]
     assert dash.summarize(node(checks=only_neutral)).ci == "none"
 
