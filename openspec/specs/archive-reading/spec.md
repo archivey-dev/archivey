@@ -2301,7 +2301,7 @@ reporting work SHALL be done beyond checking that it is unset.
 
 - **WHEN** the callback raises `KeyboardInterrupt` or any other exception
 - **THEN** the call into archivey that read raises that exception, also under
-  `extract_all(on_error="continue")`
+  `extract_all(on_problem="continue")`
 
 ### Requirement: Deprecate the RAR glob concatenation switch
 

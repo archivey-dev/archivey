@@ -257,3 +257,33 @@ def test_the_default_attaches_the_report_to_a_raw_write_error(
     assert report is not None
     assert _statuses(report)["ro/f"] is ExtractionStatus.FAILED
     assert (dest / "last.txt").read_bytes() == b"last"
+
+
+@pytest.mark.parametrize("on_problem", ["finish", "continue", "keep_partial"])
+def test_an_error_on_progress_raises_stops_the_run_at_once(
+    tmp_path: Path, streaming: bool, on_problem: str
+) -> None:
+    # The caller's own exception says nothing about a member: the run stops on it and
+    # raises it as itself, under every on_problem, and writes nothing after it.
+    # A first member large enough that ``on_progress`` is called inside its copy.
+    archive = tmp_path / "a.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("first.bin", _PAYLOAD * 200)
+        zf.writestr("last.txt", b"last")
+    calls = 0
+    raised = OSError("the caller's own")
+
+    def boom(value: object) -> object:
+        nonlocal calls
+        calls += 1
+        raise raised
+
+    dest = tmp_path / "out"
+    with (
+        open_archive(archive, streaming=streaming) as reader,
+        pytest.raises(OSError) as caught,
+    ):
+        reader.extract_all(dest, on_problem=on_problem, on_progress=boom)
+    assert caught.value is raised
+    assert calls == 1
+    assert not (dest / "last.txt").exists()
