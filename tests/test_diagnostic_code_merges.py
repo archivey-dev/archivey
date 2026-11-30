@@ -239,3 +239,30 @@ def test_an_old_pickle_with_one_code_per_group_still_loads() -> None:
     with pytest.warns(DeprecationWarning):
         summary = pickle.loads(data)
     assert summary.counts == {DiagnosticCode.SCAN_ENTRY_VANISHED: 2}
+
+
+def test_a_replayed_emit_keeps_a_shared_key_for_each_case() -> None:
+    # A listing's replay log keeps one key per emit until its walk ends, so equal
+    # cases share one object rather than allocating one each.
+    from archivey.diagnostics import (
+        DirectoryDataContext,
+        LocalHeaderContext,
+        NameNormalizationContext,
+        _diagnostic_case,
+    )
+
+    one = NameNormalizationContext(presented_name="a", normalized_name="b")
+    assert _diagnostic_case(DiagnosticCode.MEMBER_NAME_NORMALIZED, one) is (
+        DiagnosticCode.MEMBER_NAME_NORMALIZED
+    )
+    for code, context in (
+        (DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS, LocalHeaderContext(field="name")),
+        (DiagnosticCode.MEMBER_DATA_IGNORED, DirectoryDataContext()),
+    ):
+        first = _diagnostic_case(code, context)
+        assert _diagnostic_case(code, context) is first
+    assert _diagnostic_case(
+        DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS, LocalHeaderContext(field="name")
+    ) != _diagnostic_case(
+        DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS, LocalHeaderContext(field="offset")
+    )

@@ -319,7 +319,8 @@ def test_replaying_stops_at_an_emit_that_differs_from_the_log() -> None:
     }
     # The log was cut at the difference and now describes the second run, so a third
     # run like it replays instead of counting again.
-    assert [code for code, _, _ in log.cases] == [
+    # A code with one case is its own key; the others key on a (code, ...) tuple.
+    assert [c if isinstance(c, DiagnosticCode) else c[0] for c in log.cases] == [
         DiagnosticCode.SCAN_ENTRY_VANISHED,
         DiagnosticCode.MEMBER_NAME_NORMALIZED,
     ]

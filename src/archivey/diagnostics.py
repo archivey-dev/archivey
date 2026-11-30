@@ -1974,12 +1974,33 @@ _CASE_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]] = (
 
 
 #: What a replayed emit is matched by: see :func:`_diagnostic_case`.
-_DiagnosticCase = tuple[DiagnosticCode, str, object]
+_DiagnosticCase = DiagnosticCode | tuple[DiagnosticCode, str, object]
 
 
 def _discriminator(code: DiagnosticCode) -> tuple[str, frozenset[str]] | None:
     found = _SHARED_KIND_DISCRIMINATORS.get(code)
     return found if found is not None else _CASE_DISCRIMINATORS.get(code)
+
+
+def _case_keys() -> dict[DiagnosticCode, dict[str, dict[object, _DiagnosticCase]]]:
+    # One key object per case, built once: a code with one case is its own key, and
+    # each case of the others is one shared tuple, by kind and then by field value.
+    keys: dict[DiagnosticCode, dict[str, dict[object, _DiagnosticCase]]] = {}
+    for code, kinds in _CODE_CONTEXT_KINDS.items():
+        kind_names = kinds if isinstance(kinds, tuple) else (kinds,)
+        discriminator = _discriminator(code)
+        values: tuple[object, ...] = (
+            (None,) if discriminator is None else tuple(sorted(discriminator[1]))
+        )
+        one_case = len(kind_names) == 1 and len(values) == 1
+        keys[code] = {
+            kind: {value: code if one_case else (code, kind, value) for value in values}
+            for kind in kind_names
+        }
+    return keys
+
+
+_CASE_KEYS = _case_keys()
 
 
 def _diagnostic_case(
@@ -1990,11 +2011,15 @@ def _diagnostic_case(
 
     Work that repeats its emits (a listing's retry) matches each one by its case, so
     two cases of one code, such as a directory and an entry that vanished, are not
-    taken for each other.
+    taken for each other. A replay log keeps one of these per emit, so each case has
+    one shared key (``_CASE_KEYS``): the code itself when it has one case, else one
+    tuple per case. A pairing the table does not hold builds its own tuple.
     """
     discriminator = _discriminator(code)
     value = None if discriminator is None else getattr(context, discriminator[0], None)
-    return (code, context.kind, value)
+    by_value = _CASE_KEYS.get(code, {}).get(context.kind)
+    key = None if by_value is None else by_value.get(value)
+    return key if key is not None else (code, context.kind, value)
 
 
 def validate_code_context(code: DiagnosticCode, context: DiagnosticContext) -> None:
