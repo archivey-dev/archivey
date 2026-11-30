@@ -23,7 +23,7 @@ One row per pull request:
   needs one of `SECOND_MODELS`.
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
-- **Davi**: what waits on the maintainer: a review requested from them, a
+- **Maintainer**: what waits on the maintainer: a review requested from them, a
   `needs-decision` label, or a `merge: maintainer` pull request that is approved, green
   and mergeable.
 
@@ -111,7 +111,7 @@ class Row:
     behind: bool
     base: str
     head: str
-    davi_merges: bool
+    maintainer_merges: bool
     waits: list[str] = field(default_factory=list)
     stacked_on: str = ""
 
@@ -274,7 +274,7 @@ def summarize(pr: dict) -> Row:
         behind=pr.get("mergeStateStatus") == "BEHIND",
         base=pr.get("baseRefName", ""),
         head=pr.get("headRefName", ""),
-        davi_merges="merge: maintainer" in labels,
+        maintainer_merges="merge: maintainer" in labels,
     )
     requested = {
         (rr.get("requestedReviewer") or {}).get("login", "")
@@ -284,7 +284,12 @@ def summarize(pr: dict) -> Row:
         row.waits.append("decision")
     if MAINTAINER in requested:
         row.waits.append("review")
-    if row.davi_merges and row.approved and row.ci == "success" and not row.conflict:
+    if (
+        row.maintainer_merges
+        and row.approved
+        and row.ci == "success"
+        and not row.conflict
+    ):
         row.waits.append("merge")
     return row
 
@@ -335,7 +340,7 @@ def _line(row: Row) -> str:
     if row.behind:
         state.append("behind")
     rounds = f"{row.rounds}{' +1' if row.review_in_flight else ''}"
-    davi = ", ".join(row.waits) or ("merges" if row.davi_merges else "")
+    waits = ", ".join(row.waits) or ("merges" if row.maintainer_merges else "")
     cells = [
         f"[#{row.number}]({row.url})",
         title,
@@ -346,13 +351,14 @@ def _line(row: Row) -> str:
         _CI.get(row.ci, row.ci),
         ", ".join(state),
         row.stacked_on,
-        davi,
+        waits,
     ]
     return "| " + " | ".join(cells) + " |"
 
 
 _HEADER = (
-    "| PR | Title | Tier | Rounds | Open threads | Approvals | CI | Merge | Stacked on | Davi |\n"
+    "| PR | Title | Tier | Rounds | Open threads | Approvals | CI | Merge | Stacked on "
+    "| Maintainer |\n"
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
 )
 
@@ -365,18 +371,19 @@ def _table(rows: list[Row]) -> str:
 
 def render(rows: list[Row], updated: str) -> str:
     rows = sorted(rows, key=lambda r: (r.draft, -r.number))
-    davi = [r for r in rows if r.waits]
+    waiting = [r for r in rows if r.waits]
     rest = [r for r in rows if not r.waits]
     return (
         f"{MARKER}\n"
         f"{UPDATED_PREFIX}{updated} by `.github/workflows/pr-dashboard.yml`; "
         "edits here are overwritten._\n\n"
-        f"## Waiting on davi ({len(davi)})\n\n{_table(davi)}\n\n"
+        f"## Waiting on the maintainer ({len(waiting)})\n\n{_table(waiting)}\n\n"
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
         "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed, "
         "then who approved and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)}. Davi: decision, review (requested from you), merge "
-        "(`merge: maintainer`, approved, green), merges (yours to merge, not ready yet)."
+        f"{', '.join(SECOND_MODELS)}. Maintainer: decision, review (requested from the "
+        "maintainer), merge (`merge: maintainer`, approved, green), merges (the maintainer's "
+        "to merge, not ready yet)."
         "</sub>\n"
     )
 

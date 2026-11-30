@@ -290,7 +290,7 @@ def test_stacked_on_names_the_base_pr() -> None:
 # --- waiting on the maintainer -------------------------------------------------------
 
 
-def test_waits_on_davi_for_a_review_request_or_a_decision() -> None:
+def test_waits_on_the_maintainer_for_a_review_request_or_a_decision() -> None:
     assert dash.summarize(node(requested=("davitf",))).waits == ["review"]
     assert dash.summarize(node(labels=("needs-decision",))).waits == ["decision"]
     assert dash.summarize(node(requested=("someone",))).waits == []
@@ -305,20 +305,22 @@ def test_maintainer_merge_waits_only_once_ready() -> None:
         ci="FAILURE",
     )
     assert dash.summarize(red).waits == []
-    assert dash.summarize(red).davi_merges
+    assert dash.summarize(red).maintainer_merges
 
 
 # --- rendering -----------------------------------------------------------------------
 
 
-def test_render_puts_davi_rows_first_and_escapes_titles() -> None:
+def test_render_puts_maintainer_rows_first_and_escapes_titles() -> None:
     a = node(1, requested=("davitf",))
     a["title"] = "Fix | pipes"
     b = node(2, draft=True)
     text = dash.render(dash.summarize_all([b, a]), "2026-11-30 10:00 UTC")
     assert dash.MARKER in text
     assert (
-        text.index("Waiting on davi") < text.index("#1") < text.index("Everything else")
+        text.index("Waiting on the maintainer")
+        < text.index("#1")
+        < text.index("Everything else")
     )
     assert text.index("Everything else") < text.index("#2")
     assert "Fix \\| pipes" in text
