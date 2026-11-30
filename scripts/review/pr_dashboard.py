@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""Keep one "PR dashboard" issue listing where every open pull request stands.
+
+`.github/workflows/pr-dashboard.yml` runs this on pull request, review and comment
+events, and every 30 minutes as a backstop. It reads all open pull requests with one
+GraphQL query (paged) and rewrites the body of the open issue whose body carries
+`MARKER`, creating the issue when there is none. Pin it once by hand.
+
+One row per pull request:
+
+- **Tier**: the `risk:` label `risk-label.yml` keeps (deep, standard or light).
+- **Rounds**: the review loop's closing comments (`ROUND_MARKER`), the count the cap is
+  counted in (`dev-docs/review-loop.md`).
+- **Threads**: unresolved review threads.
+- **Approvals**: who approves the pull request and how many commits came after each
+  approval. The loop's approval is the last round's verdict at the commit it names;
+  a second model's is its latest `## Round N · <verdict>` review, whose
+  `**<Reviewer>**` line names it; an `ok:<model>` label also counts, with the commits
+  made after the label went on. Light and standard need the loop's approval; deep also
+  needs one of `SECOND_MODELS`.
+- **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
+  main).
+- **Davi**: what waits on the maintainer: a review requested from them, a
+  `needs-decision` label, or a `merge: maintainer` pull request that is approved, green
+  and mergeable.
+
+Stdlib only; GitHub is reached through ``gh``. ``--dry-run`` prints the body and
+changes nothing. The parsing is in pure functions, tested by
+`scripts/tests/test_pr_dashboard.py`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+MARKER = "<!-- archivey-pr-dashboard -->"
+TITLE = "PR dashboard"
+MAINTAINER = "davitf"
+ROUND_MARKER = "<!-- archivey-review-round"
+#: GraphQL drops the `[bot]` suffix that REST shows.
+WORKFLOW_AUTHORS = frozenset({"github-actions", "github-actions[bot]"})
+APPROVING_ROUND = frozenset({"clean", "approved", "conditional"})
+#: The models whose approval counts as the deep tier's second one (`review-loop.md`
+#: §"Second-model reviews"). Others still show when they approve.
+SECOND_MODELS = ("codex", "antigravity", "cursor")
+#: The name a review's `**<Reviewer>**` line gives, to the short name used here.
+REVIEWERS = {"claude code": "opus", "claude": "opus"}
+UPDATED_PREFIX = "_Updated "
+
+_FIELD = re.compile(r"(\w+)=(\S+)")
+_REVIEW_HEAD = re.compile(
+    r"^## Round \d+ · (?P<verdict>[^\n]*)\n+\*\*(?P<who>[^*\n]+)\*\*"
+)
+
+
+def parse_review(body: str) -> tuple[str, str] | None:
+    """The reviewer and verdict a review-skill review body states, or ``None``."""
+    m = _REVIEW_HEAD.match(body or "")
+    if not m:
+        return None
+    who = m["who"].strip().lower()
+    verdict = m["verdict"]
+    if "Approve" in verdict:
+        kind = "approve"
+    elif "Request Changes" in verdict:
+        kind = "changes"
+    elif "decision" in verdict.lower():
+        kind = "decision"
+    else:
+        kind = "other"
+    return REVIEWERS.get(who, who), kind
+
+
+@dataclass
+class Row:
+    number: int
+    title: str
+    url: str
+    draft: bool
+    tier: str
+    rounds: int
+    review_in_flight: bool
+    open_threads: int
+    #: Model -> commits after its approval, or ``None`` when the approved commit is no
+    #: longer in the pull request (a rebase or force push).
+    approvals: dict[str, int | None]
+    needed: list[str]
+    ci: str
+    conflict: bool
+    behind: bool
+    base: str
+    head: str
+    davi_merges: bool
+    waits: list[str] = field(default_factory=list)
+    stacked_on: str = ""
+
+    @property
+    def approved(self) -> bool:
+        if "opus" not in self.approvals:
+            return False
+        if "second model" in self.needed:
+            return any(m in self.approvals for m in SECOND_MODELS)
+        return True
+
+
+def _nodes(obj: dict | None, key: str) -> list:
+    return ((obj or {}).get(key) or {}).get("nodes") or []
+
+
+def _login(item: dict) -> str:
+    return ((item or {}).get("author") or {}).get("login", "")
+
+
+def _commits_after_sha(commits: list[dict], sha: str) -> int | None:
+    oids = [c["commit"]["oid"] for c in commits]
+    for i, oid in enumerate(oids):
+        if oid == sha or (len(sha) >= 7 and oid.startswith(sha)):
+            return len(oids) - 1 - i
+    return None
+
+
+def _commits_after_time(commits: list[dict], at: str) -> int:
+    return sum(1 for c in commits if c["commit"].get("committedDate", "") > at)
+
+
+def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
+    approvals: dict[str, int | None] = {}
+
+    rounds = []
+    for c in _nodes(pr, "comments"):
+        if _login(c) not in WORKFLOW_AUTHORS:
+            continue
+        line = (c.get("body") or "").split("\n", 1)[0]
+        if line.startswith(ROUND_MARKER + " "):
+            fields = dict(_FIELD.findall(line))
+            if fields.get("n", "").isdigit():
+                rounds.append((int(fields["n"]), fields))
+    if rounds:
+        _, last = max(rounds, key=lambda r: r[0])
+        verdict = last.get("verdict", "").rstrip("->")
+        if verdict in APPROVING_ROUND and last.get("sha"):
+            approvals["opus"] = _commits_after_sha(commits, last["sha"].rstrip("->"))
+
+    latest: dict[str, tuple[str, str, str]] = {}
+    for r in _nodes(pr, "reviews"):
+        parsed = parse_review(r.get("body") or "")
+        if not parsed or parsed[0] == "opus":  # the loop's rounds are read above
+            continue
+        model, verdict = parsed
+        at = r.get("submittedAt") or ""
+        if model not in latest or at >= latest[model][0]:
+            latest[model] = (at, verdict, ((r.get("commit") or {}).get("oid") or ""))
+    for model, (_, verdict, sha) in latest.items():
+        if verdict == "approve":
+            approvals[model] = _commits_after_sha(commits, sha)
+
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    label_times: dict[str, str] = {}
+    for ev in _nodes(pr, "timelineItems"):
+        name = (ev.get("label") or {}).get("name", "")
+        if name.startswith("ok:"):
+            label_times[name] = max(
+                label_times.get(name, ""), ev.get("createdAt") or ""
+            )
+    for name in sorted(labels):
+        if name.startswith("ok:"):
+            model = name[3:]
+            since = (
+                _commits_after_time(commits, label_times[name])
+                if name in label_times
+                else None
+            )
+            earlier = approvals.get(model)
+            if since is None:
+                approvals.setdefault(model, None)
+            else:
+                approvals[model] = since if earlier is None else min(earlier, since)
+    return approvals
+
+
+def summarize(pr: dict) -> Row:
+    """One pull request's row, without the cross-PR `stacked_on`."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    tier = next(
+        (n.split(": ", 1)[1] for n in sorted(labels) if n.startswith("risk: ")), "?"
+    )
+    commits = _nodes(pr, "commits")
+    rounds = sum(
+        1
+        for c in _nodes(pr, "comments")
+        if _login(c) in WORKFLOW_AUTHORS
+        and (c.get("body") or "").startswith(ROUND_MARKER + " ")
+    )
+    head = _nodes(pr, "headCommit")
+    rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
+    needed = ["opus", "second model"] if tier == "deep" else ["opus"]
+    row = Row(
+        number=pr["number"],
+        title=pr.get("title", ""),
+        url=pr.get("url", ""),
+        draft=bool(pr.get("isDraft")),
+        tier=tier,
+        rounds=rounds,
+        review_in_flight="review" in labels,
+        open_threads=sum(
+            1 for t in _nodes(pr, "reviewThreads") if not t.get("isResolved")
+        ),
+        approvals=_approvals(pr, commits),
+        needed=needed,
+        ci=(rollup.get("state") or "none").lower(),
+        conflict=pr.get("mergeable") == "CONFLICTING"
+        or pr.get("mergeStateStatus") == "DIRTY",
+        behind=pr.get("mergeStateStatus") == "BEHIND",
+        base=pr.get("baseRefName", ""),
+        head=pr.get("headRefName", ""),
+        davi_merges="merge: maintainer" in labels,
+    )
+    requested = {
+        (rr.get("requestedReviewer") or {}).get("login", "")
+        for rr in _nodes(pr, "reviewRequests")
+    }
+    if "needs-decision" in labels:
+        row.waits.append("decision")
+    if MAINTAINER in requested:
+        row.waits.append("review")
+    if row.davi_merges and row.approved and row.ci == "success" and not row.conflict:
+        row.waits.append("merge")
+    return row
+
+
+def summarize_all(prs: list[dict]) -> list[Row]:
+    rows = [summarize(pr) for pr in prs]
+    by_head = {r.head: r.number for r in rows}
+    for r in rows:
+        if r.base and r.base != "main":
+            r.stacked_on = f"#{by_head[r.base]}" if r.base in by_head else f"`{r.base}`"
+    return rows
+
+
+_CI = {
+    "success": "✅",
+    "failure": "❌",
+    "error": "❌",
+    "pending": "⏳",
+    "expected": "⏳",
+}
+
+
+def _approval_cell(row: Row) -> str:
+    parts = []
+    for model, since in row.approvals.items():
+        if since is None:
+            parts.append(f"{model} (rebased)")
+        elif since:
+            parts.append(f"{model} (+{since})")
+        else:
+            parts.append(model)
+    got = sum(1 for n in row.needed if n == "opus" and "opus" in row.approvals) + sum(
+        1
+        for n in row.needed
+        if n == "second model" and any(m in row.approvals for m in SECOND_MODELS)
+    )
+    cell = f"{got}/{len(row.needed)}"
+    return f"{cell}: {', '.join(parts)}" if parts else cell
+
+
+def _line(row: Row) -> str:
+    title = row.title.replace("|", "\\|")
+    if row.draft:
+        title = f"_draft_ {title}"
+    state = []
+    if row.conflict:
+        state.append("conflict")
+    if row.behind:
+        state.append("behind")
+    rounds = f"{row.rounds}{' +1' if row.review_in_flight else ''}"
+    davi = ", ".join(row.waits) or ("merges" if row.davi_merges else "")
+    cells = [
+        f"[#{row.number}]({row.url})",
+        title,
+        row.tier,
+        rounds,
+        str(row.open_threads or ""),
+        _approval_cell(row),
+        _CI.get(row.ci, row.ci),
+        ", ".join(state),
+        row.stacked_on,
+        davi,
+    ]
+    return "| " + " | ".join(cells) + " |"
+
+
+_HEADER = (
+    "| PR | Title | Tier | Rounds | Open threads | Approvals | CI | Merge | Stacked on | Davi |\n"
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+)
+
+
+def _table(rows: list[Row]) -> str:
+    if not rows:
+        return "_None._"
+    return _HEADER + "\n" + "\n".join(_line(r) for r in rows)
+
+
+def render(rows: list[Row], updated: str) -> str:
+    rows = sorted(rows, key=lambda r: (r.draft, -r.number))
+    davi = [r for r in rows if r.waits]
+    rest = [r for r in rows if not r.waits]
+    return (
+        f"{MARKER}\n"
+        f"{UPDATED_PREFIX}{updated} by `.github/workflows/pr-dashboard.yml`; "
+        "edits here are overwritten._\n\n"
+        f"## Waiting on davi ({len(davi)})\n\n{_table(davi)}\n\n"
+        f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
+        "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed, "
+        "then who approved and (+N) commits since; deep needs Opus plus one of "
+        f"{', '.join(SECOND_MODELS)}. Davi: decision, review (requested from you), merge "
+        "(`merge: maintainer`, approved, green), merges (yours to merge, not ready yet)."
+        "</sub>\n"
+    )
+
+
+def same_content(old: str, new: str) -> bool:
+    """Whether two bodies differ only in their update time."""
+
+    def strip(text: str) -> str:
+        return "\n".join(
+            ln for ln in text.splitlines() if not ln.startswith(UPDATED_PREFIX)
+        )
+
+    return strip(old) == strip(new)
+
+
+# --- GitHub --------------------------------------------------------------------------
+
+QUERY = """
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 20, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title url isDraft baseRefName headRefName mergeable mergeStateStatus
+        labels(first: 50) { nodes { name } }
+        reviewRequests(first: 20) {
+          nodes { requestedReviewer { ... on User { login } } }
+        }
+        reviewThreads(first: 100) { nodes { isResolved } }
+        reviews(last: 50) { nodes { author { login } body submittedAt commit { oid } } }
+        comments(last: 100) { nodes { author { login } body } }
+        commits(last: 100) { nodes { commit { oid committedDate } } }
+        headCommit: commits(last: 1) {
+          nodes { commit { statusCheckRollup { state } } }
+        }
+        timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
+          nodes { ... on LabeledEvent { createdAt label { name } } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def _gh(*args: str, stdin: str | None = None) -> str:
+    return subprocess.run(
+        ["gh", *args],
+        input=stdin,
+        capture_output=False,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def fetch(repo: str) -> list[dict]:
+    owner, name = repo.split("/", 1)
+    prs: list[dict] = []
+    after: str | None = None
+    while True:
+        args = [
+            "api",
+            "graphql",
+            "-f",
+            f"query={QUERY}",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+        ]
+        if after:
+            args += ["-f", f"after={after}"]
+        page = json.loads(_gh(*args))["data"]["repository"]["pullRequests"]
+        prs += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            return prs
+        after = page["pageInfo"]["endCursor"]
+
+
+def find_issue(repo: str) -> dict | None:
+    for page in range(1, 11):
+        issues = json.loads(
+            _gh(
+                "api",
+                f"repos/{repo}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100&page={page}",
+            )
+        )
+        for issue in issues:
+            if MARKER in (issue.get("body") or ""):
+                return issue
+        if len(issues) < 100:
+            return None
+    return None
+
+
+def write(repo: str, body: str) -> str:
+    issue = find_issue(repo)
+    payload = json.dumps({"title": TITLE, "body": body})
+    if issue is None:
+        out = json.loads(
+            _gh(
+                "api",
+                "--method",
+                "POST",
+                f"repos/{repo}/issues",
+                "--input",
+                "-",
+                stdin=payload,
+            )
+        )
+        return f"created {out['html_url']}"
+    if same_content(issue.get("body") or "", body):
+        return f"unchanged {issue['html_url']}"
+    _gh(
+        "api",
+        "--method",
+        "PATCH",
+        f"repos/{repo}/issues/{issue['number']}",
+        "--input",
+        "-",
+        stdin=payload,
+    )
+    return f"updated {issue['html_url']}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument(
+        "--repo", default=os.environ.get("GITHUB_REPOSITORY", "archivey-dev/archivey")
+    )
+    ap.add_argument(
+        "--dry-run", action="store_true", help="print the body, change nothing"
+    )
+    args = ap.parse_args(argv)
+    rows = summarize_all(fetch(args.repo))
+    body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
+    if args.dry_run:
+        print(body)
+        return 0
+    print(write(args.repo, body))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

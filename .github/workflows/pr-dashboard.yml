@@ -1,0 +1,59 @@
+name: PR dashboard
+
+# Keeps one issue, titled "PR dashboard", listing every open pull request with its review
+# tier, review rounds, open review threads, approvals got/needed (and commits since each),
+# CI, conflict or behind main, the pull request it is stacked on, and what waits on the
+# maintainer. `scripts/review/pr_dashboard.py` reads GitHub and writes the issue; its
+# docstring says where each column comes from. It only reads pull requests and only
+# writes that one issue. Pin the issue once by hand after the first run creates it.
+#
+# It runs on the events that change a row, and every 30 minutes as a backstop for those
+# that raise no event here (a CI run finishing, `main` moving under a pull request).
+
+on:
+  pull_request:
+    types: [opened, reopened, closed, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft, edited, review_requested, review_request_removed]
+  pull_request_review:
+    types: [submitted, dismissed]
+  pull_request_review_thread:
+    types: [resolved, unresolved]
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+  checks: read
+  statuses: read
+
+# One writer at a time. A burst of events (a review posts many comments) collapses to the
+# last run, which reads everything afresh anyway.
+concurrency:
+  group: pr-dashboard
+  cancel-in-progress: true
+
+jobs:
+  dashboard:
+    name: Update the PR dashboard
+    # A fork's run has a read-only token, so it could not write the issue; the next run
+    # from this repository covers its row. A comment on a plain issue changes no row.
+    if: >-
+      (github.event.pull_request == null ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request != null)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update the PR dashboard
+        run: |
+          # Let a burst of events settle, so that the cancel above keeps only the last run.
+          if [ "${{ github.event_name }}" != schedule ]; then sleep 20; fi
+          python3 scripts/review/pr_dashboard.py | tee -a "$GITHUB_STEP_SUMMARY"
