@@ -133,10 +133,15 @@ line. How to write the entry: see
   0.6; import them from `archivey.config` and `archivey.detection`.
 - `extract_all(on_error=, on_blocked=, abort_on=)` and their enums `OnError`,
   `OnBlocked` and `AbortOn` keep working in 0.6 with a `DeprecationWarning`; use
-  `on_problem=`. The name events have no `on_problem` value: `"stop"` already stops at a
-  second member at one path under the default `overwrite="error"`, and
-  `ExtractionResult.rewrites` lists every rewritten name. `archivey extract --abort-on`
-  is deprecated the same way. 0.7.0 removes them.
+  `on_problem=`. The name events have no `on_problem` value: under the default
+  `overwrite="error"`, a member whose name lands on a file already written under
+  another spelling fails (a name stored twice is still `SUPERSEDED`, and directories
+  merge), and `ExtractionResult.rewrites` lists every rewritten name. The old keywords
+  keep their 0.5 meaning, except that an exception raised by `on_progress` or
+  `on_source_read` now stops the run and is raised as itself even under
+  `on_error="continue"` or `"keep_partial"`. `archivey extract --abort-on` is
+  deprecated the same way, and `--abort-on blocked-member` now also stops at a failed
+  member before it, as `--stop-on-error` does. 0.7.0 removes them.
 - `ArchiveyConfig(rar_decompressor=, unrar_path=, unar_path=)` keep working in 0.6 with
   a `DeprecationWarning`; pass `format_options=[RarOptions(decompressor=...,
   unrar_path=..., unar_path=...)]` from `archivey.config`. 0.7.0 removes them.

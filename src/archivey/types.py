@@ -2298,9 +2298,11 @@ class OnProblem(StrEnum):
     fails, or when an entry is already at its path under ``OverwritePolicy.ERROR``. A
     member is refused (``BLOCKED``) when a safety check of the extraction policy will
     not write it, such as a path that leaves the destination. Under every value, a
-    limit (:class:`~archivey.ResourceLimitError`) and damage that ends the archive's
-    list of members (a cut TAR) stop the call at once, and output already written stays
-    on disk: no value rolls a run back.
+    limit on the whole run (:class:`~archivey.ResourceLimitError` for the total size
+    or entry count in ``limits``, or the whole archive expanding too much) and damage
+    that ends the archive's list of members (a cut TAR) stop the call at once, and
+    output already written stays on disk: no value rolls a run back. A single member
+    that expands too much fails like any other member.
     """
 
     STOP = "stop"

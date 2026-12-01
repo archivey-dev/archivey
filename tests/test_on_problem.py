@@ -13,6 +13,7 @@ import copy
 import io
 import os
 import pickle
+import tarfile
 import zipfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -196,6 +197,63 @@ def test_an_old_keyword_warns_and_keeps_its_behaviour(
         assert not (tmp_path / "out" / "last.txt").exists()
 
 
+def _failure_then_refusal() -> bytes:
+    """``bad.bin`` (a failed CRC), then ``../evil.txt`` (refused), then ``last.txt``."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("bad.bin", _PAYLOAD)
+        zf.writestr("../evil.txt", b"evil")
+        zf.writestr("last.txt", b"last")
+    data = bytearray(buf.getvalue())
+    data[data.find(_PAYLOAD[:512]) + 100] ^= 0xFF
+    return bytes(data)
+
+
+@pytest.mark.parametrize("source", ["random-access", "streaming", "pipe"])
+def test_finish_raises_a_failure_that_comes_before_a_refusal(
+    tmp_path: Path, source: str
+) -> None:
+    # FINISH raises the first problem in member order: here the failure, with the
+    # refusal after it in the same report, and the member after both written.
+    from tests.streams_util import NonSeekableBytesIO
+
+    data = _failure_then_refusal()
+    path = tmp_path / "a.zip"
+    path.write_bytes(data)
+    dest = tmp_path / "out"
+    opened = (
+        open_archive(NonSeekableBytesIO(data), pipe=True)  # type: ignore[arg-type]
+        if source == "pipe"
+        else open_archive(path, streaming=source == "streaming")
+    )
+    with opened as reader, pytest.raises(CorruptionError) as caught:
+        reader.extract_all(dest, on_problem="finish")
+    report = caught.value.report
+    assert report is not None
+    assert _statuses(report) == {
+        "bad.bin": ExtractionStatus.FAILED,
+        "../evil.txt": ExtractionStatus.BLOCKED,
+        "last.txt": ExtractionStatus.EXTRACTED,
+    }
+    assert (dest / "last.txt").read_bytes() == b"last"
+
+
+def test_the_old_abort_on_blocked_member_stops_at_a_refusal(
+    tmp_path: Path, streaming: bool
+) -> None:
+    # The old on_blocked default skips a refusal; abort_on=["blocked_member"] stops
+    # there instead, so the member after it is not written.
+    src = _zip(tmp_path / "a.zip", unsafe=True)
+    with (
+        open_archive(src, streaming=streaming) as reader,
+        pytest.raises(FilterRejectionError),
+        pytest.warns(DeprecationWarning, match="on_problem"),
+    ):
+        reader.extract_all(tmp_path / "out", abort_on=["blocked_member"])
+    assert (tmp_path / "out" / "first.txt").exists()
+    assert not (tmp_path / "out" / "last.txt").exists()
+
+
 @pytest.mark.parametrize(
     "duplicate",
     [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy],
@@ -287,3 +345,64 @@ def test_an_error_on_progress_raises_stops_the_run_at_once(
     assert caught.value is raised
     assert calls == 1
     assert not (dest / "last.txt").exists()
+
+
+@pytest.mark.parametrize("on_problem", ["stop", "finish", "continue", "keep_partial"])
+def test_an_error_on_progress_starts_no_second_pass(
+    tmp_path: Path, on_problem: str
+) -> None:
+    # A hard link whose source the filter dropped is filled by a second pass over the
+    # archive. The caller's own exception stops the run before that pass: nothing is
+    # read or written for the link, and its placeholder is removed.
+    archive = tmp_path / "a.tar"
+    with tarfile.open(archive, "w") as tf:
+        source = tarfile.TarInfo("source.txt")
+        source.size = 4
+        tf.addfile(source, io.BytesIO(b"data"))
+        link = tarfile.TarInfo("link.txt")
+        link.type = tarfile.LNKTYPE
+        link.linkname = "source.txt"
+        tf.addfile(link)
+        later = tarfile.TarInfo("later.bin")
+        later.size = len(_PAYLOAD) * 200
+        tf.addfile(later, io.BytesIO(_PAYLOAD * 200))
+    raised = OSError("the caller's own")
+
+    def boom(progress: archivey.ExtractionProgress) -> None:
+        if progress.member.name == "later.bin":
+            raise raised
+
+    def drop_source(member: archivey.ArchiveMember) -> archivey.ArchiveMember | None:
+        return None if member.name == "source.txt" else member
+
+    dest = tmp_path / "out"
+    with open_archive(archive) as reader, pytest.raises(OSError) as caught:
+        reader.extract_all(
+            dest, on_problem=on_problem, on_progress=boom, filter=drop_source
+        )
+    assert caught.value is raised
+    assert not (dest / "link.txt").exists()
+
+
+class _ReportPropertyError(OSError):
+    """An ``OSError`` with a read-only ``report`` of its own."""
+
+    @property
+    def report(self) -> str:
+        return "the caller's own report"
+
+
+def test_an_error_that_refuses_the_report_is_raised_as_itself(tmp_path: Path) -> None:
+    # FINISH attaches the report to the first failure; an exception that refuses the
+    # attribute is raised as it is, not replaced by an AttributeError.
+    archive = tmp_path / "a.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("a.txt", b"a")
+    raised = _ReportPropertyError("refused by the caller's filter")
+
+    def refuse(member: archivey.ArchiveMember) -> archivey.ArchiveMember:
+        raise raised
+
+    with open_archive(archive) as reader, pytest.raises(OSError) as caught:
+        reader.extract_all(tmp_path / "out", filter=refuse)
+    assert caught.value is raised

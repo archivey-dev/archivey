@@ -88,10 +88,16 @@ def _problem_handling(
     deprecated keywords until 0.7.0.
     """
     events = frozenset(from_cli_choice(AbortOn, item) for item in abort_on or ())
-    if events:
+    if AbortOn.BLOCKED_MEMBER in events:
         print(
             "archivey: --abort-on is deprecated; use --stop-on-error, which now stops "
             "at the first failed or refused member. archivey 0.7.0 removes --abort-on.",
+            file=err,
+        )
+    elif events:
+        print(
+            "archivey: --abort-on is deprecated, and name-collision and name-sanitized "
+            "have no replacement. archivey 0.7.0 removes --abort-on.",
             file=err,
         )
     if AbortOn.BLOCKED_MEMBER in events:

@@ -415,8 +415,10 @@ def _problem_handling(
 
     Returns ``on_error``, ``on_blocked``, ``abort_on`` and whether the call raises its
     first problem at the end (``OnProblem.FINISH``). The three old keywords are the
-    deprecated spellings (0.6.0): they keep their exact behaviour, with the old
-    defaults for the ones left out, and warn at the caller's line. 0.7.0 removes them,
+    deprecated spellings (0.6.0): they keep their 0.5 behaviour, with the old
+    defaults for the ones left out, and warn at the caller's line; the one change is
+    that an exception raised by ``on_progress`` or ``on_source_read`` stops the run
+    under every value (``_handling``). 0.7.0 removes them,
     and the two ``abort_on`` events that have no ``on_problem`` value with them.
     """
     old = [
@@ -495,7 +497,10 @@ def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> 
         if result.status is ExtractionStatus.FAILED and result.error is not None:
             # An OSError has no declared ``report``; it takes the attribute as an
             # ArchiveyError does, so one ``except`` clause reads both the same way.
-            setattr(result.error, "report", report)  # noqa: B010
+            # An exception that refuses it (slots, a read-only property of its own)
+            # is raised as it is, without the report.
+            with contextlib.suppress(AttributeError, TypeError):
+                setattr(result.error, "report", report)  # noqa: B010
             raise result.error
 
 
