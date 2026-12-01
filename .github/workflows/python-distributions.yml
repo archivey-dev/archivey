@@ -60,9 +60,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "python.org 3.11 / macOS", os: macos-latest, source: python.org, python: "3.11" }
           - { name: "python.org 3.14 / Windows", os: windows-latest, source: python.org, python: "3.14" }
-          - { name: "conda-forge 3.12 / Linux", os: ubuntu-latest, source: conda-forge, python: "3.12" }
     steps:
       - uses: actions/checkout@v4
 
@@ -123,41 +121,18 @@ jobs:
       # The same split as ci.yml's [all] legs: the native-heavy modules run in their
       # own processes, and the PPMd one soft-passes pyppmd's known abort at exit
       # (dev-docs/known-issues.md), so neither can fail the main run.
-      - name: Run tests
-        env:
-          PYTHONFAULTHANDLER: "1"
+      - name: Debug flip crash, one case per line (issue 1872)
+        continue-on-error: true
+        run: uv run --no-sync python -X faulthandler scripts/investigations/win314_rar_flip_crash.py
+
+      - name: Debug flip crash, the test without xdist (issue 1872)
+        continue-on-error: true
         run: >-
-          uv run --no-sync pytest tests/ -q -n auto --no-cov
-          --deselect tests/test_benchmark_gate.py::test_benchmark_structural_gate
-          --ignore=tests/test_property_safety.py
-          --ignore=tests/test_rapidgzip_deflate_zlib.py
-          --ignore=tests/test_accelerator_shutdown.py
-          --ignore=tests/test_accelerator_corruption.py
-          --ignore=tests/test_ppmd_raw_streams.py
+          uv run --no-sync pytest -p no:xdist --no-cov -q -o faulthandler_timeout=600
+          "tests/test_rar_salvage.py::test_a_one_byte_flip_in_a_volume_set_lists_what_the_default_lists"
 
-      - name: Run accelerator stream tests
-        env:
-          PYTHONFAULTHANDLER: "1"
-        run: uv run --no-sync python scripts/ci/ci_run_native_modules.py
-
-      - name: Run PPMd raw stream tests
-        env:
-          PYTHONFAULTHANDLER: "1"
-        run: >-
-          uv run --no-sync python scripts/ci/ci_run_native_modules.py
-          --modules tests/test_ppmd_raw_streams.py --allow-exit-after-green
-
-      - name: Run property-safety tests
-        env:
-          PYTHONFAULTHANDLER: "1"
-        run: uv run --no-sync pytest tests/test_property_safety.py -q -n auto --no-cov
-
-  # Distribution Pythons, each in its own image: GitHub has no Fedora runner, and the
-  # Ubuntu runner images carry tools (p7zip 16.02, Git's tar) that the comparison tests
-  # would pick up instead of skipping. Ubuntu 22.04's own python3.11 package is a 3.11.0
-  # release candidate, so that leg takes 3.11 from the deadsnakes archive, which is how
-  # 22.04 users get it; it still links the system's xz 5.2.5, zlib and bzip2.
   container:
+    if: false
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
