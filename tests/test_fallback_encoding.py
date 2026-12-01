@@ -272,8 +272,8 @@ def test_an_iso_name_carries_the_codec_it_reports(
     assert _name_encodings(data, config=config) == reported
 
 
-def test_name_encoding_is_keyword_only() -> None:
-    """``size`` keeps its 0.5 position: the new field takes no positional argument."""
+def test_name_encoding_keeps_the_positional_parameters_in_place() -> None:
+    """``size`` keeps its 0.5 position: the new field comes after every 0.5 one."""
     member = archivey.ArchiveMember(archivey.MemberType.FILE, "a", b"a", 10)
     assert member.size == 10
     assert member.name_encoding is None
