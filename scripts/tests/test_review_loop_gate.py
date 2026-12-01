@@ -690,12 +690,14 @@ def _close_step(name: str = "Close the round") -> str:
     ids=["missing", "conditional", "garbled", "not-an-object"],
 )
 @pytest.mark.parametrize("listing_fails", [False, True], ids=["listed", "unlisted"])
+@pytest.mark.parametrize("live", [LATER, SHA], ids=["pushed", "unmoved"])
 def test_the_close_step_runs_as_written(
     tmp_path: Path,
     verdict_text: str | None,
     counted: bool,
     label: str,
     listing_fails: bool,
+    live: str,
 ) -> None:
     """Run the step's own shell, with `gh` stubbed, against each shape of verdict file."""
     bash, jq = shutil.which("bash"), shutil.which("jq")
@@ -711,7 +713,7 @@ def test_the_close_step_runs_as_written(
         f'#!/bin/sh\necho "$@" >> {tmp_path}/gh.log\n'
         f'case "$*" in *"labels[].name"*) cat {tmp_path}/labels.txt'
         f"{' && exit 1' if listing_fails else ''} ;;\n"
-        f"  *headRefOid*) echo {LATER} ;; esac\n",
+        f"  *headRefOid*) echo {live} ;; esac\n",
         encoding="utf-8",
     )
     # Every outcome label but the first other is on, so the step must skip that one.
@@ -747,16 +749,16 @@ def test_the_close_step_runs_as_written(
     assert posted.startswith(gate.ROUND_MARKER) is counted
     # The live head reaches the gate under the name it reads; a round that never
     # finished reviewed nothing, so it has no push to name.
-    assert (f"now at `{LATER[:8]}`" in posted) is counted
+    assert (f"now at `{LATER[:8]}`" in posted) is (counted and live == LATER)
 
     # One outcome label on, the other three off; none touched when nothing counted.
     added = [line for line in calls.splitlines() if "--method POST" in line]
     removed = [line for line in calls.splitlines() if "--method DELETE" in line]
     if label:
-        # The stubbed live head is a later commit than the one the round read, so even
-        # an approving round withdraws the approval label.
-        assert result["approval"] == "remove"
-        approves = result["approval"] == "add"
+        # An approving round puts the approval label on, unless the branch moved
+        # during the round: then nothing reviewed the head, and it comes off.
+        approves = label.startswith("approved") and live == SHA
+        assert result["approval"] == ("add" if approves else "remove")
         assert added == [
             (
                 f"api --method POST repos/{REPO}/issues/7/labels "

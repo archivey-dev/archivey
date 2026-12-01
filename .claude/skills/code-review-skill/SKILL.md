@@ -716,17 +716,15 @@ An approval counts only through its `ok:<model>` label, which the required `appr
 status reads (`scripts/review/pr_dashboard.py`). The review loop puts `ok:opus` on and
 takes it off by itself. **A second-model review (Codex, Antigravity, Cursor, Fable)
 whose verdict approves**, conditional included, also does these two things after
-submitting the review:
-
-Only when the pull request's head is still the commit you reviewed: if someone pushed
-since, say so in the review and add no label, since nothing reviewed the new head.
+submitting the review, but only when the pull request's head is still the commit you
+reviewed (if someone pushed since, say so in the review and add no label):
 
 1. Adds the label named for your model, lower case: `ok:codex`, `ok:antigravity`,
    `ok:cursor` or `ok:fable` (`gh pr edit <n> --add-label ok:codex`). Fable's counts on
    the dashboard but not yet toward the deep tier.
 2. Posts a top-level comment whose first line names the commit you reviewed. The
-   dashboard reads only that line, so the header the rules below ask for comes next,
-   then the attribution line and the footer:
+   dashboard reads only that line, so the header that §6 "Open every comment with a
+   header" asks for comes next, then the attribution line and the footer:
 
    ```
    <!-- archivey-approval model=codex sha=<full 40-character SHA you reviewed> -->
