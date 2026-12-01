@@ -187,7 +187,8 @@ OUTCOME_LABELS = {
 #: this workflow's: the gate still reads only the markers. A round that approves puts it
 #: on and any other finished round takes it off; the implementer also takes it off
 #: after a significant change (`address-review-findings` §7). The round marker names
-#: the commit approved.
+#: the commit approved. A round that approves a commit that is no longer the head (a
+#: push during the round) takes it off: nothing reviewed the head it would cover.
 APPROVAL_LABEL = "ok:opus"
 APPROVING_VERDICTS = frozenset({"clean", "approved", "conditional"})
 
@@ -524,7 +525,8 @@ def finish(event: dict) -> Finish:
             f"**Round {rnd} found nothing to fix.**{summary}\n\n"
             "An agent merges it once CI is green"
             + (
-                " and a Codex or Cursor review approves"
+                " and a second model (Codex, Antigravity or Cursor) puts its `ok:` "
+                "label on"
                 if event.get("tier") == "deep"
                 else ""
             )
@@ -602,7 +604,8 @@ def finish(event: dict) -> Finish:
         v.reason,
         outcome,
         tuple(sorted(o for o in set(OUTCOME_LABELS.values()) if o != outcome)),
-        "add" if v.verdict in APPROVING_VERDICTS else "remove",
+        # A push during the round left a head nothing reviewed: no approval for it.
+        "add" if v.verdict in APPROVING_VERDICTS and not unseen else "remove",
     )
 
 

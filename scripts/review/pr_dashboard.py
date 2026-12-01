@@ -135,12 +135,18 @@ class Row:
     stacked_on: str = ""
 
     @property
+    def missing(self) -> list[str]:
+        """The approvals in `needed` that no `ok:` label covers. The one place that
+        decides it, for the dashboard cell and the required status alike."""
+        covered = {
+            "opus": "opus" in self.approvals,
+            "second model": any(m in self.approvals for m in SECOND_MODELS),
+        }
+        return [n for n in self.needed if not covered[n]]
+
+    @property
     def approved(self) -> bool:
-        if "opus" not in self.approvals:
-            return False
-        if "second model" in self.needed:
-            return any(m in self.approvals for m in SECOND_MODELS)
-        return True
+        return not self.missing
 
 
 def _nodes(obj: dict | None, key: str) -> list:
@@ -353,22 +359,20 @@ def approvals_status(row: Row) -> tuple[str, str]:
     tier needs. Commits made since an approval do not fail it: the implementer takes a
     label off after a significant change (`address-review-findings`)."""
     got = [m for m in row.approvals if m == "opus" or m in SECOND_MODELS]
-    count = ("opus" in row.approvals) + (
-        "second model" in row.needed and any(m in row.approvals for m in SECOND_MODELS)
-    )
-    missing = []
-    if "opus" not in row.approvals:
-        missing.append("opus")
-    if "second model" in row.needed and not any(
-        m in row.approvals for m in SECOND_MODELS
-    ):
-        missing.append(", ".join(SECOND_MODELS[:-1]) + " or " + SECOND_MODELS[-1])
-    text = f"{count}/{len(row.needed)} approvals"
+    text = f"{_got_of_needed(row)} approvals"
     if got:
         text += ": " + ", ".join(got)
-    if missing:
-        return "failure", f"{text}; needs {' and '.join(missing)}"
-    return "success", text
+    if row.approved:
+        return "success", text
+    names = {
+        "opus": "opus",
+        "second model": ", ".join(SECOND_MODELS[:-1]) + " or " + SECOND_MODELS[-1],
+    }
+    return "failure", f"{text}; needs {' and '.join(names[n] for n in row.missing)}"
+
+
+def _got_of_needed(row: Row) -> str:
+    return f"{len(row.needed) - len(row.missing)}/{len(row.needed)}"
 
 
 def status_change(row: Row) -> tuple[str, str] | None:
@@ -404,12 +408,7 @@ def _approval_cell(row: Row) -> str:
             parts.append(f"{model} (+{since})")
         else:
             parts.append(model)
-    got = sum(1 for n in row.needed if n == "opus" and "opus" in row.approvals) + sum(
-        1
-        for n in row.needed
-        if n == "second model" and any(m in row.approvals for m in SECOND_MODELS)
-    )
-    cell = f"{got}/{len(row.needed)}"
+    cell = _got_of_needed(row)
     return f"{cell}: {', '.join(parts)}" if parts else cell
 
 

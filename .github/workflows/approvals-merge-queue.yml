@@ -1,0 +1,22 @@
+name: Approvals in the merge queue
+
+# A required status must also report on the merge queue's own commit. The `approvals`
+# commit status (kept by `pr-dashboard.yml` from the `ok:<model>` labels) was checked on
+# the pull request's head before it could enter the queue, and the queue's commit has no
+# labels to read, so this job only passes, under the same name. It lives alone in this
+# file so that no other event can create a check run named `approvals`: a job skipped
+# by its `if:` still leaves one, and it could stand in for the required status on a
+# pull request's head.
+
+on:
+  merge_group:
+
+permissions: {}
+
+jobs:
+  approvals:
+    name: approvals
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Approvals were checked on the pull request before it entered the queue."

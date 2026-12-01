@@ -356,6 +356,14 @@ def test_a_round_puts_the_approval_label_on_or_takes_it_off(
     assert gate.APPROVAL_LABEL == "ok:opus"
 
 
+def test_an_approval_of_a_commit_that_is_no_longer_the_head_is_withdrawn() -> None:
+    """A push during the round means nothing reviewed the head the label would cover."""
+    answer = finish(verdict_file(verdict="approved"), live_head_sha=LATER)
+    assert "Pushed during the round" in answer.comment
+    assert answer.approval == "remove"
+    assert finish(verdict_file(verdict="approved"), live_head_sha=SHA).approval == "add"
+
+
 def test_every_verdict_has_an_outcome_label() -> None:
     assert gate.OUTCOME_LABELS.keys() == gate.VERDICT_STOPS.keys()
     assert gate.OUTCOME_LABELS[gate.DEFAULT_VERDICT] == "changes-requested"
@@ -745,7 +753,10 @@ def test_the_close_step_runs_as_written(
     added = [line for line in calls.splitlines() if "--method POST" in line]
     removed = [line for line in calls.splitlines() if "--method DELETE" in line]
     if label:
-        approves = label.startswith("approved")
+        # The stubbed live head is a later commit than the one the round read, so even
+        # an approving round withdraws the approval label.
+        assert result["approval"] == "remove"
+        approves = result["approval"] == "add"
         assert added == [
             (
                 f"api --method POST repos/{REPO}/issues/7/labels "

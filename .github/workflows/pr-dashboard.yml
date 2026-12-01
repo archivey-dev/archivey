@@ -14,12 +14,14 @@ name: PR dashboard
 # that raise no event here (a CI run finishing, `main` moving under a pull request, a
 # review thread resolved: Actions has no trigger for that, a review by hand).
 #
-# No trigger may attach this job to a pull request's head commit: its check would sit
-# there in progress, or cancelled, which turns that commit's status red. So pull request
-# events come through `pull_request_target`, which runs the base branch's copy and checks
-# it out, never the pull request's code; stacked pull requests are skipped, so that copy
-# is always the default branch's. There is no `pull_request_review` trigger, and nothing
-# is cancelled: a newer event only replaces a queued run.
+# A `pull_request_target` run's check sits on the pull request's head, so this job must
+# never leave it red: nothing is cancelled (a newer event only replaces a queued run),
+# and the job's own check is left out of the CI cell. That trigger runs the base
+# branch's copy and checks it out, never the pull request's code; stacked pull requests
+# are skipped, so that copy is always the default branch's. There is no
+# `pull_request_review` trigger. No job here is named `approvals`, since a skipped job of
+# that name on a head could stand in for the required status; the merge queue's one
+# lives alone in `approvals-merge-queue.yml`.
 #
 # The review loop's closing comment and labels, and the `risk:` label, are made with
 # `GITHUB_TOKEN`, whose events start no workflow run. Those rows refresh when the
@@ -36,8 +38,6 @@ on:
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
-  # A required status must also pass on the merge queue's commit; see the `approvals` job.
-  merge_group:
 
 permissions:
   contents: read
@@ -58,7 +58,6 @@ jobs:
     # holds its own, possibly unmerged, copy of this workflow; the next run from the
     # default branch covers its row.
     if: >-
-      github.event_name != 'merge_group' &&
       (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) &&
       (github.event_name != 'pull_request_target' ||
        github.event.pull_request.base.ref == github.event.repository.default_branch)
@@ -73,14 +72,3 @@ jobs:
         run: |
           python3 scripts/review/pr_dashboard.py | tee -a "$GITHUB_STEP_SUMMARY"
 
-  approvals:
-    # The `approvals` status was checked on the pull request's head before it could
-    # enter the queue; the queue's own commit has no labels to read, so this passes it
-    # there. Its check run carries the same name as the status that branch protection
-    # requires.
-    name: approvals
-    if: github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - run: echo "Approvals were checked on the pull request before it entered the queue."

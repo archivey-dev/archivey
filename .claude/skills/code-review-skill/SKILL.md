@@ -718,15 +718,22 @@ takes it off by itself. **A second-model review (Codex, Antigravity, Cursor, Fab
 whose verdict approves**, conditional included, also does these two things after
 submitting the review:
 
+Only when the pull request's head is still the commit you reviewed: if someone pushed
+since, say so in the review and add no label, since nothing reviewed the new head.
+
 1. Adds the label named for your model, lower case: `ok:codex`, `ok:antigravity`,
    `ok:cursor` or `ok:fable` (`gh pr edit <n> --add-label ok:codex`). Fable's counts on
    the dashboard but not yet toward the deep tier.
-2. Posts a top-level comment whose first line names the commit you reviewed, then one
-   line saying so, then the footer:
+2. Posts a top-level comment whose first line names the commit you reviewed. The
+   dashboard reads only that line, so the header the rules below ask for comes next,
+   then the attribution line and the footer:
 
    ```
    <!-- archivey-approval model=codex sha=<full 40-character SHA you reviewed> -->
-   Codex approves `<short SHA>`.
+
+   ### Codex · approves `<short SHA>`
+
+   **Codex** · <model> · `code-review-skill`
    ```
 
    The dashboard counts the commits made after that SHA. A verdict that does not approve

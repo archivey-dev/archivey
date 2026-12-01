@@ -81,10 +81,12 @@ was reviewed. `OUTCOME_LABELS` in the gate holds the mapping.
 
 **Approvals are labels, and a required status reads them.** An approving round also
 puts `ok:opus` on, and any other finished round takes it off (`APPROVAL_LABEL` in the
-gate). A second model that approves adds its own, `ok:codex`, `ok:antigravity` or
+gate), as does an approving round when someone pushed during it, since nothing reviewed
+the new head. A second model that approves adds its own, `ok:codex`, `ok:antigravity` or
 `ok:cursor`, with a comment naming the commit it approved (`code-review-skill` §6 "The
 approval label"). `pr-dashboard.yml` keeps an `approvals` commit status on each head:
-success once the labels cover the tier, `ok:opus` for light and standard, plus one second
+success once the labels cover the tier (`approvals-merge-queue.yml` passes the same name on
+the merge queue's commit), `ok:opus` for light and standard, plus one second
 model for deep unless the maintainer put `second-model: waived` on it. The implementer
 takes a label off after a significant change, so the approval has to be given again
 (`address-review-findings` §7). Unlike the outcome labels, these are state that the
