@@ -11,6 +11,7 @@ import pytest
 
 from archivey import TruncatedError
 from archivey.internal.streams.respawn import RespawnStream
+from tests.streams_util import OverReadsOnce
 
 _PAYLOAD = bytes(range(256)) * 300  # several skip chunks
 
@@ -72,3 +73,21 @@ def test_a_shorter_respawn_after_the_size_is_known_is_truncated() -> None:
     stream.seek(5000)
     with pytest.raises(TruncatedError, match="member data ended after 1000 of"):
         stream.read(1)
+
+
+def test_a_retry_after_an_over_read_skip_reads_the_right_bytes() -> None:
+    """An inner that over-read during a skip is past the position: the retry opens a
+    fresh one rather than reading on from there."""
+    data = b"abcdefghij"
+    spawns: list[int] = []
+
+    def spawn() -> io.RawIOBase:
+        spawns.append(1)
+        return io.BytesIO(data)  # type: ignore[return-value]
+
+    stream = RespawnStream(spawn, OverReadsOnce(data), size=len(data), what="m")  # type: ignore[arg-type]
+    stream.seek(2)
+    with pytest.raises(ValueError, match="returned"):
+        stream.read(1)
+    assert stream.read(1) == b"c"
+    assert spawns == [1]

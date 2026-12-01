@@ -13,19 +13,24 @@ One row per pull request:
 - **Rounds**: the review loop's closing comments (`ROUND_MARKER`), the count the cap is
   counted in (`dev-docs/review-loop.md`).
 - **Threads**: unresolved review threads.
-- **Approvals**: who approves the pull request and how many commits came after each
-  approval. The loop's approval is the last round's verdict at the commit it names;
-  a second model's is its latest `## Round N · <verdict>` review, whose
-  `**<Reviewer>**` line names it; an `ok:<model>` label also counts, with the commits
-  made after the label went on. That count goes by commit date, so a commit made
-  before the label but pushed after it is missed, until step 2 records the approved
-  commit's SHA with the label. Light and standard need the loop's approval; deep also
-  needs one of `SECOND_MODELS`.
+- **Approvals**: the `ok:<model>` labels on the pull request, and how many commits
+  came after each approval. Only the labels approve, so that the implementer can
+  withdraw an approval by taking its label off after a significant change. The review
+  loop puts `ok:opus` on with an approving round and takes it off with a failing one;
+  whoever adds another model's label posts an approval comment (`APPROVAL_MARKER`)
+  naming the commit approved. The commit count starts from that comment's SHA, else
+  (for `ok:opus`) the last approving round's, else the model's latest approving
+  review's, else the label's time by commit date. Light and standard need `ok:opus`;
+  deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on.
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
   `needs-decision` label, or a `merge: maintainer` pull request that is approved, green
   and mergeable.
+
+It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
+labels cover what the tier needs (`approvals_status`), which branch protection can
+require. It posts only when the status would change.
 
 Stdlib only; GitHub is reached through ``gh``. ``--dry-run`` prints the body and
 changes nothing. The parsing is in pure functions, tested by
@@ -67,6 +72,17 @@ OWN_CHECK = "Update the PR dashboard"
 #: Conclusions that say nothing about the code: a cancelled run is usually superseded.
 NEUTRAL = frozenset({"CANCELLED", "SKIPPED", "NEUTRAL", "STALE"})
 UPDATED_PREFIX = "_Updated "
+#: The commit status this script keeps on each pull request's head, which branch
+#: protection can require. `approvals_status` says what it reads.
+STATUS_CONTEXT = "approvals"
+#: Put on a deep pull request by the maintainer when Opus alone is enough (a port, or a
+#: public name the deep-reviewed plan already covers).
+WAIVER_LABEL = "second-model: waived"
+#: An approval comment's first line: `<!-- archivey-approval model=codex sha=<sha> -->`.
+#: Whoever adds an `ok:<model>` label posts one naming the commit approved.
+APPROVAL_MARKER = "<!-- archivey-approval"
+#: Who may post one: agents post through the maintainer's account.
+APPROVAL_AUTHORS = frozenset({MAINTAINER, *WORKFLOW_AUTHORS})
 
 _FIELD = re.compile(r"(\w+)=(\S+)")
 _REVIEW_HEAD = re.compile(
@@ -111,17 +127,26 @@ class Row:
     behind: bool
     base: str
     head: str
+    head_sha: str
+    #: The `STATUS_CONTEXT` status on the head now, as ``(state, description)``.
+    status: tuple[str, str] | None
     maintainer_merges: bool
     waits: list[str] = field(default_factory=list)
     stacked_on: str = ""
 
     @property
+    def missing(self) -> list[str]:
+        """The approvals in `needed` that no `ok:` label covers. The one place that
+        decides it, for the dashboard cell and the required status alike."""
+        covered = {
+            "opus": "opus" in self.approvals,
+            "second model": any(m in self.approvals for m in SECOND_MODELS),
+        }
+        return [n for n in self.needed if not covered[n]]
+
+    @property
     def approved(self) -> bool:
-        if "opus" not in self.approvals:
-            return False
-        if "second model" in self.needed:
-            return any(m in self.approvals for m in SECOND_MODELS)
-        return True
+        return not self.missing
 
 
 def _nodes(obj: dict | None, key: str) -> list:
@@ -144,8 +169,13 @@ def _commits_after_time(commits: list[dict], at: str) -> int:
     return sum(1 for c in commits if c["commit"].get("committedDate", "") > at)
 
 
-def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
-    approvals: dict[str, int | None] = {}
+def _records(pr: dict) -> dict[str, tuple[str, str]]:
+    """The approved commit each model's latest approval names: ``(kind, sha)``.
+
+    An approval comment (`APPROVAL_MARKER`) by a trusted author wins; then, for the
+    loop, the last round's marker when its verdict approves; for another model, its
+    latest approving review. The kind only says where the SHA came from."""
+    records: dict[str, tuple[str, str]] = {}
 
     rounds = []
     for c in _nodes(pr, "comments"):
@@ -160,13 +190,13 @@ def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
         _, last = max(rounds, key=lambda r: r[0])
         verdict = last.get("verdict", "").rstrip("->")
         if verdict in APPROVING_ROUND and last.get("sha"):
-            approvals["opus"] = _commits_after_sha(commits, last["sha"].rstrip("->"))
+            records["opus"] = ("round", last["sha"].rstrip("->"))
 
     latest: dict[str, tuple[str, str, str]] = {}
     for r in _nodes(pr, "reviews"):
-        parsed = parse_review(r.get("body") or "")
         if _login(r) not in TRUSTED_REVIEWERS:
             continue
+        parsed = parse_review(r.get("body") or "")
         # The loop's rounds are read above.
         if not parsed or parsed[0] == "opus" or parsed[0] not in KNOWN_MODELS:
             continue
@@ -175,30 +205,46 @@ def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
         if model not in latest or at >= latest[model][0]:
             latest[model] = (at, verdict, ((r.get("commit") or {}).get("oid") or ""))
     for model, (_, verdict, sha) in latest.items():
-        if verdict == "approve":
-            approvals[model] = _commits_after_sha(commits, sha)
+        if verdict == "approve" and sha:
+            records[model] = ("review", sha)
 
+    # Comments come oldest first, so the last one per model wins.
+    for c in _nodes(pr, "comments"):
+        if _login(c) not in APPROVAL_AUTHORS:
+            continue
+        line = (c.get("body") or "").split("\n", 1)[0]
+        if line.startswith(APPROVAL_MARKER + " "):
+            fields = dict(_FIELD.findall(line))
+            model = fields.get("model", "")
+            sha = fields.get("sha", "").rstrip("->")
+            if model in KNOWN_MODELS and sha:
+                records[model] = ("comment", sha)
+    return records
+
+
+def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
+    """Model -> commits made after its approval, for each `ok:<model>` label on."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    models = sorted(
+        (n[3:] for n in labels if n.startswith("ok:") and n[3:] in KNOWN_MODELS),
+        key=lambda m: (m != "opus", m),
+    )
+    records = _records(pr)
     label_times: dict[str, str] = {}
     for ev in _nodes(pr, "timelineItems"):
         name = (ev.get("label") or {}).get("name", "")
         if name.startswith("ok:"):
-            label_times[name] = max(
-                label_times.get(name, ""), ev.get("createdAt") or ""
+            label_times[name[3:]] = max(
+                label_times.get(name[3:], ""), ev.get("createdAt") or ""
             )
-    for name in sorted(labels):
-        if name.startswith("ok:"):
-            model = name[3:]
-            since = (
-                _commits_after_time(commits, label_times[name])
-                if name in label_times
-                else None
-            )
-            earlier = approvals.get(model)
-            if since is None:
-                approvals.setdefault(model, None)
-            else:
-                approvals[model] = since if earlier is None else min(earlier, since)
+    approvals: dict[str, int | None] = {}
+    for model in models:
+        if model in records:
+            approvals[model] = _commits_after_sha(commits, records[model][1])
+        elif model in label_times:
+            approvals[model] = _commits_after_time(commits, label_times[model])
+        else:
+            approvals[model] = None
     return approvals
 
 
@@ -210,6 +256,8 @@ def ci_state(rollup: dict | None) -> str:
     for c in _nodes(rollup, "contexts"):
         if c.get("__typename") == "StatusContext":
             name, at = c.get("context", ""), c.get("createdAt") or ""
+            if name == STATUS_CONTEXT:
+                continue
             state = c.get("state") or ""
             result = {
                 "SUCCESS": "success",
@@ -254,7 +302,17 @@ def summarize(pr: dict) -> Row:
     )
     head = _nodes(pr, "headCommit")
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
-    needed = ["opus", "second model"] if tier == "deep" else ["opus"]
+    deep = tier == "deep" and WAIVER_LABEL not in labels
+    needed = ["opus", "second model"] if deep else ["opus"]
+    current = next(
+        (
+            (str(c.get("state") or "").lower(), c.get("description") or "")
+            for c in _nodes(rollup, "contexts")
+            if c.get("__typename") == "StatusContext"
+            and c.get("context") == STATUS_CONTEXT
+        ),
+        None,
+    )
     row = Row(
         number=pr["number"],
         title=pr.get("title", ""),
@@ -274,6 +332,8 @@ def summarize(pr: dict) -> Row:
         behind=pr.get("mergeStateStatus") == "BEHIND",
         base=pr.get("baseRefName", ""),
         head=pr.get("headRefName", ""),
+        head_sha=pr.get("headRefOid", ""),
+        status=current,
         maintainer_merges="merge: maintainer" in labels,
     )
     requested = {
@@ -292,6 +352,33 @@ def summarize(pr: dict) -> Row:
     ):
         row.waits.append("merge")
     return row
+
+
+def approvals_status(row: Row) -> tuple[str, str]:
+    """The `STATUS_CONTEXT` commit status: success once the `ok:` labels cover what the
+    tier needs. Commits made since an approval do not fail it: the implementer takes a
+    label off after a significant change (`address-review-findings`)."""
+    got = [m for m in row.approvals if m == "opus" or m in SECOND_MODELS]
+    text = f"{_got_of_needed(row)} approvals"
+    if got:
+        text += ": " + ", ".join(got)
+    if row.approved:
+        return "success", text
+    names = {
+        "opus": "opus",
+        "second model": ", ".join(SECOND_MODELS[:-1]) + " or " + SECOND_MODELS[-1],
+    }
+    return "failure", f"{text}; needs {' and '.join(names[n] for n in row.missing)}"
+
+
+def _got_of_needed(row: Row) -> str:
+    return f"{len(row.needed) - len(row.missing)}/{len(row.needed)}"
+
+
+def status_change(row: Row) -> tuple[str, str] | None:
+    """The status to post on the head, or ``None`` when it already says this."""
+    want = approvals_status(row)
+    return None if row.status == want else want
 
 
 def summarize_all(prs: list[dict]) -> list[Row]:
@@ -321,12 +408,7 @@ def _approval_cell(row: Row) -> str:
             parts.append(f"{model} (+{since})")
         else:
             parts.append(model)
-    got = sum(1 for n in row.needed if n == "opus" and "opus" in row.approvals) + sum(
-        1
-        for n in row.needed
-        if n == "second model" and any(m in row.approvals for m in SECOND_MODELS)
-    )
-    cell = f"{got}/{len(row.needed)}"
+    cell = _got_of_needed(row)
     return f"{cell}: {', '.join(parts)}" if parts else cell
 
 
@@ -379,9 +461,10 @@ def render(rows: list[Row], updated: str) -> str:
         "edits here are overwritten._\n\n"
         f"## Waiting on the maintainer ({len(waiting)})\n\n{_table(waiting)}\n\n"
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
-        "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed, "
-        "then who approved and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)}. Maintainer: decision, review (requested from the "
+        "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
+        "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
+        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`. "
+        "Maintainer: decision, review (requested from the "
         "maintainer), merge (`merge: maintainer`, approved, green), merges (the maintainer's "
         "to merge, not ready yet)."
         "</sub>\n"
@@ -407,7 +490,7 @@ query($owner: String!, $name: String!, $after: String) {
     pullRequests(states: OPEN, first: 20, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title url isDraft baseRefName headRefName mergeable mergeStateStatus
+        number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
         labels(first: 50) { nodes { name } }
         reviewRequests(first: 20) {
           nodes { requestedReviewer { ... on User { login } } }
@@ -424,7 +507,7 @@ query($owner: String!, $name: String!, $after: String) {
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion startedAt }
-                    ... on StatusContext { context state createdAt }
+                    ... on StatusContext { context state description createdAt }
                   }
                 }
               }
@@ -522,6 +605,33 @@ def write(repo: str, body: str) -> str:
     return f"updated {issue['html_url']}"
 
 
+def post_statuses(repo: str, rows: list[Row], target_url: str) -> list[str]:
+    """Set the `STATUS_CONTEXT` status on each head whose status changed."""
+    done = []
+    for row in rows:
+        change = status_change(row)
+        if change is None or not row.head_sha:
+            continue
+        state, description = change
+        payload = {
+            "state": state,
+            "context": STATUS_CONTEXT,
+            "description": description[:140],
+            "target_url": target_url,
+        }
+        _gh(
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/statuses/{row.head_sha}",
+            "--input",
+            "-",
+            stdin=json.dumps(payload),
+        )
+        done.append(f"#{row.number}: {state} ({description})")
+    return done
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument(
@@ -535,8 +645,14 @@ def main(argv: list[str] | None = None) -> int:
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)
+        for row in rows:
+            if (change := status_change(row)) is not None:
+                print(f"would set {STATUS_CONTEXT} on #{row.number}: {change}")
         return 0
-    print(write(args.repo, body))
+    result = write(args.repo, body)
+    print(result)
+    for line in post_statuses(args.repo, rows, result.split(" ", 1)[1]):
+        print(f"- {STATUS_CONTEXT} {line}")
     return 0
 
 

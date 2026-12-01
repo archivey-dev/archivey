@@ -42,7 +42,8 @@ the pull request's ``updated_at`` in the webhook, which labelling bumps; see
      "shape": ["inline finding 123 has no `### K<n> ·` heading"]}
     -> {"verdict": "findings", "stop": false, "counted": true,
         "comment": "...", "reason": "...", "label": "changes-requested",
-        "unlabel": ["approved", "approved-with-fixes", "needs-decision"]}
+        "unlabel": ["approved", "approved-with-fixes", "needs-decision"],
+        "approval": "remove"}
 
 ``verdict`` is the file the reviewing agent wrote, or ``null`` when it wrote none.
 ``head_sha`` is the commit the round checked out and read; ``live_head_sha`` is the
@@ -50,7 +51,8 @@ branch's head when the round closed, and when the two differ the comment says wh
 commits the review did not see.
 The comment says what happened and what the implementer does next, and it carries
 the marker that makes the round count. ``label`` is the outcome label the workflow puts
-on, taking the ``unlabel`` ones off; see `OUTCOME_LABELS`.
+on, taking the ``unlabel`` ones off; see `OUTCOME_LABELS`. ``approval`` says whether
+to put `APPROVAL_LABEL` on or take it off.
 
 ``shape`` lists what the round's posts missed of the posting shape
 (`scripts/review/review_shape.py`); the comment lists it and the marker counts it.
@@ -178,6 +180,17 @@ OUTCOME_LABELS = {
     "findings": "changes-requested",
     "decision": "needs-decision",
 }
+
+
+#: The loop's approval, which the required `approvals` commit status reads
+#: (`scripts/review/pr_dashboard.py`). Unlike the outcome labels it is state, but not
+#: this workflow's: the gate still reads only the markers. A round that approves puts it
+#: on and any other finished round takes it off; the implementer also takes it off
+#: after a significant change (`address-review-findings` §7). The round marker names
+#: the commit approved. A round that approves a commit that is no longer the head (a
+#: push during the round) takes it off: nothing reviewed the head it would cover.
+APPROVAL_LABEL = "ok:opus"
+APPROVING_VERDICTS = frozenset({"clean", "approved", "conditional"})
 
 
 def _footer(repository: str) -> str:
@@ -445,6 +458,8 @@ class Finish:
     label: str = ""
     #: The other outcome labels, to take off when `label` goes on.
     unlabel: tuple[str, ...] = ()
+    #: ``add`` or ``remove`` `APPROVAL_LABEL`, or empty to leave it alone.
+    approval: str = ""
 
 
 def finish(event: dict) -> Finish:
@@ -510,7 +525,8 @@ def finish(event: dict) -> Finish:
             f"**Round {rnd} found nothing to fix.**{summary}\n\n"
             "An agent merges it once CI is green"
             + (
-                " and a Codex or Cursor review approves"
+                " and a second model (Codex, Antigravity or Cursor) puts its `ok:` "
+                "label on"
                 if event.get("tier") == "deep"
                 else ""
             )
@@ -588,6 +604,8 @@ def finish(event: dict) -> Finish:
         v.reason,
         outcome,
         tuple(sorted(o for o in set(OUTCOME_LABELS.values()) if o != outcome)),
+        # A push during the round left a head nothing reviewed: no approval for it.
+        "add" if v.verdict in APPROVING_VERDICTS and not unseen else "remove",
     )
 
 

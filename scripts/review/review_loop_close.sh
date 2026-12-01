@@ -96,3 +96,20 @@ if [ -n "$label" ]; then
   gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" \
     -f "labels[]=$label" --silent || true
 fi
+
+# The loop's approval label, which the required `approvals` status reads
+# (scripts/review/pr_dashboard.py). A failure here must not fail the round either; the
+# dashboard's next run reports what is on.
+approval="$(jq -r '.approval // ""' /tmp/finish.json)"
+approval_label="ok:opus"
+case "$approval" in
+  add)
+    gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" \
+      -f "labels[]=$approval_label" --silent || true
+    ;;
+  remove)
+    gh api --method DELETE \
+      "repos/$GITHUB_REPOSITORY/issues/$PR/labels/$approval_label" --silent \
+      2>/dev/null || true
+    ;;
+esac

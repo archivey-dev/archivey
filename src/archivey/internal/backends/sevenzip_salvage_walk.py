@@ -15,6 +15,8 @@ without decoding::
                           chain breaks      -> a stream up to its last whole chunk;
                                                search from where it breaks
                           chain runs to end -> a cut stream; the walk ends
+                                               (at 32, not when cut inside a
+                                               first 01 chunk)
       LZMA1 at p == 32?   one stream, size unknown; search from p + 1
       nothing             -> search from p
 
@@ -1015,6 +1017,20 @@ class StreamFinder:
         self.work_cut = (low, high)
 
 
+def _cut_in_first_plain_chunk(reader: ChunkReader, chain: Chain) -> bool:
+    """Whether the cut ends ``chain`` inside its first chunk, an uncompressed one.
+    Its plain bytes have nothing to check, so only the chunk header's ``01`` says a
+    stream starts there, and ciphertext starts that way 1 time in 256 when the cut
+    leaves less than 64 KiB after offset 32 (an AES folder cut short was listed as
+    content). At offset 32 such a chain is not a
+    stream (maintainer, 2026-12-01)."""
+    return (
+        chain.status == "cut"
+        and chain.end == chain.start
+        and reader.read(chain.start, 1) == b"\x01"
+    )
+
+
 def _walk_from(
     reader: CachedReader,
     read_at: ReadAt,
@@ -1033,6 +1049,14 @@ def _walk_from(
             result.copy = copy
             return None
         chain = scan_chain(reader, pos, end)
+        if (
+            chain is not None
+            and pos == SIGNATURE_HEADER_SIZE
+            and _cut_in_first_plain_chunk(reader, chain)
+        ):
+            # At a later walk position, the stream before it ending there confirms
+            # the place; at offset 32 only the bytes do.
+            chain = None
         if chain is not None and (
             chain.status != "broken" or first_lzma_chunk_decodes(reader, chain, cap)
         ):

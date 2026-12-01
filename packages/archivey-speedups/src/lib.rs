@@ -136,7 +136,8 @@ fn input<'a>(obj: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
 // PyO3 raises `OverflowError` for an int outside a parameter's Rust type, with a
 // message that differs by platform (a C `long` has 32 bits on Windows). These
 // parameter types raise `ValueError` with a fixed message instead. A non-int still
-// raises PyO3's `TypeError`, prefixed with the argument's name.
+// raises PyO3's `TypeError`. PyO3 adds a note (PEP 678) naming the argument to
+// either error.
 
 /// `obj` as a `T`, or `out_of_range()` for an int outside `T`.
 fn int_arg<'py, T>(
@@ -540,7 +541,7 @@ impl BranchState {
 
 macro_rules! branch_decoder {
     ($rust:ident, $name:literal, $kind:expr) => {
-        #[pyclass(skip_from_py_object, module = "archivey_speedups.filters", name = $name)]
+        #[pyclass(module = "archivey_speedups.filters", name = $name)]
         #[derive(Clone)]
         struct $rust {
             inner: BranchState,
@@ -615,11 +616,7 @@ branch_decoder!(RiscvDecoder, "RiscvDecoder", Branch::Riscv);
 
 /// Traditional PKWARE encryption (ZipCrypto): a stream cipher, so `decrypt()` returns
 /// exactly as many bytes as it is given.
-#[pyclass(
-    skip_from_py_object,
-    module = "archivey_speedups.zipcrypto",
-    name = "Decryptor"
-)]
+#[pyclass(module = "archivey_speedups.zipcrypto", name = "Decryptor")]
 #[derive(Clone)]
 struct ZipCryptoDecryptor {
     keys: zipcrypto::Keys,
@@ -694,11 +691,7 @@ impl ZipCryptoDecryptor {
 ///
 /// `max_length` bounds what each call decodes, `flush()` included: the kernel's
 /// final, uncapped pass runs only once less than one code of input is left.
-#[pyclass(
-    skip_from_py_object,
-    module = "archivey_speedups.lzw",
-    name = "Decompressor"
-)]
+#[pyclass(module = "archivey_speedups.lzw", name = "Decompressor")]
 #[derive(Clone)]
 struct LzwDecompressor {
     inner: lzw::LzwState,
@@ -1114,11 +1107,7 @@ fn lzx_error_again(err: &(u8, String)) -> PyErr {
 /// symbols may need the first bytes after it: call `flush()` at the end of the input
 /// for the rest. After `flush()` the kernel reads up to two zero bytes past the
 /// input, as libmspack's lzxd does.
-#[pyclass(
-    skip_from_py_object,
-    module = "archivey_speedups.lzx",
-    name = "Decompressor"
-)]
+#[pyclass(module = "archivey_speedups.lzx", name = "Decompressor")]
 #[derive(Clone)]
 struct LzxDecompressor {
     inner: lzx::LzxDecoder,

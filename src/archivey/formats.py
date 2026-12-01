@@ -520,9 +520,15 @@ class ForwardStream:
         # Set once decompress() has handed the rest of the bytes to a decoded stream.
         self._handed_off = False
         # The stream take() returned last, until the walk moves past its bytes.
-        self._taken: _TakenBytes | None = None
+        self._taken: _TakenBytes | _TakenView | None = None
         # Bytes counted in ``_offset`` that are not skipped yet (``_skip_later``).
         self._owed = 0
+        # Internal, set by the adapter; not for plugins. ``_view_fn(offset, n)``
+        # returns a seekable view of the archive's ``n`` bytes at ``offset``, when
+        # the stream reads a seekable source of its own (a plain file, not a pipe
+        # or a decoded layer) and that source holds them (``_view_of_taken``).
+        # ``None`` when the source ends first.
+        self._view_fn: Callable[[int, int], BinaryIO | None] | None = None
 
     @property
     def offset(self) -> int:
@@ -697,6 +703,7 @@ class _TakenBytes(io.RawIOBase):
 
     def __init__(self, forward: ForwardStream, n: int) -> None:
         self._forward = forward
+        self.start = forward.offset
         self.end = forward.offset + n
         # Set once the walk moved past these bytes: a read then is a plugin bug.
         self.ended = False
@@ -726,6 +733,92 @@ class _TakenBytes(io.RawIOBase):
             buffer[got : got + len(data)] = data
             got += len(data)
         return got
+
+
+class _TakenView(io.RawIOBase):
+    """A seekable view of the bytes a :meth:`ForwardStream.take` stream holds, up to
+    ``end``, read at its own position (``_view_of_taken``). Internal."""
+
+    # What close() reads, set before __init__ runs.
+    _view: BinaryIO | None = None
+
+    def __init__(self, view: BinaryIO, end: int) -> None:
+        self._view = view
+        self.end = end
+        # Set once the walk moved past these bytes: a read then is a bug.
+        self.ended = False
+
+    def _check(self) -> None:
+        if self.ended:
+            raise ArchiveyUsageError(
+                "the stream ForwardStream.take() returned was read after the walk "
+                "moved past its bytes"
+            )
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def readinto(self, buffer: Any) -> int:
+        self._check()
+        assert self._view is not None
+        data = self._view.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._check()
+        assert self._view is not None
+        return self._view.read(-1 if size is None else size)
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._check()
+        assert self._view is not None
+        return self._view.seek(offset, whence)
+
+    @override
+    def tell(self) -> int:
+        assert self._view is not None
+        return self._view.tell()
+
+    @override
+    def close(self) -> None:
+        if not self.closed and self._view is not None:
+            self._view.close()
+        super().close()
+
+
+def _view_of_taken(data: BinaryIO) -> BinaryIO:
+    """Internal (``ReaderContext.open_nested``): ``data``, or a seekable view of the
+    same bytes when ``data`` is what :meth:`ForwardStream.take` returned last, nothing
+    has read it yet, and its stream reads a seekable source that holds them all
+    (``_view_fn``). The view takes ``data``'s place, which refuses reads from then
+    on, so the inner archive's reader can go back (``TarReader``'s salvage
+    confirmations) while the public ``take()`` stream stays forward-only.
+
+    The view reads the source at its own position, so the walk's offset does not move
+    while it is read: the walk resumes after the bytes as after any ``take()``
+    (``_end_take``). When the source ends inside them, ``data`` stays, and raises
+    ``TruncatedError`` at the cut."""
+    if not isinstance(data, _TakenBytes) or data.ended:
+        return data
+    forward = data._forward
+    view_fn = forward._view_fn
+    if view_fn is None or forward._taken is not data or forward._offset != data.start:
+        return data
+    view = view_fn(data.start, data.end - data.start)
+    if view is None:
+        return data
+    data.ended = True
+    taken = forward._taken = _TakenView(view, data.end)
+    return cast(BinaryIO, taken)
 
 
 class _SpanningCheck(Protocol):

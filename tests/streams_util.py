@@ -893,3 +893,21 @@ def rapidgzip_soft_end_length(path: str) -> int | None:
     with no error; ``None`` where it raises or aborts instead (:func:`rapidgzip_soft_end`)."""
     end = rapidgzip_soft_end(path)
     return None if end is None else end[0]
+
+
+class OverReadsOnce(io.RawIOBase):
+    """A forward-only stream over ``data`` whose first ``read(n)`` returns ``n + 1``
+    bytes: a broken inner, for the owners that must not lose their place after it."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+        self._broken = True
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        if self._broken and n > 0:
+            self._broken = False
+            return self._data.read(n + 1)
+        return self._data.read(n)
