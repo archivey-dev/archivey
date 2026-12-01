@@ -822,8 +822,9 @@ ours.
 - **Whether to salvage past a rejected header.** The walker validates each header at its
   offset, so a listing could resync past a bad one, as GNU tar does ("Skipping to next
   header"), instead of raising `CorruptionError` after the members before it. It would
-  not settle the missing-trailer ambiguity, which is in the bytes. What would answer it:
-  whether a real caller needs it; `IDEAS.md` lists salvage mode as *Needs design*.
+  not settle the missing-trailer ambiguity, which is in the bytes. Answered: the
+  default still raises, and `open_archive(salvage=True)` does this search
+  ([salvage design](../investigations/salvage-design.md) §11, step 3).
 
 ## 8. Verify
 
