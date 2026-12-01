@@ -11,12 +11,12 @@ name: archivey-speedups wheels
 #   • Run workflow -> target=pypi                            -> real PyPI from the ref
 #
 # Wheels: one abi3 wheel (CPython 3.11 and later) per platform, plus one wheel per
-# free-threaded CPython (3.13t, 3.14t), which abi3 does not cover. maturin gets each
+# free-threaded CPython (3.14t), which abi3 does not cover. maturin gets each
 # interpreter as a path. On Linux the build runs in the pypa manylinux_2_28 or
-# musllinux_1_2 image, whose interpreters live in /opt/python; those images no longer
-# ship free-threaded 3.13, so the build installs uv's. A 3.13t wheel matters even though
-# 3.13t's free threading is experimental: no environment marker tells 3.13t from 3.13,
-# so without one `archivey[speedups]` would fall back to the sdist and need Rust.
+# musllinux_1_2 image, whose interpreters live in /opt/python. No 3.13t wheel: PyO3
+# 0.29 and later refuse free-threaded CPython below 3.14, where free threading was
+# still experimental. No environment marker tells 3.13t from 3.13, so on 3.13t
+# `archivey[speedups]` falls back to the sdist, which PyO3 refuses to build.
 # Each wheel, on every platform, is installed in a clean environment with archivey from
 # this checkout and runs the package's own tests (test_api.py, test_parity.py) with
 # SPEEDUPS_REQUIRED=1, so a wheel that does not import fails instead of skipping. The abi3
@@ -126,14 +126,14 @@ jobs:
         uses: astral-sh/setup-uv@v5
       - name: Pythons for the build (macOS, Windows) and the tests
         if: matrix.libc != 'musl'
-        run: uv python install 3.11 3.14 3.13t 3.14t
+        run: uv python install 3.11 3.14 3.14t
       - name: Interpreter paths for maturin
         run: |
           # Outside Linux maturin builds on the host; on Linux, in the pypa image.
           if [ "${{ runner.os }}" = Linux ]; then
-            echo "INTERPRETERS=/opt/python/cp311-cp311/bin/python /usr/local/bin/python3.13t /opt/python/cp314-cp314t/bin/python" >> "$GITHUB_ENV"
+            echo "INTERPRETERS=/opt/python/cp311-cp311/bin/python /opt/python/cp314-cp314t/bin/python" >> "$GITHUB_ENV"
           else
-            echo "INTERPRETERS=$(uv python find 3.11) $(uv python find 3.13t) $(uv python find 3.14t)" >> "$GITHUB_ENV"
+            echo "INTERPRETERS=$(uv python find 3.11) $(uv python find 3.14t)" >> "$GITHUB_ENV"
           fi
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b  # v1.51.0
@@ -144,13 +144,6 @@ jobs:
           # The pypa image, not maturin-action's default musl cross image: it has the
           # interpreters the paths above name.
           container: ${{ matrix.manylinux && format('quay.io/pypa/{0}_{1}', matrix.manylinux, matrix.target) || '' }}
-          # The pypa images dropped free-threaded 3.13, so it comes from uv's builds
-          # (python-build-standalone, the same ones the tests run on).
-          before-script-linux: |
-            # uv pinned here and in the musl test below; keep the two in step.
-            /opt/python/cp312-cp312/bin/python -m pip install -q 'uv==0.13.9'
-            /opt/python/cp312-cp312/bin/python -m uv python install 3.13t
-            ln -sf "$(/opt/python/cp312-cp312/bin/python -m uv python find 3.13t)" /usr/local/bin/python3.13t
           args: --release --locked --out ${{ github.workspace }}/dist -i ${{ env.INTERPRETERS }}
       - name: List wheels
         run: ls -l dist/
@@ -158,7 +151,7 @@ jobs:
         if: matrix.libc != 'musl'
         run: |
           set -euo pipefail
-          for py in 3.11 3.14 3.13t 3.14t; do
+          for py in 3.11 3.14 3.14t; do
             case "$py" in
               *t) wheel="$(ls dist/*-cp${py//[.t]/}-cp${py//./}-*.whl)" ;;
               *)  wheel="$(ls dist/*-abi3-*.whl)" ;;
@@ -183,10 +176,7 @@ jobs:
         run: |
           # Read-only: the container cannot change the wheels the next step uploads.
           docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD":/w:ro -w /w "quay.io/pypa/musllinux_1_2_${{ matrix.target }}" sh -euc '
-            # No free-threaded 3.13 in the image: test that wheel on the uv build, as built.
-            /opt/python/cp312-cp312/bin/python -m pip install -q "uv==0.13.9"
-            /opt/python/cp312-cp312/bin/python -m uv python install 3.13t
-            for tag in cp311-cp311 cp314-cp314 cp313-cp313t cp314-cp314t; do
+            for tag in cp311-cp311 cp314-cp314 cp314-cp314t; do
               case "$tag" in
                 *t) wheel="$(ls dist/*-"$tag"-*.whl)" ;;
                 *)  wheel="$(ls dist/*-abi3-*.whl)" ;;
@@ -194,7 +184,6 @@ jobs:
               echo "$tag: $wheel"
               rm -rf /tmp/venv
               py="/opt/python/$tag/bin/python"
-              [ "$tag" != cp313-cp313t ] || py="$(/opt/python/cp312-cp312/bin/python -m uv python find 3.13t)"
               "$py" -m venv /tmp/venv
               /tmp/venv/bin/pip install -q "$wheel" . pytest
               SPEEDUPS_REQUIRED=1 /tmp/venv/bin/python -m pytest -q -c /dev/null \

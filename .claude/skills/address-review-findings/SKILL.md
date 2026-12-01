@@ -474,6 +474,19 @@ or a decision that turned into a new code path or a redesign, and say so in your
 disposition comment. The workflow lets that label through and trusts your judgement, so
 do not spend a round on fixes the review already described.
 
+**Take stale approval labels off.** Approvals are the `ok:<model>` labels (`ok:opus`,
+`ok:codex`, `ok:antigravity`, `ok:cursor`, `ok:fable`); the required `approvals` status
+passes once they cover the tier, and the PR dashboard shows the commits pushed since
+each. After you push a **significant change** since an approval, take that model's
+label off (`gh pr edit <n> --remove-label ok:codex`) and say so in your disposition
+comment, so the approval has to be given again. Significant means what would make a
+review ask to see it: a new code path, a changed contract or behaviour, a redesign, or a
+fix that grew beyond what the reviewer described. A conditional approval's own fixes, a
+merge of `main` with no conflict to resolve, a rename, docs or comments are not. The loop
+puts `ok:opus` back with its next approving round; a second model puts its label back
+with its recheck. Never add an `ok:` label yourself for a review you did not run, and
+never `second-model: waived`, which is the maintainer's.
+
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a
 straightforward PR (on
