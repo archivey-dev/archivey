@@ -3600,7 +3600,7 @@ def test_missing_unrar_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     assert [m.name for m in exc_info.value.missing] == ["unrar"]
 
 
-def test_missing_unrar_is_searched_once_and_does_not_probe(
+def test_missing_unrar_is_not_searched_again_and_does_not_probe(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A ``which`` miss is kept while ``PATH`` and its folders are unchanged (issue
@@ -3626,11 +3626,12 @@ def test_missing_unrar_is_searched_once_and_does_not_probe(
 
     monkeypatch.setattr(shutil, "which", count_which)
     monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", count_probe)
-    for _ in range(2):
-        with pytest.raises(PackageNotInstalledError, match="RARLAB"):
-            rar_unrar.find_rarlab_unrar()
-
-    assert which_calls == 4  # unrar and rar, a confirmed miss each: then kept
+    with pytest.raises(PackageNotInstalledError, match="RARLAB"):
+        rar_unrar.find_rarlab_unrar()
+    assert which_calls == 4  # unrar and rar: a miss and its confirmation each
+    with pytest.raises(PackageNotInstalledError, match="RARLAB"):
+        rar_unrar.find_rarlab_unrar()
+    assert which_calls == 4  # both misses kept: not searched again
     assert probe_calls == 0
 
 

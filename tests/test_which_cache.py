@@ -44,8 +44,9 @@ def test_a_miss_is_not_searched_again_on_the_same_path(
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     assert which("archivey-test-tool", path_env) is None
+    assert searches == ["archivey-test-tool"] * 2  # the miss, then its confirmation
     assert which("archivey-test-tool", path_env) is None
-    assert searches == ["archivey-test-tool"] * 2  # a miss is confirmed once
+    assert len(searches) == 2  # kept: not searched again
 
 
 def test_a_tool_installed_after_a_miss_is_found(
@@ -113,8 +114,9 @@ def test_the_unar_finder_searches_once_after_a_miss(
 
     monkeypatch.setenv("PATH", str(tmp_path))
     assert _finder._candidates(None) == []
-    assert _finder._candidates(None) == []
     assert sorted(searches) == sorted(_finder._names * 2)
+    assert _finder._candidates(None) == []
+    assert len(searches) == 2 * len(_finder._names)  # kept: not searched again
 
 
 def test_a_kept_miss_expires(
