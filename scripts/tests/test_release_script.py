@@ -514,6 +514,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 NOT_RELEASE_GATES = {
     "benchmark-wall.yml": "the release checklist §2 runs the benchmark by hand",
     "conflict-notice.yml": "comments on conflicted pull requests; it tests nothing",
+    "pr-dashboard.yml": "rewrites the PR dashboard issue; it tests nothing",
     "dmg-macos.yml": "it checks the DMG test writer and reader against Apple's tools; "
     "a new check, so it starts outside the gates until its runs have been green",
     "ppmd-native-stress.yml": "it finds pyppmd's known native crashes, which archivey "
@@ -711,6 +712,7 @@ def test_next_release_line(
 #: Scheduled workflows whose failures do not open an issue, with the reason.
 NOT_ALERTED = {
     "conflict-notice.yml": "runs hourly and only comments on pull requests",
+    "pr-dashboard.yml": "runs every 30 minutes; the issue's stale `Updated` line shows a failure",
 }
 
 
