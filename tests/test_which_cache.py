@@ -55,6 +55,11 @@ def test_a_tool_installed_after_a_miss_is_found(
 ) -> None:
     folder = tmp_path / "bin"
     folder.mkdir()
+    # Windows stamps folder times from a clock that ticks every few milliseconds:
+    # an install in the same tick as the mkdir leaves the folder time unchanged
+    # (the kept miss then holds until MISS_SECONDS). Backdate the folder so the
+    # install is a visible change, as it is for any folder older than one tick.
+    os.utime(folder, ns=(0, 0))
     assert which("archivey-test-tool", str(folder)) is None
     installed = _install(folder, "archivey-test-tool")
     found = which("archivey-test-tool", str(folder))
