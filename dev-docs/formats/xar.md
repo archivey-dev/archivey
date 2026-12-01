@@ -75,6 +75,13 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
   Miniconda installers), and bsdtar 3.7 joins the two into `DistributionDistribution`. A second
   name that differs raises `CorruptionError`. `max_members` is checked as each `<file>` opens. The TOC
   digest is then checked over the compressed TOC bytes, as Apple's `xar` computes it.
+- **Name codec report (known limit).** A base64 name is decoded one component at a time,
+  and `raw_name` is the joined path, so `MEMBER_NAME_FALLBACK_ENCODING` names the codec
+  for the joined path. The two differ only under a fallback that does not read every ASCII
+  byte as ASCII (UTF-16, UTF-7, ISO-2022-JP): a base64 directory `b"\xe9a"` with a leaf
+  `b"A\xdc"` under `utf-16-le` is reported as `utf-16-le`, though the leaf was escaped.
+  Exact reports need a plugin call that states the codec, which is an open choice (Codex
+  C3 on #1863).
 - **Hard links.** Apple's `xar` and bsdtar mark the entry that holds the data
   `<type link="original">hardlink</type>` (listed as a `FILE`) and every other name
   `<type link="ID">hardlink</type>`. bsdtar can write a link before its original, so a

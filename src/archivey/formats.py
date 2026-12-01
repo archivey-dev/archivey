@@ -1237,8 +1237,8 @@ class ReaderContext:
         ``raw_name``, so set ``raw_name`` to the stored bytes and pass it here whole,
         adding anything else (a ``./`` in front) to the text this returns. A reader that
         decodes a stored path one component at a time gets the codec for the whole
-        path, which differs only for a fallback that does not read ASCII bytes as
-        ASCII (UTF-16).
+        path, which differs only for a fallback that does not read every ASCII byte as
+        ASCII (UTF-16, UTF-7).
         """
         codec = self._fallback_codec(raw)
         if codec is None:

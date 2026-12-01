@@ -194,7 +194,9 @@ UTF-8 wins, then the caller's `fallback_encoding`, then UTF-8 with no byte lost.
 a member whose `raw_name` is not valid UTF-8 is then reported as
 `MEMBER_NAME_FALLBACK_ENCODING`, naming the codec, as in the built-in formats. The
 codec named is the one for `raw_name`, so pass `raw_name` itself to `decode_name()` and
-add anything else (a `./` in front) to the text it returns.
+add anything else (a `./` in front) to the text it returns. A reader that decodes a path
+one component at a time gets the codec for the whole path, which differs only under a
+fallback that does not read every ASCII byte as ASCII (UTF-16, UTF-7).
 
 Three helpers fill fields many formats store the same way, and report a bad value as a
 built-in format does:
