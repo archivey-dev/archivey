@@ -28,9 +28,8 @@ codec. Nothing of this step is built yet. What changed in this draft:
   (§6, §10), the xz check type when the distance misleads (§3), what a caller does
   with a damaged `.tar.bz2` (§12), and what this step does not list (§13).
 
-Three questions are for the maintainer (Open questions 1, 6, 7). This draft follows
-the recommendation on each, marked **(recommended, pending)**, so the plan reads whole
-either way.
+The maintainer accepted the recommendations on Open questions 1, 6 and 7 on
+2026-12-01.
 
 ## Context
 
@@ -337,7 +336,7 @@ under it as follows:
   `<member 1's name>.segment-<n>`, `n` with at least four digits
   (`data.txt.segment-0002`). `n` is the segment's number: the stream's start is segment
   1, so the first added member is `0002`. The name is at the top level, as §7.3 gives it
-  **(recommended, pending: Open question 1)**. Main's `MEMBER_NAME_UNKNOWN` docstring
+  (Open question 1, ruled 2026-12-01). Main's `MEMBER_NAME_UNKNOWN` docstring
   says the name is under `__salvaged__/`, as 7z lists its content members; it changes
   to name both forms.
 - Its `size` is known when the structure gives every unit's decoded size (xz index, lzip
@@ -348,7 +347,7 @@ under it as follows:
   1 (`format-single-file-compressors`).
 - It carries **`MEMBER_NAME_UNKNOWN` only**, one salvage code per member, as step 5
   defines it: `SalvageScanContext` with `method="content"`, the value step 5 gave this
-  code **(recommended, pending: Open question 6)**, `segment=n`, `offset` (its first
+  code (Open question 6, ruled 2026-12-01), `segment=n`, `offset` (its first
   byte's decoded offset, or 0 with `decoded_offset_known=False`), and `unchecked`
   holding `"name"`, plus `"position"` when the offset is unknown. `segment` tells a
   stream segment from a 7z packed stream; the code–method table on main
@@ -502,7 +501,7 @@ with open_archive("backup.tar.bz2", salvage=True) as reader:
   or type to give them, and `reader.open` of a member across the gap stops at the hole
   (§5). 7z lists headerless content as `__salvaged__/7z-stream-NNNN.bin`
   (`method="content"`); a later step can list a segment's headerless start the same way
-  (`__salvaged__/<layer>-segment-NNNN.bin`) **(recommended, pending: Open question 7)**.
+  (`__salvaged__/<layer>-segment-NNNN.bin`) (Open question 7, ruled 2026-12-01).
 - **A single-file stream's later segments** are listed (§6): there the segment is the
   whole content, so nothing is lost by listing it raw.
 - **Raw access to a segment's decoded bytes** through a public API, outside the
@@ -581,12 +580,12 @@ and 150).
 
 ## Open questions
 
-1. **Where do `.segment-<n>` members go? (pending)** Q4 says content without a header
-   goes under `__salvaged__/`; §7.3 lists `<stream name>.segment-<n>` without that
-   prefix, and step 5 uses `__salvaged__/7z-stream-NNNN.bin`. **Recommend** the top
-   level, beside member 1, as §7.3 shows: a single-file archive has one real member, so
-   no name can collide, and an extraction puts the parts side by side, where a user
-   joins them. With `__salvaged__/`, only the name in §6 changes.
+1. **Where do `.segment-<n>` members go? (ruled 2026-12-01: top level)** Q4 says content
+   without a header goes under `__salvaged__/`; §7.3 lists `<stream name>.segment-<n>`
+   without that prefix, and step 5 uses `__salvaged__/7z-stream-NNNN.bin`. **Recommend**
+   the top level, beside member 1, as §7.3 shows: a single-file archive has one real
+   member, so no name can collide, and an extraction puts the parts side by side, where
+   a user joins them. With `__salvaged__/`, only the name in §6 changes.
 2. **Trial decodes and "searched once". (settled 2026-11-30)** Every trial byte counts
    against `max_search_bytes`, with no separate cap, and `max_search_bytes` stays
    uncapped by default; `docs/security.md` advises a cap for untrusted input in salvage
@@ -604,16 +603,17 @@ and 150).
 5. **The other framed codecs** (Snappy framed, bzip3, lzop, legacy LZ4, pbzx).
    **Recommend** a small follow-up change once this step's driver has landed, rather
    than adding them here; each needs only its finder and checks.
-6. **The `method` of a segment member's `MEMBER_NAME_UNKNOWN` (pending).** Step 5 gave
-   this code one method, `"content"` (content where no header names it), and the 7z
-   design planned `"stream_segment"` for this step. **Recommend** `"content"`: a later
-   segment of a single-file stream is exactly that, the new `segment` field tells it
-   from a 7z packed stream, and the code–method table stays as it is.
-   `"stream_segment"` stays the method of a TAR member the walk reaches after a gap
-   (§5). Either way the docstring on main changes for the names (Open question 1).
-7. **Headerless decoded bytes in a container (pending).** A compressed TAR's bytes from
-   a segment's start to its first header are not listed in this step (§13).
-   **Recommend** stating that scope now and listing them later as
-   `__salvaged__/<layer>-segment-NNNN.bin`, as 7z lists its headerless streams, if the
-   salvage corpus shows content worth it. A public API for raw segment bytes is not
-   planned.
+6. **The `method` of a segment member's `MEMBER_NAME_UNKNOWN` (ruled 2026-12-01:
+   `"content"`).** Step 5 gave this code one method, `"content"` (content where no
+   header names it), and the 7z design planned `"stream_segment"` for this step.
+   **Recommend** `"content"`: a later segment of a single-file stream is exactly that,
+   the new `segment` field tells it from a 7z packed stream, and the code–method table
+   stays as it is. `"stream_segment"` stays the method of a TAR member the walk reaches
+   after a gap (§5). Either way the docstring on main changes for the names (Open
+   question 1).
+7. **Headerless decoded bytes in a container (ruled 2026-12-01: not listed in this
+   step).** A compressed TAR's bytes from a segment's start to its first header are not
+   listed in this step (§13). **Recommend** stating that scope now and listing them
+   later as `__salvaged__/<layer>-segment-NNNN.bin`, as 7z lists its headerless streams,
+   if the salvage corpus shows content worth it. A public API for raw segment bytes is
+   not planned.

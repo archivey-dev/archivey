@@ -12,7 +12,8 @@ sizes, data), and its diagnostics a subset.
   §Measurements).
 - [x] 0.3 Maintainer review of this change (PR #1758, 2026-11-30): plan updated
   2026-12-01.
-- [ ] 0.4 Maintainer answers to Open questions 1, 6 and 7.
+- [x] 0.4 Maintainer answers to Open questions 1, 6 and 7 (2026-12-01: the
+  recommendations).
 
 ## 1. Segment driver and bzip2 (PR 1, the maintainer merges: public context fields)
 
