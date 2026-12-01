@@ -1,0 +1,23 @@
+name: Review submitted
+
+# Only a signal. A review submitted on a pull request starts this run, and its end starts
+# `pr-dashboard.yml` through `workflow_run`, which runs the default branch's copy with
+# that workflow's token. The dashboard then puts the reviewing model's `ok:` label on or
+# takes it off (`scripts/review/pr_dashboard.py`, `label_changes`) and updates the
+# `approvals` status. A `pull_request_review` run reads the workflow and code from the
+# pull request, so this one does nothing and holds no token. It is never cancelled, so its
+# check on the pull request's head never turns red.
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Signal the PR dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Review on pull request ${{ github.event.pull_request.number }}; the PR dashboard runs next."

@@ -76,6 +76,7 @@ def node(
     merge_state: str = "CLEAN",
     commits: list[str] | None = None,
     labeled: list[tuple[str, str]] | None = None,
+    unlabeled: list[tuple[str, str]] | None = None,
     draft: bool = False,
     checks: list[dict] | None = None,
 ) -> dict:
@@ -123,6 +124,10 @@ def node(
         "timelineItems": {
             "nodes": [
                 {"createdAt": at, "label": {"name": n}} for n, at in labeled or []
+            ]
+            + [
+                {"__typename": "UnlabeledEvent", "createdAt": at, "label": {"name": n}}
+                for n, at in unlabeled or []
             ]
         },
     }
@@ -260,6 +265,78 @@ def test_deep_needs_a_second_model_or_the_maintainer_s_waiver() -> None:
 def test_unknown_ok_labels_are_ignored() -> None:
     row = dash.summarize(node(labels=("ok:opus", "ok:someone | x")))
     assert row.approvals == {"opus": None}
+
+
+# --- approval labels from second-model reviews ----------------------------------------
+
+
+def test_an_approving_review_puts_its_model_s_label_on() -> None:
+    reviews = [review("Codex", "✅ Approve", SHAS[2])]
+    assert dash.label_changes(node(reviews=reviews)) == [("add", "ok:codex")]
+    # Conditional approvals count: the fixes they ask for come after them, and the
+    # dashboard shows how many commits did.
+    reviews = [review("Antigravity", "✅ Approve, conditional on C1", SHAS[2])]
+    assert dash.label_changes(node(reviews=reviews)) == [("add", "ok:antigravity")]
+    # Already on: nothing to do.
+    reviews = [review("Codex", "✅ Approve", SHAS[2])]
+    assert dash.label_changes(node(labels=("ok:codex",), reviews=reviews)) == []
+
+
+def test_a_later_review_that_does_not_approve_takes_the_label_off() -> None:
+    reviews = [
+        review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z"),
+        review("Codex", "🔄 Request Changes", SHAS[3], "2026-11-29T11:00:00Z"),
+    ]
+    got = node(
+        labels=("ok:codex",),
+        reviews=reviews,
+        labeled=[("ok:codex", "2026-11-29T09:30:00Z")],
+    )
+    assert dash.label_changes(got) == [("remove", "ok:codex")]
+    # Not on: nothing to take off.
+    assert dash.label_changes(node(reviews=reviews)) == []
+
+
+def test_a_label_put_on_after_the_review_is_left_alone() -> None:
+    reviews = [review("Codex", "🔄 Request Changes", SHAS[1], "2026-11-29T09:00:00Z")]
+    later = node(
+        labels=("ok:codex",),
+        reviews=reviews,
+        labeled=[("ok:codex", "2026-11-29T12:00:00Z")],
+    )
+    assert dash.label_changes(later) == []
+
+
+def test_a_label_taken_off_after_the_approval_stays_off() -> None:
+    """The implementer took it off after a significant change; the old approval must
+    not put it back. The model's next approving review does."""
+    reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z")]
+    removed = node(reviews=reviews, unlabeled=[("ok:codex", "2026-11-29T12:00:00Z")])
+    assert dash.label_changes(removed) == []
+    reviews.append(review("Codex", "✅ Approve", SHAS[4], "2026-11-29T13:00:00Z"))
+    removed = node(reviews=reviews, unlabeled=[("ok:codex", "2026-11-29T12:00:00Z")])
+    assert dash.label_changes(removed) == [("add", "ok:codex")]
+
+
+def test_only_trusted_reviews_of_second_models_set_labels() -> None:
+    spoof = [review("Codex", "✅ Approve", SHAS[1], author="someone")]
+    assert dash.label_changes(node(reviews=spoof)) == []
+    # The loop's own rounds set `ok:opus` in the gate, not here.
+    opus = [review("Claude Code", "✅ Approve", SHAS[1])]
+    assert dash.label_changes(node(reviews=opus)) == []
+    fable = [review("Fable", "✅ Approve", SHAS[1])]
+    assert dash.label_changes(node(reviews=fable)) == [("add", "ok:fable")]
+
+
+def test_applied_changes_feed_the_row_and_status() -> None:
+    pr = node(
+        labels=("risk: deep", "ok:opus"),
+        reviews=[review("Codex", "✅ Approve", SHAS[4])],
+    )
+    dash.apply_label_changes(pr, dash.label_changes(pr))
+    row = dash.summarize(pr)
+    assert row.approvals == {"opus": None, "codex": 0}
+    assert dash.approvals_status(row)[0] == "success"
 
 
 # --- the approvals status --------------------------------------------------------------

@@ -28,6 +28,9 @@ One row per pull request:
   `needs-decision` label, or a `merge: maintainer` pull request that is approved, green
   and mergeable.
 
+Before that it puts each second model's `ok:` label on or takes it off from that
+model's latest review (`label_changes`), so nobody adds those labels by hand.
+
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs (`approvals_status`), which branch protection can
 require. It posts only when the status would change.
@@ -222,6 +225,69 @@ def _records(pr: dict) -> dict[str, tuple[str, str]]:
     return records
 
 
+def _label_times(pr: dict, kind: str) -> dict[str, str]:
+    """Label name -> when it last went on (``LabeledEvent``) or came off
+    (``UnlabeledEvent``)."""
+    times: dict[str, str] = {}
+    for ev in _nodes(pr, "timelineItems"):
+        if ev.get("__typename", "LabeledEvent") != kind:
+            continue
+        name = (ev.get("label") or {}).get("name", "")
+        times[name] = max(times.get(name, ""), ev.get("createdAt") or "")
+    return times
+
+
+#: The models whose `ok:` label follows their own reviews (`label_changes`). The loop's
+#: `ok:opus` is set by the gate when a round closes.
+REVIEW_LABELLED = (*SECOND_MODELS, "fable")
+
+
+def label_changes(pr: dict) -> list[tuple[str, str]]:
+    """The `ok:<model>` labels to put on or take off, from each second model's latest
+    review by a trusted author (`TRUSTED_REVIEWERS`).
+
+    An approving review, conditional included, puts the label on; a later one that does
+    not approve takes it off. The conditional's fixes come after it, and the dashboard
+    shows how many commits did. A label put on or taken off after the review is
+    someone's later decision, and the review does not undo it: the implementer takes a
+    label off after a significant change (`address-review-findings` §7), and only the
+    model's next
+    approving review puts it back."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    on, off = _label_times(pr, "LabeledEvent"), _label_times(pr, "UnlabeledEvent")
+    latest: dict[str, tuple[str, str]] = {}
+    for r in _nodes(pr, "reviews"):
+        if _login(r) not in TRUSTED_REVIEWERS:
+            continue
+        parsed = parse_review(r.get("body") or "")
+        if not parsed or parsed[0] not in REVIEW_LABELLED:
+            continue
+        model, verdict = parsed
+        at = r.get("submittedAt") or ""
+        if model not in latest or at >= latest[model][0]:
+            latest[model] = (at, verdict)
+    changes = []
+    for model in sorted(latest):
+        at, verdict = latest[model]
+        label = f"ok:{model}"
+        if verdict == "approve":
+            if label not in labels and at > off.get(label, ""):
+                changes.append(("add", label))
+        elif label in labels and at > on.get(label, ""):
+            changes.append(("remove", label))
+    return changes
+
+
+def apply_label_changes(pr: dict, changes: list[tuple[str, str]]) -> None:
+    """Make the fetched data show `changes`, so this run's row and status use them."""
+    nodes = pr.setdefault("labels", {}).setdefault("nodes", [])
+    for action, label in changes:
+        if action == "add":
+            nodes.append({"name": label})
+        else:
+            nodes[:] = [n for n in nodes if n.get("name") != label]
+
+
 def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
     """Model -> commits made after its approval, for each `ok:<model>` label on."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
@@ -230,13 +296,7 @@ def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
         key=lambda m: (m != "opus", m),
     )
     records = _records(pr)
-    label_times: dict[str, str] = {}
-    for ev in _nodes(pr, "timelineItems"):
-        name = (ev.get("label") or {}).get("name", "")
-        if name.startswith("ok:"):
-            label_times[name[3:]] = max(
-                label_times.get(name[3:], ""), ev.get("createdAt") or ""
-            )
+    label_times = {n[3:]: t for n, t in _label_times(pr, "LabeledEvent").items()}
     approvals: dict[str, int | None] = {}
     for model in models:
         if model in records:
@@ -514,8 +574,12 @@ query($owner: String!, $name: String!, $after: String) {
             }
           }
         }
-        timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
-          nodes { ... on LabeledEvent { createdAt label { name } } }
+        timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
+          nodes {
+            __typename
+            ... on LabeledEvent { createdAt label { name } }
+            ... on UnlabeledEvent { createdAt label { name } }
+          }
         }
       }
     }
@@ -605,6 +669,27 @@ def write(repo: str, body: str) -> str:
     return f"updated {issue['html_url']}"
 
 
+def sync_labels(repo: str, number: int, changes: list[tuple[str, str]]) -> None:
+    """Put on or take off the labels `label_changes` named."""
+    for action, label in changes:
+        if action == "add":
+            _gh(
+                "api",
+                "--method",
+                "POST",
+                f"repos/{repo}/issues/{number}/labels",
+                "-f",
+                f"labels[]={label}",
+            )
+        else:
+            _gh(
+                "api",
+                "--method",
+                "DELETE",
+                f"repos/{repo}/issues/{number}/labels/{label}",
+            )
+
+
 def post_statuses(repo: str, rows: list[Row], target_url: str) -> list[str]:
     """Set the `STATUS_CONTEXT` status on each head whose status changed."""
     done = []
@@ -641,16 +726,30 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", help="print the body, change nothing"
     )
     args = ap.parse_args(argv)
-    rows = summarize_all(fetch(args.repo))
+    prs = fetch(args.repo)
+    labelled = []
+    for pr in prs:
+        changes = label_changes(pr)
+        if not changes:
+            continue
+        if not args.dry_run:
+            sync_labels(args.repo, pr["number"], changes)
+        apply_label_changes(pr, changes)
+        labelled += [f"#{pr['number']}: {a} {lb}" for a, lb in changes]
+    rows = summarize_all(prs)
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)
+        for line in labelled:
+            print(f"would {line}")
         for row in rows:
             if (change := status_change(row)) is not None:
                 print(f"would set {STATUS_CONTEXT} on #{row.number}: {change}")
         return 0
     result = write(args.repo, body)
     print(result)
+    for line in labelled:
+        print(f"- label {line}")
     for line in post_statuses(args.repo, rows, result.split(" ", 1)[1]):
         print(f"- {STATUS_CONTEXT} {line}")
     return 0
