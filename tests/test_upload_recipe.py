@@ -52,11 +52,14 @@ def test_a_clean_upload_lands_whole(tmp_path: Path) -> None:
     upload = _zip(tmp_path / "up.zip", [("a.txt", b"a"), ("dir/b.txt", b"b")])
     dest = tmp_path / "out" / "upload-1"
     dest.parent.mkdir()
-    report = extract_upload(upload, dest)
-    assert report.ok
+    written = extract_upload(upload, dest)
     assert (dest / "a.txt").read_bytes() == b"a"
     assert (dest / "dir" / "b.txt").read_bytes() == b"b"
     assert _leftovers(dest.parent) == []
+    # The paths returned are where the files are now, under ``dest``.
+    assert dest / "a.txt" in written
+    assert dest / "dir" / "b.txt" in written
+    assert all(path.exists() for path in written)
 
 
 _BIG = b"x" * 4096
@@ -110,7 +113,7 @@ def test_an_empty_destination_is_replaced_except_on_windows(tmp_path: Path) -> N
             extract_upload(upload, dest)
         assert list(dest.iterdir()) == []
     else:
-        assert extract_upload(upload, dest).ok
+        assert extract_upload(upload, dest) == [dest / "a.txt"]
         assert (dest / "a.txt").read_bytes() == b"a"
     assert _leftovers(tmp_path) == []
 
@@ -125,3 +128,24 @@ def test_an_existing_destination_is_not_touched(tmp_path: Path) -> None:
         extract_upload(upload, dest)
     assert sorted(p.name for p in dest.iterdir()) == ["mine.txt"]
     assert _leftovers(tmp_path) == []
+
+
+def test_a_failed_cleanup_keeps_the_extraction_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A staging folder that cannot be removed (a read-only file on Windows) leaves the
+    # extraction's error as the one raised, with a note naming the folder.
+    namespace = _recipe()
+    upload = _zip(tmp_path / "up.zip", [("a.txt", b"a"), ("../evil.txt", b"e")])
+    parent = tmp_path / "out"
+    parent.mkdir()
+
+    def refuse(path: object) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(namespace["shutil"], "rmtree", refuse)
+    with pytest.raises(FilterRejectionError) as caught:
+        namespace["extract_upload"](upload, parent / "upload-1")
+    (note,) = caught.value.__notes__
+    assert "was not removed" in note
+    assert "PermissionError" in note

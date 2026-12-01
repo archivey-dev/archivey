@@ -3472,6 +3472,9 @@ def test_extract_abort_on_name_event_still_counts_blocked_members(
     err = capsys.readouterr().err
     assert "1 member(s) extracted, 1 blocked before the stop" in err
     assert "--abort-on is deprecated" in err
+    # --stop-on-error checks failures and refusals, not names: no replacement to give.
+    assert "--stop-on-error" not in err
+    assert "no replacement" in err
     assert (dest / "ok.txt").read_bytes() == b"y"
     assert not (dest / "later.txt").exists()
 

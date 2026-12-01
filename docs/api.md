@@ -92,6 +92,9 @@ See [Extracting](extracting.md).
 ::: archivey.ExtractionPolicy
 ::: archivey.types.OverwritePolicy
 ::: archivey.OnProblem
+::: archivey.types.OnError
+::: archivey.types.AbortOn
+::: archivey.types.OnBlocked
 ::: archivey.types.MemberFilter
 ::: archivey.paths.sanitize_names
 

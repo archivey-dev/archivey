@@ -4013,11 +4013,15 @@ class ExtractionCoordinator:
 
     def _fill_held_after(self, reader: BaseArchiveReader, exc: BaseException) -> None:
         """Fill the placeholders made before ``exc`` stopped the first pass, as the
-        made run made those links before it stopped there, then remove the ones left
-        empty. An interrupt (not an ``Exception``) fills nothing. A failure of the
-        fill rides on ``exc`` as a note: ``exc`` is the run's error."""
+        run made those links before it stopped there, then remove the ones left empty.
+        An interrupt (not an ``Exception``) and the caller's own exception (raised by
+        ``on_progress`` or ``on_source_read``, a cancellation) fill nothing: no second
+        pass starts. A failure of the fill rides on ``exc`` as a note: ``exc`` is the
+        run's error."""
         try:
-            if isinstance(exc, Exception):
+            if isinstance(exc, Exception) and not (
+                from_source_callback(exc) or self._raised_by_progress(exc)
+            ):
                 self._fill_held_sources(reader)
         except Exception as fill_exc:  # noqa: BLE001  # kept as a note, not raised
             exc.add_note(

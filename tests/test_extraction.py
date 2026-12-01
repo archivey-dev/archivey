@@ -1512,13 +1512,19 @@ def test_on_error_continue_records_rejected(tmp_path: Path) -> None:
 
 def test_on_error_stop_continues_on_policy_block(tmp_path: Path) -> None:
     # STOP governs failures only: a path-safety block is recorded and extraction
-    # continues to later members (does not raise FilterRejectionError).
+    # continues to later members; the old on_blocked default then raises at the end.
     src = tmp_path / "a.zip"
     with zipfile.ZipFile(src, "w") as z:
         z.writestr("../evil.txt", b"bad")
         z.writestr("good.txt", b"good")
     dest = tmp_path / "out"
-    report = open_and_extract(src, dest)
+    with (
+        pytest.raises(FilterRejectionError) as caught,
+        pytest.warns(DeprecationWarning, match="on_problem"),
+    ):
+        open_and_extract(src, dest, on_error="stop")
+    report = caught.value.report
+    assert report is not None
     statuses = {r.member.name: r.status for r in report.results}
     assert ExtractionStatus.BLOCKED in statuses.values()
     assert statuses["good.txt"] is ExtractionStatus.EXTRACTED
@@ -1532,14 +1538,18 @@ def test_on_error_stop_raises_on_member_failure(tmp_path: Path) -> None:
 
     src = zip_with_flipped_cd_crc(
         tmp_path / "badcrc.zip",
-        {"a.txt": b"hello", "b.txt": b"world"},
+        {"a.txt": b"hello", "b.txt": b"world", "c.txt": b"after"},
         corrupt_name="b.txt",
     )
     dest = tmp_path / "out"
-    with raises_corruption_not_truncation():
-        open_and_extract(src, dest)
+    with (
+        raises_corruption_not_truncation(),
+        pytest.warns(DeprecationWarning, match="on_problem"),
+    ):
+        open_and_extract(src, dest, on_error="stop")
     assert (dest / "a.txt").read_bytes() == b"hello"
     assert not (dest / "b.txt").exists()
+    assert not (dest / "c.txt").exists()
 
 
 def test_on_error_stop_blocks_then_raises_on_failure(tmp_path: Path) -> None:
@@ -1552,14 +1562,19 @@ def test_on_error_stop_blocks_then_raises_on_failure(tmp_path: Path) -> None:
             "../evil.txt": b"bad",
             "good.txt": b"good",
             "corrupt.txt": b"payload",
+            "after.txt": b"after",
         },
         corrupt_name="corrupt.txt",
     )
     dest = tmp_path / "out"
-    with raises_corruption_not_truncation():
-        open_and_extract(src, dest)
+    with (
+        raises_corruption_not_truncation(),
+        pytest.warns(DeprecationWarning, match="on_problem"),
+    ):
+        open_and_extract(src, dest, on_error="stop")
     assert (dest / "good.txt").read_bytes() == b"good"
     assert not (dest / "corrupt.txt").exists()
+    assert not (dest / "after.txt").exists()
     assert not any(p.name == "evil.txt" for p in dest.rglob("*"))
 
 

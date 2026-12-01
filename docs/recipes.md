@@ -418,27 +418,38 @@ LIMITS = archivey.config.ExtractionLimits(
 
 
 def extract_upload(upload, dest):
-    """Extract ``upload`` into ``dest``, a folder that must not hold anything yet."""
+    """Extract ``upload`` into ``dest``, a folder that must not hold anything yet, and
+    return the paths written, under ``dest``."""
     dest = Path(dest)
     staging = Path(tempfile.mkdtemp(prefix=".upload-", dir=dest.parent))
     try:
         with archivey.open_archive(upload, config=CONFIG) as archive:
             report = archive.extract_all(staging, on_problem="stop", limits=LIMITS)
+        written = [r.path.relative_to(staging) for r in report if r.path is not None]
         staging.rename(dest)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+    except BaseException as error:
+        try:
+            shutil.rmtree(staging)
+        except Exception as cleanup:  # the extraction's error stays the one raised
+            error.add_note(f"The staging folder {staging} was not removed: {cleanup!r}")
         raise
-    return report
+    return [dest / path for path in written]
 ```
 
 `CONFIG` is the one from [List, hash and test an upload](#list-hash-and-test-an-upload). The
 default `policy="strict"` refuses or rewrites every kind of unsafe member archivey knows of, and
-`on_problem="stop"` turns the first refused or damaged member into an exception. So does a second
-member at a path already written, because `overwrite` stays `"error"`. On any exception, including
-a limit, the staging folder and everything in it are deleted. The staging folder is in the
+`on_problem="stop"` turns the first refused or damaged member into an exception. So does a member
+whose name lands on a file already written under another spelling (`a.txt` and `A.txt`), because
+`overwrite` stays `"error"`. A name stored twice is not one: the later copy replaces the earlier,
+as tar does. On any exception, including a limit, the staging folder and everything in it are
+deleted. If that fails too, such as for a read-only file on Windows, the extraction's error is still
+the one raised, with a note naming the folder left behind. The staging folder is in the
 destination's parent, so the final `rename` doesn't copy anything. It fails if `dest` is a file or
 a folder with anything in it. An empty folder at `dest` is replaced on Linux and macOS, and refused
-on Windows. `dest` keeps the staging folder's permissions, readable by its owner only. [What each
+on Windows. The function returns the paths it wrote, under `dest`: the report's own paths name the
+staging folder, which is gone by then. `dest` keeps the staging folder's permissions, readable by
+its owner only. On Windows that needs Python 3.11.10, 3.12.4 or later; earlier versions give the
+staging folder the parent's permissions, so keep `dest.parent` private there. [What each
 policy does with unusual members](extracting.md#what-each-policy-does-with-unusual-members) lists
 the cases.
 
