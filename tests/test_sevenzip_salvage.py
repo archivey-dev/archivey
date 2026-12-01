@@ -693,13 +693,20 @@ def test_an_lzma1_member_past_max_ratio_is_refused() -> None:
 def test_aes_folders_list_nothing(sevenzip_builder: SevenZipBuilder) -> None:
     archive = bytearray(sevenzip_builder.build("aes"))
     at = SIGNATURE_HEADER_SIZE
-    # 7-Zip encrypts with a new IV each run, and one ciphertext start is a stream by
-    # every check the walk can make, listed (recall first): an LZMA chunk header
+    cut = len(archive) // 2
+    # 7-Zip encrypts with a new IV each run, and two ciphertext starts are a stream
+    # by every check the walk can make, listed (recall first): an LZMA chunk header
     # with valid properties and a 00 range-coder byte whose packed size runs past
-    # the cut (about 1 in 22 000). This test is about the ciphertext that is not.
+    # the cut (about 1 in 22 000), and a whole uncompressed chunk followed by a byte
+    # that ends or goes on with the chain, 00, 01 or 02 (about 1 in 43 000 here).
+    # This test is about the ciphertext that is neither.
     if archive[at] >= 0xE0 and archive[at + 6] == 0x00:
         archive[at + 6] = 0x17
-    listing = _salvage(bytes(archive[: len(archive) // 2]))
+    if archive[at] == 0x01:
+        after = at + 3 + int.from_bytes(archive[at + 1 : at + 3], "big") + 1
+        if after < cut and archive[after] in (0x00, 0x01, 0x02):
+            archive[after] = 0x03
+    listing = _salvage(bytes(archive[:cut]))
     assert listing.names == []
     assert [r.reason for r in listing.regions()] == ["no_header"]
     assert isinstance(listing.error, TruncatedError)
@@ -711,8 +718,9 @@ def test_a_walk_stream_cut_inside_its_first_uncompressed_chunk_is_not_listed(
 ) -> None:
     """An uncompressed chunk holds plain bytes, so nothing in it can be checked. A
     chain at offset 32 that the cut ends inside its first chunk, an uncompressed
-    one, is not a stream (maintainer, 2026-12-01): ciphertext starts that way about
-    1 time in 800, and was listed as content. At a later walk position the stream
+    one, is not a stream (maintainer, 2026-12-01): ciphertext starts that way 1 time
+    in 256 when the cut leaves less than 64 KiB after offset 32 (1 in 800 for this
+    archive), and was listed as content. At a later walk position the stream
     before it confirms the place, so a cut there is still listed
     (``test_a_cut_non_solid_archive_lists_its_streams``)."""
     archive = bytearray(sevenzip_builder.build("aes"))

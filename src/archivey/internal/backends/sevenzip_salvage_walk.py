@@ -1020,8 +1020,9 @@ class StreamFinder:
 def _cut_in_first_plain_chunk(reader: ChunkReader, chain: Chain) -> bool:
     """Whether the cut ends ``chain`` inside its first chunk, an uncompressed one.
     Its plain bytes have nothing to check, so only the chunk header's ``01`` says a
-    stream starts there, and ciphertext starts that way about 1 time in 800 (an AES
-    folder cut short was listed as content). At offset 32 such a chain is not a
+    stream starts there, and ciphertext starts that way 1 time in 256 when the cut
+    leaves less than 64 KiB after offset 32 (an AES folder cut short was listed as
+    content). At offset 32 such a chain is not a
     stream (maintainer, 2026-12-01)."""
     return (
         chain.status == "cut"
