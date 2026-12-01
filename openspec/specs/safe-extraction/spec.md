@@ -1373,8 +1373,8 @@ the run under every value. So does an exception that the caller's `on_progress` 
 `on_source_read` raises: it is the caller's own and says nothing about a member, so it
 is raised as itself, also under the old keywords. `on_error=`, `on_blocked=` and
 `abort_on=` SHALL otherwise keep their 0.5 meaning and defaults through 0.6, each with a
-`DeprecationWarning` naming `on_problem=`;
-passing one with `on_problem=` SHALL raise `ArchiveyUsageError`.
+`DeprecationWarning` naming `on_problem=`; passing one with `on_problem=` SHALL raise
+`ArchiveyUsageError`.
 
 #### Scenario: on_problem values
 
