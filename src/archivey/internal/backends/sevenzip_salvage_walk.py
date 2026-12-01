@@ -244,7 +244,8 @@ def scan_chain(
 ) -> Chain | None:
     """The LZMA2 chunk chain from ``start`` to at most ``end``, or ``None`` when its
     first chunk does not start a stream (:func:`starts_lzma2`). Reads chunk headers
-    only. With ``known``, a chain that reaches a chunk of one scanned before takes
+    only, and the first byte of each LZMA chunk's data, which starts its range coder
+    and is ``00``. With ``known``, a chain that reaches a chunk of one scanned before takes
     the rest from it, and is kept there in turn."""
     pos = start
     unpacked = 0
@@ -317,7 +318,7 @@ def scan_chain(
                 return stop("complete", rest=rest)
         if pos >= end:
             return stop("cut")
-        head = reader.read(pos, 6)
+        head = reader.read(pos, 7)
         control = head[0]
         if control == 0x00:
             if first:
@@ -344,6 +345,12 @@ def scan_chain(
             prop = head[5] if control >= 0xC0 else None
             if first and not starts_lzma2(control, prop):
                 return None
+            if len(head) > header_size and head[header_size] != 0:
+                # Each LZMA chunk starts a new range coder, whose first byte is 00;
+                # liblzma refuses any other. Ciphertext passes a chunk header with
+                # valid properties about 1 time in 15 (an AES folder cut short was
+                # listed as content).
+                return None if first else stop("broken", broken_at=pos)
             if prop is not None:
                 if not _valid_props(prop):
                     return stop("broken", broken_at=pos)
