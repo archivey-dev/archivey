@@ -1711,24 +1711,19 @@ def test_for_stream_pipe_leaves_a_non_seekable_stream_unmarked() -> None:
     assert wrapped.read() == b"abc"
 
 
-def test_for_stream_pipe_returns_an_archive_source_as_it_is() -> None:
-    # ``open_archive`` pipes a seekable ArchiveSource itself (``read_as_pipe``),
-    # which owns the view; wrapping it here as well would borrow it instead.
-    inner = ArchiveSource.for_stream(io.BytesIO(b"abc"))
-    assert ArchiveSource.for_stream(inner, pipe=True) is inner
-
-
-def test_open_archive_pipe_owns_an_archive_source_it_is_given() -> None:
+def test_open_archive_pipe_borrows_an_archive_source_it_is_given() -> None:
+    """Pipe mode borrows a caller's seekable stream, an ``ArchiveSource`` included:
+    closing the archive leaves it open, as for any other caller stream."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         info = tarfile.TarInfo("a.txt")
         info.size = 3
         tar.addfile(info, io.BytesIO(b"abc"))
     src = ArchiveSource.for_stream(io.BytesIO(buf.getvalue()))
+    piped = ArchiveSource.for_stream(src, pipe=True)
+    assert piped is not src
+    assert piped.piped_from_seekable
     with open_archive(src, pipe=True) as archive:
         names = [member.name for member, _ in archive.stream_members()]
-        assert not src.closed
     assert names == ["a.txt"]
-    # Piped by ``read_as_pipe``, which owns its view and so closes the source, as
-    # the non-pipe path does.
-    assert src.closed
+    assert not src.closed

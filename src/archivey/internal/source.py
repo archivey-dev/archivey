@@ -549,18 +549,19 @@ class ArchiveSource(ReadOnlyIOStream):
         Under ``pipe`` a seekable ``stream`` is read through a :class:`PipeView`,
         wrapped before anything here measures it: measuring would seek it to the end
         and back, or make a decompressor decode ahead, to learn a size that pipe mode
-        does not use. The result is marked ``piped_from_seekable``. An
-        :class:`ArchiveSource` is returned as it is, ``pipe`` or not: ``open_archive``
-        pipes a seekable one itself (:meth:`read_as_pipe`), which takes ownership.
+        does not use. The result is marked ``piped_from_seekable``. The view
+        borrows ``stream``, an :class:`ArchiveSource` included, so the caller's
+        object stays open when the archive closes. Without ``pipe`` an
+        :class:`ArchiveSource` is returned as it is.
         """
         raise_if_text_stream(stream)
-        if isinstance(stream, ArchiveSource):
-            return stream
         if pipe and is_seekable(stream):
             view = PipeView(stream, owns=False, name=source_name(stream))
             piped = cls.for_stream(cast("BinaryIO", view))
             piped.piped_from_seekable = True
             return piped
+        if isinstance(stream, ArchiveSource):
+            return stream
         size = source_byte_size(stream)
         fact = source_size_fact(stream)
         name = source_name(stream)

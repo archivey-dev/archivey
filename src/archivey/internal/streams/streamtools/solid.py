@@ -62,11 +62,13 @@ def skip_forward(
         chunk = read_blocking(stream, ask)
         if not chunk:
             raise EOFError("stream ended before the requested position")
+        # Credited before the over-read check: a refused chunk has still left the
+        # stream, and the caller's position must count it.
+        if on_chunk is not None:
+            on_chunk(len(chunk))
         if len(chunk) > ask:
             raise ValueError(f"read({ask}) returned {len(chunk)} bytes: {stream!r}")
         remaining -= len(chunk)
-        if on_chunk is not None:
-            on_chunk(len(chunk))
 
 
 class _MemberSlice(ReadOnlyIOStream):

@@ -340,5 +340,8 @@ class _OverReads(io.RawIOBase):
 
 
 def test_skip_forward_refuses_a_read_longer_than_asked() -> None:
+    calls: list[int] = []
     with pytest.raises(ValueError, match="returned"):
-        skip_forward(_OverReads(), 4)  # type: ignore[arg-type]  # RawIOBase double
+        skip_forward(_OverReads(), 4, on_chunk=calls.append)  # type: ignore[arg-type]  # RawIOBase double
+    # The refused chunk has left the stream: the owner's position counts it.
+    assert calls == [5]
