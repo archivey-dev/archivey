@@ -193,9 +193,10 @@ UTF-8 wins, then the caller's `fallback_encoding`, then UTF-8 with no byte lost.
 `uses_encoding = True` on the handler and the member's `raw_name` to the stored bytes:
 a member whose `raw_name` is not valid UTF-8 is then reported as
 `MEMBER_NAME_FALLBACK_ENCODING`, naming the codec `decode_name()` used for `raw_name`,
-or for its last `/`-separated component when the reader decodes a path one component at
-a time. So pass the stored bytes to `decode_name()` as they are, and add anything else
-(a `./` in front) to the text it returns.
+or for the deepest `/`-separated component it decoded through the fallback when the
+reader decodes a path one component at a time. So pass the stored bytes to
+`decode_name()` as they are, and add anything else (a `./` in front) to the text it
+returns.
 
 Three helpers fill fields many formats store the same way, and report a bad value as a
 built-in format does:

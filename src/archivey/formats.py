@@ -1237,10 +1237,10 @@ class ReaderContext:
         no byte is lost. A listed member whose ``raw_name`` is not valid UTF-8 is
         reported as ``MEMBER_NAME_FALLBACK_ENCODING`` when the format sets
         ``uses_encoding``. The report names the codec this method used for
-        ``raw_name``, or for its last ``/``-separated component when a reader decodes a
-        stored path one component at a time. Set ``raw_name`` to the stored bytes and
-        pass it, or each component, here as stored, adding anything else (a ``./`` in
-        front) to the text this returns.
+        ``raw_name``, or for the deepest ``/``-separated component it decoded through
+        the fallback when a reader decodes a stored path one component at a time. Set
+        ``raw_name`` to the stored bytes and pass it, or each component, here as
+        stored, adding anything else (a ``./`` in front) to the text this returns.
         """
         codec = self._fallback_codec(raw)
         if codec is None:
@@ -1253,15 +1253,17 @@ class ReaderContext:
     def _name_codec(self, raw_name: bytes) -> str | None:
         """The fallback codec to report for a member whose stored name is
         ``raw_name``: the codec for ``raw_name`` when :meth:`decode_name` decoded it
-        whole, else for its last ``/``-separated component when it decoded that (a
-        reader that decodes a path one component at a time), else for ``raw_name``.
+        whole through the fallback, else for the deepest ``/``-separated component it
+        decoded that way (a reader that decodes a path one component at a time), else
+        for ``raw_name``.
 
         A codec depends only on the bytes, so bytes another member's decode added
         give the codec those same bytes take here."""
-        if raw_name not in self._fallback_decoded:
-            leaf = raw_name.rpartition(b"/")[2]
-            if leaf != raw_name and leaf in self._fallback_decoded:
-                return self._fallback_codec(leaf)
+        decoded = self._fallback_decoded
+        if raw_name not in decoded and b"/" in raw_name:
+            for part in reversed(raw_name.split(b"/")):
+                if part in decoded:
+                    return self._fallback_codec(part)
         return self._fallback_codec(raw_name)
 
     def _fallback_codec(self, raw: bytes) -> str | None:

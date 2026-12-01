@@ -77,9 +77,10 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
   digest is then checked over the compressed TOC bytes, as Apple's `xar` computes it.
 - **Name codec report.** A base64 name is decoded one component at a time, and
   `raw_name` is the joined path, so `MEMBER_NAME_FALLBACK_ENCODING` names the codec of
-  the member's own last component (`ReaderContext._name_codec`). Under a fallback that
-  does not read every ASCII byte as ASCII (UTF-16, UTF-7) that can differ from the codec
-  for the whole path, and from a directory component's.
+  the deepest component of the member's name that went through the fallback
+  (`ReaderContext._name_codec`); a plain-text component goes through none. Under a
+  fallback that does not read every ASCII byte as ASCII (UTF-16, UTF-7) that can differ
+  from the codec for the whole path.
 - **Hard links.** Apple's `xar` and bsdtar mark the entry that holds the data
   `<type link="original">hardlink</type>` (listed as a `FILE`) and every other name
   `<type link="ID">hardlink</type>`. bsdtar can write a link before its original, so a

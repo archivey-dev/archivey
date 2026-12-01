@@ -294,19 +294,29 @@ def _xar_cases() -> list[object]:
             children=[XarFile("", b"data", name_xml=_b64_name(b"A\xdc"))],
         ),
     )
+    # A UTF-16 directory over a plain leaf: the deepest decoded part is reported.
+    plain_leaf = _xar(
+        XarFile(
+            "",
+            type="directory",
+            name_xml=_b64_name(b"\xe9a"),
+            children=[XarFile("xy", b"data")],
+        )
+    )
     return [
         pytest.param(in_ab, ["utf-16-le"], id="leaf-in-ab"),
+        pytest.param(plain_leaf, ["utf-16-le", "utf-16-le"], id="plain-leaf"),
         pytest.param(mixed, ["utf-16-le", "surrogateescape"], id="mixed-path"),
         pytest.param(collide, ["utf-16-le", "surrogateescape"], id="other-member"),
     ]
 
 
 @pytest.mark.parametrize(("data", "expected"), _xar_cases())
-def test_a_xar_name_reports_the_codec_of_its_own_last_component(
+def test_a_xar_name_reports_the_codec_of_its_deepest_decoded_component(
     data: bytes, expected: list[str]
 ) -> None:
     """XAR decodes a path one component at a time: the report names the codec that
-    decoded the member's own last component, in member order."""
+    decoded the deepest component of the member's name the fallback decoded."""
     config = ArchiveyConfig(fallback_encoding="utf-16-le")
     assert _fallbacks(data, config=config) == expected
 

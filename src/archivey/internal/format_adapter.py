@@ -1404,12 +1404,13 @@ class _PluginAdapter(BaseArchiveReader):
             archive_name=self._archive_name,
             member_id=index,
         )
-        # Decided from the stored bytes decode_name was given: the whole raw_name,
-        # or its last component for a reader that decodes a path one component at a
-        # time (XAR). A member a nested built-in reader listed (a TAR inside a
-        # makeself or deb) carries that reader's report already (marked on the member,
-        # whatever the retention cap keeps), and a built-in reader whose raw_name can
-        # be another encoding (ISO's Joliet and UDF) reports itself.
+        # Decided from the stored bytes decode_name was given: the whole raw_name, or
+        # its deepest component that went through the fallback, for a reader that
+        # decodes a path one component at a time (XAR). A member a nested built-in
+        # reader listed (a TAR inside a makeself or deb) carries that reader's report
+        # already (marked on the member, whatever the retention cap keeps), and a
+        # built-in reader whose raw_name can be another encoding (ISO's Joliet and
+        # UDF) reports itself.
         codec = (
             self._reader_context._name_codec(member.raw_name)
             if self._plugin.uses_encoding
