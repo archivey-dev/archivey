@@ -46,12 +46,13 @@ otherwise.
 
 from __future__ import annotations
 
+import bisect
 import errno
 import re
 import struct
 import zlib
 from array import array
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
@@ -1895,7 +1896,11 @@ class TarWalker:
         return self._clean_tail(pos, BLOCKSIZE) is True
 
     def salvage_confirms(
-        self, *, far_to: int | None = None, keep: int | None = None
+        self,
+        *,
+        far_to: int | None = None,
+        keep: int | None = None,
+        stops: Sequence[int] | None = None,
     ) -> bool | None:
         """Whether the block where the next header starts confirms the member listed
         past the default walk's end: a header that passes the search's own check, or
@@ -1923,6 +1928,15 @@ class TarWalker:
         first header among them: the member is then not confirmed, and the
         search finds that header (review K14 on #1774). A header inside a real
         member's data, which the one pass skips, is listed then: recall first.
+        ``stops``, sorted, replaces that check where the bytes are outside every
+        gap (the re-walk after one): the look stops only at one of these offsets,
+        where the first pass found a header, so a block the one pass skipped
+        inside the member's data does not decide it (review K15).
+
+        The bytes the look checks are not counted against
+        ``SalvageLimits.max_search_bytes``, and the search after a hit examines
+        again at most the hold before it: the look examines each byte it decodes
+        past once, and it decodes them anyway (review K17).
         """
         self.looked_far = False
         if self.end is not None:
@@ -1940,7 +1954,7 @@ class TarWalker:
             if (
                 keep is not None
                 and pos - keep > _FORWARD_HOLD
-                and self._scan_toward(window, keep, pos)
+                and self._scan_toward(window, keep, pos, stops)
             ):
                 self._stream_pos = window.tell()
                 return False
@@ -1968,21 +1982,40 @@ class TarWalker:
         finally:
             self._hold_from = None
 
-    def _scan_toward(self, window: _Window, start: int, pos: int) -> bool:
+    def _scan_toward(
+        self,
+        window: _Window,
+        start: int,
+        pos: int,
+        stops: Sequence[int] | None = None,
+    ) -> bool:
         """Decode forward from ``start`` toward ``pos``, checking each block with
         salvage's header search; ``True`` at the first that passes, with the
-        window still holding it. The window keeps :data:`_FORWARD_HOLD` bytes
-        behind each step, and is left with its read position at its start."""
+        window still holding it. With ``stops`` (sorted), ``True`` at the first of
+        these offsets instead, and no block is checked. The window keeps
+        :data:`_FORWARD_HOLD` bytes behind each step, and is left with its read
+        position at its start."""
         find = tar_header_search().find_header
         window.keep_behind(_FORWARD_HOLD)
         at = max(start, -(-window.start // BLOCKSIZE) * BLOCKSIZE)
+        target = pos
+        if stops is not None:
+            i = bisect.bisect_left(stops, at)
+            target = stops[i] if i < len(stops) and stops[i] < pos else pos
         hit = False
         while at < pos:
             stop = min(pos, at + _SCAN_STEP)
-            data = window.peek(at, stop - at + BLOCKSIZE - 1)
-            if find(data, 0, stop - at) is not None:
-                hit = True
-                break
+            if stops is not None:
+                if target < stop:
+                    window.peek(at, target + BLOCKSIZE - at)
+                    hit = True
+                    break
+                data = window.peek(at, stop - at)
+            else:
+                data = window.peek(at, stop - at + BLOCKSIZE - 1)
+                if find(data, 0, stop - at) is not None:
+                    hit = True
+                    break
             if len(data) < stop - at:
                 break
             at = stop

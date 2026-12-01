@@ -473,7 +473,9 @@ data its pass keeps for link targets beside it.
   runs no member read reaches (free space, metadata); its compressed and raw runs (which
   may share stored bytes) are held to the archive-wide ratio on their own total, and its
   zero-fill runs cost O(log n) without their bytes ([formats/dmg.md](formats/dmg.md)
-  §2.4). The TAR walker keeps nothing behind the member list, so nothing else is held.
+  §2.4). The TAR walker keeps nothing beyond the member list, except in salvage
+  mode on a codec stream: there it keeps the offset of each header its first pass
+  finds past a gap, and charges each to `max_metadata_bytes`.
   The caps bound memory, not work: a forward-only TAR walk reads through every member it
   skips, and a TAR walk in either mode reads the declared span of a link header whose
   first block is zero, each for the bytes present rather than the size a header declares

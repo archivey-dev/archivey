@@ -339,10 +339,15 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     searches the 4 MiB window it keeps (option (b) of PR 1768), never a third pass.
     **Limit:** a header inside a real member's data, more than 4 MiB before its
     end and inside a gap, is listed (recall first), where the one pass skips it
-    with the member confirmed.
+    with the member confirmed. The look's checks are not counted against
+    `max_search_bytes`: it examines each byte it decodes past once, bytes it decodes
+    anyway, and the search after a hit examines again at most the 4 MiB before it
+    (round 7, K17). Pass 1 keeps the offset of each header its searches find past
+    its first gap, for pass 2 to confirm from, and charges each to
+    `max_metadata_bytes` (round 7, K16).
   - **The listing** keeps archive order: the members pass 1 lists after its first
     gap are held until pass 2 has searched the gaps, then listed with pass 2's in
-    order of their offsets. Each byte is examined once per layer: a gap is a range
+    order of their offsets. Each byte is searched once per layer: a gap is a range
     pass 1's search position stepped over without examining it, and pass 2 searches
     it under `SalvageState.revisiting`. A held member counts against the listing
     limits from when it is held (`ListingLimitTracker.hold`, at least the metadata its
@@ -366,7 +371,11 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     state pass 1 read it in (the same records, and reached or found as there), or at
     the next gap's start, whose search then starts from the records the re-walk
     ended with. It reads forward from where pass 2 stands, so it decodes nothing a
-    second time, and the layer still decodes at most twice. **Limits:** the re-walk
+    second time, and the layer still decodes at most twice. Its bytes are outside
+    every gap, so a look past a member's claim stops only at an offset where pass
+    1 found a header, not at any block that passes the search's check: a header
+    inside a member's data that the one pass skipped does not decide that member
+    (round 7, K15). **Limits:** the re-walk
     stops, and pass 1's later members keep its decisions, when a chain no longer
     makes a member, when a reached chain makes a member pass 1 did not list, when
     it starts before what the window keeps, or when a confirmed end lies past the

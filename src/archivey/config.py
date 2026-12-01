@@ -908,7 +908,9 @@ class SalvageLimits:
     max_search_bytes: int | None = None
     """Most bytes one walk's searches may examine, all layers together (the
     archive's own bytes and a decoded stream inside it). ``None``, the default, does
-    not cap the search: it examines each byte at most once per layer in a walk.
+    not cap the search: it searches each byte at most once per layer in a walk. A
+    TAR walk over a codec stream also checks, without counting them here, the
+    bytes it decodes past a found member's claim, once each.
 
     When the cap is reached, the search stops there, records one
     ``ARCHIVE_REGION_SKIPPED`` with ``reason="search_limit"`` and lists nothing after

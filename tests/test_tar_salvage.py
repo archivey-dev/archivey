@@ -2034,7 +2034,9 @@ def test_a_global_header_inside_a_gap_applies_to_the_held_members(
 
 @pytest.mark.parametrize(
     "limits",
-    [ListingLimits(max_members=5), ListingLimits(max_metadata_bytes=40)],
+    # 120 bytes: room for the found header's offset the first pass keeps
+    # (``_FOUND_OFFSET_BYTES``), so a held member is the one that crosses it.
+    [ListingLimits(max_members=5), ListingLimits(max_metadata_bytes=120)],
     ids=["members", "metadata"],
 )
 def test_members_held_for_the_second_pass_count_against_the_listing_limits(
@@ -2877,3 +2879,76 @@ def test_a_dense_codec_tar_salvages_what_the_same_tar_salvages(
     data = _dense_generated_tar(seed)
     packed = gzip.compress(data, 1) if codec == "gz" else lzma.compress(data, preset=0)
     assert _salvage_snapshot(packed) == _salvage_snapshot(data)
+
+
+def _header(name: str, size: int) -> bytes:
+    """A ustar header that claims ``size`` bytes of data."""
+    info = tarfile.TarInfo(name)
+    info.size = size
+    return info.tobuf(tarfile.USTAR_FORMAT)
+
+
+def _rejected_chains(count: int) -> bytes:
+    """``count`` chains the search finds and that make no member: a PAX ``x``
+    header followed by a records block that does not parse."""
+    info = tarfile.TarInfo("h")
+    info.pax_headers = {"comment": "c"}
+    chain = info.tobuf(tarfile.PAX_FORMAT)[:BLOCKSIZE] + b"\xff" * BLOCKSIZE
+    return chain * count
+
+
+@pytest.mark.parametrize("codec", ["plain", "gz"])
+def test_the_headers_a_search_finds_are_charged_to_the_listing(codec: str) -> None:
+    """The offsets of the headers the searches find, kept for the second pass to
+    confirm from, count against ``max_metadata_bytes``, and only a codec walk past
+    its first gap keeps them (review K16 on #1774): a flood of chains that make no
+    member cannot grow memory the listing limits do not see."""
+    data = (
+        _member("a", b"abc")
+        + b"\x01" * BLOCKSIZE
+        # A liar whose claim ends on a records block, which does not confirm it:
+        # the first pass leaves a gap before the flood.
+        + _header("liar", (12 << 20) + BLOCKSIZE)
+        + _rejected_chains((16 << 20) // (2 * BLOCKSIZE))
+        + bytes(2 * BLOCKSIZE)
+    )
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=64 << 10))
+    if codec == "plain":
+        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+            # The listing ends in the damage it searched past, as every salvage
+            # listing does.
+            error = reader.members_report().error
+        assert isinstance(error, CorruptionError)
+        return
+    with (
+        open_archive(
+            io.BytesIO(gzip.compress(data, 1)), salvage=True, config=config
+        ) as reader,
+        pytest.raises(ResourceLimitError, match="headers the salvage search found"),
+    ):
+        reader.members_report()
+
+
+def test_the_rewalk_confirms_a_member_holding_a_tar_as_the_one_pass_does() -> None:
+    """After a gap that held a PAX global header, the re-walk decides the held
+    members again. A member of more than 4 MiB whose data holds a tar is confirmed
+    by the header after its data, as the one pass confirms it: the header inside
+    its data is outside every gap, so it does not stop the look (review K15 on
+    #1774)."""
+    rng = random.Random(5)
+    out = _member("a", b"abc") + b"\x01" * BLOCKSIZE
+    start = len(out)
+    out += (
+        _header("liar", 12 << 20)
+        + _global_header({"uname": "G"})
+        + _member("m1", b"x" * 100)
+        + _member("m2", b"y" * 100)
+    )
+    out += rng.randbytes(start + (9 << 20) - len(out))
+    inner = _member("in1", rng.randbytes((6 << 20) - 2 * BLOCKSIZE)) + bytes(
+        2 * BLOCKSIZE
+    )
+    out += _member("B.tar", inner) + _member("z", b"zz") + bytes(2 * BLOCKSIZE)
+    plain = _salvage_snapshot(out)
+    assert ("B.tar", "G", len(inner), (True, False)) in plain[0]
+    assert _salvage_snapshot(gzip.compress(out, 1)) == plain

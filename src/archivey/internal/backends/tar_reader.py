@@ -243,6 +243,9 @@ _FILE_TYPES = frozenset((b"0", b"\x00", b"7", b"S"))
 # further past what the listing needs, so listing costs and source reads would differ
 # by Python version.
 _WALK_BUFFER = 8 * 1024
+# What a salvage walk keeps per found header offset it holds for the second pass
+# (``_TarReader._note_found``): about what CPython keeps for an int in a set.
+_FOUND_OFFSET_BYTES = 64
 # How many of the other fields one MEMBER_HEADER_AMBIGUOUS report names; it counts
 # the rest. A PAX header can hold a shape for thousands of keys.
 _AMBIGUOUS_FIELDS_NAMED = 3
@@ -784,8 +787,9 @@ class _SalvageWalk:
     first pass reads the layer forward once, and ``gaps`` holds, in order, the
     ranges of found members' data it read past without searching them, which the
     second pass searches. ``known`` is where the chain of each member the first
-    pass listed past the default end starts, and every header its searches found,
-    a chain that made no member included; ``clean_end`` is where a step found the
+    pass listed past the default end starts, and every header its searches found
+    past its first gap, a chain that made no member included (``_note_found``);
+    ``clean_end`` is where a step found the
     clean end, and ``clean_span`` where it can start in the zeros the first pass
     read to the stream's end: the second pass confirms from them a member whose
     data ends past the range it searches. ``gap`` is that range while the second
@@ -804,6 +808,9 @@ class _SalvageWalk:
     clean_end: int | None = None
     clean_span: tuple[int, int] | None = None
     gap: tuple[int, int] | None = None
+    # While the re-walk decides held entries again (``_TarReader._rewalk``): the
+    # offsets in ``known``, sorted, where its look past a member's claim stops.
+    stops: list[int] | None = None
 
     def search_starts(self, walker: TarWalker) -> None:
         """Before a search: the found chain before it, if not confirmed, changed
@@ -1511,10 +1518,7 @@ class TarReader(BaseArchiveReader):
                 salvage.limit_reached = result.limit_reached
                 return None
             found = result.found
-            # A block that passes the search's check confirms a member whose data
-            # ends there, whether or not its chain makes a member: the second pass
-            # answers from these past its gap (review K13 on #1774).
-            salvage.known.add(found)
+            self._note_found(found, salvage)
             salvage.chain_found(walker)
             try:
                 with self._translated_errors():
@@ -1527,6 +1531,29 @@ class TarReader(BaseArchiveReader):
                 salvage.found_at = found
                 return entry
             start = found + BLOCKSIZE
+
+    def _note_found(self, found: int, salvage: _SalvageWalk) -> None:
+        """Keep the offset of a block the search found for the second pass.
+
+        Such a block confirms a member whose data ends there, whether or not its
+        chain makes a member, and the second pass answers from these past its gap
+        (review K13 on #1774). Only the first pass of a walk that has left a gap
+        keeps them: the second pass asks only about positions past a gap's end, and
+        a plain or forward-only walk never asks. Each one is charged to
+        ``max_metadata_bytes`` (``_FOUND_OFFSET_BYTES``), so a flood of headers
+        that make no member cannot grow memory the listing limits do not see
+        (review K16)."""
+        if (
+            self._streaming
+            or not salvage.gaps
+            or salvage.gap is not None
+            or found in salvage.known
+        ):
+            return
+        self._listing_tracker.charge_walk(
+            _FOUND_OFFSET_BYTES, "offsets of headers the salvage search found"
+        )
+        salvage.known.add(found)
 
     def _check_found(
         self, walker: TarWalker, entry: TarEntry, salvage: _SalvageWalk
@@ -1564,6 +1591,7 @@ class TarReader(BaseArchiveReader):
                 looked = walker.salvage_confirms(
                     far_to=None if gap is None else gap[1],
                     keep=None if gap is None else entry.header.offset + BLOCKSIZE,
+                    stops=salvage.stops,
                 )
         except CorruptionError as exc:
             if from_source_callback(exc):
@@ -1867,6 +1895,7 @@ class TarReader(BaseArchiveReader):
             )
         # Where the last confirmed member's data ends, while the walk goes on there.
         confirmed_end = reached_at
+        stops: list[int] | None = None
         changed = False
         while index < end or confirmed_end is not None:
             if confirmed_end is not None:
@@ -1926,10 +1955,16 @@ class TarReader(BaseArchiveReader):
                 salvage.search_starts(walker)
                 return None
             salvage.gap = (start, MAX_OFFSET if stop is None else stop)
+            # Outside every gap: the look past the member's claim stops only where
+            # the first pass found a header (review K15 on #1774).
+            if stops is None:
+                stops = sorted(salvage.known)
+            salvage.stops = stops
             try:
                 found = self._check_found(walker, entry, salvage)
             finally:
                 salvage.gap = None
+                salvage.stops = None
             changed = True
             self._listing_tracker.release(old.entry)
             self._hold_entry(entry)
