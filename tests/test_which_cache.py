@@ -45,7 +45,7 @@ def test_a_miss_is_not_searched_again_on_the_same_path(
     (tmp_path / "b").mkdir()
     assert which("archivey-test-tool", path_env) is None
     assert which("archivey-test-tool", path_env) is None
-    assert searches == ["archivey-test-tool"]
+    assert searches == ["archivey-test-tool"] * 2  # a miss is confirmed once
 
 
 def test_a_tool_installed_after_a_miss_is_found(
@@ -75,7 +75,7 @@ def test_another_path_is_searched(tmp_path: Path, searches: list[str]) -> None:
     (tmp_path / "b").mkdir()
     assert which("archivey-test-tool", str(tmp_path / "a")) is None
     assert which("archivey-test-tool", str(tmp_path / "b")) is None
-    assert searches == ["archivey-test-tool", "archivey-test-tool"]
+    assert searches == ["archivey-test-tool"] * 4
 
 
 def test_a_hit_is_searched_each_time(tmp_path: Path, searches: list[str]) -> None:
@@ -114,7 +114,7 @@ def test_the_unar_finder_searches_once_after_a_miss(
     monkeypatch.setenv("PATH", str(tmp_path))
     assert _finder._candidates(None) == []
     assert _finder._candidates(None) == []
-    assert sorted(searches) == sorted(_finder._names)
+    assert sorted(searches) == sorted(_finder._names * 2)
 
 
 def test_a_kept_miss_expires(
@@ -130,10 +130,10 @@ def test_a_kept_miss_expires(
     assert which("archivey-test-tool", str(folder)) is None
     now[0] += which_module.MISS_SECONDS / 2
     assert which("archivey-test-tool", str(folder)) is None
-    assert len(searches) == 1
+    assert len(searches) == 2
     now[0] += which_module.MISS_SECONDS
     assert which("archivey-test-tool", str(folder)) is None
-    assert len(searches) == 2
+    assert len(searches) == 4
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges")
@@ -163,7 +163,7 @@ def test_a_change_of_the_current_directory_policy_is_searched(
     assert which("archivey-test-tool", str(tmp_path)) is None
     monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
     assert which("archivey-test-tool", str(tmp_path)) is None
-    assert len(searches) == 2
+    assert len(searches) == 4
 
 
 def test_a_hit_does_not_stat_the_folders(
@@ -182,3 +182,23 @@ def test_a_hit_does_not_stat_the_folders(
     path_env = os.pathsep.join([str(first), str(tmp_path / "later")])
     assert which("archivey-test-tool", path_env) is not None
     assert stamped == []
+
+
+def test_a_tool_installed_between_the_search_and_the_stamp_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, searches: list[str]
+) -> None:
+    """The folder times are taken after a miss; a tool that appears between the
+    search and that stamp must not be hidden by it on the next call."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    real = which_module._stamp
+    installed: list[Path] = []
+
+    def install_then_stamp(folders: list[str]) -> tuple[int | None, ...]:
+        if not installed:
+            installed.append(_install(folder, "archivey-test-tool"))
+        return real(folders)
+
+    monkeypatch.setattr(which_module, "_stamp", install_then_stamp)
+    first = which("archivey-test-tool", str(folder))
+    assert first is not None or which("archivey-test-tool", str(folder)) is not None

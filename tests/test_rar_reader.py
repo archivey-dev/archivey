@@ -3630,7 +3630,7 @@ def test_missing_unrar_is_searched_once_and_does_not_probe(
         with pytest.raises(PackageNotInstalledError, match="RARLAB"):
             rar_unrar.find_rarlab_unrar()
 
-    assert which_calls == 2  # unrar and rar, once each: the misses are kept
+    assert which_calls == 4  # unrar and rar, a confirmed miss each: then kept
     assert probe_calls == 0
 
 

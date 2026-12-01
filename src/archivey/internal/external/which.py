@@ -9,7 +9,8 @@ GitHub runner, so 50 ms per open (issue #1872). A miss is kept with what it depe
 on: the ``PATH`` value, ``PATHEXT``, the working directory (Windows searches it first,
 and an empty or relative ``PATH`` entry names it), whether
 ``NoDefaultCurrentDirectoryInExePath`` is set (it turns that Windows search off), and
-the modification time of each folder searched, taken after the search. Adding,
+the modification time of each folder searched, taken after the search (which then
+runs once more, so the miss kept matches the folder times kept with it). Adding,
 removing or renaming a file in a folder changes the folder's time, so a tool
 installed into a folder already on ``PATH`` is found on the next call. Some installs
 change no folder on ``PATH``: a file that only gains its execute bit, or a symlink on
@@ -99,13 +100,17 @@ def which(name: str, path_env: str) -> str | None:
             _misses.pop(key, None)
     found = shutil.which(name, path=path_env)
     if found is None:
-        # Taken after the search, so a hit pays for no folder it did not reach. A
-        # tool installed between the two is found once the miss expires.
+        # Taken after the search, so a hit pays for no folder it did not reach. The
+        # search runs again after the stamp: a tool installed between the first
+        # search and the stamp is found now, and the miss kept holds the folder
+        # times it was seen with.
         stamp = _stamp(_folders(path_env, cwd))
-        with _lock:
-            if len(_misses) >= _MAX_MISSES:
-                _misses.clear()
-            _misses[key] = (stamp, time.monotonic())
+        found = shutil.which(name, path=path_env)
+        if found is None:
+            with _lock:
+                if len(_misses) >= _MAX_MISSES:
+                    _misses.clear()
+                _misses[key] = (stamp, time.monotonic())
     return found
 
 
