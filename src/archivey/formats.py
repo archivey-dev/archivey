@@ -816,6 +816,9 @@ class ReaderContext:
         charge_key_derivation: Callable[[int], None] | None = None,
     ) -> None:
         self._encoding = encoding
+        # The stored bytes decode_name decoded through a fallback, for the listing's
+        # MEMBER_NAME_FALLBACK_ENCODING report (``_name_codec``).
+        self._fallback_decoded: set[bytes] = set()
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -1233,19 +1236,33 @@ class ReaderContext:
         (:attr:`encoding`) when there is one, else as UTF-8 with ``surrogateescape``, so
         no byte is lost. A listed member whose ``raw_name`` is not valid UTF-8 is
         reported as ``MEMBER_NAME_FALLBACK_ENCODING`` when the format sets
-        ``uses_encoding``. The report names the codec this method would use for
-        ``raw_name``, so set ``raw_name`` to the stored bytes and pass it here whole,
-        adding anything else (a ``./`` in front) to the text this returns. A reader that
-        decodes a stored path one component at a time gets the codec for the whole
-        path, which differs only for a fallback that does not read every ASCII byte as
-        ASCII (UTF-16, UTF-7).
+        ``uses_encoding``. The report names the codec this method used for
+        ``raw_name``, or for its last ``/``-separated component when a reader decodes a
+        stored path one component at a time. Set ``raw_name`` to the stored bytes and
+        pass it, or each component, here as stored, adding anything else (a ``./`` in
+        front) to the text this returns.
         """
         codec = self._fallback_codec(raw)
         if codec is None:
             return raw.decode("utf-8")
+        self._fallback_decoded.add(raw)
         if codec == "surrogateescape":
             return raw.decode("utf-8", errors="surrogateescape")
         return raw.decode(codec, errors="surrogateescape")
+
+    def _name_codec(self, raw_name: bytes) -> str | None:
+        """The fallback codec to report for a member whose stored name is
+        ``raw_name``: the codec for ``raw_name`` when :meth:`decode_name` decoded it
+        whole, else for its last ``/``-separated component when it decoded that (a
+        reader that decodes a path one component at a time), else for ``raw_name``.
+
+        A codec depends only on the bytes, so bytes another member's decode added
+        give the codec those same bytes take here."""
+        if raw_name not in self._fallback_decoded:
+            leaf = raw_name.rpartition(b"/")[2]
+            if leaf != raw_name and leaf in self._fallback_decoded:
+                return self._fallback_codec(leaf)
+        return self._fallback_codec(raw_name)
 
     def _fallback_codec(self, raw: bytes) -> str | None:
         """The codec :meth:`decode_name` decodes ``raw`` with: ``None`` for valid

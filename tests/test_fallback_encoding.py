@@ -257,6 +257,60 @@ def test_a_name_through_the_fallback_is_reported_with_its_codec(build, own) -> N
     assert _fallbacks(build(_RAW), config=config) == ["cp1252"]
 
 
+def _b64_name(raw: bytes) -> str:
+    import base64
+
+    return f'<name enctype="base64">{base64.b64encode(raw).decode()}</name>'
+
+
+def _xar(*files: object) -> bytes:
+    from tests.xar_util import write_xar
+
+    return write_xar(list(files))  # type: ignore[arg-type]
+
+
+def _xar_cases() -> list[object]:
+    from tests.xar_util import XarFile
+
+    leaf = XarFile("", b"data", name_xml=_b64_name(b"\xe9a"))
+    # The leaf decodes as UTF-16; ``ab/`` + it does not (three bytes shift it).
+    in_ab = _xar(XarFile("ab", type="directory", children=[leaf]))
+    # A UTF-16 directory over an escaped leaf: the leaf's own codec is reported.
+    mixed = _xar(
+        XarFile(
+            "",
+            type="directory",
+            name_xml=_b64_name(b"\xe9a"),
+            children=[XarFile("", b"data", name_xml=_b64_name(b"A\xdc"))],
+        )
+    )
+    # Another member's name decodes as UTF-16 to the text of this one's directory:
+    # nothing of that decode is this member's.
+    collide = _xar(
+        XarFile("", b"x", name_xml=_b64_name(b"\xe9a")),
+        XarFile(
+            "\u6669",
+            type="directory",
+            children=[XarFile("", b"data", name_xml=_b64_name(b"A\xdc"))],
+        ),
+    )
+    return [
+        pytest.param(in_ab, ["utf-16-le"], id="leaf-in-ab"),
+        pytest.param(mixed, ["utf-16-le", "surrogateescape"], id="mixed-path"),
+        pytest.param(collide, ["utf-16-le", "surrogateescape"], id="other-member"),
+    ]
+
+
+@pytest.mark.parametrize(("data", "expected"), _xar_cases())
+def test_a_xar_name_reports_the_codec_of_its_own_last_component(
+    data: bytes, expected: list[str]
+) -> None:
+    """XAR decodes a path one component at a time: the report names the codec that
+    decoded the member's own last component, in member order."""
+    config = ArchiveyConfig(fallback_encoding="utf-16-le")
+    assert _fallbacks(data, config=config) == expected
+
+
 @pytest.mark.parametrize("raw", [b"\xe9a", b"\xe9\xe9a"])
 def test_an_rpm_name_is_its_stored_bytes_decoded(raw: bytes) -> None:
     """The payload's ``.`` goes in front of the decoded text, so the codec that
