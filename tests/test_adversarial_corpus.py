@@ -254,22 +254,23 @@ def test_adversarial_extract_has_exact_outcome(
                 assert "Bidirectional override" in blocked[0].error.message
         elif entry.extract_outcome == "filesystem_name_refusal":
             # A UTF-8-enforcing filesystem (e.g. APFS) refuses the surrogateescape
-            # name with EILSEQ; the coordinator translates that to ExtractionError
-            # (landed on main via hypothesis-property-tests). Byte-preserving
-            # filesystems extract the member normally.
-            try:
-                results = archive.extract_all(
-                    dest,
-                    members=[target],
-                    policy=ExtractionPolicy.TRUSTED,
-                    on_problem="continue",
-                ).results
-            except ExtractionError as exc:
-                cause = exc.__cause__
+            # name with EILSEQ; the coordinator translates that to ExtractionError,
+            # which ``on_problem="continue"`` records as a failed member.
+            # Byte-preserving filesystems extract the member normally.
+            results = archive.extract_all(
+                dest,
+                members=[target],
+                policy=ExtractionPolicy.TRUSTED,
+                on_problem="continue",
+            ).results
+            assert len(results) == 1
+            if results[0].status is ExtractionStatus.FAILED:
+                error = results[0].error
+                assert isinstance(error, ExtractionError)
+                cause = error.__cause__
                 assert isinstance(cause, OSError)
                 assert cause.errno == errno.EILSEQ
             else:
-                assert len(results) == 1
                 assert results[0].status is ExtractionStatus.EXTRACTED
                 for result in results:
                     if result.path is not None:
