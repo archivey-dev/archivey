@@ -324,26 +324,25 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     walk goes on from there. When it does not, the search goes on from the first
     byte the window still keeps, and the found member's data before that byte is a
     gap: pass 1 records it and does not search it.
-  - **Pass 2** runs once pass 1 has ended, when pass 1 recorded a gap. It goes back
-    to the first gap (one restart of the decode) and reads forward, searching only
-    inside the gaps, in order, each search bounded by its gap's end. A member found
-    there is checked as in pass 1 while the block after its data is inside the gap
-    or within 4 MiB; a block past the gap and the hold is not decoded to: it
-    confirms the member when pass 1's searches found a header at that offset (a
-    chain that made no member included), or the zeros pass 1 read to the stream's
-    end make it the clean end. A look inside the gap that passes more than 4 MiB of
-    a member's data checks each block it passes with the search's own check and
-    stops at the first that passes: the member is then not confirmed, and the
-    search goes on from that header, so no byte of the gap goes unsearched (review
-    round 6 of PR 1774, K13/K14). A search pass 2 would need behind where it stands
-    searches the 4 MiB window it keeps (option (b) of PR 1768), never a third pass.
-    **Limit:** a header inside a real member's data, more than 4 MiB before its
-    end and inside a gap, is listed (recall first), where the one pass skips it
-    with the member confirmed. The look's checks are not counted against
-    `max_search_bytes`: it examines each byte it decodes past once, bytes it decodes
-    anyway, and the search after a hit examines again at most the 4 MiB before it
-    (round 7, K17). Pass 1 keeps the offset of each header its searches find past
-    its first gap, for pass 2 to confirm from, and charges each to
+  - **Pass 2** runs once pass 1 has ended, when pass 1 recorded a gap. It goes back to
+    the first gap (one restart of the decode) and reads forward, searching only inside
+    the gaps, in order, each search bounded by its gap's end. A member found there is
+    checked as in pass 1 while the block after its data is inside the gap or within 4
+    MiB; a block past the gap and the hold is not decoded to: it confirms the member
+    when pass 1's searches found a header at that offset (a chain that made no member
+    included), or the zeros pass 1 read to the stream's end make it the clean end. A
+    look inside the gap that passes more than 4 MiB of a member's data checks each block
+    it passes with the search's own check and stops at the first that passes: the member
+    is then not confirmed, and the search goes on from that header, so no byte of the
+    gap goes unsearched (review round 6 of PR 1774, K13/K14). A search pass 2 would need
+    behind where it stands searches the 4 MiB window it keeps (option (b) of PR 1768),
+    never a third pass. **Limit:** a header inside a real member's data, more than 4 MiB
+    before its end and inside a gap, is listed (recall first), where the one pass skips
+    it with the member confirmed. The look's checks are not counted against
+    `max_search_bytes`: it examines each byte of the claim it decodes through once,
+    bytes it decodes anyway, and the search after a hit examines again at most the 4 MiB
+    before it (round 7, K17). Pass 1 keeps the offset of each header its searches find
+    past its first gap, for pass 2 to confirm from, and charges each to
     `max_metadata_bytes` (round 7, K16).
   - **The listing** keeps archive order: the members pass 1 lists after its first
     gap are held until pass 2 has searched the gaps, then listed with pass 2's in
@@ -356,35 +355,33 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     has in a one-pass walk (the PAX global records), kept with the gap: a global header
     pass 1 read later applies only to what follows it.
   - **The re-walk after a gap** (maintainer ruling, review round 4 of PR 1774, K10;
-    round 5, K12). Pass 2 learns two things pass 1 could not know, and both change
-    how the one pass reads the held members. A global header inside a gap reaches
-    only pass 2, so the held members were parsed with older records. And a member
-    pass 2 confirms may end where the one pass goes on: the held members before
-    that end are inside its data and dropped, and the chain there is reached, not
-    found by a search, so it is not provisional (a `g` header in it applies to later
-    members, and a member pass 1 found there is listed as reached). The re-walk
-    decides the held members again, in order, from that point, with the same check
-    the passes use (`_check_found`), each found chain provisional as in pass 1. A
-    member it confirms makes the next chain reached in turn; when the one pass
-    would reach a chain pass 1 passed over as noise, the re-walk reads it, so a `g`
-    header in it applies. It stops at the first held member that it reaches in the
-    state pass 1 read it in (the same records, and reached or found as there), or at
-    the next gap's start, whose search then starts from the records the re-walk
-    ended with. It reads forward from where pass 2 stands, so it decodes nothing a
-    second time, and the layer still decodes at most twice. Its bytes are outside
-    every gap, so a look past a member's claim stops only at an offset where pass
-    1 found a header, not at any block that passes the search's check: a header
-    inside a member's data that the one pass skipped does not decide that member
-    (round 7, K15). **Limits:** the re-walk
-    stops, and pass 1's later members keep its decisions, when a chain no longer
-    makes a member, when a reached chain makes a member pass 1 did not list, when
-    it starts before what the window keeps, or when a confirmed end lies past the
-    next gap's start. A header pass 1 read as data inside a member that is now
-    confirmed is not looked at again, and the re-walk records no new gap. With the
-    search taking v7 and ustar headers everywhere, pass 1's searches no longer depend
-    on what pass 2 lists in a gap: 2000 generated ustar archives, 500 all-v7 and 500
-    mixed ones list the same plain and gzipped (2026-11-26; 13 of the 500 mixed ones
-    differed under the v7 rule).
+    round 5, K12). Pass 2 learns two things pass 1 could not know, and both change how
+    the one pass reads the held members. A global header inside a gap reaches only pass
+    2, so the held members were parsed with older records. And a member pass 2 confirms
+    may end where the one pass goes on: the held members before that end are inside its
+    data and dropped, and the chain there is reached, not found by a search, so it is
+    not provisional (a `g` header in it applies to later members, and a member pass 1
+    found there is listed as reached). The re-walk decides the held members again, in
+    order, from that point, with the same check the passes use (`_check_found`), each
+    found chain provisional as in pass 1. A member it confirms makes the next chain
+    reached in turn; when the one pass would reach a chain pass 1 passed over as noise,
+    the re-walk reads it, so a `g` header in it applies. It stops at the first held
+    member that it reaches in the state pass 1 read it in (the same records, and reached
+    or found as there), or at the next gap's start, whose search then starts from the
+    records the re-walk ended with. It reads forward from where pass 2 stands, so it
+    decodes nothing a second time, and the layer still decodes at most twice. Its bytes
+    are outside every gap, so a look through a member's claim stops only at an offset
+    where pass 1 found a header, not at any block that passes the search's check: a
+    header inside a member's data that the one pass skipped does not decide that member
+    (round 7, K15). **Limits:** the re-walk stops, and pass 1's later members keep its
+    decisions, when a chain no longer makes a member, when a reached chain makes a
+    member pass 1 did not list, when it starts before what the window keeps, or when a
+    confirmed end lies past the next gap's start. A header pass 1 read as data inside a
+    member that is now confirmed is not looked at again, and the re-walk records no new
+    gap. With the search taking v7 and ustar headers everywhere, pass 1's searches no
+    longer depend on what pass 2 lists in a gap: 2000 generated ustar archives, 500
+    all-v7 and 500 mixed ones list the same plain and gzipped (2026-11-26; 13 of the 500
+    mixed ones differed under the v7 rule).
   - Total decode: two passes over the layer, whatever the member count (about
     1.1 to 2 times the compressed size on the test shapes: 40 found members that
     each claim 6 MiB, 20 that claim 12 MiB, 300 dense ones that claim 16 MiB). This
@@ -431,31 +428,29 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
   `open_nested` reads each through a seekable view of the file in its place
   (`_view_of_taken`, internal: the public `take()` stream stays forward-only, and a
   plugin reader's take gets the same view), and the inner reader is built without
-  `streaming=True`. The view is taken
-  only when the file holds the bytes the ar header gives; a tar cut short is read
-  through `take()`, which raises `TruncatedError` at the cut. A plain data.tar
-  then confirms as the plain `.tar` does, so a deb's data.tar lists exactly what the
-  same tar lists; a compressed one follows the two-pass rule. The inner reader's
-  limits are the outer one's as before: its listing tracker charges outward, its
-  decoders share `max_decoder_memory` (`_nested_config`), its codec stages charge
-  `max_decoded_bytes`. The outer walk resumes after the view's bytes by its own
-  position (`_end_take` skips them), not by where the inner reader left the file.
-  The outer walk no longer drains such a member's data: the inner reader reads it
-  by offset when asked, as a `data_on_demand` reader's (`_NestedData.on_demand`).
-  So a plain data.tar's stored bytes are no longer drawn from `max_decoded_bytes`
-  during the listing, as for the same plain `.tar`. A forward-only walk keeps the
-  4 MiB hold (option (b)): a deb read with `streaming=True` or nested in another
-  reader, a makeself payload (its bytes are hashed as they pass, so a view does not
-  fit cheaply), a pkg payload. Such a walk trusts a found member's size past the
-  span, as GNU tar reads a pipe: it is listed unconfirmed, its data reads in full
-  through the walk, and the walk goes on from where the size points. When the
-  block there does not confirm it, or the stream ends before it, the search goes
-  back inside the member's data from the first byte the walk's window still keeps.
-  So a real member bigger than the span reads whole and a tar stored in it is not
-  listed, and a size that lies by more than the span loses the members whose
-  headers are in all but the last 4 MiB of the read. The clean-end check reads each
-  byte once per walk: an end more than the 1 MiB scan away answers without a read,
-  and the zeros before the end are scanned once.
+  `streaming=True`. The view is taken only when the file holds the bytes the ar header
+  gives; a tar cut short is read through `take()`, which raises `TruncatedError` at the
+  cut. A plain data.tar then confirms as the plain `.tar` does, so a deb's data.tar
+  lists exactly what the same tar lists; a compressed one follows the two-pass rule. The
+  inner reader's limits are the outer one's as before: its listing tracker charges
+  outward, its decoders share `max_decoder_memory` (`_nested_config`), its codec stages
+  charge `max_decoded_bytes`. The outer walk resumes after the view's bytes by its own
+  position (`_end_take` skips them), not by where the inner reader left the file. The
+  outer walk no longer drains such a member's data: the inner reader reads it by offset
+  when asked, as a `data_on_demand` reader's (`_NestedData.on_demand`). So a plain
+  data.tar's stored bytes are no longer drawn from `max_decoded_bytes` during the
+  listing, as for the same plain `.tar`. A forward-only walk keeps the 4 MiB hold
+  (option (b)): a deb read with `streaming=True` or nested in another reader, a makeself
+  payload (its bytes are hashed as they pass, so a view does not fit cheaply), a pkg
+  payload. Such a walk trusts a found member's size past the span, as GNU tar reads a
+  pipe: it is listed unconfirmed, its data reads in full through the walk, and the walk
+  goes on from where the size points. When the block there does not confirm it, or the
+  stream ends before it, the search goes back inside the member's data from the first
+  byte the walk's window still keeps. So a real member bigger than the span reads whole
+  and a tar stored in it is not listed, and a size that lies by more than the span loses
+  the members whose headers are in all but the last 4 MiB of the read. The clean-end
+  check reads each byte once per walk: an end more than the 1 MiB scan away answers
+  without a read, and the zeros before the end are scanned once.
 - **An unconfirmed found member's data, on a forward-only walk,** when the block
   after it is within the span and does not confirm it, is read from the window
   without moving the walk, and ends quietly where the stream ends: its size is not

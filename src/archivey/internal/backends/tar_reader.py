@@ -783,17 +783,15 @@ class _SalvageWalk:
     search starts from (:meth:`search_state`), and the second pass starts from it
     (:meth:`enter_gap`).
 
-    The two-pass rule (design.md, "Notes from the TAR PR"): on a codec walk the
-    first pass reads the layer forward once, and ``gaps`` holds, in order, the
-    ranges of found members' data it read past without searching them, which the
-    second pass searches. ``known`` is where the chain of each member the first
-    pass listed past the default end starts, and every header its searches found
-    past its first gap, a chain that made no member included (``_note_found``);
-    ``clean_end`` is where a step found the
-    clean end, and ``clean_span`` where it can start in the zeros the first pass
-    read to the stream's end: the second pass confirms from them a member whose
-    data ends past the range it searches. ``gap`` is that range while the second
-    pass runs.
+    The two-pass rule (design.md, "Notes from the TAR PR"): on a codec walk the first
+    pass reads the layer forward once, and ``gaps`` holds, in order, the ranges of found
+    members' data it read past without searching them, which the second pass searches.
+    ``known`` is where the chain of each member the first pass listed past the default
+    end starts, and every header its searches found past its first gap, a chain that
+    made no member included (``_note_found``); ``clean_end`` is where a step found the
+    clean end, and ``clean_span`` where it can start in the zeros the first pass read to
+    the stream's end: the second pass confirms from them a member whose data ends past
+    the range it searches. ``gap`` is that range while the second pass runs.
     """
 
     default_end: TarEnd | None = None
@@ -809,8 +807,12 @@ class _SalvageWalk:
     clean_span: tuple[int, int] | None = None
     gap: tuple[int, int] | None = None
     # While the re-walk decides held entries again (``_TarReader._rewalk``): the
-    # offsets in ``known``, sorted, where its look past a member's claim stops.
+    # offsets in ``known``, sorted, where its look through a member's claim stops.
     stops: list[int] | None = None
+    # ``known`` sorted, made once per walk: nothing adds to ``known`` after the
+    # first pass (``_note_found`` returns inside a gap, and the re-walk does not
+    # search), so every re-walk shares it (review K18).
+    sorted_known: list[int] | None = None
 
     def search_starts(self, walker: TarWalker) -> None:
         """Before a search: the found chain before it, if not confirmed, changed
@@ -1895,7 +1897,6 @@ class TarReader(BaseArchiveReader):
             )
         # Where the last confirmed member's data ends, while the walk goes on there.
         confirmed_end = reached_at
-        stops: list[int] | None = None
         changed = False
         while index < end or confirmed_end is not None:
             if confirmed_end is not None:
@@ -1957,9 +1958,9 @@ class TarReader(BaseArchiveReader):
             salvage.gap = (start, MAX_OFFSET if stop is None else stop)
             # Outside every gap: the look past the member's claim stops only where
             # the first pass found a header (review K15 on #1774).
-            if stops is None:
-                stops = sorted(salvage.known)
-            salvage.stops = stops
+            if salvage.sorted_known is None:
+                salvage.sorted_known = sorted(salvage.known)
+            salvage.stops = salvage.sorted_known
             try:
                 found = self._check_found(walker, entry, salvage)
             finally:

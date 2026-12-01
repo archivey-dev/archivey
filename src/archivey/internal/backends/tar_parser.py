@@ -1935,8 +1935,9 @@ class TarWalker:
 
         The bytes the look checks are not counted against
         ``SalvageLimits.max_search_bytes``, and the search after a hit examines
-        again at most the hold before it: the look examines each byte it decodes
-        past once, and it decodes them anyway (review K17).
+        again at most the hold before it: the look examines each byte of the
+        member's data it decodes through once, and it decodes them anyway (review
+        K17).
         """
         self.looked_far = False
         if self.end is not None:
