@@ -329,6 +329,16 @@ def test_a_full_label_window_without_the_removal_adds_nothing() -> None:
     ]
 
 
+def test_a_full_window_older_than_the_review_still_decides() -> None:
+    """When the window's oldest event predates the review, nothing after the review is
+    out of sight."""
+    reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-12-01T23:00:00Z")]
+    busy = [("review", f"2026-11-2{i % 10}T10:00:00Z") for i in range(100)]
+    assert dash.label_changes(node(reviews=reviews, labeled=busy)) == [
+        ("add", "ok:codex")
+    ]
+
+
 def test_only_trusted_reviews_of_second_models_set_labels() -> None:
     spoof = [review("Codex", "✅ Approve", SHAS[1], author="someone")]
     assert dash.label_changes(node(reviews=spoof)) == []
@@ -487,7 +497,7 @@ def test_same_content_ignores_the_timestamp() -> None:
 
 
 def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
-    """A label already gone counts as removed; a failed add is reported, not applied."""
+    """Both failures are reported; a failed removal counts as applied, a failed add not."""
     import subprocess
 
     def failing(*args: str, stdin: str | None = None) -> str:
@@ -498,7 +508,8 @@ def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
         "o/r", 7, [("remove", "ok:codex"), ("add", "ok:antigravity")]
     )
     assert applied == [("remove", "ok:codex")]
-    assert len(errors) == 1 and "ok:antigravity" in errors[0]
+    assert len(errors) == 2
+    assert "remove ok:codex" in errors[0] and "add ok:antigravity" in errors[1]
 
 
 def test_the_label_window_matches_the_query() -> None:

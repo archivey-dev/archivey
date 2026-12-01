@@ -238,10 +238,13 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
     model's next approving review puts it back.
 
     The query reads only the newest `LABEL_WINDOW` label events. When they fill it and
-    none is the label's, an older removal may be out of sight, so nothing is added."""
+    the oldest one is newer than the review, a change made after the review may be out
+    of sight, so that review changes nothing."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     on, off = _label_times(pr, "LabeledEvent"), _label_times(pr, "UnlabeledEvent")
-    window_full = len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
+    events = _nodes(pr, "timelineItems")
+    oldest = min((ev.get("createdAt") or "" for ev in events), default="")
+    window_full = len(events) >= LABEL_WINDOW
     latest: dict[str, tuple[str, str]] = {}
     for r in _nodes(pr, "reviews"):
         if _login(r) not in TRUSTED_REVIEWERS:
@@ -257,9 +260,10 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
     for model in sorted(latest):
         at, verdict = latest[model]
         label = f"ok:{model}"
+        if window_full and oldest > at:
+            continue
         if verdict == "approve":
-            unknown = window_full and label not in on and label not in off
-            if label not in labels and not unknown and at > off.get(label, ""):
+            if label not in labels and at > off.get(label, ""):
                 changes.append(("add", label))
         elif label in labels and at > on.get(label, ""):
             changes.append(("remove", label))
@@ -662,9 +666,10 @@ def sync_labels(
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Put on or take off the labels `label_changes` named: ``(applied, errors)``.
 
-    A failed removal counts as applied (the label is most likely gone already); a
-    failed addition is left out and reported, so one pull request's failure does not
-    stop the others' rows and statuses."""
+    Every failure is reported. A failed removal still counts as applied (the label is
+    most likely gone already, and leaving it out of this run's data is the cautious
+    side); a failed addition is left out. One pull request's failure does not stop the
+    others' rows and statuses."""
     applied, errors = [], []
     for action, label in changes:
         try:
@@ -685,8 +690,8 @@ def sync_labels(
                     f"repos/{repo}/issues/{number}/labels/{label}",
                 )
         except subprocess.CalledProcessError as exc:
+            errors.append(f"#{number}: could not {action} {label}: {exc}")
             if action == "add":
-                errors.append(f"#{number}: could not add {label}: {exc}")
                 continue
         applied.append((action, label))
     return applied, errors

@@ -72,6 +72,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Update the PR dashboard
+        # `bash` sets pipefail, so the script's exit status survives `tee`.
+        shell: bash
         run: |
           python3 scripts/review/pr_dashboard.py | tee -a "$GITHUB_STEP_SUMMARY"
 
