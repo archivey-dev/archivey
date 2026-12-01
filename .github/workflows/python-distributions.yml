@@ -121,15 +121,9 @@ jobs:
       # The same split as ci.yml's [all] legs: the native-heavy modules run in their
       # own processes, and the PPMd one soft-passes pyppmd's known abort at exit
       # (dev-docs/known-issues.md), so neither can fail the main run.
-      - name: Debug flip crash, one case per line (issue 1872)
+      - name: Debug flip crash, profile one volume set (issue 1872)
         continue-on-error: true
-        run: uv run --no-sync python -X faulthandler scripts/investigations/win314_rar_flip_crash.py
-
-      - name: Debug flip crash, the test without xdist (issue 1872)
-        continue-on-error: true
-        run: >-
-          uv run --no-sync pytest -p no:xdist --no-cov -q -o faulthandler_timeout=600
-          "tests/test_rar_salvage.py::test_a_one_byte_flip_in_a_volume_set_lists_what_the_default_lists"
+        run: uv run --no-sync python scripts/investigations/win314_rar_flip_profile.py 2>$null
 
   container:
     if: false
