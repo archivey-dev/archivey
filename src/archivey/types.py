@@ -733,8 +733,8 @@ class FormatAvailability:
     package that would speed it up is installed. A package that ``config.formats``
     turns off, or that archivey does not use on this interpreter, is listed with its
     ``reason``, as in ``missing``. A package the ``config`` would not use even when
-    installed is left out: rapidgzip under ``use_rapidgzip`` / ``use_indexed_bzip2``
-    ``OFF``, or under ``ProcessIsolation.NONE``.
+    installed is left out: rapidgzip under ``use_rapidgzip=OFF``, or under
+    ``ProcessIsolation.NONE``.
     """
 
 
@@ -1678,6 +1678,11 @@ class ArchiveMember:
     not a link buffer, change ``type``. Cleared once the backend has looked, found or
     not. Read it through :attr:`~archivey.ArchiveMember.member_state_final`. Not part
     of the public contract."""
+    _name_fallback_reported: bool = field(default=False, repr=False, compare=False)
+    """Set once a reader reported ``MEMBER_NAME_FALLBACK_ENCODING`` for this member, so
+    a listing that hands the member on (a TAR inside a makeself) adds no second report.
+    Kept apart from ``diagnostics``, which a zero retention cap leaves empty. Not part
+    of the public contract."""
     _size_unread: bool = field(default=False, repr=False, compare=False)
     """Set while ``size`` is ``None`` and a full read of the member would fill it in.
 
@@ -2438,11 +2443,11 @@ class ExtractionProgress:
 
 @dataclass(frozen=True)
 class SourceProgress:
-    """Progress snapshot for ``ArchiveyConfig.on_source_read``: how far archivey has
+    """Progress snapshot for ``open_archive(on_source_read=)``: how far archivey has
     read the archive's own file.
 
     A local file or stream reports about once per MiB read
-    (``ArchiveyConfig.source_read_step``), or for every read. A URL source
+    (``open_archive(source_read_step=)``), or for every read. A URL source
     (an ``fsspec.core.OpenFile``) reports before and after each range request, and over
     HTTP about once per MiB of the answer as it comes in; only then are the
     ``request_*`` fields and :attr:`requests` set.
@@ -2484,13 +2489,12 @@ class SourceProgress:
 
     read_start: int | None = None
     """For a local file or stream, where in the file the latest read started: that
-    read took the bytes from here to :attr:`position`. With
-    ``ArchiveyConfig(source_read_step=0)`` every read is reported, so these ranges are
-    every read of the file, except where archivey's own thread reads (the RAR volume
-    feeder): those reports merge, and only the latest range is kept, while
-    :attr:`bytes_read` still counts every byte. ``None`` for a URL source, whose
-    ``request_*`` fields give
-    each request's range."""
+    read took the bytes from here to :attr:`position`. With ``source_read_step=0``
+    every read is reported, so these ranges are every read of the file, except where
+    archivey's own thread reads (the RAR volume feeder): those reports merge, and only
+    the latest range is kept, while :attr:`bytes_read` still counts every byte.
+    ``None`` for a URL source, whose ``request_*`` fields give each request's
+    range."""
 
     nest_level: int = 0
     """Which archive's reads these are: 0 for the file the caller opened, 1 for an
@@ -2500,7 +2504,8 @@ class SourceProgress:
 
 
 OnSourceRead = Callable[[SourceProgress], None]
-"""The ``ArchiveyConfig.on_source_read`` callback."""
+"""The ``on_source_read=`` callback of :func:`~archivey.open_archive` and
+:func:`~archivey.open_stream`."""
 
 
 @dataclass(frozen=True)

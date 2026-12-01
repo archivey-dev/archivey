@@ -20,6 +20,7 @@ from archivey.diagnostics import (
     DiagnosticContext,
     LocalHeaderContext,
     MemberNameControlsContext,
+    NameEncodingContext,
     SalvageScanContext,
     ScanRaceContext,
     UnconfirmedFormatContext,
@@ -97,6 +98,14 @@ _MATCHED: list[tuple[DiagnosticCode, DiagnosticContext]] = [
         DiagnosticCode.MEMBER_LOCAL_OFFSET_SHIFTED,
         LocalHeaderContext(field="offset"),
     ),
+    (
+        DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
+        NameEncodingContext(fallback_encoding="cp437"),
+    ),
+    (
+        DiagnosticCode.MEMBER_NAME_ENCODING_MISMATCH,
+        NameEncodingContext(fallback_encoding="cp437", declared_encoding="utf-8"),
+    ),
 ]
 
 
@@ -148,5 +157,6 @@ def test_mismatches_cover_all_seven_shared_kinds() -> None:
         "unconfirmed_format",
         "archive_eof",
         "local_header",
+        "name_encoding",
         "salvage_scan",
     }
