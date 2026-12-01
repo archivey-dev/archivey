@@ -41,6 +41,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends import sevenzip_salvage, sevenzip_salvage_walk
+from archivey.internal.backends.sevenzip_parser import SIGNATURE_HEADER_SIZE
 from archivey.internal.backends.sevenzip_salvage import (
     R3_WORK_FACTOR,
     one_byte_candidates,
@@ -690,11 +691,43 @@ def test_an_lzma1_member_past_max_ratio_is_refused() -> None:
 
 @requires_7zip
 def test_aes_folders_list_nothing(sevenzip_builder: SevenZipBuilder) -> None:
-    archive = sevenzip_builder.build("aes")
-    listing = _salvage(archive[: len(archive) // 2])
+    archive = bytearray(sevenzip_builder.build("aes"))
+    at = SIGNATURE_HEADER_SIZE
+    # 7-Zip encrypts with a new IV each run, and two ciphertext starts are a stream
+    # by every check the walk can make, listed (recall first): an uncompressed
+    # LZMA2 chunk header (1 time in 256), which any bytes after it complete, and an
+    # LZMA chunk header with valid properties and a 00 range-coder byte whose
+    # packed size runs past the cut (about 1 in 22 000). This test is about the
+    # ciphertext that is neither.
+    if archive[at] == 0x01:
+        archive[at] = 0x03
+    elif archive[at] >= 0xE0 and archive[at + 6] == 0x00:
+        archive[at + 6] = 0x17
+    listing = _salvage(bytes(archive[: len(archive) // 2]))
     assert listing.names == []
     assert [r.reason for r in listing.regions()] == ["no_header"]
     assert isinstance(listing.error, TruncatedError)
+
+
+@requires_7zip
+@pytest.mark.parametrize(("coder_byte", "listed"), [(0x00, 1), (0x17, 0)])
+def test_an_lzma_chunk_starts_its_range_coder_with_a_zero_byte(
+    sevenzip_builder: SevenZipBuilder, coder_byte: int, listed: int
+) -> None:
+    """Every LZMA chunk of an LZMA2 stream starts a new range coder, whose first
+    byte is ``00``, and liblzma refuses any other. Ciphertext at a walk position
+    that reads as an LZMA chunk header with valid properties (about 1 time in 15)
+    is not a stream unless that byte is ``00`` too: an AES folder cut short was
+    listed as content about 1 time in 36 (a flaky test on CI)."""
+    archive = bytearray(sevenzip_builder.build("aes"))
+    cut = len(archive) // 2
+    # An LZMA chunk that resets the dictionary, 1 byte unpacked, 64 KiB packed: it
+    # runs past the cut, so only its header says it starts a stream.
+    archive[SIGNATURE_HEADER_SIZE : SIGNATURE_HEADER_SIZE + 7] = bytes(
+        (0xE0, 0x00, 0x00, 0xFF, 0xFF, 0x5D, coder_byte)
+    )
+    listing = _salvage(bytes(archive[:cut]))
+    assert len(listing.names) == listed
 
 
 # The header copy (decision 5) ---------------------------------------------------------

@@ -1000,10 +1000,11 @@ def test_an_int_outside_its_parameter_raises_a_fixed_value_error() -> None:
     }
     for name, call in calls.items():
         for n in (-1, 2**64, -(2**70)):
-            with pytest.raises(
-                ValueError, match=f"^{name} is outside 0 to 2\\*\\*64 - 1$"
-            ):
+            with pytest.raises(ValueError) as raised:
                 call(n)
+            # The message alone: PyO3 adds a note naming the argument, which
+            # `match=` would also read.
+            assert str(raised.value) == f"{name} is outside 0 to 2**64 - 1"
     with pytest.raises(ValueError, match="^out_size is outside"):
         archivey_speedups.bcj2.Decompressor(
             stream(), stream(), stream(), stream(), out_size=-1
@@ -1011,8 +1012,9 @@ def test_an_int_outside_its_parameter_raises_a_fixed_value_error() -> None:
     with pytest.raises(ValueError, match="^output_size is outside"):
         lzx.Decompressor(15).set_output_size(-1)
     for n in (-1, 8, 17, 2**32):
-        with pytest.raises(ValueError, match="^max_width is outside 9 to 16$"):
+        with pytest.raises(ValueError) as raised:
             archivey_speedups.lzw.Decompressor(max_width=n, block_mode=True)
+        assert str(raised.value) == "max_width is outside 9 to 16"
     for n in (-1, 2**32):
         with pytest.raises(
             archivey_speedups.CorruptDataError, match="^LZX window bits outside"

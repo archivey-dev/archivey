@@ -213,7 +213,13 @@ class SparseStream(DelegatingStream):
             else:
                 # Chunks are in logical order, so a forward-only inner only ever skips
                 # forward: the reader moved past a chunk's start by a seek. Counted as
-                # it goes, so a skip that raises leaves the position true.
+                # it goes, so a skip that raises leaves the position true. An inner
+                # already past ``at`` (a skip refused an over-read) cannot go back.
+                if at < self._inner_pos:
+                    raise ValueError(
+                        f"forward-only sparse data is past the requested chunk: "
+                        f"stored offset {at} < position {self._inner_pos}"
+                    )
                 skip_forward(inner, at - self._inner_pos, on_chunk=self._advance_inner)
         # A full-count inner (ADR 0014): a short read is its end, and the caller gets
         # the bytes before it. An inner that returns nothing at its end, rather than
