@@ -154,6 +154,7 @@ from archivey.internal.streams.streamtools import (
     ensure_bufferedio,
     is_seekable,
     read_arrived,
+    read_exact,
     source_byte_size,
 )
 from archivey.internal.streams.streamtools.binaryio import (
@@ -2162,16 +2163,6 @@ def _full_count(data: BinaryIO | io.RawIOBase) -> BinaryIO:
     return stream if _reads_full(stream) else FullCountStream(stream)
 
 
-def _read_up_to(decoded: _Decoded, n: int) -> bytes:
-    """Up to ``n`` bytes of ``decoded``, fewer only at its end."""
-    chunks: list[bytes] = []
-    left = n
-    while left and (chunk := decoded.read(left)):
-        chunks.append(chunk)
-        left -= len(chunk)
-    return b"".join(chunks)
-
-
 class _Decoded:
     """A member's decoded data as the reader handed it over (``MemberSpan.data``):
     good until the walk that yielded it moves on, when :meth:`finish` reads what is
@@ -2218,7 +2209,7 @@ class _Decoded:
         self.prefix = 0
         self.done = False
 
-    def read(self, n: int) -> bytes:
+    def read(self, n: int = -1, /) -> bytes:
         if self.done:
             raise ArchiveyUsageError(
                 "member data is no longer readable: the pass has moved on"
@@ -3232,7 +3223,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         (``SequentialReader.link_target_in_data``), or report it too long."""
         if decoded is not None:
             with self._translated_errors(member.name), self._handle_guard():
-                target = _read_up_to(decoded, MAX_LINK_TARGET_BYTES + 1)
+                target = read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
             if len(target) > MAX_LINK_TARGET_BYTES:
                 self._emit_link_target_too_long(member, member_id=index)
             else:
@@ -3280,7 +3271,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 else:
                     # The walk has moved past the member: a view of its own, from the
                     # start, unlocked by its own open.
-                    stream = self._decoded_by_walk(decoded, 0, verdict=verdict)
+                    stream = self._decoded_by_walk(decoded, verdict=verdict)
             return self._decoded_parts(member, record, decoded, stream, verdict=verdict)
         shared = record.layer.shared
         assert shared is not None
@@ -3320,7 +3311,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             if not self._streaming:
                 winners: dict[tuple[object, ...], SavedWinner] = {}
                 stream = self._decoded_by_walk(
-                    decoded, 0, verdict=verdict, winners=winners
+                    decoded, verdict=verdict, winners=winners
                 )
                 if self._seek_declared():
                     # The caller asked for seekable members: a forward seek reads
@@ -3330,7 +3321,6 @@ class SequentialReaderAdapter(_PluginAdapter):
                         # unlocks with the first open's winners.
                         lambda: self._decoded_by_walk(
                             decoded,
-                            0,
                             allow_provider=False,
                             verdict=verdict,
                             winners=winners,
@@ -3403,13 +3393,12 @@ class SequentialReaderAdapter(_PluginAdapter):
     def _decoded_by_walk(
         self,
         decoded: _Decoded,
-        start: int,
         *,
         allow_provider: bool = True,
         verdict: list[PasswordConfirmVerdict | None] | None = None,
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
     ) -> BinaryIO:
-        """``decoded``'s data from ``start``, reached by a walk of its own (random
+        """``decoded``'s data, reached by a walk of its own (random
         access): the idle one, when it is not past the member yet, or one from the
         start of the archive. The members before it are read past, as the listing
         walk does: their decoded data drained, their stored data skipped. With
@@ -3466,11 +3455,6 @@ class SequentialReaderAdapter(_PluginAdapter):
             if winners is not None and allow_provider:
                 winners.clear()
                 winners.update(data_walk.walk.winners)
-            if start:
-                # Data that ends before ``start`` is short: the reader of the
-                # handed-off stream finds it so (TruncatedError).
-                with self._translated_errors(decoded.name), self._handle_guard():
-                    _read_up_to(target, start)
             return self._plugin_locked(_DataWalkStream(self, data_walk, target))
         except BaseException:
             if data_walk is not None:
