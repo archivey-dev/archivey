@@ -816,9 +816,9 @@ class ReaderContext:
         charge_key_derivation: Callable[[int], None] | None = None,
     ) -> None:
         self._encoding = encoding
-        # The stored bytes decode_name decoded through a fallback, for the listing's
-        # MEMBER_NAME_FALLBACK_ENCODING report (``_name_codec``).
-        self._fallback_decoded: set[bytes] = set()
+        # The stored bytes decode_name decoded through a fallback, with the codec it
+        # used, for the listing's MEMBER_NAME_FALLBACK_ENCODING report (_name_codec).
+        self._fallback_codecs: dict[bytes, str] = {}
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -1244,7 +1244,7 @@ class ReaderContext:
         """
         text, codec = self._decode(raw)
         if codec is not None:
-            self._fallback_decoded.add(raw)
+            self._fallback_codecs[raw] = codec
         return text
 
     def _name_codec(self, raw_name: bytes) -> str | None:
@@ -1256,16 +1256,16 @@ class ReaderContext:
 
         A codec depends only on the bytes, so bytes another member's decode added
         give the codec those same bytes take here."""
-        decoded = self._fallback_decoded
-        if raw_name not in decoded and b"/" in raw_name:
+        codecs = self._fallback_codecs
+        codec = codecs.get(raw_name)
+        if codec is not None:
+            return codec
+        if b"/" in raw_name:
             for part in reversed(raw_name.split(b"/")):
-                if part in decoded:
-                    return self._fallback_codec(part)
-        return self._fallback_codec(raw_name)
-
-    def _fallback_codec(self, raw: bytes) -> str | None:
-        """The codec :meth:`decode_name` decodes ``raw`` with (see :meth:`_decode`)."""
-        return self._decode(raw)[1]
+                codec = codecs.get(part)
+                if codec is not None:
+                    return codec
+        return self._decode(raw_name)[1]
 
     def _decode(self, raw: bytes) -> tuple[str, str | None]:
         """``raw`` decoded as :meth:`decode_name` decodes it, and the codec: ``None``
