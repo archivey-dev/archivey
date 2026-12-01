@@ -76,9 +76,9 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
   name that differs raises `CorruptionError`. `max_members` is checked as each `<file>` opens. The TOC
   digest is then checked over the compressed TOC bytes, as Apple's `xar` computes it.
 - **Name codec report.** A base64 name is decoded one component at a time, and
-  `raw_name` is the joined path, so `MEMBER_NAME_FALLBACK_ENCODING` names the codec of
-  the deepest component of the member's name that went through the fallback
-  (`ReaderContext._name_codec`); a plain-text component goes through none. Under a
+  `raw_name` is the joined path, so `name_encoding` (and `MEMBER_NAME_FALLBACK_ENCODING`)
+  is the codec of the deepest component of the member's name that went through the
+  fallback, tracked as the TOC is parsed; a plain-text component goes through none. Under a
   fallback that does not read every ASCII byte as ASCII (UTF-16, UTF-7) that can differ
   from the codec for the whole path.
 - **Hard links.** Apple's `xar` and bsdtar mark the entry that holds the data

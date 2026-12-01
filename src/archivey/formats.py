@@ -816,9 +816,6 @@ class ReaderContext:
         charge_key_derivation: Callable[[int], None] | None = None,
     ) -> None:
         self._encoding = encoding
-        # The stored bytes decode_name decoded through a fallback, with the codec it
-        # used, for the listing's MEMBER_NAME_FALLBACK_ENCODING report (_name_codec).
-        self._fallback_codecs: dict[bytes, str] = {}
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -1234,43 +1231,17 @@ class ReaderContext:
 
         Valid UTF-8 wins. Other bytes decode with the caller's fallback encoding
         (:attr:`encoding`) when there is one, else as UTF-8 with ``surrogateescape``, so
-        no byte is lost. A listed member whose ``raw_name`` is not valid UTF-8 is
-        reported as ``MEMBER_NAME_FALLBACK_ENCODING`` when the format sets
-        ``uses_encoding``. The report names the codec this method used for
-        ``raw_name``, or for the deepest ``/``-separated component it decoded through
-        the fallback when a reader decodes a stored path one component at a time. Set
-        ``raw_name`` to the stored bytes and pass it, or each component, here as
-        stored, adding anything else (a ``./`` in front) to the text this returns.
+        no byte is lost. For a member's name, use :meth:`decode_name_and_encoding`,
+        which also returns the codec to set as the member's ``name_encoding``.
         """
-        text, codec = self._decode(raw)
-        if codec is not None:
-            self._fallback_codecs[raw] = codec
-        return text
+        return self.decode_name_and_encoding(raw)[0]
 
-    def _name_codec(self, raw_name: bytes) -> str | None:
-        """The fallback codec to report for a member whose stored name is
-        ``raw_name``: the codec for ``raw_name`` when :meth:`decode_name` decoded it
-        whole through the fallback, else for the deepest ``/``-separated component it
-        decoded that way (a reader that decodes a path one component at a time), else
-        for ``raw_name``.
-
-        A codec depends only on the bytes, so bytes another member's decode added
-        give the codec those same bytes take here."""
-        codecs = self._fallback_codecs
-        codec = codecs.get(raw_name)
-        if codec is not None:
-            return codec
-        if b"/" in raw_name:
-            for part in reversed(raw_name.split(b"/")):
-                codec = codecs.get(part)
-                if codec is not None:
-                    return codec
-        return self._decode(raw_name)[1]
-
-    def _decode(self, raw: bytes) -> tuple[str, str | None]:
-        """``raw`` decoded as :meth:`decode_name` decodes it, and the codec: ``None``
-        for valid UTF-8, else the caller's fallback encoding when it decodes ``raw``,
-        else ``"surrogateescape"`` (UTF-8 with escapes). Each codec is tried once."""
+    def decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]:
+        """``raw`` decoded as :meth:`decode_name` decodes it, and the codec that decoded
+        it: ``None`` for valid UTF-8, else the caller's fallback encoding when it
+        decodes ``raw``, else ``"surrogateescape"``. Set the codec of a member's name
+        as its :attr:`~archivey.ArchiveMember.name_encoding`, which archivey reports
+        as ``MEMBER_NAME_FALLBACK_ENCODING`` when it is not ``None``."""
         try:
             return raw.decode("utf-8"), None
         except UnicodeDecodeError:
@@ -1535,10 +1506,9 @@ class FormatHandler(ABC):
     uses_encoding: ClassVar[bool] = False
     """Whether the reader applies the caller's fallback encoding (through
     :meth:`ReaderContext.decode_name`). When ``False``, the deprecated
-    ``open_archive(encoding=)`` is reported as unused. When ``True``, a listed member
-    whose ``raw_name`` is not valid UTF-8 is reported as
-    ``MEMBER_NAME_FALLBACK_ENCODING``, so ``raw_name`` must be the stored bytes and the
-    format must declare no charset for them."""
+    ``open_archive(encoding=)`` is reported as unused. A member's fallback codec is
+    reported from its :attr:`~archivey.ArchiveMember.name_encoding`
+    (:meth:`ReaderContext.decode_name_and_encoding`)."""
 
     # Private: a built-in reader that reports MEMBER_NAME_FALLBACK_ENCODING itself, so
     # the listing adds no report of its own.

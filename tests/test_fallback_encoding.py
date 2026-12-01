@@ -205,8 +205,8 @@ def _ar_with_name(raw: bytes) -> bytes:
 
 
 def _rpm_with_name(raw: bytes) -> bytes:
-    """An RPM whose one file is ``/opt/`` + ``raw``: its reader decodes the name with a
-    ``.`` in front, so the bytes it decodes are not the bytes it stores."""
+    """An RPM whose one file is ``/opt/`` + ``raw``: its member name is ``./`` + the
+    text the stored bytes decode to."""
     from tests.test_rpm import _F, _build, _Package
 
     return _build(_Package([_F(b"/opt/" + raw, data=b"data")]))
@@ -255,6 +255,14 @@ def test_a_name_through_the_fallback_is_reported_with_its_codec(build, own) -> N
     assert _fallbacks(build(_RAW)) == [own]
     config = ArchiveyConfig(fallback_encoding="cp1252")
     assert _fallbacks(build(_RAW), config=config) == ["cp1252"]
+    assert _name_encodings(build(_RAW), config=config) == ["cp1252"]
+    assert _name_encodings(build("caf\u00e9".encode()), config=config) == [None]
+
+
+def _name_encodings(data: bytes, **kwargs: object) -> list[str | None]:
+    """Each file member's ``name_encoding``, in order."""
+    with archivey.open_archive(io.BytesIO(data), **kwargs) as reader:  # type: ignore[arg-type]
+        return [m.name_encoding for m in reader.members() if m.is_file]
 
 
 def _b64_name(raw: bytes) -> str:
@@ -303,7 +311,32 @@ def _xar_cases() -> list[object]:
             children=[XarFile("xy", b"data")],
         )
     )
+    # Another member's one component is this member's whole stored path: its codec is
+    # not this member's.
+    whole_path = _xar(
+        XarFile(
+            "",
+            type="directory",
+            name_xml=_b64_name(b"\xe9a"),
+            children=[XarFile("xy", b"data")],
+        ),
+        XarFile("", b"other", name_xml=_b64_name(b"\xe9a/xy")),
+    )
+    # One component holds a ``/``: splitting the stored path at ``/`` misses it.
+    slash = _xar(
+        XarFile(
+            "ab",
+            type="directory",
+            children=[XarFile("", b"data", name_xml=_b64_name(b"xy/\xe9a"))],
+        )
+    )
     return [
+        pytest.param(
+            whole_path,
+            ["utf-16-le", "utf-16-le", "surrogateescape"],
+            id="another-members-component-is-the-path",
+        ),
+        pytest.param(slash, ["surrogateescape"], id="slash-in-a-component"),
         pytest.param(in_ab, ["utf-16-le"], id="leaf-in-ab"),
         pytest.param(plain_leaf, ["utf-16-le", "utf-16-le"], id="plain-leaf"),
         pytest.param(mixed, ["utf-16-le", "surrogateescape"], id="mixed-path"),
@@ -319,6 +352,16 @@ def test_a_xar_name_reports_the_codec_of_its_deepest_decoded_component(
     decoded the deepest component of the member's name the fallback decoded."""
     config = ArchiveyConfig(fallback_encoding="utf-16-le")
     assert _fallbacks(data, config=config) == expected
+
+
+def test_an_lha_symlink_reports_the_codec_of_its_name_and_target() -> None:
+    """LHA stores a symlink as ``name|target`` and decodes the two together: the report
+    names the codec that decoded them, not one that the name's bytes alone take."""
+    from tests.lha_util import Member, archive
+
+    data = archive([Member(b"\xe9a|xy", method="-lhd-", level=1, mode=0o120777)])
+    config = ArchiveyConfig(fallback_encoding="utf-16-le")
+    assert _fallbacks(data, config=config) == ["surrogateescape"]
 
 
 @pytest.mark.parametrize("raw", [b"\xe9a", b"\xe9\xe9a"])

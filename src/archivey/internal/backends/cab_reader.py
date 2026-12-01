@@ -442,10 +442,12 @@ class CabReader(IndexedReader[_Location]):
         return repeated, superseded
 
     def _record(self, record: _Record, *, repeated: bool) -> MemberRecord[_Location]:
+        name, name_encoding = self._context.decode_name_and_encoding(record.raw)
         member = ArchiveMember(
             type=MemberType.FILE,
-            name=self._context.decode_name(record.raw).replace("\\", "/"),
+            name=name.replace("\\", "/"),
             raw_name=record.raw,
+            name_encoding=name_encoding,
             size=record.size,
             windows_attrs=record.attribs & ~_CAB_ONLY_ATTRIBUTES,
             compression=(

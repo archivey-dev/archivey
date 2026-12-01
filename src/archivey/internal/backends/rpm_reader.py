@@ -312,13 +312,12 @@ class Header:
         return self._data[entry.offset : first_end]
 
 
-def _payload_name(context: ReaderContext, raw: bytes) -> str:
-    """The name the payload gives the file whose header name is ``raw``: ``./`` in
-    front of an absolute name, as rpm2cpio and cpio extract it. The stored bytes are
-    decoded and the ``.`` added to the text, so the codec that decodes them is the one
-    the listing reports for ``raw_name``."""
-    name = context.decode_name(raw)
-    return "." + name if raw.startswith(b"/") else name
+def _payload_name(context: ReaderContext, raw: bytes) -> tuple[str, str | None]:
+    """The name the payload gives the file whose header name is ``raw`` (``./`` in
+    front of an absolute name, as rpm2cpio and cpio extract it), and the codec that
+    decoded it. The stored bytes are decoded and the ``.`` added to the text."""
+    name, encoding = context.decode_name_and_encoding(raw)
+    return ("." + name if raw.startswith(b"/") else name), encoding
 
 
 def _read_header(
@@ -669,10 +668,12 @@ class RpmReader(SequentialReader):
         # The header's names are absolute; the payload stores ``./usr/bin/x``,
         # which is what rpm2cpio and cpio extract, inside the directory given.
         users, groups, mtimes = package.users, package.groups, package.mtimes
+        name, name_encoding = _payload_name(context, raw_name)
         member = ArchiveMember(
             type=member_type,
-            name=_payload_name(context, raw_name),
+            name=name,
             raw_name=raw_name,
+            name_encoding=name_encoding,
             size=file.size if member_type is MemberType.FILE else None,
             mode=file.mode & 0o7777,
             uname=None
@@ -921,7 +922,9 @@ class _Payload:
             return
         context = reader._context
         raw = file.raw_name
-        name = context.normalize_name(_payload_name(context, raw), MemberType.SYMLINK)
+        name = context.normalize_name(
+            _payload_name(context, raw)[0], MemberType.SYMLINK
+        )
         context.report(
             DiagnosticCode.MEMBER_HEADER_AMBIGUOUS,
             f"RPM symlink {_shown(raw)}: the payload stores "

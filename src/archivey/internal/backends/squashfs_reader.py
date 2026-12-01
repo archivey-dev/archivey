@@ -1026,11 +1026,12 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             kind, sparse, mode, uid, gid, mtime = _RECORD_HEAD.unpack_from(record)
         if kind != entry.kind:
             self._check_type(entries, entry, kind)
-        path = self._context.decode_name(raw_name)
+        path, name_encoding = self._context.decode_name_and_encoding(raw_name)
         member = ArchiveMember(
             type=MemberType.FILE,
             name=path,
             raw_name=raw_name,
+            name_encoding=name_encoding,
             modified=datetime.fromtimestamp(mtime, UTC),
             mode=mode,
             uid=uid,
