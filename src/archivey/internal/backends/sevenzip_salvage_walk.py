@@ -199,15 +199,14 @@ class Chain:
     """An LZMA2 chunk chain from ``start``, as its chunk headers give it.
 
     ``status`` is ``"complete"`` when the chain ends in its ``00`` end marker,
-    ``"broken"`` when a chunk header is not one, ``"cut"`` when the area ends before
-    the end marker. ``end`` is the offset after the end marker (complete) or after
-    the last whole chunk; ``broken_at`` is where a broken chain breaks. ``unpacked``
-    counts the whole chunks; ``declared`` adds the unpacked size the cut chunk's
-    header declares, which bounds what a read of a cut stream can give.
-    ``lzma_chunks`` counts the LZMA chunks among the whole ones, and
-    ``first_lzma_end`` is where the first ends, and ``first_lzma_unpacked`` the
-    unpacked size of the chunks up to its end.
-    """
+    ``"broken"`` when a chunk header is not one, or an LZMA chunk's range coder does not
+    start with ``00``, ``"cut"`` when the area ends before the end marker. ``end`` is
+    the offset after the end marker (complete) or after the last whole chunk;
+    ``broken_at`` is where a broken chain breaks. ``unpacked`` counts the whole chunks;
+    ``declared`` adds the unpacked size the cut chunk's header declares, which bounds
+    what a read of a cut stream can give. ``lzma_chunks`` counts the LZMA chunks among
+    the whole ones, and ``first_lzma_end`` is where the first ends, and
+    ``first_lzma_unpacked`` the unpacked size of the chunks up to its end."""
 
     start: int
     status: ChainStatus
@@ -243,10 +242,11 @@ def scan_chain(
     reader: ChunkReader, start: int, end: int, known: KnownChains | None = None
 ) -> Chain | None:
     """The LZMA2 chunk chain from ``start`` to at most ``end``, or ``None`` when its
-    first chunk does not start a stream (:func:`starts_lzma2`). Reads chunk headers
-    only, and the first byte of each LZMA chunk's data, which starts its range coder
-    and is ``00``. With ``known``, a chain that reaches a chunk of one scanned before takes
-    the rest from it, and is kept there in turn."""
+    first chunk does not start a stream (:func:`starts_lzma2`, and for an LZMA chunk
+    a ``00`` range-coder byte). Reads chunk headers only, and the first byte of each
+    LZMA chunk's data, which starts its range coder and is ``00``. With ``known``, a
+    chain that reaches a chunk of one scanned before takes the rest from it, and is
+    kept there in turn."""
     pos = start
     unpacked = 0
     lzma_chunks = 0

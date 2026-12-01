@@ -692,12 +692,17 @@ def test_an_lzma1_member_past_max_ratio_is_refused() -> None:
 @requires_7zip
 def test_aes_folders_list_nothing(sevenzip_builder: SevenZipBuilder) -> None:
     archive = bytearray(sevenzip_builder.build("aes"))
-    if archive[SIGNATURE_HEADER_SIZE] == 0x01:
-        # 7-Zip encrypts with a new IV each run. One time in 256 the ciphertext
-        # starts with an uncompressed LZMA2 chunk header, which any bytes after it
-        # complete: a stream by every check the walk can make, listed (recall
-        # first). This test is about the ciphertext that is not.
-        archive[SIGNATURE_HEADER_SIZE] = 0x03
+    at = SIGNATURE_HEADER_SIZE
+    # 7-Zip encrypts with a new IV each run, and two ciphertext starts are a stream
+    # by every check the walk can make, listed (recall first): an uncompressed
+    # LZMA2 chunk header (1 time in 256), which any bytes after it complete, and an
+    # LZMA chunk header with valid properties and a 00 range-coder byte whose
+    # packed size runs past the cut (about 1 in 22 000). This test is about the
+    # ciphertext that is neither.
+    if archive[at] == 0x01:
+        archive[at] = 0x03
+    elif archive[at] >= 0xE0 and archive[at + 6] == 0x00:
+        archive[at + 6] = 0x17
     listing = _salvage(bytes(archive[: len(archive) // 2]))
     assert listing.names == []
     assert [r.reason for r in listing.regions()] == ["no_header"]
