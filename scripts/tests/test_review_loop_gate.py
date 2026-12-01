@@ -317,6 +317,7 @@ def test_a_review_that_did_not_finish_is_not_counted() -> None:
     assert f"`{gate.REVIEW_LABEL}`" in answer.comment
     # The outcome label stays whatever the last finished round left.
     assert (answer.label, answer.unlabel) == ("", ())
+    assert answer.approval == ""
 
 
 @pytest.mark.parametrize(
@@ -333,6 +334,26 @@ def test_every_verdict_leaves_one_outcome_label(name: str, label: str) -> None:
     answer = finish(verdict_file(verdict=name, question="Q?"))
     assert answer.label == label
     assert set(answer.unlabel) == set(gate.OUTCOME_LABELS.values()) - {label}
+
+
+@pytest.mark.parametrize(
+    ("name", "approval"),
+    [
+        ("clean", "add"),
+        ("approved", "add"),
+        ("conditional", "add"),
+        ("findings", "remove"),
+        ("decision", "remove"),
+    ],
+)
+def test_a_round_puts_the_approval_label_on_or_takes_it_off(
+    name: str, approval: str
+) -> None:
+    """`ok:opus` is the loop's approval for the `approvals` status
+    (`scripts/review/pr_dashboard.py`); a round that does not approve withdraws it."""
+    answer = finish(verdict_file(verdict=name, question="Q?"))
+    assert answer.approval == approval
+    assert gate.APPROVAL_LABEL == "ok:opus"
 
 
 def test_every_verdict_has_an_outcome_label() -> None:
@@ -580,6 +601,7 @@ def test_finish_mode_writes_the_keys_the_workflow_reads() -> None:
         "reason",
         "label",
         "unlabel",
+        "approval",
     }
 
 
@@ -723,15 +745,30 @@ def test_the_close_step_runs_as_written(
     added = [line for line in calls.splitlines() if "--method POST" in line]
     removed = [line for line in calls.splitlines() if "--method DELETE" in line]
     if label:
+        approves = label.startswith("approved")
         assert added == [
             (
                 f"api --method POST repos/{REPO}/issues/7/labels "
                 f"-f labels[]={label} --silent"
-            )
+            ),
+            *(
+                [
+                    (
+                        f"api --method POST repos/{REPO}/issues/7/labels "
+                        f"-f labels[]={gate.APPROVAL_LABEL} --silent"
+                    )
+                ]
+                if approves
+                else []
+            ),
         ]
         deleted = sorted(line.split("/labels/")[1].split()[0] for line in removed)
-        # A failed listing tries every other outcome label rather than none.
-        assert deleted == (others if listing_fails else others[1:])
+        # A failed listing tries every other outcome label rather than none. A round
+        # that does not approve also takes the approval label off.
+        expected = others if listing_fails else others[1:]
+        if not approves:
+            expected = sorted([*expected, gate.APPROVAL_LABEL])
+        assert deleted == expected
     else:
         assert added == removed == []
 
@@ -976,3 +1013,10 @@ def test_the_reviewer_may_send_subagents_and_is_told_to_batch() -> None:
         assert "Re-read the lines a finding cites before you file it" in text
         assert "not to confirm a suspicion" in text
         assert "on every subagent call" in text
+
+
+def test_the_close_script_uses_the_gate_s_approval_label() -> None:
+    close = Path(__file__).resolve().parents[1] / "review" / "review_loop_close.sh"
+    assert f'approval_label="{gate.APPROVAL_LABEL}"' in close.read_text(
+        encoding="utf-8"
+    )

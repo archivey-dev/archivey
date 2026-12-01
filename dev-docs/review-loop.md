@@ -79,6 +79,17 @@ this replaced. A round that did not finish or did not run leaves the label as it
 A label left on after later pushes is stale; the closing comment names the commit that
 was reviewed. `OUTCOME_LABELS` in the gate holds the mapping.
 
+**Approvals are labels, and a required status reads them.** An approving round also
+puts `ok:opus` on, and any other finished round takes it off (`APPROVAL_LABEL` in the
+gate). A second model that approves adds its own, `ok:codex`, `ok:antigravity` or
+`ok:cursor`, with a comment naming the commit it approved (`code-review-skill` §6 "The
+approval label"). `pr-dashboard.yml` keeps an `approvals` commit status on each head:
+success once the labels cover the tier, `ok:opus` for light and standard, plus one second
+model for deep unless the maintainer put `second-model: waived` on it. The implementer
+takes a label off after a significant change, so the approval has to be given again
+(`address-review-findings` §7). Unlike the outcome labels, these are state that the
+status reads; the gate still reads only the markers.
+
 **The risk tier shows as a label too.** `risk-label.yml` labels every pull request
 `risk: light`, `risk: standard` or `risk: deep` when it opens and again on each push,
 from `python3 scripts/review/review_prep.py tier` (the review skill's §1 says what each tier

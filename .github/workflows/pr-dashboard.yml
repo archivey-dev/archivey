@@ -5,7 +5,10 @@ name: PR dashboard
 # CI, conflict or behind main, the pull request it is stacked on, and what waits on the
 # maintainer. `scripts/review/pr_dashboard.py` reads GitHub and writes the issue; its
 # docstring says where each column comes from. It only reads pull requests and only
-# writes that one issue. Pin the issue once by hand after the first run creates it.
+# writes that one issue and the `approvals` commit status on each pull request's head:
+# success once the `ok:<model>` labels cover what the tier needs (the script's
+# `approvals_status`). Branch protection can require that status. Pin the issue once by
+# hand after the first run creates it.
 #
 # It runs on the events that change a row, and every 30 minutes as a backstop for those
 # that raise no event here (a CI run finishing, `main` moving under a pull request, a
@@ -33,27 +36,29 @@ on:
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
+  # A required status must also pass on the merge queue's commit; see the `approvals` job.
+  merge_group:
 
 permissions:
   contents: read
   pull-requests: read
   issues: write
   checks: read
-  statuses: read
-
-# One writer at a time. A burst of events queues at most one run behind the running one,
-# and that run reads everything afresh.
-concurrency:
-  group: pr-dashboard
-  cancel-in-progress: false
+  statuses: write
 
 jobs:
   dashboard:
     name: Update the PR dashboard
+    # One writer at a time. A burst of events queues at most one run behind the running
+    # one, and that run reads everything afresh.
+    concurrency:
+      group: pr-dashboard
+      cancel-in-progress: false
     # A comment on a plain issue changes no row. A stacked pull request's base branch
     # holds its own, possibly unmerged, copy of this workflow; the next run from the
     # default branch covers its row.
     if: >-
+      github.event_name != 'merge_group' &&
       (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) &&
       (github.event_name != 'pull_request_target' ||
        github.event.pull_request.base.ref == github.event.repository.default_branch)
@@ -67,3 +72,15 @@ jobs:
       - name: Update the PR dashboard
         run: |
           python3 scripts/review/pr_dashboard.py | tee -a "$GITHUB_STEP_SUMMARY"
+
+  approvals:
+    # The `approvals` status was checked on the pull request's head before it could
+    # enter the queue; the queue's own commit has no labels to read, so this passes it
+    # there. Its check run carries the same name as the status that branch protection
+    # requires.
+    name: approvals
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Approvals were checked on the pull request before it entered the queue."
