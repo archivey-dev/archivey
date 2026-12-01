@@ -108,9 +108,10 @@ Everything about that boundary is a consequence:
   (`archivey.internal.external.which`) keeps a miss only while `PATH`, `PATHEXT`, the
   working directory and the modification time of each folder on `PATH` are unchanged, so
   installing `unrar` into a directory already on `PATH` is visible without editing the
-  string; a hit is searched again on every call. Without the kept miss, each RAR open on
-  a Windows runner spent about 50 ms searching (#1872). The banner verdict is
-  cached for the resolved (absolute) candidate together with its stat identity
+  string (a file already there that only gains its execute bit is not: the folder's time
+  does not change); a hit is searched again on every call. Without the kept miss, each
+  RAR open on a Windows runner spent about 50 ms searching (#1872). The banner verdict
+  is cached for the resolved (absolute) candidate together with its stat identity
   (`st_dev` / `st_ino` / `st_mtime_ns` / `st_size`); a hit, a durable "not RARLAB"
   answer, or a too-old RARLAB answer is reused only while that identity is
   unchanged. A probe that times out (10 s) is cached as "not RARLAB" with a

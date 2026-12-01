@@ -5,13 +5,15 @@ A RAR open without ``unrar`` installed searches ``PATH`` three times (``unrar`` 
 ``rar`` for the reader, ``unar`` for the fallback). On Windows each search tries every
 ``PATH`` folder with every ``PATHEXT`` extension: about 950 file checks, 9 ms, on a
 GitHub runner, so 50 ms per open (issue #1872). A miss is not simply cached for the
-process, since a tool installed later must be found without a restart. It is kept
-with what it depended on: the ``PATH`` value, ``PATHEXT``, the working directory
-(Windows searches it first), and the modification time of each folder searched.
-Adding, removing or renaming a file in a folder changes the folder's time, so a tool
-installed into a folder already on ``PATH`` is found on the next call; checking costs
-one ``stat`` per folder. A hit is not cached: the caller probes and caches what it
-finds by its own stat identity.
+process, since a tool installed later must be found without a restart. It is kept with
+what it depended on: the ``PATH`` value, ``PATHEXT``, the working directory (Windows
+searches it first, and an empty or relative ``PATH`` entry names it), and the
+modification time of each folder searched. Adding, removing or renaming a file in a
+folder changes the folder's time, so a tool installed into a folder already on ``PATH``
+is found on the next call; checking costs one ``stat`` per folder. A file already in the
+folder that only gains its execute bit does not change the folder's time, so it is found
+only once ``PATH`` changes or the process restarts. A hit is not cached: the caller
+probes and caches what it finds by its own stat identity.
 """
 
 from __future__ import annotations
@@ -31,10 +33,22 @@ _lock = threading.Lock()
 
 
 def _folders(path_env: str, cwd: str) -> list[str]:
-    folders = [folder for folder in path_env.split(os.pathsep) if folder]
-    if sys.platform == "win32":
+    """The folders a search looks in: each ``PATH`` entry, relative ones joined to
+    ``cwd``, and ``cwd`` itself first when it is searched (``""`` when it is not)."""
+    folders = [
+        os.path.join(cwd, folder) for folder in path_env.split(os.pathsep) if folder
+    ]
+    if cwd:
         folders.insert(0, cwd)
     return folders
+
+
+def _searches_cwd(path_env: str) -> bool:
+    """Whether ``shutil.which`` looks in the working directory: always on Windows, and
+    anywhere through an empty or relative ``PATH`` entry."""
+    return sys.platform == "win32" or any(
+        not os.path.isabs(folder) for folder in path_env.split(os.pathsep)
+    )
 
 
 def _stamp(folders: list[str]) -> _Stamp:
@@ -52,9 +66,9 @@ def which(name: str, path_env: str) -> str | None:
     while ``PATH``, ``PATHEXT``, the working directory and each folder's modification
     time are unchanged."""
     try:
-        cwd = os.getcwd() if sys.platform == "win32" else ""
+        cwd = os.getcwd() if _searches_cwd(path_env) else ""
     except OSError:
-        cwd = ""
+        return shutil.which(name, path=path_env)
     key = (name, path_env, os.environ.get("PATHEXT", ""), cwd)
     stamp = _stamp(_folders(path_env, cwd))
     with _lock:

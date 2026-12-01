@@ -85,10 +85,33 @@ def test_a_hit_is_searched_each_time(tmp_path: Path, searches: list[str]) -> Non
     assert len(searches) == 2
 
 
-def test_rar_and_unar_lookups_use_it() -> None:
-    """The finders that run at each RAR open go through the cached ``which``."""
-    from archivey.internal.backends import rar_unrar
-    from archivey.internal.external import cli
+def test_a_change_of_working_directory_is_searched_with_a_relative_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, searches: list[str]
+) -> None:
+    """An empty ``PATH`` entry is the working directory: ``shutil.which`` looks
+    there, so a miss in one directory says nothing about another."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    _install(tmp_path / "b", "archivey-test-tool")
+    path_env = str(tmp_path / "bin") + os.pathsep
+    monkeypatch.chdir(tmp_path / "a")
+    assert which("archivey-test-tool", path_env) is None
+    monkeypatch.chdir(tmp_path / "b")
+    assert which("archivey-test-tool", path_env) == shutil.which(
+        "archivey-test-tool", path=path_env
+    )
+    assert which("archivey-test-tool", path_env) is not None
 
-    for module in (rar_unrar, cli):
-        assert "shutil.which(" not in Path(module.__file__).read_text(encoding="utf-8")
+
+def test_the_unar_finder_searches_once_after_a_miss(
+    tmp_path: Path, searches: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``CliToolFinder`` (``unar``) goes through the cached ``which``: it fails if
+    ``cli.py`` calls ``shutil.which`` itself again."""
+    from archivey.internal.external.unar import _finder
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert _finder._candidates(None) == []
+    assert _finder._candidates(None) == []
+    assert sorted(searches) == sorted(_finder._names)
