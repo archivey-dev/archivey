@@ -606,7 +606,7 @@ confidence, which are that finding's verdict. Maintainer decision (davitf, 2026-
 ```
 ## Round 2 · 🔄 Request Changes
 
-**Claude Code** · `code-review-skill` · `3060ac51` · scope `9f21ab4..3060ac51`
+**Claude Code** · Opus 5.5 · `code-review-skill` · `3060ac51` · scope `9f21ab4..3060ac51`
 ```
 
 Conditional approval names what it is conditioned on in the heading itself:
@@ -617,7 +617,7 @@ Conditional approval names what it is conditioned on in the heading itself:
 ```
 ### K6 · 🟡 `[important]` · `CONFIRMED` · reach: `normal-use`
 
-**Claude Code** · `code-review-skill` · round 2 · `3060ac51`
+**Claude Code** · Opus 5.5 · `code-review-skill` · round 2 · `3060ac51`
 ```
 
 **Reply on a thread:**
@@ -625,7 +625,7 @@ Conditional approval names what it is conditioned on in the heading itself:
 ```
 ### K6 · still open
 
-**Claude Code** · `code-review-skill` · round 3 · `f65b6d05`
+**Claude Code** · Opus 5.5 · `code-review-skill` · round 3 · `f65b6d05`
 ```
 
 Use `## ` in a review body and `### ` in an inline comment or reply. The level is what
@@ -633,7 +633,7 @@ keeps the raw markdown readable, and it nests a finding's heading under the body
 
 Agents post through the maintainer's account, so the avatar says `davitf` on most
 threads; the header is what makes them scannable. The attribution line names the tool
-you run in, like the footer, and the model behind it: `**Codex** · <model> · ...`. Every
+you run in, like the footer, and the model behind it: `**<tool>** · <model> · ...`. Every
 host names its model, Codex and Antigravity included, so the maintainer can compare
 reviewers later. Give the name your session or the user tells you, with the effort or
 mode when you know it (`GPT 6.2 Sol, medium`). When nothing tells you, write
