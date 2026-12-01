@@ -104,9 +104,12 @@ Everything about that boundary is a consequence:
   does not match inside `UNRAR`. Below 6.0, or a RARLAB banner whose version cannot be
   parsed, is still cached as RARLAB (`is_rarlab=True`) and still refused
   (`PackageNotInstalledError` names the floor and the version found). A lookalike
-  or too-old `unrar` does not hide a usable `rar`. `shutil.which` re-runs
-  on every call — a miss is never frozen, so installing `unrar` into a directory
-  already on `PATH` is visible without editing the string. The banner verdict is
+  or too-old `unrar` does not hide a usable `rar`. The `PATH` search
+  (`archivey.internal.external.which`) keeps a miss only while `PATH`, `PATHEXT`, the
+  working directory and the modification time of each folder on `PATH` are unchanged, so
+  installing `unrar` into a directory already on `PATH` is visible without editing the
+  string; a hit is searched again on every call. Without the kept miss, each RAR open on
+  a Windows runner spent about 50 ms searching (#1872). The banner verdict is
   cached for the resolved (absolute) candidate together with its stat identity
   (`st_dev` / `st_ino` / `st_mtime_ns` / `st_size`); a hit, a durable "not RARLAB"
   answer, or a too-old RARLAB answer is reused only while that identity is
