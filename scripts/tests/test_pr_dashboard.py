@@ -76,6 +76,7 @@ def node(
     merge_state: str = "CLEAN",
     commits: list[str] | None = None,
     labeled: list[tuple[str, str]] | None = None,
+    unlabeled: list[tuple[str, str]] | None = None,
     draft: bool = False,
     checks: list[dict] | None = None,
 ) -> dict:
@@ -122,7 +123,12 @@ def node(
         },
         "timelineItems": {
             "nodes": [
-                {"createdAt": at, "label": {"name": n}} for n, at in labeled or []
+                {"__typename": "LabeledEvent", "createdAt": at, "label": {"name": n}}
+                for n, at in labeled or []
+            ]
+            + [
+                {"__typename": "UnlabeledEvent", "createdAt": at, "label": {"name": n}}
+                for n, at in unlabeled or []
             ]
         },
     }
@@ -216,14 +222,12 @@ def test_second_model_label_counts_from_its_approving_review() -> None:
     assert row.approved
 
 
-def test_an_approval_comment_names_the_approved_commit() -> None:
-    comments = [
-        approval("antigravity", SHAS[1]),
-        approval("antigravity", SHAS[3]),
-        approval("antigravity", SHAS[4], author="someone"),  # not trusted
-    ]
-    row = dash.summarize(node(labels=("ok:antigravity",), comments=comments))
-    assert row.approvals == {"antigravity": 1}
+def test_an_old_approval_comment_does_not_override_the_latest_review() -> None:
+    """Approval comments are gone: the review records its own commit."""
+    comments = [approval("codex", SHAS[0])]
+    reviews = [review("Codex", "✅ Approve", SHAS[4])]
+    row = dash.summarize(node(labels=("ok:codex",), comments=comments, reviews=reviews))
+    assert row.approvals == {"codex": 0}
 
 
 def test_without_a_record_commits_count_from_the_label_time() -> None:
@@ -260,6 +264,100 @@ def test_deep_needs_a_second_model_or_the_maintainer_s_waiver() -> None:
 def test_unknown_ok_labels_are_ignored() -> None:
     row = dash.summarize(node(labels=("ok:opus", "ok:someone | x")))
     assert row.approvals == {"opus": None}
+
+
+# --- approval labels from second-model reviews ----------------------------------------
+
+
+def test_an_approving_review_puts_its_model_s_label_on() -> None:
+    reviews = [review("Codex", "✅ Approve", SHAS[2])]
+    assert dash.label_changes(node(reviews=reviews)) == [("add", "ok:codex")]
+    # Conditional approvals count: the fixes they ask for come after them, and the
+    # dashboard shows how many commits did.
+    reviews = [review("Antigravity", "✅ Approve, conditional on C1", SHAS[2])]
+    assert dash.label_changes(node(reviews=reviews)) == [("add", "ok:antigravity")]
+    # Already on: nothing to do.
+    reviews = [review("Codex", "✅ Approve", SHAS[2])]
+    assert dash.label_changes(node(labels=("ok:codex",), reviews=reviews)) == []
+
+
+def test_a_later_review_that_does_not_approve_takes_the_label_off() -> None:
+    reviews = [
+        review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z"),
+        review("Codex", "🔄 Request Changes", SHAS[3], "2026-11-29T11:00:00Z"),
+    ]
+    got = node(
+        labels=("ok:codex",),
+        reviews=reviews,
+        labeled=[("ok:codex", "2026-11-29T09:30:00Z")],
+    )
+    assert dash.label_changes(got) == [("remove", "ok:codex")]
+    # Not on: nothing to take off.
+    assert dash.label_changes(node(reviews=reviews)) == []
+
+
+def test_a_label_put_on_after_the_review_is_left_alone() -> None:
+    reviews = [review("Codex", "🔄 Request Changes", SHAS[1], "2026-11-29T09:00:00Z")]
+    later = node(
+        labels=("ok:codex",),
+        reviews=reviews,
+        labeled=[("ok:codex", "2026-11-29T12:00:00Z")],
+    )
+    assert dash.label_changes(later) == []
+
+
+def test_a_label_taken_off_after_the_approval_stays_off() -> None:
+    """The implementer took it off after a significant change; the old approval must
+    not put it back. The model's next approving review does."""
+    reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z")]
+    removed = node(reviews=reviews, unlabeled=[("ok:codex", "2026-11-29T12:00:00Z")])
+    assert dash.label_changes(removed) == []
+    reviews.append(review("Codex", "✅ Approve", SHAS[4], "2026-11-29T13:00:00Z"))
+    removed = node(reviews=reviews, unlabeled=[("ok:codex", "2026-11-29T12:00:00Z")])
+    assert dash.label_changes(removed) == [("add", "ok:codex")]
+
+
+def test_a_full_label_window_without_the_removal_adds_nothing() -> None:
+    """The query sees the last 100 label events; a removal older than that is unknown,
+    and an old approval must not undo it."""
+    reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z")]
+    busy = [("review", f"2026-11-29T1{i % 10}:00:00Z") for i in range(100)]
+    full = node(reviews=reviews, labeled=busy)
+    assert dash.label_changes(full) == []
+    assert dash.label_changes(node(reviews=reviews, labeled=busy[:99])) == [
+        ("add", "ok:codex")
+    ]
+
+
+def test_a_full_window_older_than_the_review_still_decides() -> None:
+    """When the window's oldest event predates the review, nothing after the review is
+    out of sight."""
+    reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-12-01T23:00:00Z")]
+    busy = [("review", f"2026-11-2{i % 10}T10:00:00Z") for i in range(100)]
+    assert dash.label_changes(node(reviews=reviews, labeled=busy)) == [
+        ("add", "ok:codex")
+    ]
+
+
+def test_only_trusted_reviews_of_second_models_set_labels() -> None:
+    spoof = [review("Codex", "✅ Approve", SHAS[1], author="someone")]
+    assert dash.label_changes(node(reviews=spoof)) == []
+    # The loop's own rounds set `ok:opus` in the gate, not here.
+    opus = [review("Claude Code", "✅ Approve", SHAS[1])]
+    assert dash.label_changes(node(reviews=opus)) == []
+    fable = [review("Fable", "✅ Approve", SHAS[1])]
+    assert dash.label_changes(node(reviews=fable)) == [("add", "ok:fable")]
+
+
+def test_applied_changes_feed_the_row_and_status() -> None:
+    pr = node(
+        labels=("risk: deep", "ok:opus"),
+        reviews=[review("Codex", "✅ Approve", SHAS[4])],
+    )
+    dash.apply_label_changes(pr, dash.label_changes(pr))
+    row = dash.summarize(pr)
+    assert row.approvals == {"opus": None, "codex": 0}
+    assert dash.approvals_status(row)[0] == "success"
 
 
 # --- the approvals status --------------------------------------------------------------
@@ -396,3 +494,23 @@ def test_same_content_ignores_the_timestamp() -> None:
     assert old != new
     assert dash.same_content(old, new)
     assert not dash.same_content(old, dash.render(dash.summarize_all([node(2)]), "x"))
+
+
+def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
+    """Both failures are reported; a failed removal counts as applied, a failed add not."""
+    import subprocess
+
+    def failing(*args: str, stdin: str | None = None) -> str:
+        raise subprocess.CalledProcessError(1, ["gh", *args])
+
+    monkeypatch.setattr(dash, "_gh", failing)
+    applied, errors = dash.sync_labels(
+        "o/r", 7, [("remove", "ok:codex"), ("add", "ok:antigravity")]
+    )
+    assert applied == [("remove", "ok:codex")]
+    assert len(errors) == 2
+    assert "remove ok:codex" in errors[0] and "add ok:antigravity" in errors[1]
+
+
+def test_the_label_window_matches_the_query() -> None:
+    assert f"UNLABELED_EVENT], last: {dash.LABEL_WINDOW})" in dash.QUERY
