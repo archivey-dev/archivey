@@ -158,8 +158,12 @@ class RespawnStream(ReadOnlyIOStream):
         The inner ending before that point is a truncation when the size is known,
         and the member's end when it is not.
         """
-        inner = self._ensure()
         want = self._inner_needed(self._pos)
+        if want < self._inner_pos:
+            # The inner read past where it is needed: a skip refused an over-read
+            # after it had left the stream. Only a fresh one can reach ``want``.
+            self._close_inner()
+        inner = self._ensure()
         if want > self._inner_pos:
             try:
                 skip_forward(inner, want - self._inner_pos, on_chunk=self._advance)
