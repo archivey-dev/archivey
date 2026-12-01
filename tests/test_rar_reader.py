@@ -3451,7 +3451,7 @@ def _stub_which_rarlab(
             return dest
         return None
 
-    monkeypatch.setattr(rar_unrar.shutil, "which", which)
+    monkeypatch.setattr(shutil, "which", which)
 
 
 def _stub_which_unrar(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
@@ -3614,16 +3614,17 @@ def test_missing_unrar_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     assert [m.name for m in exc_info.value.missing] == ["unrar"]
 
 
-def test_missing_unrar_rechecks_which_and_does_not_probe(
+def test_missing_unrar_is_not_searched_again_and_does_not_probe(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A ``which`` miss is not cached; the expensive banner probe is never run."""
+    """A ``which`` miss is kept while ``PATH`` and its folders are unchanged (issue
+    #1872); the expensive banner probe is never run."""
     monkeypatch.setenv("PATH", str(tmp_path))
     _clear_unrar_cache(monkeypatch)
 
     which_calls = 0
     probe_calls = 0
-    which = rar_unrar.shutil.which
+    which = shutil.which
 
     def count_which(
         command: str, path: str | None = None, **kwargs: object
@@ -3637,13 +3638,14 @@ def test_missing_unrar_rechecks_which_and_does_not_probe(
         probe_calls += 1
         return _lookalike_unrar_banner()
 
-    monkeypatch.setattr(rar_unrar.shutil, "which", count_which)
+    monkeypatch.setattr(shutil, "which", count_which)
     monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", count_probe)
-    for _ in range(2):
-        with pytest.raises(PackageNotInstalledError, match="RARLAB"):
-            rar_unrar.find_rarlab_unrar()
-
-    assert which_calls == 4  # unrar + rar, twice; misses are not cached
+    with pytest.raises(PackageNotInstalledError, match="RARLAB"):
+        rar_unrar.find_rarlab_unrar()
+    assert which_calls == 4  # unrar and rar: a miss and its confirmation each
+    with pytest.raises(PackageNotInstalledError, match="RARLAB"):
+        rar_unrar.find_rarlab_unrar()
+    assert which_calls == 4  # both misses kept: not searched again
     assert probe_calls == 0
 
 
@@ -3729,7 +3731,7 @@ def test_stat_error_on_candidate_is_package_not_installed(
     # Do not use ``_stub_which_unrar``: it stats the candidate, and this test
     # patches ``os.stat``.
     monkeypatch.setattr(
-        rar_unrar.shutil,
+        shutil,
         "which",
         lambda command, path=None, **_k: str(fake) if command == "unrar" else None,
     )

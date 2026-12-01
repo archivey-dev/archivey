@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import errno
 import os
-import shutil
 import subprocess
 import threading
 from abc import abstractmethod
@@ -34,6 +33,7 @@ from archivey.exceptions import (
     ReadError,
     ResourceUnavailableError,
 )
+from archivey.internal.external.which import which
 from archivey.internal.overrides import override
 from archivey.internal.streams.child_process import (
     describe_exit,
@@ -95,8 +95,10 @@ class CliToolFinder:
       full timeout on every read; the refusal names the binary and the timeout, so the
       cause stays visible. A replaced binary changes the stat identity and is probed
       again.
-    - A ``which`` miss and a probe that could not *start* the binary (``OSError``) are
-      not stored, so a program installed later is found without a restart.
+    - A probe that could not *start* the binary (``OSError``) is not stored. A
+      ``PATH`` search that found nothing is kept briefly by
+      :func:`archivey.internal.external.which.which`, so a program installed later is
+      found without a restart, within a few seconds at most.
 
     ``verify``, when given, runs once on a binary that identified and met the floor,
     and returns why the binary must not be used, or ``None``. Its answer is stored
@@ -161,7 +163,7 @@ class CliToolFinder:
             return [program]
         # Sample PATH once, so a concurrent ``os.environ`` rewrite cannot mix two values.
         path_env = os.environ.get("PATH", "")
-        found = (shutil.which(name, path=path_env) for name in self._names)
+        found = (which(name, path_env) for name in self._names)
         return [os.path.abspath(c) for c in found if c is not None]
 
     def find(self, *, purpose: str, program: str | None = None) -> str:
