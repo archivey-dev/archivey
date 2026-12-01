@@ -368,7 +368,7 @@ def test_an_error_on_progress_starts_no_second_pass(
         tf.addfile(later, io.BytesIO(_PAYLOAD * 200))
     raised = OSError("the caller's own")
 
-    def boom(progress: archivey.ExtractionProgress) -> None:
+    def boom(progress: archivey.types.ExtractionProgress) -> None:
         if progress.member.name == "later.bin":
             raise raised
 
