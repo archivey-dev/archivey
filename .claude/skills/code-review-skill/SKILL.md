@@ -126,7 +126,9 @@ its list, live in that script.
   the trailer, like a wrong tier line. Workflows, the release script and the review
   loop's files are not deep on their own: they are standard with the security pass. A
   deep pull request needs a Codex, Cursor or Antigravity review that approves, after the
-  Opus pass, before it merges (maintainer, 2026-11-22; Antigravity added 2026-11-24).
+  Opus pass, before it merges (maintainer, 2026-11-22; Antigravity added 2026-11-24),
+  shown by its `ok:<model>` label (§6 "The approval label"), unless the maintainer put
+  `second-model: waived` on it.
   This tier is not a commissioned deep review: `deep-reviews.md` does not apply.
   Everything in Standard, plus [`threat-model.md`](../../../dev-docs/threat-model.md)
   and [`security-review-guide.md`](reference/security-review-guide.md), and the security
@@ -707,6 +709,28 @@ So:
   clause in the handoff ("verdict in text; GitHub blocks self-approval"), not a paragraph.
 - A human approval, where the repo's checks require one, is still the maintainer's to give.
   Nothing you post substitutes for it.
+
+### The approval label
+
+An approval counts only through its `ok:<model>` label, which the required `approvals`
+status reads (`scripts/review/pr_dashboard.py`). The review loop puts `ok:opus` on and
+takes it off by itself. **A second-model review (Codex, Antigravity, Cursor, Fable)
+whose verdict approves**, conditional included, also does these two things after
+submitting the review:
+
+1. Adds the label named for your model, lower case: `ok:codex`, `ok:antigravity`,
+   `ok:cursor` or `ok:fable` (`gh pr edit <n> --add-label ok:codex`). Fable's counts on
+   the dashboard but not yet toward the deep tier.
+2. Posts a top-level comment whose first line names the commit you reviewed, then one
+   line saying so, then the footer:
+
+   ```
+   <!-- archivey-approval model=codex sha=<full 40-character SHA you reviewed> -->
+   Codex approves `<short SHA>`.
+   ```
+
+   The dashboard counts the commits made after that SHA. A verdict that does not approve
+   adds no label, and takes off your model's label if it is on.
 
 ### Attribution footer
 
