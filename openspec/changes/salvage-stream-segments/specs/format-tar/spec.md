@@ -61,7 +61,11 @@ passes, in 512-byte steps from it. This SHALL hold at any damage the walk meets 
 a layer, whether or not the codec has reported a gap. A member found this way SHALL
 carry `MEMBER_FOUND_BY_SCAN` with `method="header_search"`, its `segment`, and
 `decoded_offset_known`; a member the walk reaches after a gap without a search SHALL
-carry it with `method="stream_segment"` and empty `unchecked`.
+carry it with `method="stream_segment"`, with empty `unchecked` and
+`decoded_offset_known=True` when the segment's offset is known, or at a hinted offset
+once its header is confirmed. Until then, and when it never is, it SHALL carry
+`"position"` in `unchecked`, `decoded_offset_known=False`, and an `offset` counted from
+the segment's first byte.
 
 #### Scenario: unaligned TAR search
 
@@ -70,5 +74,6 @@ carry it with `method="stream_segment"` and empty `unchecked`.
 | `.tar.bz2`, one block damaged | Members after it found at unaligned offsets, flagged, `decoded_offset_known=False` |
 | `.tar.gz`, one flipped byte that zlib decodes past with a shifted byte count | Members after the flip found by the unaligned search |
 | `.tar.xz`, index intact, damage inside a member's data | The walk goes on at the next header (`method="stream_segment"`); no search |
+| BGZF `.tar.gz`, a wrong ISIZE whose predicted offset holds a header inside a member's data, not confirmed | Listed with `"position"` in `unchecked`, `decoded_offset_known=False` |
 | v7 TAR inside a `.tar.bz2`, one block damaged | No v7 header accepted before a proven phase; v7 headers found aligned once a confirmed ustar header proves it |
 | PAX `x` header in the lost bytes, its member's header after the gap | The member listed by its own header; the `x` records not applied |

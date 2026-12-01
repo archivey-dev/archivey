@@ -39,4 +39,5 @@ Its read SHALL end where its codec ends it.
 | Intact `data.txt.xz`, `salvage=True` | One member, as the default; the listing decodes the stream once |
 | `data.txt.xz`, index intact, two damaged blocks apart | `data.txt`, `.segment-0002`, `.segment-0003`, each with a known offset and size |
 | Same file, `salvage=False` | One member, as today |
+| Any single-file stream, `salvage=True` | `ListingCost.REQUIRES_DECOMPRESSION` (not `INDEXED`); `AccessCost.DIRECT` |
 | `data.txt.bz2` whose first block is damaged, magic intact | Opens; `data.txt` with no bytes, raising at the damage; `data.txt.segment-0002` |

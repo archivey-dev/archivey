@@ -31,7 +31,11 @@ A later segment SHALL be decoded as the default decodes from offset 0, with stan
 library decoders (never an accelerator), and SHALL hand out and raise what its codec
 hands out and raises. Its offsets SHALL count from its first byte; its seek points SHALL
 be its unit starts. `DecoderLimits` and `process_isolation` SHALL apply to it and to
-each trial decode.
+each trial decode. Every decode a salvage listing does on its own (trial decodes, later
+segments, the single-file listing decode) SHALL count toward `max_decoded_bytes` and the
+archive-wide ratio as one running total over the listing, not one count per trial. A
+limit error inside a trial decode SHALL end the segment search with that error; it SHALL
+NOT count as a failed candidate.
 
 #### Scenario: segments
 
@@ -44,6 +48,7 @@ each trial decode.
 | A damaged gzip member in a concatenated `.gz`, its end not corroborated | It claims nothing; the next member header inside its bytes is found |
 | Single-block `.xz`, single-frame `.zst` or single-member `.gz`, damaged | No later segment; reads as the default |
 | `salvage=False` | No segment driver runs |
+| Crafted `.bz2` of many small high-ratio blocks whose CRCs fail | The trials' output adds up; the listing stops at `max_decoded_bytes` and the error names it |
 
 ### Requirement: Each codec restarts at its own units, by its own checks
 

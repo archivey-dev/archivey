@@ -12,8 +12,8 @@ sizes, data), and its diagnostics a subset.
   §Measurements).
 - [x] 0.3 Maintainer review of this change (PR #1758, 2026-11-30): plan updated
   2026-12-01.
-- [x] 0.4 Maintainer answers to Open questions 1, 6 and 7 (2026-12-01: the
-  recommendations).
+- [x] 0.4 Maintainer answers to every Open question: 2 to 5 in the review of
+  2026-11-30, 1, 6 and 7 on 2026-12-01 (the recommendations).
 
 ## 1. Segment driver and bzip2 (PR 1, the maintainer merges: public context fields)
 
@@ -22,8 +22,11 @@ sizes, data), and its diagnostics a subset.
   claimed units, region records with `reason="undecodable"`.
 - [ ] 1.2 Accounting: one forward cursor per gap, finder bytes and trial input counted
   against `max_search_bytes`, `search_limit` record. `SalvageState` cursors keyed by
-  `(layer, volume_index, segment)`; `searched_bytes` shared. Tests read the
-  `search_limit` record through `on_diagnostic`.
+  `(layer, volume_index, segment)`, and `revisiting` takes the volume and segment;
+  `searched_bytes` shared. Trial decodes and every salvage decode count toward one
+  running `max_decoded_bytes` and archive-wide ratio total; a limit error in a trial
+  ends the search with it. Tests read the `search_limit` record through
+  `on_diagnostic`; a crafted many-blocks `.bz2` stops at `max_decoded_bytes`.
 - [ ] 1.3 `SalvageScanContext` and `RegionSkippedContext`: `segment`,
   `decoded_offset_known`, `method="stream_segment"` (for `MEMBER_FOUND_BY_SCAN`),
   `reason="undecodable"`; the code–method table; the `MEMBER_NAME_UNKNOWN` docstring's
@@ -60,8 +63,10 @@ sizes, data), and its diagnostics a subset.
   are not failures of `verify_all()` for the whole-stream check alone.
 - [ ] 2.5 CPIO and ar: the same phase rule with their steps.
 - [ ] 2.6 Tests on `.tar.bz2` (PR 1's codec) and on a decoded gzip layer with a byte
-  flip that shifts the count; nested `.tar` inside a member; the GNU tar oracle where it
-  applies (skips without it).
+  flip that shifts the count; a deb's `data.tar.bz2` on a plain file (segments run)
+  and the same deb with `streaming=True` (no segments, one search); a member at a
+  hinted offset whose header is not confirmed (`"position"` in `unchecked`); the GNU
+  tar oracle where it applies (skips without it).
 - [ ] 2.7 End-to-end caller tests on a damaged `.tar.bz2` (design §12):
   `members_report()`, `members()` raising, `open()` of a segment-2 member and of a
   member across the gap, `extract_all(on_error="keep_partial")` and its note.
@@ -76,6 +81,8 @@ sizes, data), and its diagnostics a subset.
   unit starts the segment search instead of raising; member 1 before any further
   decode; the next member after decoding to the damage; one decode per
   `stream_members()` pass, except each later segment's first unit.
+  `ListingCost.REQUIRES_DECOMPRESSION` under salvage (`AccessCost.DIRECT` stays), and
+  the `INDEXED` docstring example in `cost.py`.
 - [ ] 3.4 `verifiable`: `CHECKSUM` / `LENGTH` / `UNLOCKED` by the segment's units.
 - [ ] 3.5 Lost start of a compressed stream through `format=` or the extension.
 - [ ] 3.6 Tests: `.bz2` damage matrix through `open_archive`; intact stream in salvage

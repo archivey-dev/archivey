@@ -28,8 +28,8 @@ codec. Nothing of this step is built yet. What changed in this draft:
   (§6, §10), the xz check type when the distance misleads (§3), what a caller does
   with a damaged `.tar.bz2` (§12), and what this step does not list (§13).
 
-The maintainer accepted the recommendations on Open questions 1, 6 and 7 on
-2026-12-01.
+The maintainer ruled Open questions 2 to 5 in the review of 2026-11-30 and accepted the
+recommendations on 1, 6 and 7 on 2026-12-01.
 
 ## Context
 
@@ -291,9 +291,13 @@ salvage design's §3, point 5). In their layers the phase is never proven.
   data offset counts from the segment's start when the offset is unknown. Its read opens
   segment `s` at that offset.
 - A member the walk reaches after a gap, without a search (first row), is flagged
-  `MEMBER_FOUND_BY_SCAN` with `method="stream_segment"` and nothing in `unchecked`: its
-  position follows from a known offset. A member found by a search has
-  `method="header_search"` and `"position"` in `unchecked`, as in step 3.
+  `MEMBER_FOUND_BY_SCAN` with `method="stream_segment"`. With a known offset, nothing is
+  in `unchecked` and `decoded_offset_known=True`: its position follows from it. At a
+  hinted offset it gets those only once its header is confirmed (§4). Until then, and
+  when it never is, it is listed as a search find is: `"position"` in `unchecked`,
+  `decoded_offset_known=False`, and `offset` counted from the segment's first byte. A
+  member found by a search has `method="header_search"` and `"position"` in `unchecked`,
+  as in step 3.
 - A clean end (the end marker) found in a later segment ends the walk, as in step 3.
 - **Extended headers across a gap.** A PAX `x`, GNU `L` or `K` record applies only to
   the header that follows it in the same segment. One that a gap separates from its
@@ -363,21 +367,33 @@ under it as follows:
   once, except the first unit of each later segment, which the trial decode (§2) also
   decodes; `members()` followed by reads decodes twice. On an intact stream,
   `members()` in salvage mode decodes the whole stream once to learn that there is no
-  damage.
+  damage. So under `salvage=True` the single-file reader reports
+  `ListingCost.REQUIRES_DECOMPRESSION`, not `INDEXED` ("exactly one member, always" no
+  longer holds); `AccessCost.DIRECT` stays, since each segment member reads from its own
+  segment. The `INDEXED` docstring example in `cost.py` changes in that PR.
 - A segment's read ends where the codec ends it: at the end of the stream, or with the
   error of the unit that failed.
 
 ### 7. Searched once per layer
 
 - **Layers.** The file is one layer; each decoded stream is one more. A `.tar.xz` has
-  two. An archive read inside another member (a deb's `data.tar.xz`) is read forward
-  only, and salvage does not run there (`SALVAGE_UNAVAILABLE`, reason
-  `"forward_only_reader"`): nested salvage is out of scope (Q9).
+  two. **Nested readers** follow main's rule since #1774, and Q9: the segment driver
+  runs wherever the codec's input is seekable. A deb's tars on a plain file are read
+  through a seekable view of the member, so segments run in a deb's `data.tar.xz`;
+  their `segment` and `offset` count in the inner reader's codec layer, with the inner
+  reader's own `SalvageState`. A nested reader built forward only (`streaming=True`
+  over a member's stream) keeps main's behaviour: a TAR runs its one forward search,
+  and codec damage ends its walk with no segments; CPIO and ar record
+  `SALVAGE_UNAVAILABLE` with `reason="forward_only_reader"`.
 - **Search cursors.** `SalvageState` keys its forward-only cursor by `(layer,
-  volume_index)` today, and refuses to move one back. Each segment is its own offset
-  space in its decoded layer, so the key gains the segment: `(layer, volume_index,
-  segment)`, with `None` for a layer that has no segments. The codec layer's cursor
-  stays keyed as today. `searched_bytes`, the budget, stays shared across all of them.
+  volume_index)` today, and refuses to move one back, except through
+  `revisiting(layer, start, stop)`, which #1774's pass 2 uses to search a gap and which
+  restores the position afterwards (it writes the key `(layer, None)`). Each segment
+  is its own offset space in its decoded layer, so the key gains the segment: `(layer,
+  volume_index, segment)`, with `None` for a layer that has no segments, and
+  `revisiting` takes the volume and the segment like the other position methods, since
+  §5.1 puts gaps in several segments. The codec layer's cursor stays keyed as today.
+  `searched_bytes`, the budget, stays shared across all of them.
 - **Codec layer.** Per gap, one forward cursor over the compressed bytes, from `u + 1`.
   It never moves back. Bytes a structure step jumps over are not searched and not
   counted; when the target fails (§2), the search covers them from `u + 1`. Bytes the
@@ -390,8 +406,14 @@ under it as follows:
   real data a false trial is rare.
 - **Decoded layer.** Segments do not overlap, and the container's search cursor in a
   segment only moves forward. Each decoded byte is searched at most once.
-- **Decoding** is not searching: segment reads count against `DecoderLimits` and the
-  ratio guard, never against `max_search_bytes`.
+- **Decoding** is not searching: segment reads and trial decodes count against
+  `DecoderLimits` and the ratio guard, never against `max_search_bytes`. Every decode a
+  salvage listing does on its own (trial decodes, the single-file listing decode of §6,
+  the TAR walk's decode of later segments) counts toward `max_decoded_bytes` and the
+  archive-wide `max_ratio` as one running total over the listing, across segments and
+  trials, not one count per trial. Only the per-member ratio check may run per segment.
+  So a crafted file of many small high-ratio units whose checks fail (94 bytes of bzip2
+  decode to 44.8 MB) stops at `max_decoded_bytes`, uncapped `max_search_bytes` or not.
 - When the budget runs out in either layer, step 3's rule applies: one
   `ARCHIVE_REGION_SKIPPED` with `length=None`, `reason="search_limit"`, nothing further,
   and the damage error names the limit. `max_search_bytes` stays uncapped by default
@@ -465,7 +487,13 @@ failed unit's start, as at any later damage. Without salvage, both raise as toda
 - `process_isolation` applies to them unchanged. Salvage feeds native decoders far more
   malformed input than the default; the fuzz harness gets a salvage entry point per
   codec (§10.1 of the design).
-- `DecoderLimits` apply per segment and per trial decode.
+- `DecoderLimits` apply to every segment read and trial decode, and their totals run
+  over the whole listing (§7): a trial's output counts toward `max_decoded_bytes` and
+  the archive-wide ratio. A limit error inside a trial ends the segment search with that
+  error, as any limit ends a listing; it is not a failed candidate. An intact
+  single-file stream larger than `max_decoded_bytes` with `salvage=True` lists member 1,
+  and `members_report()` then ends in the limit error, since the listing decodes the
+  whole stream (§6).
 
 ### 12. What a caller does with a damaged `.tar.bz2`
 
@@ -591,18 +619,20 @@ and 150).
    uncapped by default; `docs/security.md` advises a cap for untrusted input in salvage
    mode. A false candidate whose trial fails late feeds bytes the finder then examines
    again; real data has almost no false candidates (none in the measurements).
-3. **Unaligned search in non-count-exact layers at any damage, not only after a
-   detected gap** (§5). This reads the ruling's "outer gap" as including a gap the codec
-   does not report until its check. **Recommend** yes: same cost as the aligned search,
-   and 1 035 → 1 235 of 1 280 in the gzip measurement.
-4. **LZ4's full-block convention.** The reference writer fills every block of a frame
-   but the last, so a lost block's decoded size is usually the block maximum size, but
-   the frame format does not require it. **Recommend** not using it: in an LZ4 layer the
-   search is unaligned anyway, so it would gain only the offset in the diagnostics, and
-   there a wrong value is the worst outcome (DR-1).
-5. **The other framed codecs** (Snappy framed, bzip3, lzop, legacy LZ4, pbzx).
-   **Recommend** a small follow-up change once this step's driver has landed, rather
-   than adding them here; each needs only its finder and checks.
+3. **(ruled 2026-11-30: yes)** **Unaligned search in non-count-exact layers at any
+   damage, not only after a detected gap** (§5). This reads the ruling's "outer gap" as
+   including a gap the codec does not report until its check. **Recommend** yes: same
+   cost as the aligned search, and 1 035 → 1 235 of 1 280 in the gzip measurement.
+4. **(ruled 2026-11-30: not used)** **LZ4's full-block convention.** The reference
+   writer fills every block of a frame but the last, so a lost block's decoded size is
+   usually the block maximum size, but the frame format does not require it.
+   **Recommend** not using it: in an LZ4 layer the search is unaligned anyway, so it
+   would gain only the offset in the diagnostics, and there a wrong value is the worst
+   outcome (DR-1).
+5. **(ruled 2026-11-30: deferred)** **The other framed codecs** (Snappy framed, bzip3,
+   lzop, legacy LZ4, pbzx). **Recommend** a small follow-up change once this step's
+   driver has landed, rather than adding them here; each needs only its finder and
+   checks.
 6. **The `method` of a segment member's `MEMBER_NAME_UNKNOWN` (ruled 2026-12-01:
    `"content"`).** Step 5 gave this code one method, `"content"` (content where no
    header names it), and the 7z design planned `"stream_segment"` for this step.

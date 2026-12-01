@@ -30,8 +30,10 @@ segments recover 145-157 of 160 members where the default keeps 24-71 (`.tar.bz2
 **Decisions taken here (not in the rulings):** the xz block finder works at any byte,
 not in 4-byte steps (it is 60 times faster and finds headers after an odd-length gap);
 an offset is kept only when a check or the next unit's position confirms the lost size;
-the unaligned TAR search also runs in DEFLATE/LZMA1/zstd/LZ4 layers without a detected
-gap; segment members carry only `MEMBER_NAME_UNKNOWN`; a failed candidate claims its
-bytes only when a structure corroborates its end. The maintainer accepted the
+segment members carry only `MEMBER_NAME_UNKNOWN`; a failed candidate claims its
+bytes only when a structure corroborates its end. The maintainer ruled in the review
+of 2026-11-30 that the unaligned TAR search also runs in DEFLATE/LZMA1/zstd/LZ4 layers
+without a detected gap, that LZ4's full-block convention is not used, and that the
+other framed codecs wait. The maintainer accepted the
 recommendations on the three open questions (segment member names at the top level,
 `method="content"`, headerless bytes in a container not listed) on 2026-12-01.
