@@ -1242,13 +1242,10 @@ class ReaderContext:
         ``raw_name`` to the stored bytes and pass it, or each component, here as
         stored, adding anything else (a ``./`` in front) to the text this returns.
         """
-        codec = self._fallback_codec(raw)
-        if codec is None:
-            return raw.decode("utf-8")
-        self._fallback_decoded.add(raw)
-        if codec == "surrogateescape":
-            return raw.decode("utf-8", errors="surrogateescape")
-        return raw.decode(codec, errors="surrogateescape")
+        text, codec = self._decode(raw)
+        if codec is not None:
+            self._fallback_decoded.add(raw)
+        return text
 
     def _name_codec(self, raw_name: bytes) -> str | None:
         """The fallback codec to report for a member whose stored name is
@@ -1267,23 +1264,24 @@ class ReaderContext:
         return self._fallback_codec(raw_name)
 
     def _fallback_codec(self, raw: bytes) -> str | None:
-        """The codec :meth:`decode_name` decodes ``raw`` with: ``None`` for valid
-        UTF-8, else the caller's fallback encoding when it decodes ``raw``, else
-        ``"surrogateescape"``."""
+        """The codec :meth:`decode_name` decodes ``raw`` with (see :meth:`_decode`)."""
+        return self._decode(raw)[1]
+
+    def _decode(self, raw: bytes) -> tuple[str, str | None]:
+        """``raw`` decoded as :meth:`decode_name` decodes it, and the codec: ``None``
+        for valid UTF-8, else the caller's fallback encoding when it decodes ``raw``,
+        else ``"surrogateescape"`` (UTF-8 with escapes). Each codec is tried once."""
         try:
-            raw.decode("utf-8")
+            return raw.decode("utf-8"), None
         except UnicodeDecodeError:
             pass
-        else:
-            return None
-        if self._encoding is not None:
+        encoding = self._encoding
+        if encoding is not None:
             try:
-                raw.decode(self._encoding, errors="surrogateescape")
+                return raw.decode(encoding, errors="surrogateescape"), encoding
             except UnicodeError:
                 pass
-            else:
-                return self._encoding
-        return "surrogateescape"
+        return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     def decompress(
         self,
