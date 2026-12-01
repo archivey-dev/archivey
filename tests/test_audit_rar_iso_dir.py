@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveyConfig, DiagnosticCode, MemberType, open_archive
-from archivey.config import DecoderLimits
+from archivey.config import DecoderLimits, RarOptions
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -43,7 +43,7 @@ from archivey.internal.external import unar as unar_cli
 from tests.conftest import requires_binary
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
-_UNRAR_ONLY = ArchiveyConfig(rar_decompressor="unrar")
+_UNRAR_ONLY = ArchiveyConfig(format_options=[RarOptions(decompressor="unrar")])
 
 
 def _fixture(name: str) -> Path:
@@ -454,7 +454,7 @@ def test_unix_special_file_without_data_is_other(tmp_path: Path) -> None:
         codes = [d.code for d in archive.diagnostics.retained]
         assert DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA not in codes
         assert archive.read(members[2]) == payloads["@atfile"]
-        archive.extract_all(tmp_path / "out", on_blocked="skip")
+        archive.extract_all(tmp_path / "out", on_problem="continue")
     assert not (tmp_path / "out" / "-inul").exists()
     assert (tmp_path / "out" / "@atfile").read_bytes() == payloads["@atfile"]
 
@@ -492,7 +492,8 @@ _C_LOCALE_READ = textwrap.dedent(
     """
     import sys
     from archivey import ArchiveyConfig, open_archive
-    config = ArchiveyConfig(rar_decompressor="unrar")
+    from archivey.config import RarOptions
+    config = ArchiveyConfig(format_options=[RarOptions(decompressor="unrar")])
     with open_archive(sys.argv[1], config=config) as archive:
         member = archive.members()[0]
         sys.stdout.buffer.write(archive.read(member))
@@ -553,7 +554,9 @@ def test_rar3_8bit_name_is_not_decoded_as_utf16(tmp_path: Path) -> None:
         # The fixture was written on Unix, so the fallback is windows-1252.
         assert member.name == "café.txt"
         assert member.raw_name == b"caf\xe9.txt"
-    with open_archive(path, encoding="cp437") as archive:
+    with open_archive(
+        path, config=ArchiveyConfig(fallback_encoding="cp437")
+    ) as archive:
         member = archive.members()[0]
         assert member.name == "cafΘ.txt"
         assert member.raw_name == b"caf\xe9.txt"
@@ -717,10 +720,10 @@ def _declaring_dictionary(
 
 def _config(program: str, max_decoder_memory: int | None = None) -> ArchiveyConfig:
     if max_decoder_memory is None:
-        return ArchiveyConfig(rar_decompressor=program)
+        return ArchiveyConfig(format_options=[RarOptions(decompressor=program)])
     return ArchiveyConfig(
-        rar_decompressor=program,
         decoder_limits=DecoderLimits(max_decoder_memory=max_decoder_memory),
+        format_options=[RarOptions(decompressor=program)],
     )
 
 
@@ -1140,7 +1143,7 @@ def test_directory_data_is_reported_and_the_directory_created(
     tmp_path: Path, stored: bool
 ) -> None:
     """unrar creates the directory and skips its data silently; archivey does the same
-    on extraction and reports ``MEMBER_DIRECTORY_DATA_IGNORED`` at listing."""
+    on extraction and reports ``MEMBER_DATA_IGNORED`` at listing."""
     payloads = _hostile_argv_payloads()
     path = _rar_with_directory_data(tmp_path, stored=stored)
     with open_archive(path, config=_UNRAR_ONLY) as archive:
@@ -1155,7 +1158,7 @@ def test_directory_data_is_reported_and_the_directory_created(
         diags = [
             d
             for d in archive.diagnostics.retained
-            if d.code is DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED
+            if d.code is DiagnosticCode.MEMBER_DATA_IGNORED
         ]
         assert len(diags) == 1
         assert diags[0].context is not None
@@ -1182,7 +1185,7 @@ def test_declared_empty_directory_with_a_body_is_reported(tmp_path: Path) -> Non
         [diag] = [
             d
             for d in archive.diagnostics.retained
-            if d.code is DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED
+            if d.code is DiagnosticCode.MEMBER_DATA_IGNORED
         ]
         assert diag.context is not None
         assert diag.context.to_dict()["size"] == 0
@@ -1214,7 +1217,7 @@ def test_encrypted_stored_directory_data_is_refused_as_unsupported(
         assert member.size == 14
         assert member.is_encrypted
         codes = [d.code for d in archive.diagnostics.retained]
-        assert DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED in codes
+        assert DiagnosticCode.MEMBER_DATA_IGNORED in codes
         with pytest.raises(UnsupportedFeatureError, match="unencrypted"):
             archive.read(member)
 

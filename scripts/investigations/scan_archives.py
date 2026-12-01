@@ -174,7 +174,7 @@ _LIMITS: tuple[tuple[str, str, float | None], ...] = (
 _NEAR = 0.5
 # Diagnostics too common in ordinary archives to flag on their own.
 _ROUTINE_DIAGNOSTICS = frozenset(
-    {"member_name_normalized", "member_name_encoding_inferred"}
+    {"member_name_normalized", "member_name_fallback_encoding"}
 )
 _SLOW_SECONDS = 60.0
 _LOGGED_MEMBER_ERRORS = 10
@@ -381,8 +381,7 @@ def _scan_open_reader(
             report = reader.extract_all(
                 Path(tmp) / "out",
                 dry_run=True,
-                on_error="continue",
-                on_blocked="skip",
+                on_problem="continue",
                 on_progress=on_progress,
             )
     except Exception as exc:  # noqa: BLE001

@@ -936,7 +936,7 @@ class ExtractionCoordinator:
         self._on_error = on_error
         self._abort_on = frozenset(abort_on)
         self._on_progress = on_progress
-        # What ``on_progress`` last raised, until ``_keeps_partial`` reads it.
+        # What ``on_progress`` last raised: the run stops on it (``_handling``).
         self._progress_error: BaseException | None = None
         # A predicate, never the caller's raw ``members=``: that argument may be a
         # one-shot iterable, so only the public entry point reads it, and the caller
@@ -2864,9 +2864,9 @@ class ExtractionCoordinator:
         except (AlwaysStopResourceLimitError, DiagnosticRaisedError):
             raise
         except (ArchiveyError, OSError) as exc:
-            if from_source_callback(exc):
-                # The caller's own exception (``on_source_read`` raised): a stop,
-                # never one member's failure.
+            if from_source_callback(exc) or self._raised_by_progress(exc):
+                # The caller's own exception (``on_source_read`` or ``on_progress``
+                # raised it): a stop, never one member's failure.
                 raise
             spelled_from = current.spelled_from
             if isinstance(exc, ArchiveyError) and spelled_from is not None:
@@ -2922,10 +2922,10 @@ class ExtractionCoordinator:
         )
 
     def _raised_by_progress(self, exc: BaseException) -> bool:
-        """Whether ``exc`` is what the caller's ``on_progress`` last raised, and forget
-        it: the record is only for the copy that the callback stopped."""
-        raised, self._progress_error = self._progress_error, None
-        return raised is exc
+        """Whether ``exc`` is what the caller's ``on_progress`` last raised. The run
+        stops on it, so the record is never read for a later member. Kept here, not
+        on the exception, which may refuse new attributes."""
+        return self._progress_error is exc
 
     def _kept_partial_failure(
         self, kept: _PartialKept, member: ArchiveMember
@@ -4013,11 +4013,15 @@ class ExtractionCoordinator:
 
     def _fill_held_after(self, reader: BaseArchiveReader, exc: BaseException) -> None:
         """Fill the placeholders made before ``exc`` stopped the first pass, as the
-        made run made those links before it stopped there, then remove the ones left
-        empty. An interrupt (not an ``Exception``) fills nothing. A failure of the
-        fill rides on ``exc`` as a note: ``exc`` is the run's error."""
+        run made those links before it stopped there, then remove the ones left empty.
+        An interrupt (not an ``Exception``) and the caller's own exception (raised by
+        ``on_progress`` or ``on_source_read``, a cancellation) fill nothing: no second
+        pass starts. A failure of the fill rides on ``exc`` as a note: ``exc`` is the
+        run's error."""
         try:
-            if isinstance(exc, Exception):
+            if isinstance(exc, Exception) and not (
+                from_source_callback(exc) or self._raised_by_progress(exc)
+            ):
                 self._fill_held_sources(reader)
         except Exception as fill_exc:  # noqa: BLE001  # kept as a note, not raised
             exc.add_note(

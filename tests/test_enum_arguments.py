@@ -21,8 +21,10 @@ ambiguity, rather than leaving it to resolve silently to the wrong member.
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
 import struct
+import warnings
 import zipfile
 from enum import Enum
 from pathlib import Path
@@ -46,7 +48,7 @@ from archivey.config import (
     RarDecompressorStr,
 )
 from archivey.detection_cost import DetectionBudgetPreset, DetectionBudgetPresetStr
-from archivey.diagnostics import DiagnosticCode, DiagnosticCodeStr
+from archivey.diagnostics import _MERGED_IN_0_6, DiagnosticCode, DiagnosticCodeStr
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal.enum_args import (
     coerce_enum,
@@ -65,6 +67,8 @@ from archivey.types import (
     OnBlockedStr,
     OnError,
     OnErrorStr,
+    OnProblem,
+    OnProblemStr,
     OptionalLibrary,
     OptionalLibraryStr,
     OverwritePolicy,
@@ -81,6 +85,7 @@ PUBLIC_ENUMS: tuple[type[Enum], ...] = (
     OnError,
     OnBlocked,
     AbortOn,
+    OnProblem,
     AcceleratorMode,
     ProcessIsolation,
     RarDecompressor,
@@ -252,11 +257,11 @@ def test_on_error_as_a_string_stops_instead_of_continuing(tmp_path: Path) -> Non
     path.write_bytes(bytes(raw))
 
     with pytest.raises(ArchiveyError):
-        open_and_extract(path, tmp_path / "stop_str", on_error="stop")
+        open_and_extract(path, tmp_path / "stop_str", on_problem="stop")
 
     # The opposite value still reports rather than raising, so the test above is not
     # just asserting that any extraction of this archive fails.
-    report = open_and_extract(path, tmp_path / "continue", on_error="continue")
+    report = open_and_extract(path, tmp_path / "continue", on_problem="continue")
     assert ExtractionStatus.FAILED in [r.status for r in report.results]
 
 
@@ -265,6 +270,7 @@ def test_on_error_as_a_string_stops_instead_of_continuing(tmp_path: Path) -> Non
     [
         ("policy", "nonsense"),
         ("overwrite", "nonsense"),
+        ("on_problem", "nonsense"),
         ("on_error", "nonsense"),
     ],
 )
@@ -272,7 +278,13 @@ def test_extract_refuses_a_bad_spelling_with_a_usage_error(
     archive: Path, tmp_path: Path, param: str, value: str
 ) -> None:
     """Not a ``KeyError`` from a transform table, and not silence."""
-    with pytest.raises(ArchiveyUsageError) as exc_info:
+    # on_error= is deprecated (0.6.0) but still checks its value until 0.7.0.
+    with (
+        pytest.raises(ArchiveyUsageError) as exc_info,
+        pytest.warns(DeprecationWarning)
+        if param == "on_error"
+        else contextlib.nullcontext(),
+    ):
         open_and_extract(archive, tmp_path / "out", **{param: value})
 
     assert param in str(exc_info.value)
@@ -288,11 +300,9 @@ def test_extract_refuses_before_it_writes_anything(
     assert not dest.exists() or not os.listdir(dest)
 
 
-def test_abort_on_accepts_the_spelling_the_cli_advertises(
-    archive: Path, tmp_path: Path
-) -> None:
-    """``--abort-on blocked-member`` from ``--help``, pasted into a script."""
-    open_and_extract(archive, tmp_path / "out", abort_on=["blocked-member"])
+def test_on_problem_accepts_the_dash_spelling(archive: Path, tmp_path: Path) -> None:
+    """``keep-partial``, the CLI's spelling of a value, pasted into a script."""
+    open_and_extract(archive, tmp_path / "out", on_problem="keep-partial")
 
 
 # --- the same contract on the other entry points -----------------------------------
@@ -300,9 +310,8 @@ def test_abort_on_accepts_the_spelling_the_cli_advertises(
 
 def test_archivey_config_stores_the_member_not_the_string() -> None:
     """The field is read with ``is``, so a surviving string would read as AUTO."""
-    config = ArchiveyConfig(use_rapidgzip="on", use_indexed_bzip2="off")
+    config = ArchiveyConfig(use_rapidgzip="on")
     assert config.use_rapidgzip is AcceleratorMode.ON
-    assert config.use_indexed_bzip2 is AcceleratorMode.OFF
 
 
 def test_archivey_config_refuses_a_bad_accelerator_spelling() -> None:
@@ -362,6 +371,7 @@ LITERAL_ALIASES: tuple[tuple[type[Enum], object], ...] = (
     (ExtractionPolicy, ExtractionPolicyStr),
     (OverwritePolicy, OverwritePolicyStr),
     (OnError, OnErrorStr),
+    (OnProblem, OnProblemStr),
     (AbortOn, AbortOnStr),
     (OnBlocked, OnBlockedStr),
     (DiagnosticCode, DiagnosticCodeStr),
@@ -465,6 +475,10 @@ def _expected_literal_spellings(enum_cls: type[Enum]) -> set[str]:
         spellings.add(value)
         if "_" in value:
             spellings.add(value.replace("_", "-"))
+    if enum_cls is DiagnosticCode:
+        # The codes merged in 0.6.0 stay in the alias while they convert (DR-12a).
+        for old in _MERGED_IN_0_6:
+            spellings |= {old.lower(), old.lower().replace("_", "-")}
     return spellings
 
 
@@ -491,8 +505,13 @@ def test_every_literal_spelling_actually_coerces(
     enum_cls: type[Enum], alias: object
 ) -> None:
     """The alias promises a type checker what the runtime must then accept."""
-    for spelling in get_args(alias):
-        assert coerce_enum(spelling, enum_cls, call="t()", param="p=") in list(enum_cls)
+    with warnings.catch_warnings():
+        # A merged code's old spelling converts with a DeprecationWarning, which
+        # tests/test_diagnostic_code_merges.py checks.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        for spelling in get_args(alias):
+            member = coerce_enum(spelling, enum_cls, call="t()", param="p=")
+            assert member in list(enum_cls)
 
 
 # --- the CLI speaks the same vocabulary -------------------------------------------

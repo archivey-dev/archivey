@@ -63,6 +63,7 @@ import logging
 import sys
 import threading
 import uuid
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import (
     Callable,
@@ -87,6 +88,7 @@ from typing import (
     NamedTuple,
     NoReturn,
     Self,
+    assert_never,
     cast,
 )
 from weakref import WeakMethod, ref
@@ -99,6 +101,7 @@ if TYPE_CHECKING:
     from archivey.internal.password import _PasswordCandidates
     from archivey.internal.registry import ContentProbe
     from archivey.internal.streams.streamtools import HandleLock
+    from archivey.types import OnSourceRead
 
 from archivey.config import (
     DEFAULT_ARCHIVEY_CONFIG,
@@ -281,6 +284,8 @@ from archivey.types import (
     OnBlockedStr,
     OnError,
     OnErrorStr,
+    OnProblem,
+    OnProblemStr,
     OptionalLibrary,
     OverwritePolicy,
     OverwritePolicyStr,
@@ -400,6 +405,105 @@ def _settle_listing(
             member._size_unread = False
 
 
+def _problem_handling(
+    on_problem: object,
+    on_error: object,
+    on_blocked: object,
+    abort_on: object,
+) -> tuple[OnError, OnBlocked, frozenset[AbortOn], bool]:
+    """The coordinator's three switches for ``extract_all()``'s problem arguments.
+
+    Returns ``on_error``, ``on_blocked``, ``abort_on`` and whether the call raises its
+    first problem at the end (``OnProblem.FINISH``). The three old keywords are the
+    deprecated spellings (0.6.0): they keep their 0.5 behaviour, with the old
+    defaults for the ones left out, and warn at the caller's line; the one change is
+    that an exception raised by ``on_progress`` or ``on_source_read`` stops the run
+    under every value (``_handling``). 0.7.0 removes them,
+    and the two ``abort_on`` events that have no ``on_problem`` value with them.
+    """
+    old = [
+        name
+        for name, value in (
+            ("on_error", on_error),
+            ("on_blocked", on_blocked),
+            ("abort_on", abort_on),
+        )
+        if value is not None
+    ]
+    if old:
+        if on_problem is not None:
+            raise _UsageValueError(
+                f"extract_all(): pass on_problem= alone; {old[0]}= is its deprecated "
+                "spelling and cannot be combined with it"
+            )
+        warnings.warn(
+            f"extract_all({old[0]}=…) is deprecated; use on_problem= ('stop', "
+            "'finish', 'continue' or 'keep_partial'). archivey 0.7.0 removes "
+            "on_error=, on_blocked= and abort_on=.",
+            DeprecationWarning,
+            # The caller's extract_all() line: this function, then extract_all().
+            stacklevel=3,
+        )
+        return (
+            coerce_enum(
+                OnError.STOP if on_error is None else on_error,
+                OnError,
+                call="extract_all()",
+                param="on_error=",
+            ),
+            coerce_enum(
+                OnBlocked.RAISE if on_blocked is None else on_blocked,
+                OnBlocked,
+                call="extract_all()",
+                param="on_blocked=",
+            ),
+            frozenset(
+                coerce_enum_collection(
+                    () if abort_on is None else abort_on,
+                    AbortOn,
+                    call="extract_all()",
+                    param="abort_on=",
+                )
+            ),
+            False,
+        )
+    mode = coerce_enum(
+        OnProblem.FINISH if on_problem is None else on_problem,
+        OnProblem,
+        call="extract_all()",
+        param="on_problem=",
+    )
+    if mode is OnProblem.STOP:
+        return OnError.STOP, OnBlocked.RAISE, frozenset({AbortOn.BLOCKED_MEMBER}), False
+    if mode is OnProblem.FINISH:
+        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), True
+    if mode is OnProblem.CONTINUE:
+        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), False
+    if mode is OnProblem.KEEP_PARTIAL:
+        return OnError.KEEP_PARTIAL, OnBlocked.SKIP, frozenset(), False
+    assert_never(mode)
+
+
+def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> None:
+    """Raise once an ``OnProblem.FINISH`` extraction ended with a problem.
+
+    The first problem in member order decides the error: a refusal raises the same
+    :class:`FilterRejectionError` as ``_raise_if_blocked``, and a failure raises that
+    member's own error. Either way the error's ``report`` is the whole report.
+    """
+    for result in report.results:
+        if result.status is ExtractionStatus.BLOCKED:
+            _raise_if_blocked(report, archive_name)
+        if result.status is ExtractionStatus.FAILED and result.error is not None:
+            # An OSError has no declared ``report``; it takes the attribute as an
+            # ArchiveyError does, so one ``except`` clause reads both the same way.
+            # An exception that refuses it (slots, a read-only property of its own)
+            # is raised as it is, without the report.
+            with contextlib.suppress(AttributeError, TypeError):
+                setattr(result.error, "report", report)  # noqa: B010
+            raise result.error
+
+
 def _raise_if_blocked(report: ExtractionReport, archive_name: str | None) -> None:
     """Raise once an extraction ended with refused members (``OnBlocked.RAISE``).
 
@@ -474,7 +578,7 @@ def pass_has_data(member: ArchiveMember) -> bool:
     """Whether a data pass yields a stream for ``member``: the members ``open()`` reads.
 
     A ``FILE``, and a ``DIRECTORY`` whose header declares data (a non-zero ``size``):
-    the bytes ``MEMBER_DIRECTORY_DATA_IGNORED`` reports and extraction does not write
+    the bytes ``MEMBER_DATA_IGNORED`` reports and extraction does not write
     (DR-25). Every other member has no data of its own, so the pass yields ``None``.
     ``open()`` applies the same test to the member a link resolves to, so a pass and
     a random-access read deliver the same bytes and refuse the same members, except
@@ -689,11 +793,11 @@ class ReadBackend(ABC):
     # salvage by a backend without one records SALVAGE_UNAVAILABLE at open and reads as
     # it does without salvage.
     SUPPORTS_SALVAGE: bool = False
-    # Whether this backend applies a caller-supplied `encoding=` when decoding member
+    # Whether this backend applies the caller's fallback encoding when decoding member
     # names. False for backends that decode names some other way — 7z stores UTF-16LE,
     # the directory and single-file names come from the filesystem — so open_archive()
-    # can record ENCODING_ARGUMENT_UNUSED rather than let the argument be dropped with
-    # no signal.
+    # can record ENCODING_ARGUMENT_UNUSED for the deprecated `encoding=` rather than
+    # let the argument be dropped with no signal.
     USES_ENCODING: bool = False
     # The optional package this backend needs, an ``OptionalLibrary``; the registry
     # derives availability centrally from whether it imports. ``None`` for core
@@ -965,6 +1069,10 @@ class BaseArchiveReader(ArchiveReader):
         up = self._nest_outer if self._nest_outer is not None else self._nest_parent
         # How many archives sit above this one in its nest, both kinds counted.
         self._nest_level: int = 0 if up is None else up._nest_level + 1
+        # The ``on_source_read`` callback and step this reader's source reports to, set
+        # by ``open_archive`` once the reader exists. A reader opened with ``parent=``
+        # and no callback of its own reports to them.
+        self._source_reads: tuple[OnSourceRead, int] | None = None
         # Only descendants retain the root. A root retaining itself would keep
         # its whole listing alive until cyclic garbage collection.
         self._nest_root: BaseArchiveReader | None = (
@@ -2750,11 +2858,11 @@ class BaseArchiveReader(ArchiveReader):
             self._spare_emit_log = None
             self._walk_emits[position] = log
         member = self._diagnostics_collector.call_replaying(log, self._walk.__next__)
-        if not log.codes:
+        if not log.cases:
             del self._walk_emits[position]
             if fresh:
                 # Nothing was recorded, so the log is as new: ``emit`` records a
-                # detail or a raise only beside a code, and ``call_replaying`` has
+                # detail or a raise only beside a case, and ``call_replaying`` has
                 # dropped its reference to the log.
                 assert log.details == [] and log.raised is None
                 self._spare_emit_log = log
@@ -3419,7 +3527,7 @@ class BaseArchiveReader(ArchiveReader):
     def _emit_directory_data_ignored(
         self, member: ArchiveMember, member_id: int, *, reach: str | None = None
     ) -> None:
-        """Report one ``MEMBER_DIRECTORY_DATA_IGNORED`` finding, attached to ``member``.
+        """Report one ``MEMBER_DATA_IGNORED`` finding, attached to ``member``.
 
         ``member`` is a ``DIRECTORY`` whose header declares a non-zero size, or whose
         body is larger than an empty one (a declared size of 0 over real bytes; the
@@ -3445,7 +3553,7 @@ class BaseArchiveReader(ArchiveReader):
             what = f"declares no data but stores a {member.compressed_size}-byte body"
             reach = "a declared size of 0 leaves nothing to read"
         self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED,
+            code=DiagnosticCode.MEMBER_DATA_IGNORED,
             message=(
                 f"Directory {quoted(member.name)} {what}; extraction creates the "
                 f"directory and does not write them ({reach})."
@@ -3481,32 +3589,65 @@ class BaseArchiveReader(ArchiveReader):
             attach_to_member=True,
         )
 
-    def _emit_name_encoding_inferred(
+    def _emit_name_fallback_encoding(
         self,
         member: ArchiveMember,
         member_id: int,
         *,
-        inferred_encoding: str,
-        passed_over: str,
-        message: str,
+        codec: str,
+        format_label: str,
+        why: str = "is not valid UTF-8 and declares no encoding its bytes fit",
     ) -> None:
-        """Report one ``MEMBER_NAME_ENCODING_INFERRED`` finding, attached to ``member``.
-
-        ``inferred_encoding`` decoded the stored bytes to ``member.name``;
-        ``passed_over`` is the encoding the name would otherwise have had (the caller's
-        ``encoding=``, or the format's fallback), recorded as ``declared_encoding``.
+        """Report one ``MEMBER_NAME_FALLBACK_ENCODING`` finding, attached to ``member``:
+        its name declares no encoding usable for its bytes and is not valid UTF-8, so
+        ``codec`` (the caller's ``fallback_encoding``, the format's own fallback, or
+        ``"surrogateescape"``) decoded it, and a different fallback could change it.
+        ``why`` says why the name reached the fallback, for the message.
         ``member_id`` is the walk position, as for :meth:`_emit_timestamp_invalid`.
         """
+        how = (
+            "with surrogate escapes"
+            if codec == "surrogateescape"
+            else f"with the fallback encoding {codec!r}"
+        )
         self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_NAME_ENCODING_INFERRED,
-            message=message,
+            code=DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
+            message=(
+                f"{format_label} member name {why}; decoded {how}, so a different "
+                f"fallback_encoding could change it: {quoted(member.name)}"
+            ),
             context=NameEncodingContext(
                 archive_name=self._archive_name,
                 member_name=member.name,
                 member_id=member_id,
                 raw_name_base64=raw_name_to_base64(member.raw_name),
-                inferred_encoding=inferred_encoding,
-                declared_encoding=passed_over,
+                fallback_encoding=codec,
+            ),
+            member=member,
+            attach_to_member=True,
+            logger=logger,
+        )
+        member._name_fallback_reported = True
+
+    def _emit_name_encoding_mismatch(
+        self, member: ArchiveMember, member_id: int, *, codec: str
+    ) -> None:
+        """Report ``MEMBER_NAME_ENCODING_MISMATCH`` on ``member``: its ZIP UTF-8 flag is
+        set over a name whose bytes are not valid UTF-8, which ``codec`` decoded as an
+        unflagged name. ``member_id`` is the walk position."""
+        self._diagnostics_collector.emit(
+            code=DiagnosticCode.MEMBER_NAME_ENCODING_MISMATCH,
+            message=(
+                "ZIP member name has its UTF-8 flag set, but its bytes are not UTF-8; "
+                f"decoded as an unflagged name with {codec!r}: {quoted(member.name)}"
+            ),
+            context=NameEncodingContext(
+                archive_name=self._archive_name,
+                member_name=member.name,
+                member_id=member_id,
+                raw_name_base64=raw_name_to_base64(member.raw_name),
+                fallback_encoding=codec,
+                declared_encoding="utf-8",
             ),
             member=member,
             attach_to_member=True,
@@ -5202,7 +5343,7 @@ class BaseArchiveReader(ArchiveReader):
         # A tombstone and a special entry are refused by type: there is nothing to
         # deliver for them even where a header declares a size. A directory is
         # refused by data: it has none unless its header declares some, and one that
-        # does (``MEMBER_DIRECTORY_DATA_IGNORED`` reported it at listing, in ZIP, TAR
+        # does (``MEMBER_DATA_IGNORED`` reported it at listing, in ZIP, TAR
         # and RAR) opens here. ``stream_members()`` decides by ``pass_has_data``,
         # which says where the two differ; extraction creates the directory and does
         # not write the bytes. Both messages end in "(not a file)", which ``archivey
@@ -5723,12 +5864,13 @@ class BaseArchiveReader(ArchiveReader):
         filter: MemberFilter | None = None,
         policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT,
         overwrite: OverwritePolicy | OverwritePolicyStr = OverwritePolicy.ERROR,
-        on_error: OnError | OnErrorStr = OnError.STOP,
-        on_blocked: OnBlocked | OnBlockedStr = OnBlocked.RAISE,
-        abort_on: Collection[AbortOn | AbortOnStr] = (),
+        on_problem: OnProblem | OnProblemStr | None = None,
         on_progress: Callable[[ExtractionProgress], None] | None = None,
         limits: ExtractionLimits | None = None,
         dry_run: bool = False,
+        on_error: OnError | OnErrorStr | None = None,
+        on_blocked: OnBlocked | OnBlockedStr | None = None,
+        abort_on: Collection[AbortOn | AbortOnStr] | None = None,
     ) -> ExtractionReport:
         """Extract members to dest via the shared ``ExtractionCoordinator``."""
         # At the boundary, not on use: the coordinator tests these with ``is``, so an
@@ -5739,14 +5881,8 @@ class BaseArchiveReader(ArchiveReader):
         overwrite = coerce_enum(
             overwrite, OverwritePolicy, call="extract_all()", param="overwrite="
         )
-        on_error = coerce_enum(
-            on_error, OnError, call="extract_all()", param="on_error="
-        )
-        on_blocked = coerce_enum(
-            on_blocked, OnBlocked, call="extract_all()", param="on_blocked="
-        )
-        abort_on = coerce_enum_collection(
-            abort_on, AbortOn, call="extract_all()", param="abort_on="
+        on_error, on_blocked, abort_on, raise_at_end = _problem_handling(
+            on_problem, on_error, on_blocked, abort_on
         )
         check_bool(dry_run, call="extract_all(dry_run=…)")
         self._state.require_open("extract_all()")
@@ -5816,7 +5952,9 @@ class BaseArchiveReader(ArchiveReader):
             _dry_run_entries=coordinator.dry_run_entries,
             _resource_usage=self._resource_usage(),
         )
-        if on_blocked is OnBlocked.RAISE:
+        if raise_at_end:
+            _raise_first_problem(report, self._archive_name)
+        elif on_blocked is OnBlocked.RAISE:
             _raise_if_blocked(report, self._archive_name)
         return report
 

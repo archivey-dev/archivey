@@ -167,7 +167,7 @@ def test_seeks_within_a_file() -> None:
 
 def test_extracts_files_links_and_directories(tmp_path: Path) -> None:
     with open_archive(DATA / "gzip.sqfs") as archive:
-        archive.extract_all(tmp_path, on_blocked="skip")
+        archive.extract_all(tmp_path, on_problem="continue")
     for name, data in CONTENT.items():
         assert (tmp_path / name).read_bytes() == data
     assert (tmp_path / "dir" / "link").readlink() == Path("../a.txt")
@@ -304,13 +304,13 @@ def test_a_duplicate_name_keeps_listing_order(
 
     monkeypatch.setattr(SquashfsReader, "_entries", renamed)
     with open_archive(DATA / "tar-order.sqfs") as archive:
-        archive.extract_all(tmp_path, on_blocked="skip")
+        archive.extract_all(tmp_path, on_problem="continue")
     assert (tmp_path / "f1").read_bytes() == _TAR_ORDER["f5"]
 
 
 def test_fragments_filled_out_of_listing_order_extract(tmp_path: Path) -> None:
     with open_archive(DATA / "tar-order.sqfs") as archive:
-        archive.extract_all(tmp_path, on_blocked="skip")
+        archive.extract_all(tmp_path, on_problem="continue")
     for name, data in _TAR_ORDER.items():
         assert (tmp_path / name).read_bytes() == data
     assert (tmp_path / "hard").stat().st_ino == (tmp_path / "f3").stat().st_ino
@@ -848,7 +848,9 @@ def test_a_name_that_is_not_utf8_follows_encoding(tmp_path: Path) -> None:
     path = _image(tmp_path, bytes(data))
     with open_archive(path) as archive:
         assert "\udce9.txt" in {m.name.rpartition("/")[2] for m in archive.members()}
-    with open_archive(path, encoding="latin-1") as archive:
+    with open_archive(
+        path, config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as archive:
         assert "\xe9.txt" in {m.name.rpartition("/")[2] for m in archive.members()}
 
 

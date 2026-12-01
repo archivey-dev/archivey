@@ -659,6 +659,9 @@ _CLI_PRINT_ALLOWED = {
     "extract_cmd.py: '; '.join(parts)": (
         "_usage_line: int counts, and the declaring text through escape_member_name"
     ),
+    "extract_cmd.py: ' '.join(advice)": (
+        "_problem_handling: fixed sentences about --abort-on, no archive text"
+    ),
     "extract_cmd.py: result.kept_mode": "int mode, printed as octal",
     "extract_cmd.py: stat.S_IMODE(os.stat(dest).st_mode)": (
         "int mode of the operator's directory, printed as octal"

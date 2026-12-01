@@ -33,7 +33,7 @@ with archivey.open_archive("dataset.tar.gz") as archive:
     report = archive.extract_all(
         "data/",
         overwrite="replace",
-        abort_on=["blocked_member"],
+        on_problem="stop",
     )
 
 extracted = [r for r in report if r.status is archivey.types.ExtractionStatus.EXTRACTED]
@@ -43,10 +43,10 @@ print(len(extracted), "members extracted")
 The same code works for a ZIP, 7z or RAR download, because `open_archive` identifies the format
 from the file's contents. `overwrite="replace"` lets the script run again over an earlier run's
 files. Without it, the first file that's already there stops the extraction. With
-`abort_on=["blocked_member"]`, a member that would land outside `data/`, such as `../evil.txt`,
-stops the extraction with an exception. Without it, that member is skipped, the rest are
-extracted, and the call then raises `FilterRejectionError`, whose `report` lists the member as
-`ExtractionStatus.BLOCKED`. [Extracting](extracting.md#options) explains both options.
+`on_problem="stop"`, a member that would land outside `data/`, such as `../evil.txt`, or a damaged
+one, stops the extraction with an exception. Without it, that member is skipped, the rest are
+extracted, and the call then raises its error, whose `report` lists the member as
+`ExtractionStatus.BLOCKED` or `FAILED`. [Extracting](extracting.md#options) explains both options.
 
 By default, an extraction raises `ResourceLimitError` once it has written 2 GiB or 262,144 entries,
 or when data expands more than 800 times. A sparse TAR member, such as a disk image, can expand
@@ -187,15 +187,7 @@ import hashlib
 
 import archivey
 
-CONFIG = archivey.ArchiveyConfig(
-    listing_limits=archivey.config.ListingLimits(
-        max_members=10_000,
-        max_metadata_bytes=4 * 2**20,
-    ),
-    decoder_limits=archivey.config.DecoderLimits(max_decoder_memory=256 * 2**20),
-    process_isolation=archivey.config.ProcessIsolation.NATIVE_DECODERS,
-    diagnostic_policy=archivey.DiagnosticPolicy.STRICT,
-)
+CONFIG = archivey.ArchiveyConfig.UNTRUSTED
 MAX_TOTAL_BYTES = 1 * 2**30
 
 
@@ -229,12 +221,17 @@ Reading each member to its end also tests it: where the format stores a checksum
 reaches the end raises if the data is damaged. No password is given, so an encrypted member raises
 `EncryptionError`.
 
-Each setting in `CONFIG` does one job:
+`ArchiveyConfig.UNTRUSTED` holds the settings for files you didn't make. Each one does one job:
 
-- `listing_limits` caps how many members the archive may list, how much text their names,
-  comments and link targets may take, and how much a listing may decode before you read anything.
-- `decoder_limits` caps the memory the archive can ask a decoder for. Lower it to what one upload
-  may use on your server.
+- `formats=FormatPolicy.COMMON` opens only the formats people commonly upload, so the code that
+  runs on an upload is the code most used and tested.
+- `listing_limits` caps how many members the archive may list (10,000), how much text their names,
+  comments and link targets may take (4 MiB), and how much a listing may decode before you read
+  anything.
+- `decoder_limits` caps the memory the archive can ask a decoder for (256 MiB, enough for every
+  7-Zip preset) and the password-hashing work it can ask for (2^24 rounds). Lower them to what one
+  upload may use on your server.
+- `extraction_limits` caps what one `extract_all` writes: 500 MiB and 10,000 entries.
 - `ProcessIsolation.NATIVE_DECODERS` runs every native decoder, such as zlib, bz2 and lzma, in a
   child process, so a crash in one raises `CorruptionError` for that member instead of ending your
   server. AES decryption and checksums still run in your process. Reading a large stream is about
@@ -245,6 +242,17 @@ Each setting in `CONFIG` does one job:
   as a name that displays as a different one, bytes after the end of the archive, or a TAR that ends
   without its end marker
   ([Raising or quieting a diagnostic](errors-and-diagnostics.md#raising-or-quieting-a-diagnostic)).
+- `use_rapidgzip="off"` decodes gzip and bzip2 with the standard library, so the result does not
+  depend on the machine ([The same result everywhere](reading.md#the-same-result-everywhere)).
+
+To change one of them, start from the preset:
+`dataclasses.replace(archivey.ArchiveyConfig.UNTRUSTED, decoder_limits=...)`.
+
+The preset guards against what is in the archive, not against other users of your machine. RAR
+data may go to `unar`, which receives the password on its command line, where other users of the
+machine can see it. On a shared machine, also pass
+`format_options=[RarOptions(decompressor=RarDecompressor.UNRAR)]`, both from `archivey.config`
+([Hardening](security.md#hardening)).
 
 `max_extracted_bytes` and `max_entries` cover only what `extract_all` writes, so a loop that reads
 member data keeps its own count of bytes. `max_ratio` holds the reads too, so a member that expands
@@ -262,15 +270,7 @@ import zipfile
 
 import archivey
 
-CONFIG = archivey.ArchiveyConfig(
-    listing_limits=archivey.config.ListingLimits(
-        max_members=10_000,
-        max_metadata_bytes=4 * 2**20,
-    ),
-    decoder_limits=archivey.config.DecoderLimits(max_decoder_memory=256 * 2**20),
-    process_isolation=archivey.config.ProcessIsolation.NATIVE_DECODERS,
-    diagnostic_policy=archivey.DiagnosticPolicy.STRICT,
-)
+CONFIG = archivey.ArchiveyConfig.UNTRUSTED
 MAX_TOTAL_BYTES = 1 * 2**30
 
 
@@ -351,15 +351,7 @@ import zipfile
 
 import archivey
 
-CONFIG = archivey.ArchiveyConfig(
-    listing_limits=archivey.config.ListingLimits(
-        max_members=10_000,
-        max_metadata_bytes=4 * 2**20,
-    ),
-    decoder_limits=archivey.config.DecoderLimits(max_decoder_memory=256 * 2**20),
-    process_isolation=archivey.config.ProcessIsolation.NATIVE_DECODERS,
-    diagnostic_policy=archivey.DiagnosticPolicy.STRICT,
-)
+CONFIG = archivey.ArchiveyConfig.UNTRUSTED
 
 
 def list_upload(path):
@@ -392,42 +384,74 @@ shows it.
 
 ### Extract an upload
 
+Extract into a private staging folder next to the destination, and move it into place only when
+the whole extraction succeeded. Whatever goes wrong, the destination never holds part of an upload:
+
 ```python
+import os
+import shutil
+import stat
+import sys
 import tempfile
+from pathlib import Path
 
 import archivey
 
-CONFIG = archivey.ArchiveyConfig(
-    listing_limits=archivey.config.ListingLimits(
-        max_members=10_000,
-        max_metadata_bytes=4 * 2**20,
-    ),
-    decoder_limits=archivey.config.DecoderLimits(max_decoder_memory=256 * 2**20),
-    process_isolation=archivey.config.ProcessIsolation.NATIVE_DECODERS,
-    diagnostic_policy=archivey.DiagnosticPolicy.STRICT,
-)
+CONFIG = archivey.ArchiveyConfig.UNTRUSTED
 
-with archivey.open_archive("upload.zip", config=CONFIG) as archive:
-    dest = tempfile.mkdtemp(prefix="upload-")
-    report = archive.extract_all(
-        dest,
-        abort_on=["blocked_member", "name_collision"],
-        limits=archivey.config.ExtractionLimits(
-            max_extracted_bytes=500 * 2**20,
-            max_entries=10_000,
-        ),
-    )
 
-print(dest, len(report))
+def remove_staging(staging):
+    """Delete ``staging``, read-only files too: Windows refuses to delete those. A link
+    is deleted, never followed."""
+
+    def make_writable_and_retry(function, path, error):
+        if function not in (os.unlink, os.rmdir) or os.path.islink(path):
+            raise error if isinstance(error, BaseException) else error[1]
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(staging, onexc=make_writable_and_retry)
+    else:
+        shutil.rmtree(staging, onerror=make_writable_and_retry)
+
+
+def extract_upload(upload, dest):
+    """Extract ``upload`` into ``dest``, a folder that must not hold anything yet, and
+    return the paths written, under ``dest``."""
+    dest = Path(dest)
+    staging = Path(tempfile.mkdtemp(prefix=".upload-", dir=dest.parent))
+    try:
+        with archivey.open_archive(upload, config=CONFIG) as archive:
+            report = archive.extract_all(staging, on_problem="stop")
+        written = [r.path.relative_to(staging) for r in report if r.path is not None]
+        staging.rename(dest)
+    except BaseException as error:
+        try:
+            remove_staging(staging)
+        except Exception as cleanup:  # the extraction's error stays the one raised
+            error.add_note(f"The staging folder {staging} was not removed: {cleanup!r}")
+        raise
+    return [dest / path for path in written]
 ```
 
-`CONFIG` is the one from [List, hash and test an upload](#list-hash-and-test-an-upload). A new,
-empty folder for each upload means nothing else can be in the way, and you can check what
-came out before moving it anywhere else. The default `policy="strict"` refuses or rewrites every
-kind of unsafe member archivey knows of, and `abort_on` turns a refused member, or two members that
-would be written to the same path, into an exception that ends the extraction. Files written before
-then stay in `dest`. [What each policy does with unusual
-members](extracting.md#what-each-policy-does-with-unusual-members) lists the cases.
+`CONFIG` is the one from [List, hash and test an upload](#list-hash-and-test-an-upload). The
+default `policy="strict"` refuses or rewrites every kind of unsafe member archivey knows of, and
+`on_problem="stop"` turns the first refused or damaged member into an exception. So does a member
+whose name lands on a file already written under another spelling (`a.txt` and `A.txt`), because
+`overwrite` stays `"error"`. A name stored twice is not one: the later copy replaces the earlier,
+as tar does. On any exception, including a limit, the staging folder and everything in it are
+deleted, read-only files too. If the cleanup fails anyway, the extraction's error is still the one
+raised, with a note naming the folder left behind: have something remove that folder later, such as
+a job that clears old `.upload-` folders. The staging folder is in the destination's parent, so
+the final `rename` doesn't copy anything. It fails if `dest` is a file or a folder with anything in
+it. An empty folder at `dest` is replaced on Linux and macOS, and refused
+on Windows. The function returns the paths it wrote, under `dest`: the report's own paths name the
+staging folder, which is gone by then. `dest` keeps the staging folder's permissions, readable by
+its owner only. On Windows that needs Python 3.11.10, 3.12.4 or later; earlier versions give the
+staging folder the parent's permissions, so keep `dest.parent` private there. [What each
+policy does with unusual members](extracting.md#what-each-policy-does-with-unusual-members) lists
+the cases.
 
 ### Archives inside the upload
 
@@ -437,21 +461,15 @@ archive. `detect_format` tells whether a member is one, when it's given the whol
 `always_probe_content=True` in `CONFIG` makes it also try decoding the start of the member:
 
 ```python
+import dataclasses
 import io
 import tempfile
 import zipfile
 
 import archivey
 
-CONFIG = archivey.ArchiveyConfig(
-    listing_limits=archivey.config.ListingLimits(
-        max_members=10_000,
-        max_metadata_bytes=4 * 2**20,
-    ),
-    decoder_limits=archivey.config.DecoderLimits(max_decoder_memory=256 * 2**20),
-    process_isolation=archivey.config.ProcessIsolation.NATIVE_DECODERS,
-    diagnostic_policy=archivey.DiagnosticPolicy.STRICT,
-    always_probe_content=True,
+CONFIG = dataclasses.replace(
+    archivey.ArchiveyConfig.UNTRUSTED, always_probe_content=True
 )
 MAX_TOTAL_BYTES = 1 * 2**30
 
@@ -512,24 +530,21 @@ count against the upload's totals together: its members, its ratio, and the deco
 for one upload:
 
 ```python
+import dataclasses
 import io
 import tempfile
 import zipfile
 
 import archivey
 
-CONFIG = archivey.ArchiveyConfig(
-    listing_limits=archivey.config.ListingLimits(
-        max_members=10_000,
-        max_metadata_bytes=4 * 2**20,
-    ),
-    decoder_limits=archivey.config.DecoderLimits(
-        max_decoder_memory=256 * 2**20,
+UNTRUSTED = archivey.ArchiveyConfig.UNTRUSTED
+CONFIG = dataclasses.replace(
+    UNTRUSTED,
+    decoder_limits=dataclasses.replace(
+        UNTRUSTED.decoder_limits,
         # All levels of one upload together.
         max_nest_decoded_bytes=100 * 2**20,
     ),
-    process_isolation=archivey.config.ProcessIsolation.NATIVE_DECODERS,
-    diagnostic_policy=archivey.DiagnosticPolicy.STRICT,
     always_probe_content=True,
 )
 # Archives up to 2 levels inside the upload are scanned. A third level is refused.
@@ -599,7 +614,7 @@ PINNED = archivey.ArchiveyConfig(
         plugins=False,
     ),
     # The one RAR program to run. PATH isn't searched.
-    unrar_path="/usr/bin/unrar",
+    format_options=[archivey.config.RarOptions(unrar_path="/usr/bin/unrar")],
     process_isolation=archivey.config.ProcessIsolation.NATIVE_DECODERS,
 )
 ALLOWED = {"archivey", "cryptography", "backports.zstd", "compression.zstd", "unrar"}
@@ -634,8 +649,8 @@ it's read. The error's `missing` lists the package, and that entry's `reason` sa
 it off. A 7z with a PPMd member fails this way, and the archive's other members can still be read.
 zstd is listed as two optional packages, `backports.zstd` before Python 3.14 and the standard
 library's `compression.zstd` from 3.14 on, so the config names both to keep zstd ZIP members and
-`.tar.zst` files readable. `unrar_path=` must be an absolute path, and a program there that isn't
-RARLAB's, or is older than 6.0, is refused as a missing one is. `format_availability(fmt,
+`.tar.zst` files readable. `RarOptions(unrar_path=)` must be an absolute path, and a program there
+that isn't RARLAB's, or is older than 6.0, is refused as a missing one is. `format_availability(fmt,
 config=PINNED)` tells you before any upload arrives which formats this setup can read.
 
 `backends_used` grows as members are read, so check it after the last read. It lists each reader,

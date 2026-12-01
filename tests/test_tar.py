@@ -956,7 +956,7 @@ def test_corrupt_final_header_extract_raises(tmp_path: Path) -> None:
         raises_corruption_not_truncation(),
         open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar,
     ):
-        ar.extract_all(dest, on_blocked="skip")
+        ar.extract_all(dest, on_problem="continue")
     assert (dest / "hello.txt").read_bytes() == b"hello world"
 
 
@@ -1238,7 +1238,7 @@ def test_a_cut_sparse_member_fails_extract_all_with_truncated(
         ) as ar,
         pytest.raises(TruncatedError),
     ):
-        ar.extract_all(tmp_path / "out", on_blocked="skip")
+        ar.extract_all(tmp_path / "out", on_problem="continue")
 
 
 def test_corrupt_final_header_gzip_raises_corruption(tmp_path: Path) -> None:
@@ -1298,7 +1298,7 @@ def test_corrupt_mid_header_streaming_extract_writes_then_raises(
             NonSeekableBytesIO(data), format=ArchiveFormat.TAR, pipe=True
         ) as ar,
     ):
-        ar.extract_all(dest, on_blocked="skip")
+        ar.extract_all(dest, on_problem="continue")
     assert (dest / "a.txt").exists()
     assert (dest / "a.txt").read_bytes() == b"aaa"
     assert not (dest / "b.txt").exists()
@@ -1447,7 +1447,7 @@ def test_damaged_second_eof_block_extracts_every_member(
     source = NonSeekableBytesIO(data) if streaming else io.BytesIO(data)
     dest = tmp_path / "out"
     with open_archive(source, format=ArchiveFormat.TAR, pipe=streaming) as ar:
-        ar.extract_all(dest, on_blocked="skip")
+        ar.extract_all(dest, on_problem="continue")
         assert len(_eof_marker_contexts(ar)) == 1
     assert {p.name: p.read_bytes() for p in dest.iterdir()} == _THREE
 
@@ -1702,7 +1702,7 @@ def test_old_style_directory_with_data_is_a_directory(
 @pytest.mark.parametrize("typeflag", _OLD_STYLE_TYPEFLAGS)
 def test_old_style_directory_data_is_reported(typeflag: bytes, streaming: bool) -> None:
     # The directory keeps the size its header declares and
-    # MEMBER_DIRECTORY_DATA_IGNORED names the bytes extraction drops, on both walks.
+    # MEMBER_DATA_IGNORED names the bytes extraction drops, on both walks.
     data = _tar_entry_with_data(typeflag)
     with open_archive(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
@@ -1717,7 +1717,7 @@ def test_old_style_directory_data_is_reported(typeflag: bytes, streaming: bool) 
         diags = [
             d
             for d in ar.diagnostics.retained
-            if d.code is DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED
+            if d.code is DiagnosticCode.MEMBER_DATA_IGNORED
         ]
         assert [d.context.to_dict() if d.context else None for d in diags] == [
             {
@@ -1760,7 +1760,7 @@ def test_old_style_directory_data_is_refused_by_strict_policy(
         ) as ar,
     ):
         list(ar.stream_members())
-    assert excinfo.value.diagnostic.code is DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED
+    assert excinfo.value.diagnostic.code is DiagnosticCode.MEMBER_DATA_IGNORED
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -1783,7 +1783,7 @@ def test_old_style_slash_name_without_data_is_a_plain_directory(
         directory = next(m for m, _ in ar.stream_members())
         assert directory.size is None
         assert directory.extra["tar.type"] == typeflag
-        assert DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED not in ar.diagnostics.counts
+        assert DiagnosticCode.MEMBER_DATA_IGNORED not in ar.diagnostics.counts
     # Random access only: open() takes a member by name, which a streaming walk has
     # no index for.
     with (
@@ -1994,7 +1994,7 @@ def test_dirtype_zero_span_is_reported(payload: bytes, streaming: bool) -> None:
     # end-of-archive marker and after.txt behind it is not listed. Nothing in the file
     # tells that from a header whose blocks were never written before a trailer and
     # appended data, so the directory is listed with no size and reported with
-    # MEMBER_DIRECTORY_DATA_IGNORED, the weight a directory's declared data has in
+    # MEMBER_DATA_IGNORED, the weight a directory's declared data has in
     # every format; the marker checks report the trailer as after a file. GNU tar 1.35
     # lists d/ with "A lone zero block" for one block and with no word for more.
     data = _tar_entry_with_data(tarfile.DIRTYPE, data=payload)
@@ -2002,15 +2002,15 @@ def test_dirtype_zero_span_is_reported(payload: bytes, streaming: bool) -> None:
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
         member = ar.members()[0]
         assert member.size is None
-        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED] == 1
+        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
         # Attached to the member, as the old-style directory's report is.
         assert [d.code for d in member.diagnostics] == [
-            DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED
+            DiagnosticCode.MEMBER_DATA_IGNORED
         ]
         diags = [
             d
             for d in ar.diagnostics.retained
-            if d.code is DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED
+            if d.code is DiagnosticCode.MEMBER_DATA_IGNORED
         ]
         assert [d.context.to_dict() if d.context else None for d in diags] == [
             {
@@ -2039,7 +2039,7 @@ def test_dirtype_zero_span_is_refused_by_strict_policy(streaming: bool) -> None:
         ) as ar,
     ):
         list(ar.stream_members())
-    assert excinfo.value.diagnostic.code is DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED
+    assert excinfo.value.diagnostic.code is DiagnosticCode.MEMBER_DATA_IGNORED
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -2065,7 +2065,7 @@ def test_dirtype_with_size_before_concatenated_archive_is_reported(
     assert _stream_all(data, streaming) == [("d/", MemberType.DIRECTORY, None)]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
         assert [m.name for m in ar.members()] == ["d/"]
-        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED] == 1
+        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
         assert ar.diagnostics.counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
         assert DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING not in ar.diagnostics.counts
 
@@ -2083,7 +2083,7 @@ def test_dirtype_with_size_and_no_blocks_lists_whole(streaming: bool) -> None:
     ]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
         assert ar.members()[0].size is None
-        assert DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED not in ar.diagnostics.counts
+        assert DiagnosticCode.MEMBER_DATA_IGNORED not in ar.diagnostics.counts
         assert DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING not in ar.diagnostics.counts
 
 
@@ -2105,7 +2105,7 @@ def test_dirtype_with_size_before_damaged_trailer_is_the_trailer_warning(
         assert ar.diagnostics.counts[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING] == 1
         # The walk ended on the zero block right after the directory, so its declared
         # size is reported too: these bytes are also a one-block zero span then junk.
-        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED] == 1
+        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
 
 
 _LINK_TYPEFLAGS = [tarfile.SYMTYPE, tarfile.LNKTYPE]
@@ -2178,7 +2178,7 @@ def test_link_data_is_skipped_and_reported(
     # the blocks are skipped, so a zero block among them does not end the listing
     # and after.txt stays. GNU tar 1.35 and tarfile stop at a zero block (GNU tar
     # exits 0) and GNU tar reports "Skipping to next header" for bytes; 7-Zip skips
-    # a symlink's blocks only. MEMBER_LINK_DATA_IGNORED names the link.
+    # a symlink's blocks only. MEMBER_DATA_IGNORED names the link.
     data = _tar_link_with_data(typeflag, payload)
     assert _stream_all(data, streaming) == [
         ("a.txt", MemberType.FILE, b"hello"),
@@ -2195,9 +2195,9 @@ def test_link_data_is_skipped_and_reported(
         link = members[1]
         assert link.size is None
         assert link.link_target == "a.txt"
-        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_LINK_DATA_IGNORED: 1}
+        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_DATA_IGNORED: 1}
         assert [d.code for d in link.diagnostics] == [
-            DiagnosticCode.MEMBER_LINK_DATA_IGNORED
+            DiagnosticCode.MEMBER_DATA_IGNORED
         ]
         (diag,) = ar.diagnostics.retained
         assert diag.context is not None
@@ -2308,7 +2308,7 @@ def test_link_with_size_before_the_trailer_is_reported_not_truncated(
         pipe=streaming,
     ) as ar:
         assert [m.name for m in ar] == ["a.txt", "l"]
-        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_LINK_DATA_IGNORED: 1}
+        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_DATA_IGNORED: 1}
         (diag,) = ar.diagnostics.retained
         assert "end-of-archive marker" in diag.message
 
@@ -2335,7 +2335,7 @@ def test_link_with_size_inside_the_trailer_keeps_the_trailer_whole(
         pipe=streaming,
     ) as ar:
         assert [m.name for m in ar] == ["a.txt", "l"]
-        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_LINK_DATA_IGNORED: 1}
+        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_DATA_IGNORED: 1}
         (diag,) = ar.diagnostics.retained
         # The report is made at the link, before the walk reads past the span, so
         # it names both readings.
@@ -2370,7 +2370,7 @@ def test_link_zero_span_in_a_large_tar_gz_does_not_rewind(declared: int) -> None
         io.BytesIO(gzip.compress(raw)), format=ArchiveFormat.TAR_GZ
     ) as ar:
         assert [m.name for m in ar.members()] == ["f0", "f1", "f2", "f3", "a.txt", "l"]
-        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_LINK_DATA_IGNORED: 1}
+        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_DATA_IGNORED: 1}
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -2388,7 +2388,7 @@ def test_link_with_size_inside_the_trailer_before_junk_is_trailing_data(
     ) as ar:
         assert [m.name for m in ar] == ["a.txt", "l"]
         assert ar.diagnostics.counts == {
-            DiagnosticCode.MEMBER_LINK_DATA_IGNORED: 1,
+            DiagnosticCode.MEMBER_DATA_IGNORED: 1,
             DiagnosticCode.ARCHIVE_TRAILING_DATA: 1,
         }
 
@@ -2407,7 +2407,7 @@ def test_link_with_size_before_a_one_block_trailer_misses_the_marker(
     ) as ar:
         assert [m.name for m in ar] == ["a.txt", "l"]
         assert ar.diagnostics.counts == {
-            DiagnosticCode.MEMBER_LINK_DATA_IGNORED: 1,
+            DiagnosticCode.MEMBER_DATA_IGNORED: 1,
             DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING: 1,
         }
 
@@ -2463,7 +2463,7 @@ def test_link_data_in_a_compressed_tar(
         pipe=streaming,
     ) as ar:
         assert [m.name for m in ar] == names
-        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_LINK_DATA_IGNORED: 1}
+        assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_DATA_IGNORED: 1}
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -2482,7 +2482,7 @@ def test_link_data_is_refused_by_strict_policy(
         ) as ar,
     ):
         list(ar.stream_members())
-    assert excinfo.value.diagnostic.code is DiagnosticCode.MEMBER_LINK_DATA_IGNORED
+    assert excinfo.value.diagnostic.code is DiagnosticCode.MEMBER_DATA_IGNORED
 
 
 def _can_symlink(tmp_path: Path) -> bool:
@@ -2555,12 +2555,12 @@ def test_dirtype_zero_block_inside_span_after_header_chain_is_reported(
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
         member = ar.members()[0]
         assert member.size is None
-        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED] == 1
+        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
         # The L chain right after the header is a header, so the size is also
         # reported as naming no data.
         assert [d.code for d in member.diagnostics] == [
             DiagnosticCode.MEMBER_HEADER_AMBIGUOUS,
-            DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED,
+            DiagnosticCode.MEMBER_DATA_IGNORED,
         ]
 
 
@@ -2609,7 +2609,7 @@ def test_old_style_directory_with_data_before_lone_zero_block_lists(
     ]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
         assert ar.members()[0].size == 15
-        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED] == 1
+        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
         assert ar.diagnostics.counts[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING] == 1
         assert ar.diagnostics.counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
 
@@ -2962,7 +2962,7 @@ def test_members_report_finishes_interrupted_pass(tmp_path: Path) -> None:
         with pytest.raises(ArchiveyUsageError):
             list(ar.stream_members())
         with pytest.raises(ArchiveyUsageError):
-            ar.extract_all(tmp_path, on_blocked="skip")
+            ar.extract_all(tmp_path, on_problem="continue")
 
 
 def test_abandoned_partial_pass_leaves_get_members_none() -> None:
@@ -3357,7 +3357,9 @@ def test_pax_raw_name_is_the_stored_utf8_whatever_the_encoding(
     the caller's codec either crashed the listing or fabricated bytes."""
     for name in ("日本語.txt", "café.txt"):
         data = _one_member_tar(name, "utf-8", tarfile.PAX_FORMAT)
-        with open_archive(io.BytesIO(data), encoding=encoding) as ar:
+        with open_archive(
+            io.BytesIO(data), config=ArchiveyConfig(fallback_encoding=encoding)
+        ) as ar:
             (member,) = ar.members()
             assert member.name == name
             assert member.raw_name == name.encode("utf-8")
@@ -3365,7 +3367,9 @@ def test_pax_raw_name_is_the_stored_utf8_whatever_the_encoding(
 
 def test_ustar_raw_name_follows_the_archive_encoding() -> None:
     data = _one_member_tar("café.txt", "latin-1", tarfile.USTAR_FORMAT)
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "café.txt"
         assert member.raw_name == b"caf\xe9.txt"
@@ -3427,18 +3431,16 @@ def test_utf8_header_name_wins_over_the_caller_encoding(fmt: int) -> None:
     other format: the UTF-8 bytes ``c3 a9`` stay ``é``, not ``Ã©``."""
     name = "café-" + "x" * (120 if fmt == tarfile.GNU_FORMAT else 0) + ".txt"
     data = _one_member_tar(name, "utf-8", fmt)
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert member.name == name
         assert member.raw_name == name.encode("utf-8")
-    # The choice is reported, as ZIP reports it, naming the codec passed over.
-    (diag,) = [
-        d
-        for d in member.diagnostics
-        if d.code == DiagnosticCode.MEMBER_NAME_ENCODING_INFERRED
-    ]
-    assert diag.context.inferred_encoding == "utf-8"
-    assert diag.context.declared_encoding == "latin-1"
+    # Valid UTF-8 never reaches the fallback, so no setting could change the name.
+    assert DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING not in {
+        d.code for d in member.diagnostics
+    }
 
 
 def test_utf8_link_target_and_owner_win_over_the_caller_encoding() -> None:
@@ -3446,7 +3448,9 @@ def test_utf8_link_target_and_owner_win_over_the_caller_encoding() -> None:
     data = _one_member_tar(
         "link", "utf-8", tarfile.USTAR_FORMAT, linkname=target, owner="josé"
     )
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert member.link_target == target
         assert member.uname == "josé"
@@ -3457,15 +3461,22 @@ def test_caller_encoding_decodes_header_fields_that_are_not_utf8() -> None:
     data = _one_member_tar(
         "café.txt", "latin-1", tarfile.USTAR_FORMAT, linkname="à.txt", owner="josé"
     )
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "café.txt"
         assert member.raw_name == b"caf\xe9.txt"
         assert member.link_target == "à.txt"
         assert member.uname == "josé"
-        # encoding= decoded it: nothing was inferred.
-        counts = ar.diagnostics.counts
-    assert DiagnosticCode.MEMBER_NAME_ENCODING_INFERRED not in counts
+        # The fallback decoded the name, and says which codec: another
+        # fallback_encoding would give another name.
+        (diag,) = [
+            d
+            for d in member.diagnostics
+            if d.code == DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING
+        ]
+    assert diag.context.fallback_encoding == "latin-1"
 
 
 def test_mixed_header_names_each_decode_by_their_own_bytes() -> None:
@@ -3478,7 +3489,9 @@ def test_mixed_header_names_each_decode_by_their_own_bytes() -> None:
             info = tarfile.TarInfo(raw.decode("utf-8", "surrogateescape"))
             info.size = 0
             t.addfile(info)
-    with open_archive(io.BytesIO(buf.getvalue()), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(buf.getvalue()), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         assert [m.name for m in ar.members()] == ["é-utf8.txt", "é-latin1.txt"]
 
 
@@ -3509,7 +3522,9 @@ def test_binary_pax_path_that_is_valid_utf8_wins_over_the_caller_encoding() -> N
     """``hdrcharset=BINARY`` declares no encoding, so the record decodes as a ustar
     name does: valid UTF-8 is UTF-8."""
     data = _binary_pax_tar(global_binary=False)
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "caé.txt"
         assert member.raw_name == b"ca\xc3\xa9.txt"
@@ -3520,7 +3535,9 @@ def test_pax_member_repeating_a_global_binary_charset_reads_as_binary() -> None:
     encoding, like one that says it alone: valid UTF-8 wins over ``encoding=``, and
     ``raw_name`` is the stored bytes."""
     data = _binary_pax_tar(global_binary=True)
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "caé.txt"
         assert member.raw_name == b"ca\xc3\xa9.txt"
@@ -3553,7 +3570,9 @@ def test_pax_raw_name_with_undecodable_bytes_round_trips() -> None:
 def test_pax_path_that_is_not_utf8_falls_back_to_the_caller_encoding() -> None:
     raw = b"caf\xe9\xe9.txt"
     data = _pax_tar_with_non_utf8_path(raw)
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "caféé.txt"
         # raw_name is not asserted: the UTF-8 bytes of "caféé.txt" decode to the same
@@ -3569,7 +3588,9 @@ def test_ascii_header_fields_ignore_an_encoding_that_reads_ascii_differently(
     codec first turned ``abc`` into ``/ÂÄ`` under EBCDIC ``cp037`` and raised
     ``UnicodeDecodeError`` under ``utf-16`` and ``utf-32``, before the listing began."""
     data = _one_member_tar("abc", "ascii", fmt, linkname="a+b", owner="root")
-    with open_archive(io.BytesIO(data), encoding=encoding) as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding=encoding)
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "abc"
         assert member.link_target == "a+b"
@@ -3596,7 +3617,9 @@ def test_header_name_the_encoding_cannot_decode_falls_back_to_escapes(
     ``idna``, which has no ``surrogateescape``) decodes the name as with no
     ``encoding=``, as ZIP, RAR and ISO do, rather than failing the open."""
     data = _one_member_tar("a+caf\xe9.tx", "latin-1", tarfile.GNU_FORMAT)
-    with open_archive(io.BytesIO(data), encoding=encoding) as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding=encoding)
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "a+caf\udce9.tx"
         assert member.raw_name == b"a+caf\xe9.tx"
@@ -3609,7 +3632,9 @@ def test_pax_value_the_encoding_cannot_decode_falls_back_to_escapes(
     # Each codec fails on these bytes; the "+" is what makes utf-7 fail.
     raw = b"a+f\xe9\xe9.txt"
     data = _pax_tar_with_non_utf8_path(raw)
-    with open_archive(io.BytesIO(data), encoding=encoding) as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding=encoding)
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "a+f\udce9\udce9.txt"
         assert member.extra["tar.pax_headers"]["path"] == "a+f\udce9\udce9.txt"
@@ -3624,7 +3649,9 @@ def test_utf8_name_under_an_encoding_that_cannot_decode_it(
     read it differently must not fail when that codec cannot decode the bytes at all.
     Such a codec would not have named the member, so nothing is reported."""
     data = _one_member_tar("café.txt", "utf-8", fmt)
-    with open_archive(io.BytesIO(data), encoding=encoding) as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding=encoding)
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "café.txt"
         assert not member.diagnostics
@@ -3634,7 +3661,9 @@ def test_binary_pax_record_text_matches_the_member_name() -> None:
     """Under ``hdrcharset=BINARY``, ``extra["tar.pax_headers"]`` decodes a valid UTF-8
     ``path`` as the name does, rather than with ``encoding=``."""
     data = _binary_pax_tar(global_binary=False)
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert member.name == "caé.txt"
         assert member.extra["tar.pax_headers"]["path"] == "caé.txt"
@@ -3854,7 +3883,9 @@ def test_global_pax_path_wins_over_a_gnu_long_name() -> None:
     # The global header's blocks, then the GNU member and its end-of-archive blocks.
     data = glob.getvalue().rstrip(b"\0")
     data += b"\0" * (-len(data) % 512) + gnu.getvalue()
-    with open_archive(io.BytesIO(data), encoding="latin-1") as ar:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as ar:
         (member,) = ar.members()
         assert (member.name, member.raw_name) == ("g", b"g")
 
@@ -4116,13 +4147,11 @@ def test_hardlink_resolves_to_an_earlier_member_only(
     no target, and ``hu -> u`` is the first ``u``, not the later one. Random access
     and a streaming pass agree."""
     from archivey.exceptions import LinkTargetNotFoundError
-    from archivey.types import ExtractionStatus, OnError
+    from archivey.types import ExtractionStatus
 
     data = _tar_hardlink_then_target()
     with open_archive(io.BytesIO(data), streaming=streaming) as reader:
-        report = reader.extract_all(
-            tmp_path / "out", on_error=OnError.CONTINUE, on_blocked="skip"
-        )
+        report = reader.extract_all(tmp_path / "out", on_problem="continue")
         listed = {m.name: m for m in reader.members_report().members}
     by_name = {r.member.name: r for r in report.results}
     assert listed["h"].link_target_member is None
@@ -4305,7 +4334,7 @@ def test_gnu_dumpdir_entry_is_a_directory(tmp_path: Path) -> None:
         ]
         assert members[0].size is None
         assert reader.read("d/f.txt") == b"hello"
-        reader.extract_all(tmp_path / "out", on_blocked="skip")
+        reader.extract_all(tmp_path / "out", on_problem="continue")
     assert (tmp_path / "out" / "d").is_dir()
     assert (tmp_path / "out" / "d" / "f.txt").read_bytes() == b"hello"
 
@@ -4462,7 +4491,7 @@ def test_special_entries_are_other_and_name_their_type(
         assert "special_file_type" not in by_name["reg.txt"].extra
         codes = [d.code for d in ar.diagnostics.retained]
         assert DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA not in codes
-        ar.extract_all(tmp_path / "out", on_blocked="skip")
+        ar.extract_all(tmp_path / "out", on_problem="continue")
     assert not (tmp_path / "out" / "dev").exists()
     assert (tmp_path / "out" / "reg.txt").read_bytes() == b"hi"
 
@@ -4646,7 +4675,7 @@ def test_unknown_typeflag_with_data_is_a_file(
         format=ArchiveFormat.TAR,
         pipe=streaming,
     ) as ar:
-        ar.extract_all(out, on_blocked="skip")
+        ar.extract_all(out, on_problem="continue")
     assert (out / "f").read_bytes() == b"hello"
     assert (out / "after.txt").read_bytes() == b"after\n"
 
@@ -4680,7 +4709,7 @@ def test_unknown_typeflag_with_no_data_is_other(
         format=ArchiveFormat.TAR,
         pipe=streaming,
     ) as ar:
-        ar.extract_all(tmp_path / "out", on_blocked="skip")
+        ar.extract_all(tmp_path / "out", on_problem="continue")
     assert not (tmp_path / "out" / "f").exists()
     assert (tmp_path / "out" / "after.txt").read_bytes() == b"after\n"
 
@@ -4802,7 +4831,7 @@ def test_dirtype_with_a_pax_size_holds_its_blocks_as_data(
             (m.name, m.type, m.size, stream.read() if stream is not None else None)
             for m, stream in ar.stream_members()
         ]
-        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED] == 1
+        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
     assert [row[:3] for row in listed] == [
         ("d/", MemberType.DIRECTORY, 1024),
         ("after", MemberType.FILE, 1),
@@ -4827,7 +4856,7 @@ def test_link_with_a_pax_size_skips_its_blocks(
         pipe=streaming,
     ) as ar:
         names = [m.name for m, _ in ar.stream_members()]
-        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_LINK_DATA_IGNORED] == 1
+        assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
     assert names == ["t", "lnk", "after"]
 
 
@@ -4903,7 +4932,7 @@ def test_a_pax_framed_link_span_ending_the_archive_has_no_end_marker(
     ) as ar:
         names = [m.name for m, _ in ar.stream_members()]
         counts = ar.diagnostics.counts
-        assert counts[DiagnosticCode.MEMBER_LINK_DATA_IGNORED] == 1
+        assert counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
         assert counts[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING] == 1
     assert names == ["lnk"]
 

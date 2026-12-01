@@ -22,6 +22,23 @@ line. How to write the entry: see
   start or end header, reads a cut archive's header from the copy in its packed area,
   or else lists its packed streams under `__salvaged__/` (`MEMBER_NAME_UNKNOWN`), each
   member flagged. Other formats read as before and record `SALVAGE_UNAVAILABLE`.
+- `ArchiveyConfig(format_options=[...])` holds the settings of single formats, one
+  object per format: `archivey.config.RarOptions` for RAR, and a plugin's format can
+  have its own. A reader asks for its own with `ReaderContext.options(cls)`.
+- `ArchiveyConfig(fallback_encoding=)` names the codec for member names that are not
+  valid UTF-8 and whose archive declares no encoding, in every format. Nested archives
+  opened with `parent=` inherit it. By default each format keeps its own fallback:
+  cp437 for ZIP, the host's code page for RAR 1.5-4, surrogate escapes for the others.
+- `ArchiveyConfig.UNTRUSTED`, the settings for files you didn't make, such as uploads:
+  `FormatPolicy.COMMON`, `DiagnosticPolicy.STRICT`, `NATIVE_DECODERS`, lower listing,
+  decoder and extraction limits, and rapidgzip off. Adjust it with
+  `dataclasses.replace()`; the upload recipes start from it.
+- `open_archive(on_source_read=)` and `open_stream(on_source_read=)` report how far
+  archivey has read the archive's own file, detection included, as a `SourceProgress`:
+  about once per MiB for a local file or stream (`source_read_step=0` reports every
+  read, with its range), and around each range request for a URL. A reader opened with
+  `parent=` reports to its parent's callback, one `nest_level` deeper. Raising from the
+  callback stops the read.
 - A format or codec plugin can use archivey-speedups' fast decoders:
   `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
   can't run. Their interfaces are in the new `archivey.speedups` module.
@@ -33,8 +50,26 @@ line. How to write the entry: see
 
 ### Changed
 
+- **Breaking:** seven diagnostic codes are now three, since the context already told
+  their cases apart: `SCAN_DIRECTORY_VANISHED` is `SCAN_ENTRY_VANISHED` (context
+  `entry_kind`), `MEMBER_LOCAL_NAME_DIFFERS`, `MEMBER_LOCAL_METHOD_DIFFERS` and
+  `MEMBER_LOCAL_OFFSET_SHIFTED` are `MEMBER_LOCAL_HEADER_DIFFERS` (context `field`), and
+  `MEMBER_DIRECTORY_DATA_IGNORED` and `MEMBER_LINK_DATA_IGNORED` are
+  `MEMBER_DATA_IGNORED` (a `DirectoryDataContext` or a `LinkDataContext`). A diagnostic
+  carries the new code, so code that compares `diagnostic.code.value` with an old
+  string no longer matches; the old spellings themselves still convert (see
+  Deprecated). Each merged code stays in `ARCHIVE_INTEGRITY_CODES`. A policy that names
+  an old code in `ignore=` or `raise_on=`, or subtracts it from
+  `ARCHIVE_INTEGRITY_CODES`, now covers every case merged with it: subtracting
+  `MEMBER_LOCAL_NAME_DIFFERS` from `STRICT`'s set also stops refusing a local header
+  whose method or offset differs. A policy that ignores one old code and raises on
+  another merged with it, such as `MEMBER_LOCAL_NAME_DIFFERS` and
+  `MEMBER_LOCAL_METHOD_DIFFERS`, now raises `ArchiveyUsageError`: pick one for the
+  merged code. `DiagnosticSummary` refuses counts that do not add up to its
+  `total_count`, so one pickled by an earlier version that counted two codes merged
+  into one no longer loads.
 - **Breaking:** `from archivey import *` and `from archivey.core import *` bind only the
-  names their `__all__` lists now, 30 and 6, with no warning about the others. Import a
+  names their `__all__` lists now, 31 and 6, with no warning about the others. Import a
   moved name by name, from its submodule (see Deprecated).
 - A 7z whose start header is zero, as an interrupted 7-Zip write leaves it, now opens as
   7-Zip opens it, with `ARCHIVE_STRUCTURE_INCONSISTENT`, instead of raising
@@ -68,13 +103,41 @@ line. How to write the entry: see
   call, which is how to cancel an `extract_all()`. Closing a member stream from such a
   callback raises `ArchiveyUsageError`, and `info` read there gives its last value
   without reading the archive.
+- **Breaking:** `extract_all()` takes one setting for problems, `on_problem=`
+  (`archivey.OnProblem`): `"stop"`, `"finish"`, `"continue"` or `"keep_partial"`. The
+  default, `"finish"`, tries every member and then raises the first problem's error with
+  the full report as its `report` attribute. A damaged member no longer stops the run at
+  once: pass `on_problem="stop"` for that, which also stops at the first refused member.
+  `archivey extract --stop-on-error` now stops at a refused member too.
+- **Breaking:** `ArchiveyConfig.use_rapidgzip` decides bzip2 too, so
+  `use_rapidgzip="off"` alone now keeps rapidgzip away from bzip2 as well.
+- **Breaking:** `DiagnosticCode.MEMBER_NAME_ENCODING_INFERRED` is now
+  `MEMBER_NAME_FALLBACK_ENCODING`, and it means something else: the name was not valid
+  UTF-8 and its archive declared no encoding, so it went through the fallback and a
+  different `fallback_encoding` could change it. Every format emits it, also when no
+  codec was given (its context's `fallback_encoding` names the codec used, or
+  `"surrogateescape"`); a valid UTF-8 name no longer emits it. The context fields
+  `inferred_encoding` and `declared_encoding` became one `fallback_encoding`.
+  `DiagnosticPolicy.STRICT` no longer refuses it. A ZIP name whose UTF-8 flag its bytes
+  refute is reported as the new `MEMBER_NAME_ENCODING_MISMATCH` too, which `STRICT`
+  refuses.
+- **Breaking:** the deprecated `ArchiveyConfig` fields `zip_unflagged_fallback_encoding`,
+  `rar_decompressor`, `unrar_path` and `unar_path` always read back as `None`: a value
+  passed to one moves into `fallback_encoding` or `format_options`, so read it there.
+  `use_indexed_bzip2` reads back as `None` unless the caller set it; read
+  `use_rapidgzip`.
 - A streaming pass over a format with an index (a ZIP, 7z, RAR, ISO, CAB and others)
   reads the whole index before its first member, so `members_report_if_available()`
   gives the same answer inside the loop as before it.
 
 ### Deprecated
 
-- The package root keeps 30 names: `open_archive`, `open_stream`, `detect_format`,
+- The old names and values of the merged diagnostic codes, such as
+  `DiagnosticCode.SCAN_DIRECTORY_VANISHED` and `"scan_directory_vanished"`, still give
+  the new member in 0.6, with a `DeprecationWarning`, in a `raise_on=` or `ignore=` set
+  too, where they then cover every case merged with them (see Changed). 0.7.0 removes
+  them.
+- The package root keeps 31 names: `open_archive`, `open_stream`, `detect_format`,
   `format_availability`, the reader, member, format, policy and report types, and the
   errors callers catch most. The other 67 come from the submodule that defines them,
   such as `archivey.config.DecoderLimits`, `archivey.types.OverwritePolicy` and
@@ -91,6 +154,37 @@ line. How to write the entry: see
   with the same warning. `ArchiveyConfig` and `FormatInfo` still import from
   `archivey.core` with no warning, because its signatures name them, and stay through
   0.6; import them from `archivey.config` and `archivey.detection`.
+- `extract_all(on_error=, on_blocked=, abort_on=)` and their enums `OnError`,
+  `OnBlocked` and `AbortOn` keep working in 0.6 with a `DeprecationWarning`; use
+  `on_problem=`. The name events have no `on_problem` value: under the default
+  `overwrite="error"`, a member whose name lands on a file already written under
+  another spelling fails (a name stored twice is still `SUPERSEDED`, and directories
+  merge), and `ExtractionResult.rewrites` lists every rewritten name. The old keywords
+  keep their 0.5 meaning, except that an exception raised by `on_progress` or
+  `on_source_read` now stops the run and is raised as itself even under
+  `on_error="continue"` or `"keep_partial"`. `archivey extract --abort-on` is
+  deprecated the same way, and `--abort-on blocked-member` now also stops at a failed
+  member before it, as `--stop-on-error` does. 0.7.0 removes them.
+- `ArchiveyConfig(rar_decompressor=, unrar_path=, unar_path=)` keep working in 0.6 with
+  a `DeprecationWarning`; pass `format_options=[RarOptions(decompressor=...,
+  unrar_path=..., unar_path=...)]` from `archivey.config`. 0.7.0 removes them.
+- `open_archive(encoding=)`, `ArchiveyFileSystem(encoding=)` and
+  `ArchiveyConfig(zip_unflagged_fallback_encoding=)` keep working in 0.6 with a
+  `DeprecationWarning`; pass `config=ArchiveyConfig(fallback_encoding=...)`, or
+  `dataclasses.replace(config, fallback_encoding=...)` to change only that field. 0.7.0
+  removes them.
+- `ArchiveyConfig.use_indexed_bzip2` keeps working in 0.6 with a `DeprecationWarning`,
+  and decides bzip2 alone while it is set; use `use_rapidgzip`. 0.7.0 removes it.
+- `ArchiveyConfig(on_diagnostic=)` keeps working in 0.6 with a `DeprecationWarning`;
+  pass `on_diagnostic=` to `open_archive`, `open_stream`, `detect_format` or
+  `ArchiveyFileSystem` (also as a chained URL's option). A reader opened with `parent=`
+  reports to its parent's callback unless its call passes another, also when it has a
+  `config=` of its own. 0.7.0 removes the field.
+
+### Removed
+
+- **Breaking:** `ArchiveyConfig.rar_allow_glob_member_concatenation`, deprecated with no
+  effect in 0.4.0. Passing it raises `TypeError`; drop the argument.
 
 ## [0.5.1] - 2026-11-20
 

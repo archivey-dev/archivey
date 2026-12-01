@@ -335,7 +335,7 @@ the right weight.
   (PR 371).
 - A zero-filled file is a valid empty TAR (ADR 0015).
 - A directory entry that declares data keeps the directory on disk, reports
-  `MEMBER_DIRECTORY_DATA_IGNORED` (a warning; strict refuses) and keeps the bytes
+  `MEMBER_DATA_IGNORED` (a warning; strict refuses) and keeps the bytes
   readable through `open()` (2026-10-10, DR-25): nothing is misread, so this is the
   "outside a member" weight, and the ZIP spec forbids the shape (APPNOTE 4.3.8).
   Applied by PR 731 for ZIP and RAR and by PR 763 for TAR (an old-style `d/` file
@@ -344,7 +344,7 @@ the right weight.
   except a bit-3 ZIP directory read from a pipe, whose size comes after its data.
 - A TAR symlink or hard link header that declares data lists as a link, its declared
   blocks are skipped so the members after them stay listed, and
-  `MEMBER_LINK_DATA_IGNORED` reports it (a warning; strict refuses), with the weight
+  `MEMBER_DATA_IGNORED` reports it (a warning; strict refuses), with the weight
   of the directory case (2026-10-17, "skip and report"). A member header right after
   the link header means the size names no data: nothing is skipped, as for a `DIRTYPE`
   header with a size (PR 763), and both are reported with `MEMBER_HEADER_AMBIGUOUS`
@@ -432,8 +432,8 @@ that is right on one format and wrong on another breaks callers silently.
   archive called them (2026-10-10, DR-25; applied by PR 730).
 - Timestamp diagnostics name the member attribute (`modified`, not `mtime` or
   `date_time`) in every format (2026-10-07, PR 608).
-- A valid UTF-8 name wins over `encoding=` in every format; `encoding=` only replaces the
-  fallback guess (2026-10-07).
+- A valid UTF-8 name wins over `fallback_encoding` in every format; `fallback_encoding`
+  only replaces the fallback guess (2026-10-07).
 - Plain TAR names decode as UTF-8 everywhere, not by the process locale (2026-09-26).
 - `stream_members()` never seeks, on any format (ADR 0003 amendment, 2026-09-26).
 - Hard links resolve backward-only in both access modes (2026-10-02, PR 532).
@@ -555,11 +555,11 @@ ZIP and ISO have no single official tool; see [Open gaps](#open-gaps).
 ### DR-7. Trust self-validating data over caller hints
 
 **Rule.** When the archive says something verifiable (a UTF-8 flag, a valid UTF-8
-sequence, a stored digest), use it. A caller hint such as `encoding=` fills only the gap
+sequence, a stored digest), use it. A caller hint such as `fallback_encoding` fills only the gap
 the archive leaves. An explicit caller assertion that conflicts with the source, such as
 `format=` on a directory, is refused loudly, never silently overruled.
 
-**Rulings.** Valid UTF-8 names win over `encoding=` (2026-10-07). `format=` on a
+**Rulings.** Valid UTF-8 names win over `fallback_encoding` (2026-10-07). `format=` on a
 directory path raises `ArchiveyUsageError` (#225). An empty listing under an explicit
 `format=` is reported, not refused, because an override is obeyed (diagnostics design,
 2026-08).
@@ -588,7 +588,7 @@ fields that are often junk do not decide the type on their own.
    that owns a data stream is `FILE` with `MEMBER_SPECIAL_FILE_HAS_DATA` (advisory); with
    no stream it is `OTHER`. `extra["special_file_type"]` is set on every member whose
    stored type is special, `FILE` and `OTHER` alike. A directory entry that declares data
-   stays a directory, reported with `MEMBER_DIRECTORY_DATA_IGNORED` (a warning; strict
+   stays a directory, reported with `MEMBER_DATA_IGNORED` (a warning; strict
    refuses). Where the reference tools split, the reading the format's spec supports wins
    and `MEMBER_READERS_DISAGREE` says which tools read it otherwise.
 3. Every access mode gives the same answer where the reader can know it. `open()` refuses
@@ -935,7 +935,8 @@ too niche for root" (2026-09-25). The CLI escaping helpers became a public submo
 re-exported at the root (2026-09-24). `dry_run=` is public (2026-10-01, PR 531).
 `MemberStreams` was demoted (PR 479). The root keeps 30 names and the other 67 left it
 for their submodules in 0.6.0, with a deprecation release for the old spelling of 65
-of them (the two experimental plugin names left at once) (2026-11-27): the entry
+of them (the two experimental plugin names left at once) (2026-11-27); `OnProblem`,
+new in 0.6.0 beside `on_problem=`, makes 31: the entry
 functions, the reader, member, format, policy and report types, and the nine errors
 the docs catch most (`ArchiveyError`, `ArchiveyUsageError`, `FormatDetectionError`,
 `CorruptionError`, `TruncatedError`, `EncryptionError`, `ResourceLimitError`,

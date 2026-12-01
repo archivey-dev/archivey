@@ -123,6 +123,25 @@ def test_strict_tree_shows_current_entries_and_reports_refusals(hostile: str) ->
         assert {d.context.policy for d in refused} == {"strict"}
 
 
+def test_a_chained_url_takes_on_diagnostic_as_an_option(hostile: str) -> None:
+    """``on_diagnostic`` is a keyword of the file system, as of ``open_archive``, so a
+    chained URL's options carry it without the deprecated config field."""
+    seen: list[DiagnosticCode] = []
+    with (
+        warnings.catch_warnings(),
+        fsspec.open(
+            f"archivey://etc/y::{hostile}",
+            archivey={
+                "policy": "standard",
+                "on_diagnostic": lambda d: seen.append(d.code),
+            },
+        ) as f,
+    ):
+        warnings.simplefilter("error", DeprecationWarning)
+        assert f.read() == b"absolute"
+    assert DiagnosticCode.MEMBER_PATH_REFUSED in seen
+
+
 def test_a_chained_url_takes_its_options_by_protocol_name(
     hostile: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -166,7 +185,7 @@ def test_tree_matches_what_extract_all_writes(
         tree = {p: fs.cat(p) for p in fs.find("")}
     dest = tmp_path / "out"
     with open_archive(io.BytesIO(data)) as reader:
-        reader.extract_all(dest, policy=policy, on_error="continue", on_blocked="skip")
+        reader.extract_all(dest, policy=policy, on_problem="continue")
     written = {
         p.relative_to(dest).as_posix(): p.read_bytes()
         for p in dest.rglob("*")
@@ -414,7 +433,7 @@ def test_a_symlink_reads_what_its_target_reaches_on_disk(
     memfs.pipe("/d/sl.tar", data)
     dest = tmp_path / "out"
     with open_archive(io.BytesIO(data)) as reader:
-        reader.extract_all(dest, policy=policy, on_error="continue", on_blocked="skip")
+        reader.extract_all(dest, policy=policy, on_problem="continue")
     links = [p.name for p in dest.iterdir() if p.is_symlink()]
     assert links
     with ArchiveyFileSystem("memory://d/sl.tar", policy=policy) as fs:
@@ -486,7 +505,7 @@ def test_tree_matches_extraction_on_links_and_collisions(
     memfs.pipe("/d/lc.tar", data)
     dest = tmp_path / "out"
     with open_archive(io.BytesIO(data)) as reader:
-        reader.extract_all(dest, policy=policy, on_error="continue", on_blocked="skip")
+        reader.extract_all(dest, policy=policy, on_problem="continue")
     with ArchiveyFileSystem("memory://d/lc.tar", policy=policy) as fs:
         written = _written(dest)
         listed = _listed(fs)
