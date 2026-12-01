@@ -87,6 +87,7 @@ def node(
         "isDraft": draft,
         "baseRefName": base,
         "headRefName": head,
+        "headRefOid": commits[-1] if commits else "",
         "mergeable": mergeable,
         "mergeStateStatus": merge_state,
         "labels": {"nodes": [{"name": n} for n in labels]},
@@ -172,59 +173,60 @@ def test_open_threads_count_the_unresolved_ones() -> None:
 # --- approvals -----------------------------------------------------------------------
 
 
-def test_opus_approval_comes_from_the_last_round_and_counts_later_commits() -> None:
+def approval(model: str, sha: str, author: str = "davitf") -> dict:
+    return {
+        "author": {"login": author},
+        "body": f"<!-- archivey-approval model={model} sha={sha} -->\nApproved.",
+    }
+
+
+def test_only_ok_labels_approve() -> None:
+    # An approving round or review without its label is not an approval: the label is
+    # what the implementer takes off after a significant change.
+    comments = [marker(1, SHAS[4], "clean")]
+    reviews = [review("Codex", "✅ Approve", SHAS[4])]
+    row = dash.summarize(node(comments=comments, reviews=reviews))
+    assert row.approvals == {}
+    assert not row.approved
+
+
+def test_opus_label_counts_commits_since_the_last_approving_round() -> None:
     comments = [marker(1, SHAS[0], "findings"), marker(2, SHAS[2], "conditional")]
-    row = dash.summarize(node(comments=comments))
+    row = dash.summarize(node(labels=("ok:opus",), comments=comments))
     assert row.approvals == {"opus": 2}
     assert row.needed == ["opus"]
     assert row.approved
 
 
-def test_a_later_failing_round_withdraws_the_opus_approval() -> None:
-    comments = [marker(1, SHAS[0], "approved"), marker(2, SHAS[2], "findings")]
-    row = dash.summarize(node(comments=comments))
-    assert row.approvals == {}
-    assert not row.approved
-
-
-def test_deep_needs_a_second_model_from_its_latest_review() -> None:
-    comments = [marker(1, SHAS[4], "clean")]
+def test_second_model_label_counts_from_its_approving_review() -> None:
     reviews = [
-        review("Codex", "🔄 Request Changes", SHAS[0], "2026-11-29T09:00:00Z"),
+        review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z"),
         review("Codex", "✅ Approve", SHAS[3], "2026-11-29T11:00:00Z"),
+        review("Codex", "✅ Approve", SHAS[4], author="someone"),  # not trusted
     ]
     row = dash.summarize(
-        node(labels=("risk: deep",), comments=comments, reviews=reviews)
+        node(
+            labels=("risk: deep", "ok:opus", "ok:codex"),
+            comments=[marker(1, SHAS[4], "clean")],
+            reviews=reviews,
+        )
     )
     assert row.needed == ["opus", "second model"]
     assert row.approvals == {"opus": 0, "codex": 1}
     assert row.approved
 
-    reviews.reverse()  # latest Codex review now requests changes
-    for r, at in zip(reviews, ("2026-11-29T09:00:00Z", "2026-11-29T11:00:00Z")):
-        r["submittedAt"] = at
-    row = dash.summarize(
-        node(labels=("risk: deep",), comments=comments, reviews=reviews)
-    )
-    assert row.approvals == {"opus": 0}
-    assert not row.approved
+
+def test_an_approval_comment_names_the_approved_commit() -> None:
+    comments = [
+        approval("antigravity", SHAS[1]),
+        approval("antigravity", SHAS[3]),
+        approval("antigravity", SHAS[4], author="someone"),  # not trusted
+    ]
+    row = dash.summarize(node(labels=("ok:antigravity",), comments=comments))
+    assert row.approvals == {"antigravity": 1}
 
 
-def test_reviews_count_only_from_trusted_authors_and_known_models() -> None:
-    comments = [marker(1, SHAS[4], "clean")]
-    spoof = [review("Codex", "✅ Approve", SHAS[4], author="someone")]
-    row = dash.summarize(node(labels=("risk: deep",), comments=comments, reviews=spoof))
-    assert row.approvals == {"opus": 0}
-    odd = [review("Codex | @x", "✅ Approve", SHAS[4])]
-    row = dash.summarize(node(labels=("risk: deep",), comments=comments, reviews=odd))
-    assert row.approvals == {"opus": 0}
-    fable = [review("Fable", "✅ Approve", SHAS[4])]
-    row = dash.summarize(node(labels=("risk: deep",), comments=comments, reviews=fable))
-    assert row.approvals == {"opus": 0, "fable": 0}
-    assert not row.approved
-
-
-def test_ok_labels_count_as_approval_with_commits_after_the_label() -> None:
+def test_without_a_record_commits_count_from_the_label_time() -> None:
     # The label went on between the third and fourth commits.
     row = dash.summarize(
         node(
@@ -240,8 +242,66 @@ def test_ok_labels_count_as_approval_with_commits_after_the_label() -> None:
 
 
 def test_approval_on_a_commit_no_longer_in_the_pr_counts_as_unknown() -> None:
-    row = dash.summarize(node(comments=[marker(1, "f" * 40, "approved")]))
+    row = dash.summarize(
+        node(labels=("ok:opus",), comments=[marker(1, "f" * 40, "approved")])
+    )
     assert row.approvals == {"opus": None}
+
+
+def test_deep_needs_a_second_model_or_the_maintainer_s_waiver() -> None:
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", "ok:fable")))
+    assert row.needed == ["opus", "second model"]
+    assert not row.approved  # Fable is on trial and does not count yet
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", dash.WAIVER_LABEL)))
+    assert row.needed == ["opus"]
+    assert row.approved
+
+
+def test_unknown_ok_labels_are_ignored() -> None:
+    row = dash.summarize(node(labels=("ok:opus", "ok:someone | x")))
+    assert row.approvals == {"opus": None}
+
+
+# --- the approvals status --------------------------------------------------------------
+
+
+def test_approvals_status_follows_the_labels() -> None:
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus")))
+    assert dash.approvals_status(row) == (
+        "failure",
+        "1/2 approvals: opus; needs codex, antigravity or cursor",
+    )
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", "ok:codex")))
+    assert dash.approvals_status(row) == ("success", "2/2 approvals: opus, codex")
+    row = dash.summarize(node())
+    assert dash.approvals_status(row) == ("failure", "0/1 approvals; needs opus")
+
+
+def test_status_is_posted_only_when_it_changes() -> None:
+    current = {
+        "__typename": "StatusContext",
+        "context": "approvals",
+        "state": "FAILURE",
+        "description": "0/1 approvals; needs opus",
+        "createdAt": "2026-11-29T10:00:00Z",
+    }
+    row = dash.summarize(node(checks=[check("tests"), current]))
+    assert dash.status_change(row) is None
+    row = dash.summarize(node(labels=("ok:opus",), checks=[check("tests"), current]))
+    assert dash.status_change(row) == ("success", "1/1 approvals: opus")
+    row = dash.summarize(node(checks=[check("tests")]))
+    assert dash.status_change(row) == ("failure", "0/1 approvals; needs opus")
+
+
+def test_ci_leaves_out_the_approvals_status() -> None:
+    current = {
+        "__typename": "StatusContext",
+        "context": "approvals",
+        "state": "FAILURE",
+        "description": "x",
+        "createdAt": "2026-11-29T10:00:00Z",
+    }
+    assert dash.summarize(node(checks=[check("tests"), current])).ci == "success"
 
 
 # --- CI, mergeability, stacking ------------------------------------------------------
@@ -297,10 +357,12 @@ def test_waits_on_the_maintainer_for_a_review_request_or_a_decision() -> None:
 
 
 def test_maintainer_merge_waits_only_once_ready() -> None:
-    ready = node(labels=("merge: maintainer",), comments=[marker(1, SHAS[4], "clean")])
+    ready = node(
+        labels=("merge: maintainer", "ok:opus"), comments=[marker(1, SHAS[4], "clean")]
+    )
     assert dash.summarize(ready).waits == ["merge"]
     red = node(
-        labels=("merge: maintainer",),
+        labels=("merge: maintainer", "ok:opus"),
         comments=[marker(1, SHAS[4], "clean")],
         ci="FAILURE",
     )
