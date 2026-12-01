@@ -11,16 +11,21 @@ A **segment** SHALL be a run of units that decode one after the other with no lo
 between them. A stream SHALL split into segments only where bytes are lost; an intact
 stream SHALL be one segment.
 
-Segment 1 SHALL be the default decode, unchanged: the same bytes, seek points and error.
-The next segment's first unit SHALL be found first from the codec's own structure (the
-xz index, the zstd seek table, the BGZF or mgzip member size, the lzip trailer, the LZ4
-block size), and else by a forward search from the byte (bzip2: the bit) after the
-failed unit's start for a unit whose header passes the codec's header check, whose first
-unit SHALL then decode to its end and pass its check (or, without a check, end where its
-structure says). A unit that ends but fails its check SHALL claim its bytes and the
-search SHALL go on after it; a candidate whose decode fails before its unit ends SHALL
-claim nothing, and the search SHALL go on after the candidate. No search SHALL start
-inside a unit of a segment.
+Segment 1 SHALL be the default decode, unchanged: the same bytes, seek points and error,
+including the bytes a failed unit handed out before its check. The next segment's first
+unit SHALL be found first from the codec's own structure (the xz index, the zstd seek
+table, the BGZF or mgzip member size, the lzip trailer, the LZ4 block size), and else by
+a forward search from the byte (bzip2: the bit) after the failed unit's start for a unit
+whose header passes the codec's header check. Either way the first unit SHALL then
+decode to its end and pass its check (or, without a check, end where its structure
+says). When a structure target fails its header check or that decode, the search SHALL
+run from the byte after the failed unit's start, over the bytes the jump would have
+stepped over. A candidate whose unit ends but fails its check SHALL claim its bytes only
+when a size field lands on a header that passes (a BGZF BSIZE, an mgzip `MZ` size, an
+lzip member size, an xz block header's compressed size); otherwise it, and a candidate
+whose decode fails before its unit ends, SHALL claim nothing, and the search SHALL go on
+at the byte (bzip2: the bit) after the candidate's start. No search SHALL start inside a
+unit of a segment.
 
 A later segment SHALL be decoded as the default decodes from offset 0, with standard
 library decoders (never an accelerator), and SHALL hand out and raise what its codec
@@ -34,7 +39,9 @@ each trial decode.
 | --- | --- |
 | Intact multi-block `.tar.bz2`, `salvage=True` | One segment; same bytes as the default |
 | `.tar.bz2` with a 4 KiB zeroed region | Segment 1 ends before the damaged block; segment 2 starts at the next block whose CRC passes |
-| False bzip2 block magic inside a block's data, after damage | Its trial decode fails; the search goes on after it |
+| False bzip2 block magic inside a block's data, after damage | Its trial decode fails; the search goes on at the next bit |
+| BGZF whose failed member's BSIZE points at a damaged member header | The jump is dropped; the search runs from the byte after the failed member's start |
+| A damaged gzip member in a concatenated `.gz`, its end not corroborated | It claims nothing; the next member header inside its bytes is found |
 | Single-block `.xz`, single-frame `.zst` or single-member `.gz`, damaged | No later segment; reads as the default |
 | `salvage=False` | No segment driver runs |
 
@@ -56,9 +63,12 @@ The finders and checks SHALL be:
 
 A resumed bzip2 decode SHALL take the level of the last stream header seen, or 9, and
 SHALL NOT check a combined stream CRC that folds in blocks before its start. The xz
-check type SHALL come from the stream header, else the stream footer, else the distance
-from the block's data end to the next block header (4, 8 or 32 bytes: CRC-32, CRC-64,
-SHA-256). zstd skippable frames SHALL be passed over.
+check type SHALL come from the stream header, else the stream footer. When both are
+lost, the distance from the block's data end to the next block header (0, 4, 8 or 32
+bytes: None, CRC-32, CRC-64, SHA-256) SHALL only order the types tried, and the first
+type whose check verifies SHALL be taken; `Check=None` SHALL be taken only at a distance
+of 0 with the next header passing its CRC-32. When no type verifies, the unit has
+failed. zstd skippable frames SHALL be passed over.
 
 #### Scenario: restart points
 
@@ -66,22 +76,27 @@ SHA-256). zstd skippable frames SHALL be passed over.
 | --- | --- |
 | `.tar.xz` from `xz -T2 --block-size=128KiB`, 65 539 bytes deleted mid-file | Every block header after the gap found; segment 2 starts at the first whose block decodes |
 | `.xz` whose stream header is lost | Check type from the footer |
+| `.xz` with header and footer lost, `Check=None` | Distance 0 and the next header passes: `Check=None`; the block's members stay at `LENGTH` |
+| `.xz` with header and footer lost, bytes deleted before the next block header | The distance suggests a wrong type; the type whose check verifies is taken, or the unit fails |
+| Last block of an `.xz` with header and footer lost | Every check type tried; no next header needed |
 | BGZF with one damaged member | Segment 2 starts at the next member, by its BSIZE |
 | Concatenated `.gz` with a damaged middle member | Segment 2 starts at the next member header |
 | LZ4 frame with independent blocks and block checksums, one block damaged | Segment 2 starts at the next block, by the size chain |
 | LZ4 frame with linked blocks (`-BD`), one block damaged | Segment 2 starts at the next frame, if any |
 
-### Requirement: A segment's decoded offset is known only when a structure proves it
+### Requirement: A segment's decoded offset is known only when a check covers the lost size
 
-A later segment's decoded offset SHALL be known only when the decoded size of every byte
-lost before it comes from the xz index, an xz block header that passes its CRC and whose
-compressed size lands on the next block, a BGZF or mgzip member size that lands on the
-next member header (with that member's ISIZE), an lzip trailer whose member size equals
-the distance to the next member, the zstd seek table, a zstd frame's content size whose
-block chain ends at the next frame, or an LZ4 content size with one block of the frame
-lost. Otherwise, and for every segment after a segment with an unknown offset, the
-offset SHALL be unknown. A gzip ISIZE whose member end nothing confirms SHALL NOT be
-used.
+The **lost** decoded size before a later segment SHALL be the failed unit's decoded size
+minus the prefix it handed out. A later segment's decoded offset SHALL be known only
+when every lost size comes from a field a check covers: the xz index (CRC-32), or an xz
+block header that passes its CRC-32 and whose compressed size lands on the next block.
+A size field no check covers (a BGZF or mgzip ISIZE, an lzip trailer's data size, a zstd
+seek-table entry or `Frame_Content_Size`, an LZ4 content size) SHALL be a hint: the
+container walk SHALL try the header it predicts first, and the offset SHALL become known
+only when that header passes and is confirmed. A zstd seek-table entry that equals the
+failed frame's `Frame_Content_Size` from a header that passes SHALL count as known.
+Otherwise, and for every segment after a segment with an unknown offset, the offset
+SHALL be unknown, and no unchecked size SHALL be reported as an offset.
 
 #### Scenario: decoded offsets
 
@@ -89,24 +104,30 @@ used.
 | --- | --- |
 | `.tar.xz`, index intact, one block damaged | Segment 2's offset known |
 | `.tar.bz2`, one block damaged | Unknown |
-| BGZF, a 4 KiB zeroed region inside one member | Known |
+| BGZF, a 4 KiB zeroed region inside one member | Hinted; known once the TAR header at the predicted offset passes and is confirmed |
+| BGZF, the failed member's ISIZE damaged | The header at the predicted offset fails; the walk searches from the segment's start; the offset stays unknown |
 | BGZF, an odd-length gap across a member header | Unknown |
 | Concatenated `.gz`, one member damaged | Unknown |
+| `.gz` damaged in its last 64 KiB, zlib handed out a prefix | The prefix stays in segment 1; the lost size excludes it |
 
 ### Requirement: Segment searches are counted once per layer
 
 The codec finder SHALL scan each gap's compressed bytes forward once, and each byte it
-examines SHALL count once against `max_search_bytes`. The input fed to each trial decode
-SHALL also count. Bytes a structure step jumps over SHALL NOT count. Decoding a segment
-SHALL NOT count against `max_search_bytes`. When the budget runs out, step 3's
-`search_limit` rule SHALL apply. Each lost compressed range SHALL be one
-`ARCHIVE_REGION_SKIPPED` with `reason="undecodable"`, in the layer of the codec's input.
+examines SHALL count once against `max_search_bytes`, which SHALL stay uncapped by
+default. Each segment SHALL have its own forward search cursor in its decoded layer
+(keyed by layer, volume and segment), and the budget SHALL be shared by all cursors. The
+input fed to each trial decode SHALL also count. Bytes a structure step jumps over SHALL
+NOT count. Decoding a segment SHALL NOT count against `max_search_bytes`. When the
+budget runs out, step 3's `search_limit` rule SHALL apply. Each lost compressed range
+SHALL be one `ARCHIVE_REGION_SKIPPED` with `reason="undecodable"`, in the layer of the
+codec's input.
 
 #### Scenario: search accounting
 
 | Case | Expected |
 | --- | --- |
-| `.tar.bz2` with one damaged block, `max_search_bytes=0` | Segment 1 only; one `search_limit` record; the damage error names the limit |
+| `.tar.bz2` with one damaged block, `max_search_bytes=0` | Segment 1 only; one `search_limit` record, seen through `on_diagnostic`; the damage error names the limit |
+| `.tar.bz2` with two damaged blocks | The TAR search in segment 3 starts at its offset 0 although segment 2's cursor is further on |
 | `.tar.xz` with the index intact | No byte searched; the index gives the next block |
 | `.tar.bz2` with one damaged block | One `ARCHIVE_REGION_SKIPPED(layer="archive", reason="undecodable")` |
 
@@ -118,6 +139,11 @@ offset 0. Segment 1 SHALL hold no bytes; `ARCHIVE_REGION_SKIPPED` SHALL cover th
 before the first unit found, and every later segment's offset SHALL be unknown. When no
 unit is found, the open SHALL raise as it does without salvage.
 
+When detection finds the codec but its first unit is damaged, the open probe and the
+first step of a container walk SHALL NOT raise with `salvage=True`: segment 1 SHALL hold
+what the default hands out before the damage, and the segment search SHALL start after
+the failed unit's start.
+
 #### Scenario: lost start of a compressed stream
 
 | Case | Expected |
@@ -125,3 +151,5 @@ unit is found, the open SHALL raise as it does without salvage.
 | `.tar.bz2` with its first 4 KiB deleted | TAR members from the first block found on, flagged |
 | `.xz` with its first 4 KiB deleted | `data.segment-0002` and later members |
 | Same file renamed `.bin`, no `format=` | Raises as today |
+| `.bz2` whose first block is damaged, magic intact | Opens; `data` holds no bytes; `data.segment-0002` from the next block |
+| The same, `salvage=False` | Raises at open as today |

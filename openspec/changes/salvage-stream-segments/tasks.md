@@ -1,15 +1,18 @@
 # Tasks — salvage, step 6: stream segments
 
-Each PR lands after step 3's switch PR. PRs 2 to 9 stack on PR 1. Every PR's tests
-include the add-only check: for each damaged fixture, the default listing is a prefix of
-the salvage listing, member by member (name, sizes, data), and its diagnostics a subset.
+Each PR lands after #1774 (the two-pass TAR walk); steps 3, 4 and 5 have landed. PRs 2
+to 9 stack on PR 1. Every PR's tests include the add-only check: for each damaged
+fixture, the default listing is a prefix of the salvage listing, member by member (name,
+sizes, data), and its diagnostics a subset.
 
 ## 0. Design
 
 - [x] 0.1 Rulings carried from the salvage design §0 (2026-11-20).
 - [x] 0.2 Finder speeds and recovery measured for bzip2, xz, BGZF and gzip (design
   §Measurements).
-- [ ] 0.3 Maintainer review of this change, and answers to its open questions.
+- [x] 0.3 Maintainer review of this change (PR #1758, 2026-11-30): plan updated
+  2026-12-01.
+- [ ] 0.4 Maintainer answers to Open questions 1, 6 and 7.
 
 ## 1. Segment driver and bzip2 (PR 1, the maintainer merges: public context fields)
 
@@ -17,12 +20,20 @@ the salvage listing, member by member (name, sizes, data), and its diagnostics a
   header check, trial decode, structure step, lost decoded size), the driver loop,
   claimed units, region records with `reason="undecodable"`.
 - [ ] 1.2 Accounting: one forward cursor per gap, finder bytes and trial input counted
-  against `max_search_bytes`, `search_limit` record.
+  against `max_search_bytes`, `search_limit` record. `SalvageState` cursors keyed by
+  `(layer, volume_index, segment)`; `searched_bytes` shared. Tests read the
+  `search_limit` record through `on_diagnostic`.
 - [ ] 1.3 `SalvageScanContext` and `RegionSkippedContext`: `segment`,
-  `decoded_offset_known`, `method="stream_segment"`, `reason="undecodable"`; catalogue
-  and API surface listing.
+  `decoded_offset_known`, `method="stream_segment"` (for `MEMBER_FOUND_BY_SCAN`),
+  `reason="undecodable"`; the code–method table; the `MEMBER_NAME_UNKNOWN` docstring's
+  names (Open question 1); catalogue and API surface listing. Every value on main stays.
 - [ ] 1.4 bzip2: `find_markers` as the finder, `Bzip2BlockStart(combined=None)` resume,
   level from the last `BZh` seen or 9, end of a resumed stream, concatenated streams.
+  A candidate that fails claims nothing; the search goes on at the next bit.
+- [ ] 1.4a Driver rules every codec uses: a structure target is trial-decoded, and on
+  failure the search runs from `u + 1`; a failed candidate claims its bytes only when a
+  size field lands on a header that passes; the lost size excludes the prefix a failed
+  unit handed out; a size no check covers is a hint, never a known offset.
 - [ ] 1.5 Segment streams: offsets from the segment's start, unit starts as seek points,
   per-segment `CheckedSpans`; standard-library decoders only; `process_isolation`.
 - [ ] 1.6 Tests: damage matrix on a generated `.bz2` (zeroed 4 KiB, odd-length gap, byte
@@ -30,11 +41,18 @@ the salvage listing, member by member (name, sizes, data), and its diagnostics a
 
 ## 2. Container walks over segments (PR 2)
 
-- [ ] 2.1 TAR: move to the next segment on codec damage; known offset: go on at `H` or
-  search from the segment start; unknown: search from the segment start.
-- [ ] 2.2 The phase rule (count-exact codecs, proven phase), unaligned magic search,
-  realign at the first header, v7 only at a proven phase; also at damage inside a
-  DEFLATE/LZMA1/zstd/LZ4 layer.
+- [ ] 2.1 TAR: move to the next segment on codec damage, where `_salvage_next` now ends
+  the search; known or hinted offset: go on at `H`, and search from the segment start
+  when the header there fails; unknown: search from the segment start. A hint becomes
+  known when that header is confirmed.
+- [ ] 2.1a #1774's two passes over segments: gaps, `known`, `clean_end` and `clean_span`
+  per segment; pass 2's rewind to the gap's segment; the re-walk stops at a segment's
+  end.
+- [ ] 2.1b Extended headers across a gap: `x`/`L`/`K` records dropped; `g` by #1774's
+  rule.
+- [ ] 2.2 The phase rule (count-exact codecs, phase proven by a confirmed header),
+  unaligned magic search, realign at the first header, v7 only at a proven phase (and
+  there as on main); also at damage inside a DEFLATE/LZMA1/zstd/LZ4 layer.
 - [ ] 2.3 `TarSpan.segment`; member reads from their segment; a member across a gap
   reads to the hole and raises.
 - [ ] 2.4 Verification: per-segment checked spans raise members; later-segment members
@@ -43,15 +61,20 @@ the salvage listing, member by member (name, sizes, data), and its diagnostics a
 - [ ] 2.6 Tests on `.tar.bz2` (PR 1's codec) and on a decoded gzip layer with a byte
   flip that shifts the count; nested `.tar` inside a member; the GNU tar oracle where it
   applies (skips without it).
+- [ ] 2.7 End-to-end caller tests on a damaged `.tar.bz2` (design §12):
+  `members_report()`, `members()` raising, `open()` of a segment-2 member and of a
+  member across the gap, `extract_all(on_error="keep_partial")` and its note.
 
 ## 3. Single-file segment members (PR 3)
 
 - [ ] 3.1 `<name>.segment-<n>` members, four digits at least, from 0002; `size` from
   the structure or `None`; no `mtime`.
-- [ ] 3.2 `MEMBER_NAME_UNKNOWN` (with step 5's definition, if step 5 has not landed):
-  `method="stream_segment"`, `segment`, `unchecked`.
-- [ ] 3.3 Lazy listing: member 1 before any decode; the next member after decoding to
-  the damage; one decode per `stream_members()` pass.
+- [ ] 3.2 `MEMBER_NAME_UNKNOWN`: `method="content"` (Open question 6), `segment`,
+  `unchecked`.
+- [ ] 3.3 Lazy listing: the one-byte open probe stays; under salvage a damaged first
+  unit starts the segment search instead of raising; member 1 before any further
+  decode; the next member after decoding to the damage; one decode per
+  `stream_members()` pass, except each later segment's first unit.
 - [ ] 3.4 `verifiable`: `CHECKSUM` / `LENGTH` / `UNLOCKED` by the segment's units.
 - [ ] 3.5 Lost start of a compressed stream through `format=` or the extension.
 - [ ] 3.6 Tests: `.bz2` damage matrix through `open_archive`; intact stream in salvage
@@ -62,33 +85,36 @@ the salvage listing, member by member (name, sizes, data), and its diagnostics a
 - [ ] 4.1 Structure step from the index (CRC-32), known offsets.
 - [ ] 4.2 Anchored block-header finder at any byte; header CRC-32; stream headers as
   restart points.
-- [ ] 4.3 Check type from the stream header, the footer, or the distance to the next
-  block; decode behind a synthetic stream header (`_XzBlockResume`).
+- [ ] 4.3 Check type from the stream header, the footer, or else each type tried in the
+  order the distance to the next block suggests, the first that verifies taken;
+  `Check=None` only at distance 0; the last block tries every type; decode behind a
+  synthetic stream header (`_XzBlockResume`).
 - [ ] 4.4 Lost block size from its header's sizes, confirmed by the next block.
 - [ ] 4.5 Tests: `xz -T2 --block-size=128KiB` fixtures with each damage kind, index
-  intact and index lost; a single-block `.xz` gains nothing.
+  intact and index lost; `Check=None`; a region deleted before the next block header;
+  a damaged last block; a single-block `.xz` gains nothing.
 
 ## 5. gzip, BGZF, mgzip (PR 5)
 
 - [ ] 5.1 Member finder and header check (`FHCRC` when set); member CRC-32 and ISIZE.
-- [ ] 5.2 BGZF `BC` and mgzip `MZ` structure steps; ISIZE as the lost size when the
-  member size lands on the next header.
+- [ ] 5.2 BGZF `BC` and mgzip `MZ` structure steps; ISIZE as a hint of the lost size
+  when the member size lands on the next header, never a known offset alone.
 - [ ] 5.3 Segment 1 through rapidgzip unchanged; later segments through zlib.
 - [ ] 5.4 Tests: concatenated `.gz`, `bgzip` and mgzip fixtures; single-member `.gz`
   gains nothing.
 
 ## 6. lzip (PR 6)
 
-- [ ] 6.1 Member finder; trailer check; lost size from the failed member's trailer when
-  its member size equals the distance.
+- [ ] 6.1 Member finder; trailer check; a hint of the lost size from the failed
+  member's trailer when its member size equals the distance.
 - [ ] 6.2 Tests: multi-member `.lz` (generated with archivey's writer or committed
   fixtures; `lzip` is not installed in the container).
 
 ## 7. zstd (PR 7)
 
 - [ ] 7.1 Frame finder and header checks; skippable frames.
-- [ ] 7.2 Seek table as the structure step; `Frame_Content_Size` confirmed by the block
-  chain.
+- [ ] 7.2 Seek table as the structure step; its entries and `Frame_Content_Size` are
+  hints, known only when the entry equals the failed frame's `Frame_Content_Size`.
 - [ ] 7.3 Tests: multi-frame and seekable fixtures; single-frame gains nothing.
 
 ## 8. LZ4 (PR 8)

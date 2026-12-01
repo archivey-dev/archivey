@@ -27,21 +27,25 @@ use it.
 - **Codecs:** bzip2 (blocks, at any bit), xz (blocks found at any byte by their header
   CRC-32, or the index; streams), gzip members, BGZF and mgzip members, lzip members,
   zstd frames, LZ4 frames and independent blocks.
-- **Decoded offsets.** A segment's decoded offset is kept when the lost bytes' decoded
-  size comes from a structure a check covers or the next unit's position confirms;
-  otherwise it is unknown.
+- **Decoded offsets.** A segment's decoded offset is known when a check covers the lost
+  bytes' decoded size (the xz index, a checked xz block header). A size no check covers
+  (BGZF/mgzip ISIZE, lzip trailer, zstd seek table or content size) is a hint: the walk
+  tries the header it predicts, and the offset becomes known only when that header is
+  confirmed.
 - **Container walks** (TAR, CPIO, ar) go on across segments. With a known offset the
   walk continues at the next header when it lies after the gap. Otherwise it searches,
   at the container's step where the phase is proven, else at every byte for headers with
   magic (ustar/GNU/PAX for TAR), realigning at the first one that passes. v7 TAR headers
-  are searched aligned only.
+  are searched aligned only, at a proven phase. On a two-pass TAR walk (#1774) gaps and
+  confirm points are kept per segment.
 - **Single-file streams** list each later segment as a member,
   `<member name>.segment-<n>` (`n` from 0002), flagged `MEMBER_NAME_UNKNOWN`.
 - **Lost start:** a compressed stream whose start is lost is found by its codec's finder
   when `format=` or the extension names the codec.
 - **Diagnostics:** `SalvageScanContext` and `RegionSkippedContext` gain `segment` and
-  `decoded_offset_known`; `method` adds `"stream_segment"`; `reason` adds
-  `"undecodable"`. `MEMBER_NAME_UNKNOWN` lands here if step 5 has not added it.
+  `decoded_offset_known`; `MEMBER_FOUND_BY_SCAN`'s `method` adds `"stream_segment"`;
+  `reason` adds `"undecodable"`. Segment members use `MEMBER_NAME_UNKNOWN` with step 5's
+  `method="content"`. Every value on main stays.
 - **Verification:** a later segment's members reach `CHECKSUM` from unit checks alone
   (Q18); the whole-stream check is out of their reach and does not fail them.
 

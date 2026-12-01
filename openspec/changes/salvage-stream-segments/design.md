@@ -6,6 +6,32 @@ The salvage design (draft PR #1399) holds the maintainer's rulings of 2026-11-20
 and the search driver with a step parameter. It is design only; nothing in `src/`
 changes until its PRs.
 
+**Updated 2026-12-01** after the maintainer's review of PR #1758, which kept the segment
+model and bzip2 first and asked for the plan to be brought up to date first. Since the
+first draft, steps 3, 4 and 5 have landed (TAR, CPIO and ar search; RAR search and
+volumes; 7z repair and content members), and #1774 adds the two-pass TAR walk over a
+codec. Nothing of this step is built yet. What changed in this draft:
+
+- A failed candidate claims its bytes only when a structure corroborates its end; the
+  search otherwise goes on one byte (bzip2: one bit) after it, and a structure target
+  is trial-decoded too (§2).
+- A size field of a failed unit (BGZF and mgzip ISIZE, the zstd seek table and frame
+  content size, the lzip trailer) is a **hint**, not a known offset: the walk tries
+  the header it predicts, and searches from the segment's start when that header
+  fails (§4, §5). Only a size a check covers makes an offset known.
+- The bytes a failed unit handed out before its check stay in the segment before it,
+  and the lost size counts from there (§1, §4).
+- The deltas are rebased on main: the salvage methods and fields that landed, v7
+  headers wherever the TAR search runs aligned, and how segments fit #1774's two
+  passes (§5.1, §8).
+- New: each segment's own search cursor (§7), the open probe and a damaged first unit
+  (§6, §10), the xz check type when the distance misleads (§3), what a caller does
+  with a damaged `.tar.bz2` (§12), and what this step does not list (§13).
+
+Three questions are for the maintainer (Open questions 1, 6, 7). This draft follows
+the recommendation on each, marked **(recommended, pending)**, so the plan reads whole
+either way.
+
 ## Context
 
 ### Rulings this step implements
@@ -27,7 +53,9 @@ changes until its PRs.
 - **The compressed-TAR ruling.** Damage in the outer layer can change the decoded byte
   count, so the TAR search after an outer gap is unaligned (any byte offset) and
   realigns to 512 from the first header that passes. ustar, GNU and PAX headers are
-  found by their magic. v7 headers are searched aligned only.
+  found by their magic. v7 headers are searched aligned only, at a proven phase; there
+  they pass as anywhere else on main (step 3 takes v7 and ustar headers wherever its
+  aligned search runs).
 - **§14.** "One member per bzip2 or xz block" is rejected: segments split only where
   bytes are lost.
 
@@ -70,9 +98,13 @@ class StreamSegment:                 # internal/streams/segments.py, internal
 
 - Segment 1 is the default decode, accelerators included. Its bytes, its error and its
   seek points are the default's (Q2).
-- Every byte of a segment is **determined** for the codecs of this step: a unit either
-  decodes in full or fails. The determined-bytes record that a DEFLATE restart needs is
-  added by step 10, not here (DR-13).
+- Every byte of a unit that **passed** its check is determined. A unit that fails may
+  have handed out a prefix before its check ran: only bzip2 holds a block's output
+  until its CRC passes, while zlib, liblzma, zstd and lz4 hand bytes out as they
+  decode. That prefix stays in the segment it was read in, as the default hands it out
+  (Q2), and it is not determined. The **lost** decoded size before the next segment is
+  the failed unit's decoded size minus that prefix (§4). The determined-bytes record
+  that a DEFLATE restart needs is added by step 10, not here (DR-13).
 - A segment is read through its own `DecompressorStream`, whose offsets count from the
   segment's first byte. Its seek points are its unit starts, and its `CheckedSpans` are
   in the same offsets. A seek inside a segment resumes at the nearest unit start at or
@@ -91,25 +123,36 @@ the design's S2:
 1. **The codec's own structure** (S2.1, S2.2). When the stream stores where the next
    unit starts (the xz index, the zstd seek table, a BGZF or mgzip member size, an lzip
    trailer, an LZ4 block size), the driver goes there. The unit there must pass its
-   header check (§3). The same structure may give the lost unit's decoded size (§4).
+   header check (§3) and then a trial decode, as a found candidate does. When either
+   fails, the jump is dropped: the driver searches from `u + 1`, and the bytes the
+   jump would have stepped over are searched like any other (they were not examined
+   before, so this stays within Q7). The same structure may give a hint of the lost
+   unit's decoded size (§4).
 2. **A search** (S2.3). The codec's finder scans forward from `u + 1` (the next bit for
    bzip2) for the first candidate whose header passes. The driver then trial-decodes
    the candidate's first unit to its end.
    - The unit ends and its check passes, or it has no check and its structure ends
      where it says (a zstd last block, an LZ4 end mark): the candidate starts the next
      segment.
-   - The unit ends, but its check fails: it is a damaged unit, not a false start. It
-     claims its bytes and the search goes on after its end.
+   - The unit ends, but its check fails: it is a damaged unit, or a false start whose
+     end came from damaged bytes. It claims its bytes only when a structure
+     corroborates its end: a size field that lands on a header that passes (a BGZF
+     BSIZE or an mgzip `MZ` size, an lzip member size, the compressed size an xz block
+     header stores). Otherwise it claims nothing, and the search goes on at the
+     candidate's start + 1 (the next bit for bzip2): an end computed from damaged data
+     can overshoot a real unit start, and recall comes first.
    - The decode fails before the unit ends: a false start. It claims nothing, and the
-     search goes on after the candidate.
+     search goes on at the candidate's start + 1.
 3. **Nothing found:** one `ARCHIVE_REGION_SKIPPED` from `u` to the end of the codec's
    input. The walk over the decoded stream ends, and the pass ends in the first error.
 
 A segment's units claim their compressed bytes, so no search starts inside them. The
 compressed range from `u` to the next segment's start is one `ARCHIVE_REGION_SKIPPED`,
 `reason="undecodable"` (§8). The trial decode is decoded again when the segment is read,
-since a decoder state cannot be kept or copied. The first segment is never searched for:
-it starts at offset 0, as the default (except at a lost start, §10).
+since a decoder state cannot be kept or copied: a segment's first unit is decoded twice,
+once by the trial and once by the read. Every other unit is decoded once per pass. The
+first segment is never searched for: it starts at offset 0, as the default (except at a
+lost start, §10).
 
 ### 3. Restart points per codec
 
@@ -142,9 +185,17 @@ it starts at offset 0, as the default (except at a lost start, §10).
   4-byte step, which also missed every block after a 65 539-byte gap (82 headers found
   of 164).
 - **xz check type.** From the stream header; when the header is lost, from the footer's
-  flags (CRC-32). When both are lost, from the distance between the block's data end
-  and the next block header found: a check of 4, 8 or 32 bytes is CRC-32, CRC-64 or
-  SHA-256. The block decodes behind a synthetic stream header, as `_XzBlockResume` does.
+  flags (CRC-32). When both are lost, the distance between the block's data end (with
+  its padding) and the next block header found gives the order to try: 0, 4, 8 or 32
+  bytes suggests None, CRC-32, CRC-64 or SHA-256. The distance alone is not evidence
+  that the next header is adjacent (bytes may be lost between them), so the driver
+  tries each type in that order, then the others, and takes the first whose check
+  verifies. `Check=None` verifies nothing: it is taken only when the distance is 0 and
+  the next header found passes its CRC-32, and the block's members stay at `LENGTH`
+  (§9). When no type verifies, the unit has failed. The last block of a stream has no
+  next header: its distance is to the index, when one is found, else unknown, and
+  every type is tried. The block decodes behind a synthetic stream header, as
+  `_XzBlockResume` does.
 - **gzip.** A single-member `.gz` gains nothing in this step: there is no restart point
   inside a member before step 10. Multi-member files gain: concatenated `.gz` files,
   BGZF and mgzip. `pigz -i` writes one member, so it gains nothing.
@@ -162,27 +213,35 @@ it starts at offset 0, as the default (except at a lost start, §10).
 
 ### 4. When the decoded offset stays known
 
-A segment's `decoded_start` is known when the decoded size of every byte lost before it
-comes from a structure that a check covers, or that the next unit's position confirms.
-An unchecked size that nothing confirms is not used (DR-1: a wrong offset is a wrong
-value).
+A segment's `decoded_start` is **known** only when the decoded size of every byte lost
+before it (§1: the failed unit's size minus the prefix it handed out) comes from a field
+a check covers. A size field that no check covers is a **hint**: it predicts where the
+next header lies, and the walk tries that header first (§5), but the offset stays
+unknown until a header there passes and is confirmed. An unchecked size is never
+reported as an offset (DR-1: a wrong offset is a wrong value).
 
-| Codec | Decoded size of the lost unit | Known after a gap |
+The failed unit's own trailer is the weakest case: it belongs to the unit that failed,
+so it may itself be the damage. A BGZF BSIZE that lands on the next member header
+proves where the member ends, not what its ISIZE says.
+
+| Codec | Decoded size of the lost unit | After a gap |
 | --- | --- | --- |
-| xz, index intact | the index record (CRC-32) | yes |
-| xz, index lost | the failed block's header, when it passes its CRC-32, stores the uncompressed size, and its compressed size lands on the next block found (`xz -T` writes both sizes) | yes, else no |
-| bzip2 | not stored | no |
-| gzip | ISIZE is stored, but nothing confirms where the failed member ends | no |
-| BGZF | ISIZE (at most 64 KiB), when BSIZE lands on the next member header | yes |
-| mgzip | ISIZE, when the `MZ` size lands on the next member header (ISIZE is modulo 2³², as `bgzf_index.py` notes) | yes |
-| lzip | the trailer's data size, when its member size equals the distance from the failed member's start to the next member found | yes |
-| zstd, seek table intact | the table's record | yes |
-| zstd, no seek table | `Frame_Content_Size`, when the failed frame's header parses and its block chain ends exactly at the next frame found | yes, else no |
-| LZ4 independent block | the frame's content size, when it is stored and only this block of the frame is lost | yes, else no |
-| LZ4 frame | the failed frame's content size, when stored and its block chain ends at the next frame | yes, else no |
+| xz, index intact | the index record (CRC-32) | known |
+| xz, index lost | the failed block's header, when it passes its CRC-32, stores the uncompressed size, and its compressed size lands on the next block found (`xz -T` writes both sizes) | known, else unknown |
+| bzip2 | not stored | unknown |
+| gzip | ISIZE, but nothing confirms where the failed member ends | unknown |
+| BGZF | ISIZE of the failed member (at most 64 KiB), when BSIZE lands on the next member header | hint |
+| mgzip | ISIZE, when the `MZ` size lands on the next member header (ISIZE is modulo 2³², as `bgzf_index.py` notes) | hint |
+| lzip | the trailer's data size, when its member size equals the distance from the failed member's start to the next member found | hint |
+| zstd, seek table intact | the table's record (the table has no checksum; only the sum of the compressed sizes is checked) | hint; known when it equals the failed frame's `Frame_Content_Size` and that frame's header passes |
+| zstd, no seek table | `Frame_Content_Size`, when the failed frame's header parses and its block chain ends exactly at the next frame found | hint |
+| LZ4 independent block | the frame's content size, when it is stored and only this block of the frame is lost | hint |
+| LZ4 frame | the failed frame's content size, when stored and its block chain ends at the next frame | hint |
 
-Once a segment's offset is unknown, every later segment's offset is unknown too: an
-offset counts from the start of the stream.
+A hint becomes a known offset when the walk confirms the header it predicts: the TAR,
+CPIO or ar header at the predicted offset passes, and the block after its data confirms
+it as step 3 confirms a found member. Once a segment's offset is unknown, every later
+segment's offset is unknown too: an offset counts from the start of the stream.
 
 ### 5. Container walks over segments
 
@@ -199,7 +258,10 @@ position when:
 - the codec fixes each unit's decoded byte count before or when its bytes are handed out
   (**count-exact**: bzip2, whose output passes its block CRC first; xz, whose LZMA2
   chunk headers give each chunk's size), and either the segment's offset is known or the
-  walk found a header that passes earlier in the same segment.
+  walk found a header earlier in the same segment that passes and is **confirmed** (the
+  block after its data passes too, as step 3 confirms a found member). One header that
+  passes its checksum and magic is strong, but a header inside a member's data passes
+  as well, so the phase waits for the same confirmation the search uses.
 
 DEFLATE (gzip, BGZF, mgzip), LZMA1 (lzip), zstd and LZ4 are not count-exact: a damaged
 byte can change how many bytes come out before the unit's check fails at its end (the
@@ -209,13 +271,13 @@ salvage design's §3, point 5). In their layers the phase is never proven.
 
 | Situation | What the walk does |
 | --- | --- |
-| Offset known and `H ≥ S` (the next header lies after the gap) | Go on at `H` as the normal walk; the header there must pass as any header |
-| Offset known and `H < S` (the header was in the lost bytes) | Search from `S` |
+| Offset known or hinted, and `H ≥ S` (the next header lies after the gap) | Go on at `H` as the normal walk; the header there must pass as any header. When it does not, search from `S`, the segment's first byte: the bytes from `S` to `H` were never searched, so this stays within Q7. A hinted offset becomes known when that header is confirmed (§4) |
+| Offset known or hinted, and `H < S` (the header was in the lost bytes) | Search from `S` |
 | Offset unknown | Search from the segment's first byte |
 | Any search, phase proven | Step 3's search, at the container's step, at the proven phase |
 | Any search, phase not proven | ustar/GNU/PAX magic at every byte offset, then the checksum; CPIO magic and ar's header end at every byte |
 | A header found by an unaligned search | The walk goes on from it at the container's step (it realigns); in a count-exact layer the phase is now proven for the rest of the segment |
-| v7 TAR headers | Searched only at a proven phase, and only when every header listed before was v7 (step 3) |
+| v7 TAR headers | Searched only at a proven phase, where they pass as on main (step 3 takes v7 and ustar headers wherever its aligned search runs). An unaligned search takes only headers with magic: a v7 header has nothing to anchor on |
 
 - Not-proven searches run in a DEFLATE, LZMA1, zstd or LZ4 layer at any damage the walk
   meets, not only after a codec gap: the codec reports a shifted byte count only at its
@@ -234,6 +296,38 @@ salvage design's §3, point 5). In their layers the phase is never proven.
   position follows from a known offset. A member found by a search has
   `method="header_search"` and `"position"` in `unchecked`, as in step 3.
 - A clean end (the end marker) found in a later segment ends the walk, as in step 3.
+- **Extended headers across a gap.** A PAX `x`, GNU `L` or `K` record applies only to
+  the header that follows it in the same segment. One that a gap separates from its
+  member is dropped, as a chain that makes no member is today; the member after the gap
+  is listed by its own header, with `"name"` in `unchecked` when that name field is
+  full. A PAX `g` record follows #1774's rule: a global header the walk did not confirm
+  changes nothing after it, and each search starts from the records in force where it
+  starts (§5.1).
+
+#### 5.1 Segments and the two-pass TAR walk
+
+#1774 walks a TAR over a codec in two passes. Pass 1 reads the layer forward once and
+records the found members' data it read past without searching as **gaps**. Pass 2
+goes back once to the first gap and searches the gaps in order. A re-walk then decides
+the held members again where a gap changed what the one pass would read. Segments fit
+under it as follows:
+
+- A segment is one more offset space in the codec layer. A pass-1 gap, the offsets
+  pass 1 keeps to confirm from (its found headers, its listed members' headers, the
+  clean end), and each `_Gap`'s state carry the segment they are in. A gap never spans
+  two segments: the codec damage that ends a segment ends the gap before it there.
+- Where today codec damage ends the TAR search (`_salvage_next` returns nothing on a
+  `CorruptionError` from the codec), the walk moves to the next segment and goes on by
+  the §5 rules.
+- Pass 2's one rewind goes to the start of the first gap's segment unit, as the
+  segment's read does for any seek (§1: a seek resumes at the nearest unit start at or
+  before the target). The layer still decodes at most twice per segment, plus the trial
+  decode of each later segment's first unit (§2).
+- A question pass 2 asks about a position in another segment than its gap's is
+  answered from what pass 1 kept for that segment.
+- The re-walk stops at a segment's end, as it stops at the next gap's start.
+
+
 
 ### 6. Single-file streams: later segments as members
 
@@ -243,31 +337,52 @@ salvage design's §3, point 5). In their layers the phase is never proven.
   `<member 1's name>.segment-<n>`, `n` with at least four digits
   (`data.txt.segment-0002`). `n` is the segment's number: the stream's start is segment
   1, so the first added member is `0002`. The name is at the top level, as §7.3 gives it
-  (Open question 1).
+  **(recommended, pending: Open question 1)**. Main's `MEMBER_NAME_UNKNOWN` docstring
+  says the name is under `__salvaged__/`, as 7z lists its content members; it changes
+  to name both forms.
 - Its `size` is known when the structure gives every unit's decoded size (xz index, lzip
-  trailers, BGZF walk, zstd seek table), else `None` until a read reaches its end. It
+  trailers, BGZF walk, zstd seek table), as it gives member 1's on main, and covers
+  only the segment's own units: the failed unit's size fields are never used (§4).
+  Otherwise it is `None` until a read reaches its end. It
   has no `mtime`: a later gzip member's `MTIME` and `FNAME` are not used, as for member
   1 (`format-single-file-compressors`).
 - It carries **`MEMBER_NAME_UNKNOWN` only**, one salvage code per member, as step 5
-  defines it: `SalvageScanContext` with `method="stream_segment"`, `segment=n`,
-  `offset` (its first byte's decoded offset, or 0 with `decoded_offset_known=False`),
-  and `unchecked` holding `"name"`, plus `"position"` when the offset is unknown.
-- **Listing stays lazy.** Opening does no decode (DR-15b). The iterator yields member 1
-  before any decode. Asking for the next member decodes the stream to its first damage
-  (reusing the decode of a read that got there), then finds the next segment. A pass
-  (`stream_members()`) reads each segment once; `members()` followed by reads decodes
-  twice. On an intact stream, `members()` in salvage mode decodes the whole stream once
-  to learn that there is no damage.
+  defines it: `SalvageScanContext` with `method="content"`, the value step 5 gave this
+  code **(recommended, pending: Open question 6)**, `segment=n`, `offset` (its first
+  byte's decoded offset, or 0 with `decoded_offset_known=False`), and `unchecked`
+  holding `"name"`, plus `"position"` when the offset is unknown. `segment` tells a
+  stream segment from a 7z packed stream; the code–method table on main
+  (`MEMBER_NAME_UNKNOWN: {"content"}`) stays as it is.
+- **Listing stays lazy.** Opening decodes only what it decodes today: on a seekable
+  source, `SingleFileReader._validate_at_open` decodes one byte so that a stream that
+  is not the codec's raises at open. The probe stays. Under salvage, a probe that
+  fails with a damage error at the first unit, with the codec's magic intact, does not
+  raise: it starts the segment search (§10), and segment 1 holds no bytes. The
+  iterator yields member 1 before any further decode. Asking for the next member
+  decodes the stream to its first damage (reusing the decode of a read that got
+  there), then finds the next segment. A pass (`stream_members()`) decodes each unit
+  once, except the first unit of each later segment, which the trial decode (§2) also
+  decodes; `members()` followed by reads decodes twice. On an intact stream,
+  `members()` in salvage mode decodes the whole stream once to learn that there is no
+  damage.
 - A segment's read ends where the codec ends it: at the end of the stream, or with the
   error of the unit that failed.
 
 ### 7. Searched once per layer
 
 - **Layers.** The file is one layer; each decoded stream is one more. A `.tar.xz` has
-  two; a deb's `data.tar.xz` member has the deb file, the xz-decoded TAR, and so on.
+  two. An archive read inside another member (a deb's `data.tar.xz`) is read forward
+  only, and salvage does not run there (`SALVAGE_UNAVAILABLE`, reason
+  `"forward_only_reader"`): nested salvage is out of scope (Q9).
+- **Search cursors.** `SalvageState` keys its forward-only cursor by `(layer,
+  volume_index)` today, and refuses to move one back. Each segment is its own offset
+  space in its decoded layer, so the key gains the segment: `(layer, volume_index,
+  segment)`, with `None` for a layer that has no segments. The codec layer's cursor
+  stays keyed as today. `searched_bytes`, the budget, stays shared across all of them.
 - **Codec layer.** Per gap, one forward cursor over the compressed bytes, from `u + 1`.
   It never moves back. Bytes a structure step jumps over are not searched and not
-  counted. Bytes the finder examines count once against `max_search_bytes`.
+  counted; when the target fails (§2), the search covers them from `u + 1`. Bytes the
+  finder examines count once against `max_search_bytes`.
 - **Trial decodes.** The input fed to a trial decode counts against `max_search_bytes`.
   A trial that passes is the next segment's first unit and claims it. A trial that
   fails late feeds bytes that the finder then examines again after the candidate: the
@@ -280,17 +395,25 @@ salvage design's §3, point 5). In their layers the phase is never proven.
   ratio guard, never against `max_search_bytes`.
 - When the budget runs out in either layer, step 3's rule applies: one
   `ARCHIVE_REGION_SKIPPED` with `length=None`, `reason="search_limit"`, nothing further,
-  and the damage error names the limit.
+  and the damage error names the limit. `max_search_bytes` stays uncapped by default
+  (Q7); `docs/security.md` advises a cap for untrusted input in salvage mode.
+- The retained diagnostics keep at most 256 records and count the rest
+  (`dropped_count`), so the `search_limit` record can be dropped from
+  `reader.diagnostics`. The tests read it through `on_diagnostic`, which sees every
+  record; the error message names the limit either way.
 
 ### 8. Diagnostics
 
-No new code, except `MEMBER_NAME_UNKNOWN` if this step lands before step 5 (whichever
-lands first adds it, with step 5's definition). Changes to step 3's contexts:
+No new code: step 5 added `MEMBER_NAME_UNKNOWN`. The contexts on main keep every field
+and value they have; this step only adds:
 
 | Context | Change |
 | --- | --- |
-| `SalvageScanContext` | `method` adds `"stream_segment"`. New `segment: int \| None` (the segment the header or content is in; `None` on a file layer) and `decoded_offset_known: bool = True` (when `False`, `offset` counts from the segment's first byte) |
-| `RegionSkippedContext` | The same two fields. `reason` adds `"undecodable"`: compressed bytes from a unit that failed to the next unit that passed |
+| `SalvageScanContext` | `method` (today `"header_search"`, `"held_link"`, `"header_repair"`, `"content"`, `"next_volume"`) adds `"stream_segment"`, for `MEMBER_FOUND_BY_SCAN` on a member the walk reached after a gap without a search (§5). New `segment: int \| None` (the segment the header or content is in, the stream's start being 1; `None` on a layer without segments) and `decoded_offset_known: bool = True` (when `False`, `offset` counts from the segment's first byte). `volume_index` stays |
+| `RegionSkippedContext` | The same two fields. `reason` (today `"no_header"`, `"search_limit"`, `"report_limit"`) adds `"undecodable"`: compressed bytes from a unit that failed to the next unit that passed. `volume_index` stays |
+
+The code–method table on main gains `"stream_segment"` for `MEMBER_FOUND_BY_SCAN`;
+`MEMBER_NAME_UNKNOWN` keeps `{"content"}` (Open question 6).
 
 - `layer` names the byte space `offset` and `length` count in, as in step 3: `"archive"`
   for the file, the codec's name (`"bzip2"`, `"xz"`, `"gzip"`, `"lzip"`, `"zstd"`,
@@ -328,6 +451,12 @@ the first unit found. A single-file stream lists `.segment-0002` onwards; a comp
 TAR walks every segment with an unknown offset. When nothing is found, the open raises
 as it does today. `detect_format()` does not change.
 
+**A damaged first unit with its magic intact.** Detection finds the codec, and the
+damage shows at the open probe (§6) or at the TAR walk's first step over the codec.
+Under salvage neither raises: segment 1 holds the bytes the default hands out before the
+damage (none, when the probe fails first), and the segment search starts after the
+failed unit's start, as at any later damage. Without salvage, both raise as today.
+
 ### 11. Accelerators, isolation, limits
 
 - Segment 1 decodes as the default does, rapidgzip and the bzip2 accelerator included.
@@ -338,6 +467,46 @@ as it does today. `detect_format()` does not change.
   malformed input than the default; the fuzz harness gets a salvage entry point per
   codec (§10.1 of the design).
 - `DecoderLimits` apply per segment and per trial decode.
+
+### 12. What a caller does with a damaged `.tar.bz2`
+
+Nothing new in the API: these are the calls a caller makes today, with what segments
+change in their result. One end-to-end test covers each.
+
+```python
+with open_archive("backup.tar.bz2", salvage=True) as reader:
+    report = reader.members_report()     # the members of every segment, then the error
+    for member in report.members:
+        ...                              # MEMBER_FOUND_BY_SCAN tells the found ones
+    report.error                         # the default's damage error, or None
+    with reader.open(member) as f:       # a member of segment 2 reads from segment 2
+        f.read()
+```
+
+- `members_report()` returns the members of every segment and the damage error the
+  default would raise. `members()` raises that error and returns nothing, as today: a
+  caller who wants the salvaged list asks for the report.
+- `reader.open(member)` reads a later segment's member from its own segment. A member
+  whose data spans a gap reads to the hole and raises (Q5).
+- `extract_all(on_error="keep_partial")` extracts the members of every segment. When
+  the listing ends in damage, the call raises at the end, as today, and a note on the
+  error names each partial file it kept, the member across a gap among them.
+- `stream_members()` decodes each unit once, except each later segment's first unit
+  (§6).
+
+### 13. What this step does not list
+
+- **Decoded bytes with no header after a gap, inside a container.** In a compressed
+  TAR, the bytes from a segment's start to the first header the walk finds belong to a
+  member whose header was lost. This step does not list them: there is no name, size
+  or type to give them, and `reader.open` of a member across the gap stops at the hole
+  (§5). 7z lists headerless content as `__salvaged__/7z-stream-NNNN.bin`
+  (`method="content"`); a later step can list a segment's headerless start the same way
+  (`__salvaged__/<layer>-segment-NNNN.bin`) **(recommended, pending: Open question 7)**.
+- **A single-file stream's later segments** are listed (§6): there the segment is the
+  whole content, so nothing is lost by listing it raw.
+- **Raw access to a segment's decoded bytes** through a public API, outside the
+  listing: not in this step.
 
 ## Measurements
 
@@ -412,16 +581,17 @@ and 150).
 
 ## Open questions
 
-1. **Where do `.segment-<n>` members go?** Q4 says content without a header goes under
-   `__salvaged__/`; §7.3 lists `<stream name>.segment-<n>` without that prefix, and step
-   5 uses `__salvaged__/7z-stream-NNNN.bin`. **Recommend** the top level, beside member
-   1, as §7.3 shows: a single-file archive has one real member, so no name can collide,
-   and an extraction puts the parts side by side, where a user joins them.
-2. **Trial decodes and "searched once".** A false candidate whose trial fails late feeds
-   bytes the finder then examines again. **Recommend** counting every trial byte against
-   `max_search_bytes`, with no separate cap, and saying in `docs/security.md` that
-   untrusted input in salvage mode wants a `max_search_bytes`. Real data has almost no
-   false candidates (none in the measurements); only crafted input pays more.
+1. **Where do `.segment-<n>` members go? (pending)** Q4 says content without a header
+   goes under `__salvaged__/`; §7.3 lists `<stream name>.segment-<n>` without that
+   prefix, and step 5 uses `__salvaged__/7z-stream-NNNN.bin`. **Recommend** the top
+   level, beside member 1, as §7.3 shows: a single-file archive has one real member, so
+   no name can collide, and an extraction puts the parts side by side, where a user
+   joins them. With `__salvaged__/`, only the name in §6 changes.
+2. **Trial decodes and "searched once". (settled 2026-11-30)** Every trial byte counts
+   against `max_search_bytes`, with no separate cap, and `max_search_bytes` stays
+   uncapped by default; `docs/security.md` advises a cap for untrusted input in salvage
+   mode. A false candidate whose trial fails late feeds bytes the finder then examines
+   again; real data has almost no false candidates (none in the measurements).
 3. **Unaligned search in non-count-exact layers at any damage, not only after a
    detected gap** (§5). This reads the ruling's "outer gap" as including a gap the codec
    does not report until its check. **Recommend** yes: same cost as the aligned search,
@@ -434,3 +604,16 @@ and 150).
 5. **The other framed codecs** (Snappy framed, bzip3, lzop, legacy LZ4, pbzx).
    **Recommend** a small follow-up change once this step's driver has landed, rather
    than adding them here; each needs only its finder and checks.
+6. **The `method` of a segment member's `MEMBER_NAME_UNKNOWN` (pending).** Step 5 gave
+   this code one method, `"content"` (content where no header names it), and the 7z
+   design planned `"stream_segment"` for this step. **Recommend** `"content"`: a later
+   segment of a single-file stream is exactly that, the new `segment` field tells it
+   from a 7z packed stream, and the code–method table stays as it is.
+   `"stream_segment"` stays the method of a TAR member the walk reaches after a gap
+   (§5). Either way the docstring on main changes for the names (Open question 1).
+7. **Headerless decoded bytes in a container (pending).** A compressed TAR's bytes from
+   a segment's start to its first header are not listed in this step (§13).
+   **Recommend** stating that scope now and listing them later as
+   `__salvaged__/<layer>-segment-NNNN.bin`, as 7z lists its headerless streams, if the
+   salvage corpus shows content worth it. A public API for raw segment bytes is not
+   planned.

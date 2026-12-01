@@ -1,6 +1,7 @@
 # salvage-stream-segments — go on past damage in compressed streams
 
-**Status:** Proposed 2026-11-22, design only. Builds on step 3 (`salvage-mode`). Every
+**Status:** Proposed 2026-11-22, design only; updated 2026-12-01 after the maintainer's
+review (none of it is built yet). Builds on step 3 (`salvage-mode`). Every
 design question it depends on was ruled on 2026-11-20 (salvage design §0). Target:
 0.7.0. Effort: large, nine PRs.
 
@@ -15,9 +16,9 @@ segments recover 145-157 of 160 members where the default keeps 24-71 (`.tar.bz2
   block, gzip/BGZF/mgzip member, lzip member, zstd frame, LZ4 frame or independent
   block) goes on at the next unit that passes its check. Each run of good units is a
   **segment**. Segments split only where bytes are lost.
-- The decoded offset of a later segment is kept when a checked or confirmed structure
-  gives the lost size (xz index, BGZF, mgzip, lzip trailers, zstd seek table); else it
-  is unknown.
+- The decoded offset of a later segment is known when a check covers the lost size (xz
+  index, a checked xz block header). Unchecked sizes (BGZF, mgzip, lzip trailers, zstd
+  seek table) are hints that the walk confirms or drops.
 - A compressed TAR walks every segment. Where the offset is unknown, or the codec can
   shift byte counts silently (DEFLATE, LZMA1, zstd, LZ4), the TAR search is unaligned
   and realigns to 512 at the first header that passes.
@@ -30,5 +31,8 @@ segments recover 145-157 of 160 members where the default keeps 24-71 (`.tar.bz2
 not in 4-byte steps (it is 60 times faster and finds headers after an odd-length gap);
 an offset is kept only when a check or the next unit's position confirms the lost size;
 the unaligned TAR search also runs in DEFLATE/LZMA1/zstd/LZ4 layers without a detected
-gap; segment members carry only `MEMBER_NAME_UNKNOWN`. Five open questions, each with a
-recommendation, are at the end of `design.md`.
+gap; segment members carry only `MEMBER_NAME_UNKNOWN`; a failed candidate claims its
+bytes only when a structure corroborates its end. Three open questions await the
+maintainer (segment member names, the `method` value, headerless bytes in a
+container), each with a recommendation the draft follows; they are at the end of
+`design.md`.
