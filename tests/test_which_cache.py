@@ -1,6 +1,7 @@
-"""``which`` for external tools: a miss is remembered until ``PATH`` or a folder on
-it changes, so an archive open without the tool installed does not search ``PATH``
-again each time (issue #1872: about 950 file checks per search on a Windows runner)."""
+"""``which`` for external tools: a miss, confirmed by a second search, is remembered
+for up to ``MISS_SECONDS`` and only while ``PATH`` and its folders are unchanged, so an
+archive open without the tool installed does not search ``PATH`` again each time
+(issue #1872: about 950 file checks per search on a Windows runner)."""
 
 from __future__ import annotations
 
