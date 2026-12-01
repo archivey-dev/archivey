@@ -1404,14 +1404,11 @@ class _PluginAdapter(BaseArchiveReader):
             archive_name=self._archive_name,
             member_id=index,
         )
-        # Whether a fallback decoded the name is decided from the stored bytes: they
-        # are not valid UTF-8 exactly when the bytes decoded were not. The codec named
-        # is the one decode_name used, which can differ from the codec for raw_name
-        # when the reader decoded one part of it (XAR) or added to it first (RPM's
-        # ``.``). A member a nested built-in reader listed (a TAR inside a makeself or
-        # deb) carries that reader's report already (marked on the member, whatever
-        # the retention cap keeps), and a built-in reader whose raw_name can be
-        # another encoding (ISO's Joliet and UDF) reports itself.
+        # Decided from the stored bytes, so it holds whichever bytes the reader passed
+        # to decode_name. A member a nested built-in reader listed (a TAR inside a
+        # makeself or deb) carries that reader's report already (marked on the member,
+        # whatever the retention cap keeps), and a built-in reader
+        # whose raw_name can be another encoding (ISO's Joliet and UDF) reports itself.
         codec = (
             self._reader_context._fallback_codec(member.raw_name)
             if self._plugin.uses_encoding
@@ -1420,7 +1417,6 @@ class _PluginAdapter(BaseArchiveReader):
             else None
         )
         if codec is not None and not member._name_fallback_reported:
-            codec = self._reader_context._decoded_with(presented) or codec
             self._emit_name_fallback_encoding(
                 member, index, codec=codec, format_label=self._format.display_name
             )

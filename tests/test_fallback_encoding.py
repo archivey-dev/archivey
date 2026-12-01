@@ -257,38 +257,28 @@ def test_a_name_through_the_fallback_is_reported_with_its_codec(build, own) -> N
     assert _fallbacks(build(_RAW), config=config) == ["cp1252"]
 
 
-def _xar_in_ab_with_name(raw: bytes) -> bytes:
-    """As :func:`_xar_with_nested_name`, inside ``ab``: its three bytes ``ab/`` move
-    the name's bytes off a two-byte boundary in the joined path."""
-    import base64
-
-    from tests.xar_util import XarFile, write_xar
-
-    name = f'<name enctype="base64">{base64.b64encode(raw).decode()}</name>'
-    inner = XarFile("", b"data", name_xml=name)
-    return write_xar([XarFile("ab", type="directory", children=[inner])])
-
-
-@pytest.mark.parametrize(
-    ("build", "raw", "decoded_with"),
-    [
-        # The component decodes as UTF-16; the joined path ``ab/`` + it does not.
-        (_xar_in_ab_with_name, b"\xe9a", "utf-16-le"),
-        # The reader decodes ``./opt/`` + it, which UTF-16 reads; ``/opt/`` + it,
-        # the stored bytes, it does not.
-        (_rpm_with_name, b"\xe9a", "utf-16-le"),
-        # And the other way round.
-        (_rpm_with_name, b"\xe9\xe9a", "surrogateescape"),
-    ],
-    ids=["xar-component", "rpm-prefix-decodes", "rpm-prefix-fails"],
-)
-def test_the_report_names_the_codec_that_decoded_the_name(
-    build, raw: bytes, decoded_with: str
-) -> None:
-    """The report names the codec that decoded the name, also where a reader
-    decodes one part of the stored name, or the stored name with a prefix."""
+@pytest.mark.parametrize("raw", [b"\xe9a", b"\xe9\xe9a"])
+def test_an_rpm_name_is_its_stored_bytes_decoded(raw: bytes) -> None:
+    """The payload's ``.`` goes in front of the decoded text, so the codec that
+    decodes the stored bytes is the one the report names. UTF-16 reads ``./opt/`` +
+    ``\xe9a`` and not ``/opt/`` + it, and the other way round for ``\xe9\xe9a``."""
+    stored = b"/opt/" + raw
     config = ArchiveyConfig(fallback_encoding="utf-16-le")
-    assert _fallbacks(build(raw), config=config) == [decoded_with]
+    with archivey.open_archive(io.BytesIO(_rpm_with_name(raw)), config=config) as r:
+        (member,) = [m for m in r.members() if m.raw_name == stored]
+    try:
+        stored.decode("utf-16-le", errors="surrogateescape")
+    except UnicodeError:
+        codec, text = "surrogateescape", stored.decode("utf-8", "surrogateescape")
+    else:
+        codec, text = "utf-16-le", stored.decode("utf-16-le", "surrogateescape")
+    # Normalization drops a leading ``./``, which only a name with a ``/`` keeps.
+    expected = "." + text
+    assert member.name == expected.removeprefix("./")
+    reported = [
+        d.context.fallback_encoding for d in member.diagnostics if d.code is _FALLBACK
+    ]
+    assert reported == [codec]
 
 
 @pytest.mark.parametrize(

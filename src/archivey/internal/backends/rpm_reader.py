@@ -312,6 +312,15 @@ class Header:
         return self._data[entry.offset : first_end]
 
 
+def _payload_name(context: ReaderContext, raw: bytes) -> str:
+    """The name the payload gives the file whose header name is ``raw``: ``./`` in
+    front of an absolute name, as rpm2cpio and cpio extract it. The stored bytes are
+    decoded and the ``.`` added to the text, so the codec that decodes them is the one
+    the listing reports for ``raw_name``."""
+    name = context.decode_name(raw)
+    return "." + name if raw.startswith(b"/") else name
+
+
 def _read_header(
     stream: ForwardStream,
     what: str,
@@ -662,9 +671,7 @@ class RpmReader(SequentialReader):
         users, groups, mtimes = package.users, package.groups, package.mtimes
         member = ArchiveMember(
             type=member_type,
-            name=context.decode_name(
-                b"." + raw_name if raw_name.startswith(b"/") else raw_name
-            ),
+            name=_payload_name(context, raw_name),
             raw_name=raw_name,
             size=file.size if member_type is MemberType.FILE else None,
             mode=file.mode & 0o7777,
@@ -914,10 +921,7 @@ class _Payload:
             return
         context = reader._context
         raw = file.raw_name
-        name = context.normalize_name(
-            context.decode_name(b"." + raw if raw.startswith(b"/") else raw),
-            MemberType.SYMLINK,
-        )
+        name = context.normalize_name(_payload_name(context, raw), MemberType.SYMLINK)
         context.report(
             DiagnosticCode.MEMBER_HEADER_AMBIGUOUS,
             f"RPM symlink {_shown(raw)}: the payload stores "
