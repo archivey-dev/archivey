@@ -1,7 +1,8 @@
 # salvage-rar-search — find RAR members past damage that no size crosses
 
 **Status:** Proposed 2026-11-22, design only. Step 4 of the salvage design, on the
-maintainer's rulings of 2026-11-20 (§0 of the design draft, PR #1399). Depends on step 1
+maintainer's rulings of 2026-11-20 (§0 of the [salvage
+design](../../../dev-docs/investigations/salvage-design.md)). Depends on step 1
 (merged) and step 3 (`salvage-mode`, open). Target: 0.7.0, with step 3. Effort: medium,
 three PRs.
 

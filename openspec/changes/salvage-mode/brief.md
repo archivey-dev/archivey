@@ -1,8 +1,8 @@
 # salvage-mode — opt-in salvage, first for TAR, CPIO and ar
 
 **Status:** Proposed 2026-11-22. All design questions ruled by the maintainer on
-2026-11-20 (salvage design §0, draft PR #1399). Target: 0.7.0. Effort: medium-large,
-four PRs.
+2026-11-20 ([salvage design](../../../dev-docs/investigations/salvage-design.md) §0).
+Target: 0.7.0. Effort: medium-large, four PRs.
 
 **Why it matters:** the default mode stops at damage no confirmed size crosses: a gap, a
 zeroed region, a lost start. GNU tar searches past it; archivey loses every member after
