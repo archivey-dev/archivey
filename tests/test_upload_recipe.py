@@ -133,15 +133,15 @@ def test_an_existing_destination_is_not_touched(tmp_path: Path) -> None:
 def test_a_failed_cleanup_keeps_the_extraction_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A staging folder that cannot be removed (a read-only file on Windows) leaves the
+    # A staging folder that cannot be removed (a file held open on Windows) leaves the
     # extraction's error as the one raised, with a note naming the folder.
     namespace = _recipe()
     upload = _zip(tmp_path / "up.zip", [("a.txt", b"a"), ("../evil.txt", b"e")])
     parent = tmp_path / "out"
     parent.mkdir()
 
-    def refuse(path: object) -> None:
-        raise PermissionError("read-only")
+    def refuse(path: object, **_handler: object) -> None:
+        raise PermissionError("in use")
 
     monkeypatch.setattr(namespace["shutil"], "rmtree", refuse)
     with pytest.raises(FilterRejectionError) as caught:
@@ -149,3 +149,68 @@ def test_a_failed_cleanup_keeps_the_extraction_error(
     (note,) = caught.value.__notes__
     assert "was not removed" in note
     assert "PermissionError" in note
+
+
+def _handler(namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The error handler ``remove_staging`` gives ``shutil.rmtree``."""
+    handlers: list[Any] = []
+
+    def capture(path: object, *, onexc: Any = None, onerror: Any = None) -> None:
+        handlers.append(onexc or onerror)
+
+    monkeypatch.setattr(namespace["shutil"], "rmtree", capture)
+    namespace["remove_staging"](Path("unused"))
+    (handler,) = handlers
+    return handler
+
+
+def _error(error: OSError) -> Any:
+    # ``onexc`` (3.12+) gets the exception, ``onerror`` the ``sys.exc_info()`` triple.
+    return error if sys.version_info >= (3, 12) else (type(error), error, None)
+
+
+def test_cleanup_makes_a_read_only_file_writable_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows refuses to delete a read-only file; the handler clears the flag and
+    # deletes it again.
+    namespace = _recipe()
+    handler = _handler(namespace, monkeypatch)
+    victim = tmp_path / "ro.txt"
+    victim.write_bytes(b"x")
+    victim.chmod(0o444)
+    handler(namespace["os"].unlink, str(victim), _error(PermissionError("read-only")))
+    assert not victim.exists()
+
+
+def test_cleanup_never_follows_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    namespace = _recipe()
+    handler = _handler(namespace, monkeypatch)
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"x")
+    target.chmod(0o444)
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    error = PermissionError("refused")
+    with pytest.raises(PermissionError) as caught:
+        handler(namespace["os"].unlink, str(link), _error(error))
+    assert caught.value is error
+    assert link.is_symlink()
+    assert target.stat().st_mode & 0o222 == 0
+
+
+def test_cleanup_reraises_a_failure_it_cannot_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A failure to list a folder is not a read-only file: retrying would not help.
+    namespace = _recipe()
+    handler = _handler(namespace, monkeypatch)
+    error = PermissionError("cannot list")
+    with pytest.raises(PermissionError) as caught:
+        handler(namespace["os"].scandir, "somewhere", _error(error))
+    assert caught.value is error

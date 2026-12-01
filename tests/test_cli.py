@@ -3454,7 +3454,7 @@ def test_extract_abort_on_blocked_member(
     assert code == EXIT_FAIL
     err = capsys.readouterr().err
     assert "extraction stopped" in err
-    assert "--abort-on is deprecated; use --stop-on-error" in err
+    assert "--abort-on is deprecated; use --stop-on-error for blocked-member" in err
     assert not (dest / "ok.txt").exists()
 
 
@@ -3477,6 +3477,29 @@ def test_extract_abort_on_name_event_still_counts_blocked_members(
     assert "no replacement" in err
     assert (dest / "ok.txt").read_bytes() == b"y"
     assert not (dest / "later.txt").exists()
+
+
+def test_extract_abort_on_both_kinds_warns_about_each(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # --stop-on-error replaces blocked-member only: the name event has no replacement,
+    # and the warning says so whenever one is given.
+    archive = _zip(tmp_path / "t.zip", {"ok.txt": b"y"})
+    main(
+        [
+            "x",
+            str(archive),
+            "-d",
+            str(tmp_path / "out"),
+            "--abort-on",
+            "blocked-member",
+            "--abort-on",
+            "name-collision",
+        ]
+    )
+    err = capsys.readouterr().err
+    assert "use --stop-on-error for blocked-member" in err
+    assert "name-collision and name-sanitized have no replacement" in err
 
 
 def test_extract_unknown_abort_on_event_is_usage_error(tmp_path: Path) -> None:
