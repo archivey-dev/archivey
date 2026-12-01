@@ -137,8 +137,9 @@ and the files already written stay on disk.
 Until 0.6.0, three arguments did this job: `on_error`, `on_blocked` and `abort_on`. They still work
 in the 0.6 releases, with a `DeprecationWarning`, and 0.7.0 removes them. Two `abort_on` events
 have no `on_problem` value. Instead of `"name_collision"`, keep the default `overwrite="error"`: a
-second member at the same path then fails. Instead of `"name_sanitized"`, read
-`ExtractionResult.rewrites` in the report.
+member whose name lands on a file already written under another spelling then fails. A name stored
+twice is not one (the later copy replaces the earlier, which is `SUPERSEDED`), and two directories
+at one path merge. Instead of `"name_sanitized"`, read `ExtractionResult.rewrites` in the report.
 
 Each of these strings is also an enum value, so `policy=archivey.ExtractionPolicy.STRICT` works as
 well as `policy="strict"`. The enums are `ExtractionPolicy`, `OverwritePolicy` and `OnProblem`. The
@@ -262,15 +263,16 @@ link is refused too. Changing a hard link's target in a filter does nothing.
 A refused member isn't written, and the rest of the archive still extracts. Then the call raises
 `FilterRejectionError`, or the member's own error when a failed member came first. Its `report`
 attribute is the report the call would have returned, with one result for each member: the path it
-was written to in `result.path` and the member as the archive stored it in `result.member`. That
-shows what was refused:
+was written to in `result.path` and the member as the archive stored it in `result.member`. A failed
+write raises a plain `OSError`, which carries the report the same way. An exception of your own that
+refuses new attributes, raised from a filter, is raised without one. This shows what was refused:
 
 ```python
 with archivey.open_archive("download.zip") as archive:
     try:
         report = archive.extract_all("out/")
-    except archivey.ArchiveyError as e:
-        report = e.report
+    except (archivey.ArchiveyError, OSError) as e:
+        report = getattr(e, "report", None)
         if report is None:  # not the end-of-call error: the run stopped early
             raise
         for result in report:
