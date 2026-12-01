@@ -816,6 +816,9 @@ class ReaderContext:
         charge_key_derivation: Callable[[int], None] | None = None,
     ) -> None:
         self._encoding = encoding
+        # The fallback codec each text decode_name returned went through, for the
+        # listing's MEMBER_NAME_FALLBACK_ENCODING report (``_decoded_with``).
+        self._fallback_codecs: dict[str, str] = {}
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -1234,14 +1237,32 @@ class ReaderContext:
         no byte is lost. A listed member whose ``raw_name`` is not valid UTF-8 is
         reported as ``MEMBER_NAME_FALLBACK_ENCODING``, naming the codec this method
         would use for it, when the format sets ``uses_encoding``: set ``raw_name`` to
-        the stored bytes.
+        the stored bytes. The report names the codec this method used for the member's
+        name, or for one ``/``-separated part of it when the reader decodes a path a
+        component at a time; for a name it did not return, the codec it would use for
+        ``raw_name``.
         """
         codec = self._fallback_codec(raw)
         if codec is None:
             return raw.decode("utf-8")
         if codec == "surrogateescape":
-            return raw.decode("utf-8", errors="surrogateescape")
-        return raw.decode(codec, errors="surrogateescape")
+            text = raw.decode("utf-8", errors="surrogateescape")
+        else:
+            text = raw.decode(codec, errors="surrogateescape")
+        self._fallback_codecs.setdefault(text, codec)
+        return text
+
+    def _decoded_with(self, name: str) -> str | None:
+        """The fallback codec :meth:`decode_name` used for ``name``, or for the first
+        of its ``/``-separated parts it returned (a reader that decodes a path one
+        component at a time), or ``None`` when it returned none of them."""
+        codecs = self._fallback_codecs
+        if not codecs:
+            return None
+        codec = codecs.get(name)
+        if codec is None:
+            codec = next((codecs[p] for p in name.split("/") if p in codecs), None)
+        return codec
 
     def _fallback_codec(self, raw: bytes) -> str | None:
         """The codec :meth:`decode_name` decodes ``raw`` with: ``None`` for valid
