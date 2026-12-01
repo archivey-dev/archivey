@@ -1369,11 +1369,11 @@ describe:
 | `"keep_partial"` | `OnError.KEEP_PARTIAL`, `OnBlocked.SKIP` | Returns the report |
 
 Always-stop errors (limits, a halting diagnostic, damage that ends the member list) stop
-the run under every value. So does an exception that the caller's `on_progress` or `on_source_read`
-raises: it is the caller's own and says nothing about a member, so it is raised as
-itself. `on_error=`, `on_blocked=` and `abort_on=` SHALL keep their
-0.5 meaning and defaults through 0.6, each with a `DeprecationWarning` naming
-`on_problem=`; passing one with `on_problem=` SHALL raise `ArchiveyUsageError`.
+the run under every value. So does an exception that the caller's `on_progress` or
+`on_source_read` raises: it is the caller's own and says nothing about a member, so it
+is raised as itself. `on_error=`, `on_blocked=` and `abort_on=` SHALL keep their 0.5
+meaning and defaults through 0.6, each with a `DeprecationWarning` naming `on_problem=`;
+passing one with `on_problem=` SHALL raise `ArchiveyUsageError`.
 
 #### Scenario: on_problem values
 
