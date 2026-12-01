@@ -633,8 +633,11 @@ keeps the raw markdown readable, and it nests a finding's heading under the body
 
 Agents post through the maintainer's account, so the avatar says `davitf` on most
 threads; the header is what makes them scannable. The attribution line names the tool
-you run in, like the footer, and the model behind it when your session tells you which
-one it is: `**Claude Code** · <model> · ...` (leave the model out rather than guess it).
+you run in, like the footer, and the model behind it: `**Codex** · <model> · ...`. Every
+host names its model, Codex and Antigravity included, so the maintainer can compare
+reviewers later. Give the name your session or the user tells you, with the effort or
+mode when you know it (`GPT 6.2 Sol, medium`). When nothing tells you, write
+`model not stated` in that slot rather than guess a name.
 The examples above say **Claude Code**; a Cursor review says **Cursor**. The model goes
 here, not in the footer, because the footer line is matched verbatim by the posting
 tools. Keep the attribution to one line; the detail belongs under it.
