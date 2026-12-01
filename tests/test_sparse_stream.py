@@ -12,6 +12,7 @@ import pytest
 
 from archivey.internal.streams.streamtools import SparseStream
 from tests.memory_util import traced_peak
+from tests.streams_util import OverReadsOnce
 
 
 class _ForwardOnly(io.RawIOBase):
@@ -331,3 +332,14 @@ def test_matches_tarfile_sparse_expansion(tmp_path: Path) -> None:
             inner, [o for o, _ in sparse], [n for _, n in sparse], info.size
         )
         assert stream.read() == expected
+
+
+def test_a_retry_after_an_over_read_skip_raises() -> None:
+    """A forward-only inner that over-read during a skip is past the chunk: the
+    retry refuses rather than reading the wrong stored bytes."""
+    stream = SparseStream(OverReadsOnce(b"abcdefgh"), [0, 10], [4, 4], 14)  # type: ignore[arg-type]
+    stream.seek(12)
+    with pytest.raises(ValueError, match="returned"):
+        stream.read(1)
+    with pytest.raises(ValueError, match="past"):
+        stream.read(1)
