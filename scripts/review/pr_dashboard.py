@@ -17,10 +17,10 @@ One row per pull request:
   came after each approval. Only the labels approve, so that the implementer can
   withdraw an approval by taking its label off after a significant change. The review
   loop puts `ok:opus` on with an approving round and takes it off with a failing one;
-  whoever adds another model's label posts an approval comment (`APPROVAL_MARKER`)
-  naming the commit approved. The commit count starts from that comment's SHA, else
-  (for `ok:opus`) the last approving round's, else the model's latest approving
-  review's, else the label's time by commit date. Light and standard need `ok:opus`;
+  this script does the same for the other models from their own reviews
+  (`label_changes`). The commit count starts from the last approving round's SHA (for
+  `ok:opus`), else the model's latest approving review's, else the label's time by
+  commit date. Light and standard need `ok:opus`;
   deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on.
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
@@ -81,11 +81,8 @@ STATUS_CONTEXT = "approvals"
 #: Put on a deep pull request by the maintainer when Opus alone is enough (a port, or a
 #: public name the deep-reviewed plan already covers).
 WAIVER_LABEL = "second-model: waived"
-#: An approval comment's first line: `<!-- archivey-approval model=codex sha=<sha> -->`.
-#: Whoever adds an `ok:<model>` label posts one naming the commit approved.
-APPROVAL_MARKER = "<!-- archivey-approval"
-#: Who may post one: agents post through the maintainer's account.
-APPROVAL_AUTHORS = frozenset({MAINTAINER, *WORKFLOW_AUTHORS})
+#: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
+LABEL_WINDOW = 100
 
 _FIELD = re.compile(r"(\w+)=(\S+)")
 _REVIEW_HEAD = re.compile(
@@ -175,9 +172,8 @@ def _commits_after_time(commits: list[dict], at: str) -> int:
 def _records(pr: dict) -> dict[str, tuple[str, str]]:
     """The approved commit each model's latest approval names: ``(kind, sha)``.
 
-    An approval comment (`APPROVAL_MARKER`) by a trusted author wins; then, for the
-    loop, the last round's marker when its verdict approves; for another model, its
-    latest approving review. The kind only says where the SHA came from."""
+    For the loop, the last round's marker when its verdict approves; for another model,
+    its latest review when it approves. The kind only says where the SHA came from."""
     records: dict[str, tuple[str, str]] = {}
 
     rounds = []
@@ -210,18 +206,6 @@ def _records(pr: dict) -> dict[str, tuple[str, str]]:
     for model, (_, verdict, sha) in latest.items():
         if verdict == "approve" and sha:
             records[model] = ("review", sha)
-
-    # Comments come oldest first, so the last one per model wins.
-    for c in _nodes(pr, "comments"):
-        if _login(c) not in APPROVAL_AUTHORS:
-            continue
-        line = (c.get("body") or "").split("\n", 1)[0]
-        if line.startswith(APPROVAL_MARKER + " "):
-            fields = dict(_FIELD.findall(line))
-            model = fields.get("model", "")
-            sha = fields.get("sha", "").rstrip("->")
-            if model in KNOWN_MODELS and sha:
-                records[model] = ("comment", sha)
     return records
 
 
@@ -230,7 +214,7 @@ def _label_times(pr: dict, kind: str) -> dict[str, str]:
     (``UnlabeledEvent``)."""
     times: dict[str, str] = {}
     for ev in _nodes(pr, "timelineItems"):
-        if ev.get("__typename", "LabeledEvent") != kind:
+        if ev.get("__typename") != kind:
             continue
         name = (ev.get("label") or {}).get("name", "")
         times[name] = max(times.get(name, ""), ev.get("createdAt") or "")
@@ -251,10 +235,13 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
     shows how many commits did. A label put on or taken off after the review is
     someone's later decision, and the review does not undo it: the implementer takes a
     label off after a significant change (`address-review-findings` §7), and only the
-    model's next
-    approving review puts it back."""
+    model's next approving review puts it back.
+
+    The query reads only the newest `LABEL_WINDOW` label events. When they fill it and
+    none is the label's, an older removal may be out of sight, so nothing is added."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     on, off = _label_times(pr, "LabeledEvent"), _label_times(pr, "UnlabeledEvent")
+    window_full = len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
     latest: dict[str, tuple[str, str]] = {}
     for r in _nodes(pr, "reviews"):
         if _login(r) not in TRUSTED_REVIEWERS:
@@ -271,7 +258,8 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
         at, verdict = latest[model]
         label = f"ok:{model}"
         if verdict == "approve":
-            if label not in labels and at > off.get(label, ""):
+            unknown = window_full and label not in on and label not in off
+            if label not in labels and not unknown and at > off.get(label, ""):
                 changes.append(("add", label))
         elif label in labels and at > on.get(label, ""):
             changes.append(("remove", label))
@@ -669,25 +657,39 @@ def write(repo: str, body: str) -> str:
     return f"updated {issue['html_url']}"
 
 
-def sync_labels(repo: str, number: int, changes: list[tuple[str, str]]) -> None:
-    """Put on or take off the labels `label_changes` named."""
+def sync_labels(
+    repo: str, number: int, changes: list[tuple[str, str]]
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Put on or take off the labels `label_changes` named: ``(applied, errors)``.
+
+    A failed removal counts as applied (the label is most likely gone already); a
+    failed addition is left out and reported, so one pull request's failure does not
+    stop the others' rows and statuses."""
+    applied, errors = [], []
     for action, label in changes:
-        if action == "add":
-            _gh(
-                "api",
-                "--method",
-                "POST",
-                f"repos/{repo}/issues/{number}/labels",
-                "-f",
-                f"labels[]={label}",
-            )
-        else:
-            _gh(
-                "api",
-                "--method",
-                "DELETE",
-                f"repos/{repo}/issues/{number}/labels/{label}",
-            )
+        try:
+            if action == "add":
+                _gh(
+                    "api",
+                    "--method",
+                    "POST",
+                    f"repos/{repo}/issues/{number}/labels",
+                    "-f",
+                    f"labels[]={label}",
+                )
+            else:
+                _gh(
+                    "api",
+                    "--method",
+                    "DELETE",
+                    f"repos/{repo}/issues/{number}/labels/{label}",
+                )
+        except subprocess.CalledProcessError as exc:
+            if action == "add":
+                errors.append(f"#{number}: could not add {label}: {exc}")
+                continue
+        applied.append((action, label))
+    return applied, errors
 
 
 def post_statuses(repo: str, rows: list[Row], target_url: str) -> list[str]:
@@ -727,13 +729,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     prs = fetch(args.repo)
-    labelled = []
+    labelled, errors = [], []
     for pr in prs:
         changes = label_changes(pr)
         if not changes:
             continue
         if not args.dry_run:
-            sync_labels(args.repo, pr["number"], changes)
+            changes, failed = sync_labels(args.repo, pr["number"], changes)
+            errors += failed
         apply_label_changes(pr, changes)
         labelled += [f"#{pr['number']}: {a} {lb}" for a, lb in changes]
     rows = summarize_all(prs)
@@ -752,7 +755,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"- label {line}")
     for line in post_statuses(args.repo, rows, result.split(" ", 1)[1]):
         print(f"- {STATUS_CONTEXT} {line}")
-    return 0
+    for line in errors:
+        print(f"::error::{line}", file=sys.stderr)
+    # A `pull_request_target` run's check sits on one pull request's head, and another
+    # pull request's failure must not turn it red; the annotation still shows it.
+    on_a_head = os.environ.get("GITHUB_EVENT_NAME") == "pull_request_target"
+    return 1 if errors and not on_a_head else 0
 
 
 if __name__ == "__main__":

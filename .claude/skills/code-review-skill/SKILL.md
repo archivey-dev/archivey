@@ -728,8 +728,10 @@ For that to work, the review must be one the workflow can read:
   bold on the attribution line: `## Round 2 · ✅ Approve` and then `**Codex** · …`. The
   workflow reads the model from that bold name and the commit from the review itself,
   and the dashboard counts the commits pushed after it.
-- **On the head you reviewed.** If someone pushed since, say so in the review and give
-  a verdict that does not approve, since nothing reviewed the new head.
+- **Pinned to the commit you read.** Pass it as `commit_id` to
+  `POST /repos/{owner}/{repo}/pulls/{number}/reviews`, or as `commitID` when you create
+  the pending review through MCP. Commits pushed after it then show on the dashboard as
+  commits since the approval.
 
 Do not add or remove an `ok:` label yourself.
 

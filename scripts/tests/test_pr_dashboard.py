@@ -123,7 +123,8 @@ def node(
         },
         "timelineItems": {
             "nodes": [
-                {"createdAt": at, "label": {"name": n}} for n, at in labeled or []
+                {"__typename": "LabeledEvent", "createdAt": at, "label": {"name": n}}
+                for n, at in labeled or []
             ]
             + [
                 {"__typename": "UnlabeledEvent", "createdAt": at, "label": {"name": n}}
@@ -221,14 +222,12 @@ def test_second_model_label_counts_from_its_approving_review() -> None:
     assert row.approved
 
 
-def test_an_approval_comment_names_the_approved_commit() -> None:
-    comments = [
-        approval("antigravity", SHAS[1]),
-        approval("antigravity", SHAS[3]),
-        approval("antigravity", SHAS[4], author="someone"),  # not trusted
-    ]
-    row = dash.summarize(node(labels=("ok:antigravity",), comments=comments))
-    assert row.approvals == {"antigravity": 1}
+def test_an_old_approval_comment_does_not_override_the_latest_review() -> None:
+    """Approval comments are gone: the review records its own commit."""
+    comments = [approval("codex", SHAS[0])]
+    reviews = [review("Codex", "✅ Approve", SHAS[4])]
+    row = dash.summarize(node(labels=("ok:codex",), comments=comments, reviews=reviews))
+    assert row.approvals == {"codex": 0}
 
 
 def test_without_a_record_commits_count_from_the_label_time() -> None:
@@ -316,6 +315,18 @@ def test_a_label_taken_off_after_the_approval_stays_off() -> None:
     reviews.append(review("Codex", "✅ Approve", SHAS[4], "2026-11-29T13:00:00Z"))
     removed = node(reviews=reviews, unlabeled=[("ok:codex", "2026-11-29T12:00:00Z")])
     assert dash.label_changes(removed) == [("add", "ok:codex")]
+
+
+def test_a_full_label_window_without_the_removal_adds_nothing() -> None:
+    """The query sees the last 100 label events; a removal older than that is unknown,
+    and an old approval must not undo it."""
+    reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z")]
+    busy = [("review", f"2026-11-29T1{i % 10}:00:00Z") for i in range(100)]
+    full = node(reviews=reviews, labeled=busy)
+    assert dash.label_changes(full) == []
+    assert dash.label_changes(node(reviews=reviews, labeled=busy[:99])) == [
+        ("add", "ok:codex")
+    ]
 
 
 def test_only_trusted_reviews_of_second_models_set_labels() -> None:
@@ -473,3 +484,22 @@ def test_same_content_ignores_the_timestamp() -> None:
     assert old != new
     assert dash.same_content(old, new)
     assert not dash.same_content(old, dash.render(dash.summarize_all([node(2)]), "x"))
+
+
+def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
+    """A label already gone counts as removed; a failed add is reported, not applied."""
+    import subprocess
+
+    def failing(*args: str, stdin: str | None = None) -> str:
+        raise subprocess.CalledProcessError(1, ["gh", *args])
+
+    monkeypatch.setattr(dash, "_gh", failing)
+    applied, errors = dash.sync_labels(
+        "o/r", 7, [("remove", "ok:codex"), ("add", "ok:antigravity")]
+    )
+    assert applied == [("remove", "ok:codex")]
+    assert len(errors) == 1 and "ok:antigravity" in errors[0]
+
+
+def test_the_label_window_matches_the_query() -> None:
+    assert f"UNLABELED_EVENT], last: {dash.LABEL_WINDOW})" in dash.QUERY
