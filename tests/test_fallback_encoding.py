@@ -259,6 +259,26 @@ def test_a_name_through_the_fallback_is_reported_with_its_codec(build, own) -> N
     assert _name_encodings(build("caf\u00e9".encode()), config=config) == [None]
 
 
+@pytest.mark.parametrize("config", [None, ArchiveyConfig(fallback_encoding="cp1252")])
+def test_an_iso_name_carries_the_codec_it_reports(
+    config: ArchiveyConfig | None,
+) -> None:
+    """ISO reports its own fallback names; the member carries the same codec."""
+    from tests.iso_minimal import minimal_iso
+
+    data = minimal_iso(name=b"\xe9A.TXT;1")
+    reported = _fallbacks(data, config=config)
+    assert reported == ["surrogateescape" if config is None else "cp1252"]
+    assert _name_encodings(data, config=config) == reported
+
+
+def test_name_encoding_is_keyword_only() -> None:
+    """``size`` keeps its 0.5 position: the new field takes no positional argument."""
+    member = archivey.ArchiveMember(archivey.MemberType.FILE, "a", b"a", 10)
+    assert member.size == 10
+    assert member.name_encoding is None
+
+
 def _name_encodings(data: bytes, **kwargs: object) -> list[str | None]:
     """Each file member's ``name_encoding``, in order."""
     with archivey.open_archive(io.BytesIO(data), **kwargs) as reader:  # type: ignore[arg-type]

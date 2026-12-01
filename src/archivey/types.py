@@ -1500,7 +1500,7 @@ class ArchiveMember:
       ``|target`` after the name (kept when a ``0x7C`` byte in the name is the
       second byte of a cp932 character, as the cut cannot be placed in the bytes)."""
 
-    name_encoding: str | None = None
+    name_encoding: str | None = field(default=None, kw_only=True)
     """The codec that decoded ``name`` when its stored bytes are not valid UTF-8 and
     the format declares no encoding for them: the caller's ``fallback_encoding``, the
     format's own fallback (``cp437`` for a ZIP name), or ``"surrogateescape"`` (UTF-8,

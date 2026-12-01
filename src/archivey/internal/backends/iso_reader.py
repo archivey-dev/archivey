@@ -1872,6 +1872,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         elif self._namespace in ("rock_ridge", "iso9660") and member.raw_name:
             codec = self._fallback_codec(member.raw_name)
             if codec is not None:
+                member.name_encoding = codec
                 how = (
                     "with surrogate escapes"
                     if codec == "surrogateescape"
