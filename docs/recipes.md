@@ -461,9 +461,9 @@ default `policy="strict"` refuses or rewrites every kind of unsafe member archiv
 whose name lands on a file already written under another spelling (`a.txt` and `A.txt`), because
 `overwrite` stays `"error"`. A name stored twice is not one: the later copy replaces the earlier,
 as tar does. On any exception, including a limit, the staging folder and everything in it are
-deleted, read-only files too. If a file still can't be deleted, the extraction's error is still the
-one raised, with a note naming the folder left behind. The staging folder is in the
-destination's parent, so the final `rename` doesn't copy anything. It fails if `dest` is a file or
+deleted, read-only files too. If the cleanup fails anyway, the extraction's error is still the one
+raised, with a note naming the folder left behind: have something remove that folder later, such as
+a job that clears old `.upload-` folders. The staging folder is in the destination's parent, so the final `rename` doesn't copy anything. It fails if `dest` is a file or
 a folder with anything in it. An empty folder at `dest` is replaced on Linux and macOS, and refused
 on Windows. The function returns the paths it wrote, under `dest`: the report's own paths name the
 staging folder, which is gone by then. `dest` keeps the staging folder's permissions, readable by
