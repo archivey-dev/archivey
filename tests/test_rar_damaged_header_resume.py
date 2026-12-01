@@ -25,8 +25,13 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal.backends.rar_forward import KEEP_BYTES
-from archivey.internal.backends.rar_parser import RarArchive, parse_rar_archive
+from archivey.internal.backends.rar_parser import (
+    RarArchive,
+    parse_rar_archive,
+    parse_rar_volumes,
+)
 from tests.conftest import requires, requires_binary
+from tests.streams_util import open_mode
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 _NAMES = [
@@ -100,7 +105,9 @@ def _read_pass(
     diagnostic codes, then the error that ended the pass."""
     seen: list[tuple[str, object, list[str]]] = []
     error: BaseException | None = None
-    with open_archive(source, streaming=streaming, config=config) as reader:  # type: ignore[arg-type]
+    with open_archive(
+        source, **open_mode(source, streaming=streaming), config=config
+    ) as reader:  # type: ignore[arg-type]
         try:
             for member, stream in reader.stream_members():
                 if stream is None:
@@ -383,19 +390,29 @@ def _block(body: bytes) -> bytes:
     return struct.pack("<I", zlib.crc32(framed)) + framed
 
 
-def _stored(name: str, data: bytes, *, crc: bool = True) -> bytes:
-    """A stored RAR5 FILE header and its data; ``crc=False`` stores no digest."""
+def _stored(
+    name: str,
+    data: bytes,
+    *,
+    crc: bool = True,
+    header_flags: int = 0x02,
+    solid: bool = False,
+) -> bytes:
+    """A stored RAR5 FILE header and its data; ``crc=False`` stores no digest.
+    ``header_flags`` are the common header flags (``0x02``: a data area).
+    ``solid`` sets the file's own solid flag: it decodes on top of the members
+    before it."""
     fields = (
         _vint(4 if crc else 0)  # file flags: CRC32
         + _vint(len(data))
         + _vint(0o100644)
         + (struct.pack("<I", zlib.crc32(data)) if crc else b"")
-        + _vint(0)  # stored
+        + _vint(0x40 if solid else 0)  # stored, and the file's solid flag
         + _vint(1)  # Unix
         + _vint(len(name))
         + name.encode()
     )
-    return _block(b"\x02\x02" + _vint(len(data)) + fields) + data
+    return _block(b"\x02" + _vint(header_flags) + _vint(len(data)) + fields) + data
 
 
 def _archive(*files: bytes, solid: bool = False) -> bytes:
@@ -431,10 +448,12 @@ def test_nine_damaged_headers_in_a_row_stop_the_walk() -> None:
 # RAR 1.5-4 archives built by hand (CRC16 headers), for the two-header rule.
 
 
-def _rar3_stored(name: str, data: bytes, *, pack_size: int | None = None) -> bytes:
+def _rar3_stored(
+    name: str, data: bytes, *, pack_size: int | None = None, flags: int = 0
+) -> bytes:
     """A stored RAR 1.5-4 FILE header and its data. ``pack_size`` overrides the
     PACK_SIZE field after the CRC16 is computed over the true one, as damage to it
-    would."""
+    would. ``flags`` are added to the header flags (``0x02``: SPLIT_AFTER)."""
     encoded = name.encode()
 
     def body(size: int) -> bytes:
@@ -451,13 +470,21 @@ def _rar3_stored(name: str, data: bytes, *, pack_size: int | None = None) -> byt
             0o100644,
         )
         return (
-            struct.pack("<BHH", 0x74, 0x8000, 7 + len(fixed) + len(encoded))
+            struct.pack("<BHH", 0x74, 0x8000 | flags, 7 + len(fixed) + len(encoded))
             + fixed
             + encoded
         )
 
     crc = struct.pack("<H", zlib.crc32(body(len(data))) & 0xFFFF)
     return crc + body(len(data) if pack_size is None else pack_size) + data
+
+
+def _rar3_damaged(name: str, data: bytes) -> bytes:
+    """:func:`_rar3_stored` with the first byte of the name changed to ``X`` after
+    the CRC16 is computed: the header fails its CRC, and its sizes still hold."""
+    header = bytearray(_rar3_stored(name, data))
+    header[header.index(name.encode())] = ord("X")
+    return bytes(header)
 
 
 def _rar3_start() -> bytes:
@@ -499,6 +526,51 @@ def test_rar4_a_landing_followed_by_the_clean_end_is_followed(tail: str) -> None
     archive = _parse(_rar3_landing(after))
     assert [m.filename for m in archive.members] == ["a.txt", "b.bin", "fake"]
     assert [m.header_damaged for m in archive.members] == [False, True, False]
+
+
+def test_rar4_a_damaged_second_header_that_leads_to_the_clean_end_confirms() -> None:
+    """The header after a damaged one passes, and the one after that is damaged too,
+    with sizes that lead to an intact end block with only zeros after it. That clean
+    end confirms the second damaged header, as it confirms a first one, so the walk
+    follows both, in default and in salvage mode."""
+    data = (
+        _rar3_start()
+        + _rar3_stored("a.txt", b"a")
+        + _rar3_damaged("b.txt", b"bb")
+        + _rar3_stored("c.txt", b"ccc")
+        + _rar3_damaged("d.txt", b"dddd")
+        + _rar3_end()
+        + bytes(16)
+    )
+    expected = ["a.txt", "X.txt", "c.txt", "X.txt"]
+    archive = _parse(data)
+    assert [m.filename for m in archive.members] == expected
+    assert [m.header_damaged for m in archive.members] == [False, True, False, True]
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    assert names == expected
+
+
+def test_rar4_a_found_header_whose_next_damaged_header_leads_to_the_clean_end() -> None:
+    """Salvage finds an intact header past bytes it cannot follow. The header after
+    it is damaged, with sizes that lead to the clean end: that confirms the found
+    header, as an intact second header would, and the damaged one is followed."""
+    data = (
+        _rar3_start()
+        + _rar3_stored("a.txt", b"a")
+        + bytes(40)
+        + _rar3_stored("c.txt", b"ccc")
+        + _rar3_damaged("d.txt", b"dddd")
+        + _rar3_end()
+        + bytes(16)
+    )
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+        raw = {m.filename: m for m in reader._archive.members}  # type: ignore[attr-defined]
+    assert names == ["a.txt", "c.txt", "X.txt"]
+    found = raw["c.txt"].found
+    assert found is not None
+    assert found.confirmed
 
 
 def test_rar4_a_landing_whose_data_runs_past_the_end_is_not_followed() -> None:
@@ -626,7 +698,7 @@ def test_a_digest_less_solid_member_after_the_damage(
     data = _archive(
         _stored("a.txt", b"aaaa"),
         second,
-        _stored("c.txt", b"cccc", crc=False),
+        _stored("c.txt", b"cccc", crc=False, solid=True),
         solid=True,
     )
     if damaged_type == "member":
@@ -642,6 +714,35 @@ def test_a_digest_less_solid_member_after_the_damage(
             assert reader.read(last) == b"cccc"
             codes = [d.code for d in reader.diagnostics.retained]
             assert DiagnosticCode.DIGEST_UNVERIFIABLE in codes
+
+
+@pytest.mark.parametrize("damaged_type", ["member", "service"])
+@requires_binary("unrar")
+def test_a_new_solid_group_after_the_damage_reads_as_intact(
+    damaged_type: str,
+) -> None:
+    """A member with its own solid flag clear starts a new solid stream: the
+    decoder restarts there, so damage before it says nothing about its data. A
+    digest-less member that starts or continues the new group reads with no
+    ``DIGEST_UNVERIFIABLE``, after a damaged member or a skipped SERVICE header."""
+    second = _stored("b.txt", b"bbbb")
+    if damaged_type == "service":
+        second = _flip(second, 5, value=3)
+    data = _archive(
+        _stored("a.txt", b"aaaa"),
+        second,
+        _stored("c.txt", b"cccc", crc=False),
+        _stored("d.txt", b"dddd", crc=False, solid=True),
+        solid=True,
+    )
+    if damaged_type == "member":
+        data = _damage_name(data, "b.txt")
+    with open_archive(io.BytesIO(data)) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        assert reader.read(members["c.txt"]) == b"cccc"
+        assert reader.read(members["d.txt"]) == b"dddd"
+        codes = [d.code for d in reader.diagnostics.retained]
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in codes
 
 
 # ---------------------------------------------------------------------------
@@ -779,3 +880,333 @@ def test_a_file_copy_of_a_damaged_member_reports_the_damage(tmp_path: Path) -> N
             assert stream.read() == content
         codes = [d.code for d in reader.diagnostics.retained]
     assert codes.count(DiagnosticCode.MEMBER_HEADER_DAMAGED) == 1
+
+
+# ---------------------------------------------------------------------------
+# A damaged header's split flag and name do not decide the split merge
+# ---------------------------------------------------------------------------
+
+
+def _split_before_byte(data: bytes, index: int) -> tuple[int, int]:
+    """Where member ``index``'s header flags hold ``SPLIT_BEFORE``, and the bit."""
+    offset, _ = _headers(data)[index]
+    return _split_before_at(data, offset)
+
+
+def _split_before_at(data: bytes, offset: int) -> tuple[int, int]:
+    """:func:`_split_before_byte` for the header at ``offset``."""
+    if data.startswith(b"Rar!\x1a\x07\x01\x00"):
+        # CRC32, the header size vint, the type vint, then the header flags vint.
+        pos = offset + 4
+        while data[pos] & 0x80:
+            pos += 1
+        return pos + 2, 0x08
+    # CRC16, the type byte, then the flags' low byte.
+    return offset + 3, 0x01
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("fixture", _FIXTURE_FILES)
+def test_a_damaged_split_before_flag_is_ignored(fixture: str, index: int) -> None:
+    """One damaged byte sets ``SPLIT_BEFORE`` in a followed header. A continuation is
+    never in the volume of the part it continues, so the flag is wrong: the member is
+    listed on its own, flagged, and the members after it are listed too. Before,
+    the merge raised "Mismatched RAR split continuation" and nothing was listed, or
+    on the first member "Need first volume"."""
+    data = (_FIXTURES / fixture).read_bytes()
+    pos, bit = _split_before_byte(data, index)
+    damaged = _flip(data, pos, value=data[pos] | bit)
+    archive = _parse(damaged)
+    assert [m.filename for m in archive.members] == _NAMES
+    assert [m.header_damaged for m in archive.members] == [
+        i == index for i in range(len(_NAMES))
+    ]
+    assert not any(m.split_before for m in archive.members)
+    assert archive.damaged is not None
+    seen, error = _read_pass(io.BytesIO(damaged))
+    assert [name for name, _, _ in seen] == _NAMES
+    assert isinstance(error, CorruptionError)
+
+
+_VOLUME_SETS = {
+    "rar5": ["tinyvol.part1.rar", "tinyvol.part2.rar"],
+    "rar4": ["tinyvol_rnn.rar", "tinyvol_rnn.r00"],
+}
+
+
+@pytest.mark.parametrize("damaged_volume", [0, 1])
+@pytest.mark.parametrize("kind", sorted(_VOLUME_SETS))
+@requires_binary("unrar")
+def test_a_damaged_name_in_a_split_member_still_merges(
+    kind: str, damaged_volume: int, tmp_path: Path
+) -> None:
+    """One damaged byte in the name of a split member's header, in the first part or
+    in the continuation. The intact header's split flag decides the merge, and the
+    names are not compared: the member is listed once, flagged, and its data reads
+    in full, checked by its digest. Before, the open raised "Mismatched RAR split
+    continuation" and nothing was listed."""
+    names = _VOLUME_SETS[kind]
+    for name in names:
+        (tmp_path / name).write_bytes((_FIXTURES / name).read_bytes())
+    expected = _expected_set(tmp_path / names[0])
+    part = tmp_path / names[damaged_volume]
+    data = part.read_bytes()
+    part.write_bytes(_flip(data, data.index(b"payload.bin") + 2))
+    seen, error = _read_pass(tmp_path / names[0])
+    assert len(seen) == 1
+    _, content, codes = seen[0]
+    assert content == expected
+    assert DiagnosticCode.MEMBER_HEADER_DAMAGED.value in codes
+    assert isinstance(error, CorruptionError)
+
+
+def _expected_set(first: Path) -> bytes:
+    with open_archive(first) as reader:
+        contents = [s.read() for _, s in reader.stream_members() if s is not None]
+    assert len(contents) == 1
+    return contents[0]
+
+
+@pytest.mark.parametrize("version", ["rar5", "rar4"])
+@pytest.mark.parametrize("access", ["random", "streaming"])
+def test_a_damaged_split_after_flag_before_another_member_is_ignored(
+    version: str, access: str
+) -> None:
+    """``b.txt``'s damaged header has ``SPLIT_AFTER``, and ``c.txt`` follows it in
+    the same volume, so ``b.txt`` is not continued and its flag is wrong. Every
+    member reads, and the pass ends in ``CorruptionError``. Before, the read of
+    ``b.txt`` raised ``TruncatedError`` ("continues into a volume that is missing")
+    and ended the pass after ``a.txt``."""
+    if version == "rar5":
+        data = _archive(
+            _stored("a.txt", b"a" * 5),
+            _stored("b.txt", b"b" * 6, header_flags=0x12),
+            _stored("c.txt", b"c" * 7),
+        )
+    else:
+        data = (
+            _rar3_start()
+            + _rar3_stored("a.txt", b"a" * 5)
+            + _rar3_stored("b.txt", b"b" * 6, flags=0x02)
+            + _rar3_stored("c.txt", b"c" * 7)
+            + _rar3_end()
+        )
+    damaged = _damage_name(data, "b.txt")
+    archive = _parse(damaged)
+    assert [m.split_after for m in archive.members] == [False, False, False]
+    seen, error = _read_pass(io.BytesIO(damaged), streaming=access == "streaming")
+    assert [(name, content) for name, content, _ in seen] == [
+        ("a.txt", b"a" * 5),
+        ("X.txt", b"b" * 6),
+        ("c.txt", b"c" * 7),
+    ]
+    assert isinstance(error, CorruptionError)
+
+
+@pytest.mark.parametrize("version", ["rar5", "rar4"])
+def test_a_damaged_last_split_after_flag_yields_to_the_end_block(version: str) -> None:
+    """The last member's damaged header has ``SPLIT_AFTER``, and the intact end
+    block says no volume follows. The end block's flag is checked by its CRC, so the
+    member is complete and reads."""
+    if version == "rar5":
+        data = _archive(
+            _stored("a.txt", b"a" * 5), _stored("b.txt", b"b" * 6, header_flags=0x12)
+        )
+    else:
+        data = (
+            _rar3_start()
+            + _rar3_stored("a.txt", b"a" * 5)
+            + _rar3_stored("b.txt", b"b" * 6, flags=0x02)
+            + _rar3_end()
+        )
+    damaged = _damage_name(data, "b.txt")
+    assert not _parse(damaged).members[-1].split_after
+    seen, error = _read_pass(io.BytesIO(damaged))
+    assert [(name, content) for name, content, _ in seen] == [
+        ("a.txt", b"a" * 5),
+        ("X.txt", b"b" * 6),
+    ]
+    assert isinstance(error, CorruptionError)
+
+
+def test_an_intact_split_before_flag_is_still_refused_next_to_damage() -> None:
+    """Only a damaged header's flag is cleared. An intact ``c.txt`` with
+    ``SPLIT_BEFORE`` after a damaged ``b.txt`` in the same volume is refused, as it
+    is between two intact headers."""
+    data = _archive(
+        _stored("a.txt", b"a"),
+        _stored("b.txt", b"b"),
+        _stored("c.txt", b"c", header_flags=0x0A),
+    )
+    with pytest.raises(CorruptionError, match="Mismatched RAR split continuation"):
+        _parse(data)
+    with pytest.raises(CorruptionError, match="Mismatched RAR split continuation"):
+        _parse(_damage_name(data, "b.txt"))
+
+
+# The continuation header's offset in the second volume of each set.
+_CONTINUATION_AT = {"rar5": 25, "rar4": 20}
+
+
+@pytest.mark.parametrize("clear_flag", [False, True])
+@pytest.mark.parametrize("kind", sorted(_VOLUME_SETS))
+def test_both_damaged_split_headers_merge_only_when_both_flags_agree(
+    kind: str, clear_flag: bool
+) -> None:
+    """The name is damaged in both parts of the split member. With both split flags
+    set the parts merge into one member; with the continuation's ``SPLIT_BEFORE``
+    cleared as well the flags disagree, and the parts are listed apart. Fails if
+    the both-damaged rule takes either flag alone."""
+    first, second = (
+        _flip(data, data.index(b"payload.bin") + 2)
+        for data in ((_FIXTURES / name).read_bytes() for name in _VOLUME_SETS[kind])
+    )
+    if clear_flag:
+        pos, bit = _split_before_at(second, _CONTINUATION_AT[kind])
+        assert second[pos] & bit
+        second = _flip(second, pos, value=second[pos] & ~bit)
+    archive = parse_rar_volumes([io.BytesIO(first), io.BytesIO(second)])
+    assert all(m.header_damaged for m in archive.members)
+    if clear_flag:
+        assert len(archive.members) == 2
+        assert not archive.members[0].split_after
+        assert not archive.members[1].split_before
+    else:
+        assert len(archive.members) == 1
+        assert len(archive.members[0].data_parts) == 2
+
+
+@pytest.mark.parametrize("version", ["rar5", "rar4"])
+def test_a_cleared_split_after_does_not_ask_for_another_volume(version: str) -> None:
+    """With no end block, the volume's last member says whether another volume
+    follows. ``b.txt``'s damaged ``SPLIT_AFTER`` is proved false by ``c.txt``, so the
+    single-file archive does not end in "volume 2 is missing". Fails if the walk
+    keeps ``needs_next_volume`` from any member."""
+    if version == "rar5":
+        data = b"Rar!\x1a\x07\x01\x00" + _block(b"\x01\x00\x00")
+        data += _stored("a.txt", b"a") + _stored("b.txt", b"b", header_flags=0x12)
+        data += _stored("c.txt", b"c")
+    else:
+        data = _rar3_start() + _rar3_stored("a.txt", b"a")
+        data += _rar3_stored("b.txt", b"b", flags=0x02) + _rar3_stored("c.txt", b"c")
+    damaged = _damage_name(data, "b.txt")
+    assert not _parse(damaged).needs_next_volume
+    seen, error = _read_pass(io.BytesIO(damaged))
+    assert [name for name, _, _ in seen] == ["a.txt", "X.txt", "c.txt"]
+    assert isinstance(error, CorruptionError)
+    assert not isinstance(error, TruncatedError)
+
+
+@requires_binary("unrar")
+def test_a_new_solid_group_after_lost_bytes_reads_as_intact() -> None:
+    """Salvage searches past bytes it cannot follow and finds a file that starts a
+    new solid group. The lost bytes cannot reach that group's data, so a
+    digest-less member later in the group reads with no ``DIGEST_UNVERIFIABLE``."""
+    data = _archive(
+        _stored("a.txt", b"aaaa"),
+        _stored("c.txt", b"cccc", crc=False),
+        _stored("d.txt", b"dddd", crc=False, solid=True),
+        solid=True,
+    )
+    # 37 bytes no header search can follow, just before c.txt's header.
+    at = data.rindex(_stored("c.txt", b"cccc", crc=False)[:8])
+    data = data[:at] + bytes(37) + data[at:]
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        assert reader.read(members["d.txt"]) == b"dddd"
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in codes
+
+
+def test_a_damaged_header_that_restarts_ends_a_found_members_stream() -> None:
+    """``unrar`` decodes a damaged header from its fields as read, its solid flag
+    among them. So a found stream that runs through lost bytes is refused only up
+    to the damaged header that restarts the decoder: the members from it on are not
+    refused before any program runs (their data is still checked by their CRCs and
+    the walk's damage mark)."""
+    data = _archive(
+        _stored("a.txt", b"aaaa"),
+        _stored("x.txt", b"xxxx", solid=True),
+        _stored("d.txt", b"dddd"),
+        _stored("e.txt", b"eeee", solid=True),
+        solid=True,
+    )
+    at = data.index(_stored("x.txt", b"xxxx", solid=True))
+    data = _damage_name(data[:at] + bytes(37) + data[at:], "d.txt")
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        refused = {
+            name: reader._lost_chain_error(member, member._raw) is not None  # type: ignore[attr-defined]
+            for name, member in members.items()
+        }
+    assert refused == {"a.txt": False, "x.txt": True, "X.txt": False, "e.txt": False}
+
+
+def test_a_rar4_solid_group_after_lost_bytes_is_not_marked() -> None:
+    """The RAR 1.5-4 walk: a file found past lost bytes that starts a new solid group
+    is not marked, and neither is the next member of its group."""
+    main = struct.pack("<BHH", 0x73, 0x0008, 13) + bytes(6)  # MAIN: solid
+    start = b"Rar!\x1a\x07\x00" + struct.pack("<H", zlib.crc32(main) & 0xFFFF) + main
+    data = (
+        start
+        + _rar3_stored("a.txt", b"a")
+        + bytes(40)
+        + _rar3_stored("c.txt", b"cc")
+        + _rar3_stored("d.txt", b"ddd", flags=0x10)
+        + _rar3_end()
+    )
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        reader.members_report()
+        raw = {m.filename: m for m in reader._archive.members}  # type: ignore[attr-defined]
+    assert raw["c.txt"].found is not None
+    assert raw["c.txt"].after_damaged_header is None
+    assert raw["d.txt"].after_damaged_header is None
+
+
+def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
+    """A solid decode restarts at a file with its own solid flag clear, so a
+    member at or after that restart does not decode through an encrypted member
+    of an earlier group, and a read of it needs no password for that member. A
+    directory restarts nothing, and neither does a damaged header: its flag may be
+    the damaged byte."""
+    from types import SimpleNamespace
+
+    from archivey.internal.backends.rar_reader import RarReader
+
+    def member(
+        *,
+        solid: bool,
+        encrypted: bool = False,
+        directory: bool = False,
+        damaged: bool = False,
+    ) -> SimpleNamespace:
+        return SimpleNamespace(
+            file_solid=solid,
+            is_directory=directory,
+            is_encrypted=encrypted,
+            encryption_unknown=False,
+            damaged_header=(0, 100) if damaged else None,
+        )
+
+    secret = member(solid=False, encrypted=True)
+    after_secret = member(solid=True)
+    folder = member(solid=False, directory=True)
+    still_after = member(solid=True)
+    damaged = member(solid=False, damaged=True)
+    restart = member(solid=False)
+    in_new_group = member(solid=True)
+    reader = object.__new__(RarReader)
+    reader._archive = SimpleNamespace(  # type: ignore[assignment]
+        is_solid=True,
+        members=[
+            secret,
+            after_secret,
+            folder,
+            still_after,
+            damaged,
+            restart,
+            in_new_group,
+        ],
+    )
+    behind = reader._members_behind_encryption()
+    assert behind == {id(after_secret), id(folder), id(still_after), id(damaged)}

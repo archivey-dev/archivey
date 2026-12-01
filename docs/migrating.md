@@ -79,7 +79,7 @@ Three options to `open_archive` allow ways of reading that are off by default:
   decompresses again from the start. py7zr has no member streams.
 - **Keep several members open at once:** `concurrent_operations=True`. zipfile, tarfile and rarfile
   allow it. py7zr has no member streams.
-- **Read from a pipe:** one pass, with `streaming=True`, for TAR, ZIP, cpio, ar, deb, RPM, makeself
+- **Read from a pipe:** one pass, with `pipe=True`, for TAR, ZIP, cpio, ar, deb, RPM, makeself
   and single compressed files. tarfile reads one pass with mode `"r|*"`. zipfile, py7zr and rarfile
   can't read from a pipe.
 
@@ -192,9 +192,9 @@ every policy.
 When archivey refuses a member, it skips it and goes on with the others, then raises
 `FilterRejectionError` at the end, where tarfile's data filter raises and ends the whole extraction
 at once. `abort_on=["blocked_member"]` makes archivey stop at once too.
-If you want zipfile's renaming, pass `filter=archivey.sanitize_names`. `filter=` also takes your own
-function, which can rename, skip or change each member ([Extracting all or some
-members](extracting.md#extracting-all-or-some-members)).
+If you want zipfile's renaming, pass `filter=sanitize_names`, imported from `archivey.paths`.
+`filter=` also takes your own function, which can rename, skip or change each member ([Extracting
+all or some members](extracting.md#extracting-all-or-some-members)).
 
 zipfile and tarfile write as much as the archive holds. Archivey stops at 2 GiB written, 262,144
 members, or a member that expands more than 800 times, and all three can be changed ([Archives you

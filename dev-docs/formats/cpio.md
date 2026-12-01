@@ -10,9 +10,9 @@ a format added from outside uses, and is registered as a built-in the way ISO an
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/cpio_reader.py`, a `CpioHandler` (`SequentialFormatHandler`) and a `CpioReader` (`SequentialReader`), registered with `register_builtin_format` |
+| Read | Yes. `internal/backends/cpio_reader.py`, a `CpioHandler` (`SequentialFormatHandler`) and a `CpioReader` (`SequentialReader`), registered from core's format table |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
-| Source | A file, a stream that can seek, or a pipe (`streaming=True`). Inside any single-file compression stream (`.cpio.gz`, `.cpio.xz`, …), as TAR is |
+| Source | A file, a stream that can seek, or a pipe (`pipe=True`). Inside any single-file compression stream (`.cpio.gz`, `.cpio.xz`, …), as TAR is |
 | Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is |
 | Access cost | `DIRECT` from a source that can seek; inside a compression stream, `SOLID`, as a compressed TAR is |
 | Core dependencies | None |
@@ -89,12 +89,24 @@ archivey's hard links name an earlier member only, so:
   their copy of the data is skipped.
 - newc and crc: the reader holds the empty links back until the link with the data
   arrives, yields that one as the `FILE`, then the held ones as `HARDLINK` members to it.
-  A group whose data never arrives (an empty file) is yielded at the trailer. A second
+  A group whose data never arrives (an empty file) is yielded at the trailer, or, in
+  salvage mode, where the pass ends in the damage error with no trailer. A second
   name in the group that stores data too is a `FILE` of its own with its own bytes, as
   GNU cpio and 7-Zip extract it; later empty names link to it. Each held
   link counts toward `ListingLimits.max_members` and `ListingLimits.max_metadata_bytes`
   together with the members already listed, so a held link that takes either over
   raises `ResourceLimitError`.
+
+With `open_archive(salvage=True)`, where a header fails before the trailer, the walk
+searches forward for the next header of the variant the first header showed (`newc`
+and `crc` at 4-byte steps, `odc` at every byte; binary has no search) and lists every
+member after the damage with `MEMBER_FOUND_BY_SCAN`. A found `TRAILER!!!` ends the walk;
+the pass still ends in the first damage error (`openspec/changes/salvage-mode`, design
+decision 7). A `newc` or `crc` link the walk read and held before the damage, whose data
+no link before the damage carried, is listed then too (as an empty file, or as a link to
+a data link found past the damage) and flagged with `method="held_link"`: the default
+does not list it. A CPIO read inside another archive (a `.pkg` payload) reads forward only
+and records `SALVAGE_UNAVAILABLE`.
 
 ### 2.3 Member data
 
@@ -156,8 +168,8 @@ header can ask for:
 ## 6. Decisions
 
 - **Built in, not a separate package.** The maintainer's call (2026-10-28), as for ar.
-  The reader still imports only public names (apart from `register_builtin_format` and
-  the `override` decorator).
+  The reader still imports only public names (core's format table
+  registers its handler).
 - **The variant goes in `extra["cpio.variant"]`, not `format_version`.** A header
   variant is not a version; TAR and ar report `format_version=None` for the same reason.
 - **In newc and crc, the link with the data is listed first, as the `FILE`.** Hard links
@@ -198,4 +210,5 @@ the Commons Compress harness compare the reader with those libraries.
 - The Linux kernel's
   [initramfs buffer format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html).
 - libarchive `archive_read_support_format_cpio.c` for afio's large header.
-- `openspec/changes/plugin-api/tasks.md` §3, the reader's history as a plugin.
+- `openspec/changes/archive/2026-11-27-plugin-api/tasks.md` §3, the reader's history as
+  a plugin.

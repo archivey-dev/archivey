@@ -29,23 +29,22 @@ from archivey import (
     ContainerFormat,
     FormatDetectionError,
     FormatPolicy,
-    FormatSupport,
-    OptionalLibrary,
     PackageNotInstalledError,
     StreamFormat,
     detect_format,
     format_availability,
-    list_supported_formats,
     open_archive,
     open_stream,
 )
 from archivey.config import AcceleratorMode, RarDecompressor
+from archivey.core import list_supported_formats
+from archivey.detection import DetectionConfidence
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.brotli_codec import BrotliCodec
-from archivey.types import OptionalLibraryStr
+from archivey.types import FormatSupport, OptionalLibrary, OptionalLibraryStr
 from tests.conftest import requires, requires_binary, requires_zstd, run_7z
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
 from tests.test_format_policy import StdlibZipPlugin
@@ -206,9 +205,13 @@ def test_a_plugin_probe_does_not_run_when_its_package_is_excluded(
     # an excluded package on untrusted bytes.
     calls: list[bytes] = []
 
-    def probe(prefix: bytes) -> bool:
+    def probe(prefix: bytes) -> DetectionConfidence:
         calls.append(prefix)
-        return prefix.startswith(_MAGIC)
+        return (
+            DetectionConfidence.PROBABLE
+            if prefix.startswith(_MAGIC)
+            else DetectionConfidence.REJECTED
+        )
 
     plugin = _plugin_with("probedneedy", probe=probe, requires=("cryptography",))
     data = build_toya(_ENTRIES)

@@ -29,19 +29,16 @@ from archivey import (
     ArchiveFormat,
     ArchiveMember,
     ArchiveyUsageError,
-    CompressionAlgorithm,
     CorruptionError,
-    FormatSupport,
-    HashAlgorithm,
     MemberType,
     PackageNotInstalledError,
-    PluginContainer,
     StreamFormat,
     TruncatedError,
     detect_format,
     format_availability,
     open_archive,
 )
+from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
     DiagnosticCode,
     MemberTimestampContext,
@@ -55,6 +52,7 @@ from archivey.formats import (
     MemberData,
     MemberDigest,
     MemberRecord,
+    PluginStream,
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
@@ -66,6 +64,12 @@ from archivey.internal import format_args
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.registry import get_registry
+from archivey.types import (
+    CompressionAlgorithm,
+    FormatSupport,
+    HashAlgorithm,
+    PluginContainer,
+)
 from tests.conftest import requires, requires_zstd
 from tests.streams_util import NonSeekableBytesIO
 
@@ -192,7 +196,7 @@ def test_open_list_and_read(toya: ArchiveFormat, tmp_path: Path) -> None:
         assert reader.read("docs/a.txt") == b"alpha\n"
         with reader.open("b.bin") as stream:
             assert stream.read() == bytes(range(256)) * 4
-            assert stream.verified is archivey.Verification.CHECKSUM
+            assert stream.verified is archivey.types.Verification.CHECKSUM
         info = reader.info
         assert info.format == toya
         assert info.comment == "toy"
@@ -231,8 +235,8 @@ def test_format_spelling_and_queries(toya: ArchiveFormat, tmp_path: Path) -> Non
     with open_archive(path, format="toya") as reader:
         assert reader.format == toya
     assert format_availability("toya").support is FormatSupport.FULL
-    assert toya in archivey.list_known_formats()
-    assert toya in archivey.list_supported_formats()
+    assert toya in archivey.core.list_known_formats()
+    assert toya in archivey.core.list_supported_formats()
 
 
 def test_short_member_raises_truncated(toya: ArchiveFormat, tmp_path: Path) -> None:
@@ -382,7 +386,7 @@ def test_an_indexed_format_gets_no_compressed_forms(toya: ArchiveFormat) -> None
     gets no compressed pairs, no compound extensions and no inner magic, so a gzip
     whose decoded start is the format's magic stays a gzip."""
     toya_gz = ArchiveFormat(ToyContainer.TOYA, StreamFormat.GZIP)
-    assert toya_gz not in archivey.list_known_formats()
+    assert toya_gz not in archivey.core.list_known_formats()
     registry = get_registry()
     assert ".toya.gz" not in registry.extension_map()
     assert all(sig.format != toya for sig in registry.inner_magic_entries())
@@ -437,7 +441,9 @@ def test_the_non_seekable_reason_reaches_a_pipe(
     without one a generic reason stands in."""
     register_format(ToyHandler)
     data = build_toya(_ENTRIES)
-    with pytest.raises(archivey.StreamNotSeekableError, match="random access"):
+    with pytest.raises(
+        archivey.exceptions.StreamNotSeekableError, match="random access"
+    ):
         open_archive(NonSeekableBytesIO(data), format=ToyHandler.format)
 
     class Reasoned(PluginContainer):
@@ -451,7 +457,7 @@ def test_the_non_seekable_reason_reaches_a_pipe(
 
     register_format(ReasonedHandler)
     with pytest.raises(
-        archivey.StreamNotSeekableError, match="toy index is at the end"
+        archivey.exceptions.StreamNotSeekableError, match="toy index is at the end"
     ):
         open_archive(NonSeekableBytesIO(data), format=ReasonedHandler.format)
 
@@ -593,8 +599,8 @@ def test_unknown_format_message_lists_plugins(
 def test_registration_scope_undoes_registration() -> None:
     with registration_scope():
         register_format(ToyHandler)
-        assert TOYA in archivey.list_known_formats()
-    assert TOYA not in archivey.list_known_formats()
+        assert TOYA in archivey.core.list_known_formats()
+    assert TOYA not in archivey.core.list_known_formats()
     with pytest.raises(ArchiveyUsageError):
         format_args.coerce_archive_format("toya", call="test")
     with registration_scope():
@@ -621,8 +627,8 @@ def test_checked_counts_as_checksum(clean_registry: None, tmp_path: Path) -> Non
     _plugin_with("unhashed", reader=Unhashed)
     _plugin_with("checked", reader=Checked)
     for ext, expected in (
-        ("unhashed", archivey.Verification.LENGTH),
-        ("checked", archivey.Verification.CHECKSUM),
+        ("unhashed", archivey.types.Verification.LENGTH),
+        ("checked", archivey.types.Verification.CHECKSUM),
     ):
         path = _write(tmp_path, build_toya(_ENTRIES), f"t.{ext}")
         with open_archive(path) as reader, reader.open("docs/a.txt") as stream:
@@ -655,7 +661,7 @@ def test_a_crc32_from_open_member_is_checked(
     with open_archive(path) as reader:
         with reader.open("docs/a.txt") as stream:
             assert stream.read() == b"alpha\n"
-            assert stream.verified is archivey.Verification.CHECKSUM
+            assert stream.verified is archivey.types.Verification.CHECKSUM
         with pytest.raises(CorruptionError):
             reader.read("b.bin")
 
@@ -703,7 +709,7 @@ def test_a_listed_and_an_opened_crc32_are_both_checked(
         if fails is None:
             with reader.open("docs/a.txt") as stream:
                 assert stream.read() == b"alpha\n"
-                assert stream.verified is archivey.Verification.CHECKSUM
+                assert stream.verified is archivey.types.Verification.CHECKSUM
         else:
             # The error names the value that failed.
             with pytest.raises(CorruptionError, match=fails):
@@ -779,7 +785,7 @@ def test_a_listed_name_outside_hashalgorithm_uses_the_plugins_hasher(
         if fails is None:
             with reader.open("docs/a.txt") as stream:
                 assert stream.read() == b"alpha\n"
-                assert stream.verified is archivey.Verification.CHECKSUM
+                assert stream.verified is archivey.types.Verification.CHECKSUM
         else:
             with pytest.raises(CorruptionError, match=fails):
                 reader.read("docs/a.txt")
@@ -817,7 +823,7 @@ def test_a_listed_name_archivey_can_hash_keeps_archiveys_hasher(
     path = _write(tmp_path, build_toya(_ENTRIES), "t.listedsha1")
     with open_archive(path) as reader, reader.open("docs/a.txt") as stream:
         assert stream.read() == b"alpha\n"
-        assert stream.verified is archivey.Verification.CHECKSUM
+        assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 def test_long_member_raises_corruption(clean_registry: None, tmp_path: Path) -> None:
@@ -837,9 +843,13 @@ def test_long_member_raises_corruption(clean_registry: None, tmp_path: Path) -> 
 def test_probe_detects_a_format_with_no_magic(clean_registry: None) -> None:
     seen: list[bytes] = []
 
-    def probe(prefix: bytes) -> bool:
+    def probe(prefix: bytes) -> DetectionConfidence:
         seen.append(prefix)
-        return prefix.startswith(_MAGIC)
+        return (
+            DetectionConfidence.PROBABLE
+            if prefix.startswith(_MAGIC)
+            else DetectionConfidence.REJECTED
+        )
 
     plugin = _plugin_with("probed", probe=probe)
     # Like a built-in probe, it runs on a nameless source only when asked to.
@@ -861,9 +871,9 @@ def test_probe_does_not_run_on_a_name_another_format_owns(
     # name gate must match the format, not the stream.
     calls: list[bytes] = []
 
-    def probe(prefix: bytes) -> bool:
+    def probe(prefix: bytes) -> DetectionConfidence:
         calls.append(prefix)
-        return True
+        return DetectionConfidence.PROBABLE
 
     plugin = _plugin_with("probed", probe=probe)
     data = build_toya(_ENTRIES)
@@ -871,6 +881,102 @@ def test_probe_does_not_run_on_a_name_another_format_owns(
     assert not calls
     assert detect_format(_write(tmp_path, data, "a.probed")).format == plugin.format
     assert calls
+
+
+def test_a_probe_grades_its_match(clean_registry: None, tmp_path: Path) -> None:
+    """A probe answers with a verdict: ``REJECTED`` for no, ``GUESS`` for a weak match,
+    ``PROBABLE`` for a match. Core reports the grade, and raises a weak match to
+    ``PROBABLE`` when the source's extension names the format."""
+    verdict: list[DetectionConfidence] = [DetectionConfidence.GUESS]
+
+    def probe(prefix: bytes) -> DetectionConfidence:
+        return verdict[0] if prefix.startswith(_MAGIC) else DetectionConfidence.REJECTED
+
+    plugin = _plugin_with("graded", probe=probe)
+    data = build_toya(_ENTRIES)
+    config = archivey.ArchiveyConfig(always_probe_content=True)
+    info = detect_format(io.BytesIO(data), config=config)
+    assert (info.format, info.confidence) == (plugin.format, DetectionConfidence.GUESS)
+    named = detect_format(_write(tmp_path, data, "a.graded"))
+    assert (named.format, named.confidence) == (
+        plugin.format,
+        DetectionConfidence.PROBABLE,
+    )
+    verdict[0] = DetectionConfidence.PROBABLE
+    info = detect_format(io.BytesIO(data), config=config)
+    assert info.confidence is DetectionConfidence.PROBABLE
+    verdict[0] = DetectionConfidence.REJECTED
+    with pytest.raises(archivey.FormatDetectionError):
+        detect_format(io.BytesIO(data), config=config)
+
+
+def test_an_indexed_probe_does_not_claim_a_compressed_stream(
+    clean_registry: None,
+) -> None:
+    """An indexed format is not read inside a compressor, so its probe does not name
+    one there: the gzip stays a gzip, even with every probe asked for."""
+    plugin = _plugin_with(
+        "indexedprobe",
+        probe=lambda prefix: (
+            DetectionConfidence.PROBABLE
+            if prefix.startswith(_MAGIC)
+            else DetectionConfidence.REJECTED
+        ),
+    )
+    config = archivey.ArchiveyConfig(always_probe_content=True)
+    data = build_toya(_ENTRIES)
+    assert detect_format(io.BytesIO(data), config=config).format == plugin.format
+    info = detect_format(io.BytesIO(gzip.compress(data, mtime=0)), config=config)
+    assert info.format == ArchiveFormat.GZ
+
+
+@pytest.mark.parametrize(
+    ("window", "whole"),
+    [
+        (DetectionConfidence.GUESS, DetectionConfidence.PROBABLE),
+        (DetectionConfidence.PROBABLE, DetectionConfidence.GUESS),
+    ],
+)
+def test_the_whole_source_verdict_is_the_one_reported(
+    clean_registry: None, window: DetectionConfidence, whole: DetectionConfidence
+) -> None:
+    """When detection runs the probe again on the whole source, that answer stands:
+    the probe has seen more."""
+    footer = b"TOYA-END"
+
+    def probe(prefix: bytes) -> DetectionConfidence:
+        if not prefix.startswith(_MAGIC):
+            return DetectionConfidence.REJECTED
+        return whole if prefix.endswith(footer) else window
+
+    plugin = _plugin_with("footed", probe=probe)
+    data = build_toya(_ENTRIES) + b"\0" * 5000 + footer
+    config = archivey.ArchiveyConfig(always_probe_content=True)
+    info = detect_format(io.BytesIO(data), config=config)
+    assert (info.format, info.confidence) == (plugin.format, whole)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [None, True, 1, "yes", DetectionConfidence.CERTAIN],
+    ids=["none", "bool", "int", "str", "certain"],
+)
+def test_a_probe_that_answers_with_no_verdict_is_no_match(
+    clean_registry: None, caplog: pytest.LogCaptureFixture, answer: object
+) -> None:
+    """A bool, as probes returned before 0.6.0, is no verdict, and neither is
+    ``None``, which a probe that forgets a ``return`` gives, nor ``CERTAIN``, which
+    only a signature gives. Each is a plugin bug: no match,
+    logged as a probe that raises is."""
+    _plugin_with("unsure", probe=lambda prefix: answer)
+    config = archivey.ArchiveyConfig(always_probe_content=True)
+    with (
+        caplog.at_level(logging.DEBUG, logger="archivey.detection"),
+        pytest.raises(archivey.FormatDetectionError),
+    ):
+        detect_format(io.BytesIO(build_toya(_ENTRIES)), config=config)
+    levels = [r.levelno for r in caplog.records if "plugin probe" in r.getMessage()]
+    assert levels == [logging.WARNING]
 
 
 def test_archive_info_fields(toya: ArchiveFormat, tmp_path: Path) -> None:
@@ -885,12 +991,12 @@ def test_archive_info_fields(toya: ArchiveFormat, tmp_path: Path) -> None:
     with open_archive(path, format="solid") as reader:
         info = reader.info
         assert info.is_solid
-        assert info.cost.access_cost is archivey.AccessCost.SOLID
-        assert info.cost.listing_cost is archivey.ListingCost.REQUIRES_SCANNING
+        assert info.cost.access_cost is archivey.cost.AccessCost.SOLID
+        assert info.cost.listing_cost is archivey.cost.ListingCost.REQUIRES_SCANNING
         assert info.extra["solid.blocks"] == 1
     with open_archive(_write(tmp_path, build_toya(_ENTRIES))) as reader:
-        assert reader.info.cost.access_cost is archivey.AccessCost.DIRECT
-        assert reader.info.cost.listing_cost is archivey.ListingCost.INDEXED
+        assert reader.info.cost.access_cost is archivey.cost.AccessCost.DIRECT
+        assert reader.info.cost.listing_cost is archivey.cost.ListingCost.INDEXED
 
 
 def test_archive_info_errors_are_translated(
@@ -1083,9 +1189,11 @@ _PLAIN = b"plugin member data " * 200
 
 
 def _compressed_plugin(
-    method: CompressionAlgorithm | StreamFormat,
+    method: CompressionAlgorithm | StreamFormat | PluginStream,
     properties: bytes | None = None,
     translated: list[Exception] | None = None,
+    *,
+    one_stream: bool = False,
 ) -> type[IndexedFormatHandler]:
     """A TOYA plugin whose one member is stored compressed with ``method``; the
     member's data runs to the end of the file."""
@@ -1101,6 +1209,7 @@ def _compressed_plugin(
                     method,
                     size=member.size,
                     properties=properties,
+                    one_stream=one_stream,
                 )
             )
 
@@ -1198,7 +1307,7 @@ def test_decompress_methods(
         reader.open("m.bin") as stream,
     ):
         assert stream.read() == _PLAIN
-        assert stream.verified is archivey.Verification.CHECKSUM
+        assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 @pytest.mark.parametrize(
@@ -1400,7 +1509,7 @@ def test_decompress_stream_formats(
     path = _compressed_archive(tmp_path, _stream(method, _PLAIN))
     with open_archive(path) as reader, reader.open("m.bin") as stream:
         assert stream.read() == _PLAIN
-        assert stream.verified is archivey.Verification.CHECKSUM
+        assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 def test_decompress_stream_format_reads_as_its_files_do(
@@ -1412,6 +1521,122 @@ def test_decompress_stream_format_reads_as_its_files_do(
     register_format(_compressed_plugin(StreamFormat.BZIP2))
     with open_archive(_compressed_archive(tmp_path, stored)) as reader:
         assert reader.read("m.bin") == _PLAIN
+
+
+def _one_stream_data(method: StreamFormat, data: bytes) -> bytes:
+    if method is StreamFormat.ZSTD:
+        return _compress(CompressionAlgorithm.ZSTD, data)
+    if method is StreamFormat.LZ4:
+        return _compress(CompressionAlgorithm.LZ4, data)
+    if method is StreamFormat.BROTLI:
+        return _compress(CompressionAlgorithm.BROTLI, data)
+    return _stream(method, data)
+
+
+# Every stream format ``one_stream=True`` takes (``_ONE_STREAM_FORMATS``).
+_ONE_STREAM_PARAMS = [
+    StreamFormat.ZLIB,
+    StreamFormat.BZIP2,
+    StreamFormat.XZ,
+    StreamFormat.LZMA_ALONE,
+    pytest.param(StreamFormat.ZSTD, marks=requires_zstd()),
+    pytest.param(StreamFormat.LZ4, marks=requires("lz4")),
+    pytest.param(StreamFormat.BROTLI, marks=requires("brotli")),
+]
+
+
+def test_the_one_stream_list_is_the_tested_list() -> None:
+    from archivey.internal.format_adapter import _ONE_STREAM_FORMATS
+
+    tested = {
+        p if isinstance(p, StreamFormat) else p.values[0] for p in _ONE_STREAM_PARAMS
+    }
+    assert tested == _ONE_STREAM_FORMATS
+
+
+@pytest.mark.parametrize("tail", [b"junk", b"\x01"], ids=["junk", "one-byte"])
+@pytest.mark.parametrize("method", _ONE_STREAM_PARAMS)
+def test_one_stream_refuses_data_after_the_end(
+    clean_registry: None, tmp_path: Path, method: StreamFormat, tail: bytes
+) -> None:
+    """``one_stream=True``: the data is the stream and nothing else, as a XAR member's
+    is, so a byte after its end is damage, refused as after a ZIP member."""
+    register_format(_compressed_plugin(method, one_stream=True))
+    path = _compressed_archive(tmp_path, _one_stream_data(method, _PLAIN) + tail)
+    with open_archive(path) as reader, pytest.raises(CorruptionError):
+        reader.read("m.bin")
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        StreamFormat.XZ,
+        pytest.param(StreamFormat.ZSTD, marks=requires_zstd()),
+        pytest.param(StreamFormat.LZ4, marks=requires("lz4")),
+    ],
+)
+def test_one_stream_reads_the_continuations_its_format_defines(
+    clean_registry: None, tmp_path: Path, method: StreamFormat
+) -> None:
+    """A second xz stream (after stream padding), zstd frame or LZ4 frame is part of
+    the stream, as in a ZIP member: it reads."""
+    half = len(_PLAIN) // 2
+    padding = b"\0" * 4 if method is StreamFormat.XZ else b""
+    stored = (
+        _one_stream_data(method, _PLAIN[:half])
+        + padding
+        + _one_stream_data(method, _PLAIN[half:])
+        + padding
+    )
+    register_format(_compressed_plugin(method, one_stream=True))
+    with open_archive(_compressed_archive(tmp_path, stored)) as reader:
+        assert reader.read("m.bin") == _PLAIN
+
+
+@pytest.mark.parametrize("method", [StreamFormat.BZIP2, StreamFormat.LZMA_ALONE])
+def test_one_stream_ends_at_the_first_bzip2_or_lzma_stream(
+    clean_registry: None, tmp_path: Path, method: StreamFormat
+) -> None:
+    """Under ``one_stream=True`` a second stream is data after the end: a ``.bz2``
+    file reads on into it, a member's data does not."""
+    half = len(_PLAIN) // 2
+    stored = _stream(method, _PLAIN[:half]) + _stream(method, _PLAIN[half:])
+    register_format(_compressed_plugin(method, one_stream=True))
+    with (
+        open_archive(_compressed_archive(tmp_path, stored)) as reader,
+        pytest.raises(CorruptionError),
+    ):
+        reader.read("m.bin")
+
+
+def test_one_stream_reads_a_whole_stream(clean_registry: None, tmp_path: Path) -> None:
+    register_format(_compressed_plugin(StreamFormat.ZLIB, one_stream=True))
+    path = _compressed_archive(tmp_path, _stream(StreamFormat.ZLIB, _PLAIN))
+    with open_archive(path) as reader:
+        assert reader.read("m.bin") == _PLAIN
+        assert not reader.diagnostics.counts
+
+
+class _OneStreamPluginStream(PluginStream):
+    NOT_ONE = "one-stream-test"
+
+
+@pytest.mark.parametrize(
+    "method", [StreamFormat.GZIP, _OneStreamPluginStream.NOT_ONE], ids=["gz", "plugin"]
+)
+def test_one_stream_refuses_a_format_it_cannot_hold_to_it(
+    clean_registry: None, tmp_path: Path, method: StreamFormat | PluginStream
+) -> None:
+    """gzip's decoders skip what follows its last member, and a registered codec
+    promises nothing about it, so either is refused before any byte is decoded, not
+    read leniently."""
+    register_format(_compressed_plugin(method, one_stream=True))
+    path = _compressed_archive(tmp_path, _stream(StreamFormat.GZIP, _PLAIN) + b"junk")
+    with (
+        open_archive(path) as reader,
+        pytest.raises(archivey.UnsupportedFeatureError, match="one_stream"),
+    ):
+        reader.read("m.bin")
 
 
 @pytest.mark.parametrize(
@@ -1724,7 +1949,7 @@ def test_a_probe_that_raises_is_no_match(clean_registry: None) -> None:
 def test_a_probe_out_of_memory_propagates(clean_registry: None) -> None:
     """Only the probe's own parsing errors count as no match."""
 
-    def probe(prefix: bytes) -> bool:
+    def probe(prefix: bytes) -> DetectionConfidence:
         raise MemoryError
 
     class Starved(ToyHandler):
@@ -1760,8 +1985,11 @@ class _StatefulProbe:
 
     offset: int
 
-    def __call__(self, prefix: bytes) -> bool:
-        return struct.unpack("<I", prefix[self.offset : self.offset + 4])[0] == 1
+    def __call__(self, prefix: bytes) -> DetectionConfidence:
+        value = struct.unpack("<I", prefix[self.offset : self.offset + 4])[0]
+        return (
+            DetectionConfidence.PROBABLE if value == 1 else DetectionConfidence.REJECTED
+        )
 
 
 def test_a_raising_unhashable_probe_is_no_match(
@@ -1938,7 +2166,7 @@ def test_seekable_member_over_forward_only_stream(
         assert len(opened) == 2  # a backward seek opens the member again
         stream.seek(0)
         assert stream.read() == data
-        assert stream.verified is archivey.Verification.CHECKSUM
+        assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 def test_forward_only_stream_without_seekable_members(
@@ -2017,7 +2245,7 @@ def test_member_digest_checked(
     path = _write(tmp_path, build_toya(_ENTRIES))
     with open_archive(path) as reader, reader.open("b.bin") as stream:
         assert stream.read() == data
-        assert stream.verified is archivey.Verification.CHECKSUM
+        assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 def test_member_digest_mismatch_raises(clean_registry: None, tmp_path: Path) -> None:
@@ -2041,7 +2269,7 @@ def test_member_digest_across_seeks(clean_registry: None, tmp_path: Path) -> Non
         stream.read(300)
         stream.seek(100)  # bytes read again are not fed to the hasher twice
         assert stream.read() == data[100:]
-        assert stream.verified is archivey.Verification.CHECKSUM
+        assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 def test_seekable_member_with_no_listed_size(
@@ -2061,7 +2289,7 @@ def test_seekable_member_with_no_listed_size(
             assert stream.read(4) == data[10:14]
             stream.seek(0)
             assert stream.read() == data
-            assert stream.verified is archivey.Verification.CHECKSUM
+            assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 @pytest.mark.parametrize(
@@ -2132,7 +2360,7 @@ def test_a_hashalgorithm_name_uses_archiveys_hasher(
     path = _write(tmp_path, build_toya(_ENTRIES), "t.owncrc")
     with open_archive(path) as reader, reader.open("docs/a.txt") as stream:
         assert stream.read() == b"alpha\n"
-        assert stream.verified is archivey.Verification.CHECKSUM
+        assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 def test_member_stream_is_closed_when_a_hasher_factory_fails(
@@ -2404,7 +2632,7 @@ def test_a_report_made_while_listing_raises_under_the_policy(
     path = _write(tmp_path, data, "t.reportraise")
     with (
         open_archive(path, config=config) as reader,
-        pytest.raises(archivey.DiagnosticRaisedError, match="bad date"),
+        pytest.raises(archivey.exceptions.DiagnosticRaisedError, match="bad date"),
     ):
         reader.members()
 
@@ -2618,7 +2846,9 @@ _HOLDING_ENTRIES: list[tuple[str | bytes, MemberType, bytes]] = [
 
 
 def _toya_listing(path: Path, **limits: int) -> list[ArchiveMember]:
-    config = archivey.ArchiveyConfig(listing_limits=archivey.ListingLimits(**limits))
+    config = archivey.ArchiveyConfig(
+        listing_limits=archivey.config.ListingLimits(**limits)
+    )
     with open_archive(path, config=config) as reader:
         return reader.members()
 

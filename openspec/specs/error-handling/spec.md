@@ -106,10 +106,8 @@ as the parameter that would have allowed the operation.
 `ArchiveyUsageError` SHALL also cover:
 
 - reader-wide exclusive pass overlap (`__iter__`, `stream_members`,
-  `extract_all`, materialization, active worker calls), except the calls and passes
-  `reader-concurrency` admits beside a `stream_members()` pass under
-  `concurrent_operations=True`;
-- close overlapping an active worker call without declared concurrency;
+  `extract_all`, materialization, active worker calls), in both modes;
+- a pass started while a member stream from `open()` is still open;
 - any reader operation/property after `close()` except repeated `close()` /
   `__exit__`;
 - same-reader password-provider reentry into password-requiring work;
@@ -626,7 +624,7 @@ otherwise open the current directory as a directory archive or extract into it.
 | `ArchiveyConfig(listing_limits="x")` then listing | `ArchiveyUsageError` at construction, not `AttributeError` mid-listing |
 | `ArchiveyConfig(max_retained_diagnostic_references="x")` | `ArchiveyUsageError` at construction |
 | `ArchiveyConfig(on_diagnostic=0)` | `ArchiveyUsageError` at construction, not when the first diagnostic fires |
-| `ArchiveyConfig(rar_allow_glob_member_concatenation="false")` | `ArchiveyUsageError` at construction; the refusal is never switched off by a truthy string |
+| `ArchiveyConfig(rar_allow_glob_member_concatenation="false")` | `ArchiveyUsageError` at construction |
 | `open_archive(src, streaming="false")`, `open_stream(src, seekable=0)` | `ArchiveyUsageError` that is also a `TypeError`, naming the flag, before the source is read |
 | `ListingLimits(max_members="x")` | `ArchiveyUsageError` at construction, not `TypeError` mid-listing |
 | `DecoderLimits(max_ratio=float("nan"))` | `ArchiveyUsageError`; a NaN would leave the ratio guard switched off silently |

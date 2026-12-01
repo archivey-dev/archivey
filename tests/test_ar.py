@@ -11,8 +11,6 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
-from typing import cast
 
 import pytest
 
@@ -31,8 +29,7 @@ from archivey.formats import SequentialReader
 from archivey.internal.backends import ar_reader
 from archivey.internal.backends.ar_reader import ArReader
 from tests.memory_util import traced_peak
-from tests.public_names import assert_only_public_archivey
-from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO
+from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO, open_mode
 
 AR = archivey.ArchiveFormat.AR
 DATA = Path(__file__).parent / "fixtures" / "ar"
@@ -130,7 +127,7 @@ def test_the_dialects_hold_the_same_object() -> None:
 def test_stream_from_a_pipe(name: str) -> None:
     data = (DATA / f"{name}.a").read_bytes()
     seen: dict[str, bytes] = {}
-    with open_archive(_Pipe(data), streaming=True) as reader:
+    with open_archive(_Pipe(data), pipe=True) as reader:
         assert reader.format == AR
         for member, stream in reader.stream_members():
             assert stream is not None
@@ -144,7 +141,7 @@ def test_stream_from_a_pipe(name: str) -> None:
 def test_streams_left_unread(name: str) -> None:
     """The walk resumes after a member whose stream was not read, or read in part."""
     data = (DATA / f"{name}.a").read_bytes()
-    with open_archive(_Pipe(data), streaming=True) as reader:
+    with open_archive(_Pipe(data), pipe=True) as reader:
         names = []
         for member, stream in reader.stream_members():
             names.append(member.name)
@@ -162,7 +159,7 @@ def test_extract(tmp_path: Path, pipe: bool, name: str) -> None:
     path = DATA / f"{name}.a"
     source = _Pipe(path.read_bytes()) if pipe else path
     dest = tmp_path / "out"
-    with open_archive(source, streaming=pipe) as reader:
+    with open_archive(source, pipe=pipe) as reader:
         reader.extract_all(dest)
     for member_name in CONTENT:
         _check_content(name, (dest / member_name).read_bytes(), member_name)
@@ -199,7 +196,7 @@ def test_inside_a_compression_stream(
     path.write_bytes(data)
     fmt = archivey.ArchiveFormat(AR.container, stream)
     assert detect_format(io.BytesIO(data)).format == fmt
-    with open_archive(_Pipe(data) if pipe else path, streaming=pipe) as reader:
+    with open_archive(_Pipe(data) if pipe else path, pipe=pipe) as reader:
         assert reader.format == fmt
         seen = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert list(seen) == NAMES
@@ -249,9 +246,15 @@ def test_the_cost_follows_the_compression_layer(compressed: bool) -> None:
     with open_archive(io.BytesIO(gzip.compress(data) if compressed else data)) as r:
         cost = r.info.cost
     assert (cost.listing_cost, cost.access_cost) == (
-        (archivey.ListingCost.REQUIRES_DECOMPRESSION, archivey.AccessCost.SOLID)
+        (
+            archivey.cost.ListingCost.REQUIRES_DECOMPRESSION,
+            archivey.cost.AccessCost.SOLID,
+        )
         if compressed
-        else (archivey.ListingCost.REQUIRES_SCANNING, archivey.AccessCost.DIRECT)
+        else (
+            archivey.cost.ListingCost.REQUIRES_SCANNING,
+            archivey.cost.AccessCost.DIRECT,
+        )
     )
 
 
@@ -377,8 +380,7 @@ def test_long_name_lookup_scans_only_its_entry(
     table = _ScanSpy(b"\0a.o\0" + b"x" * (1 << 20))
     table.scans = []
     monkeypatch.setattr(ar_reader, "_NAME_END", _MatchSpy(ar_reader._NAME_END, table))
-    reader = cast("ArReader", SimpleNamespace(_dialect=None))
-    assert ArReader._short_name(reader, b"/1", table, 0) == b"a.o"
+    assert ArReader._short_name(b"/1", table, 0) == (b"a.o", "gnu", True)
     assert table.scans, "the lookup made no search the test can see"
     assert all(scan <= 16 for scan in table.scans), table.scans
 
@@ -466,7 +468,7 @@ def test_a_cut_archive_keeps_the_members_before_the_cut(
     source = _Pipe(cut) if pipe else _archive(tmp_path, cut)
     names = []
     with (
-        open_archive(source, streaming=pipe) as reader,
+        open_archive(source, pipe=pipe) as reader,
         pytest.raises(TruncatedError),
     ):
         for member, stream in reader.stream_members():
@@ -535,11 +537,23 @@ def test_the_name_table_is_charged_to_max_metadata_bytes(tmp_path: Path) -> None
     path = _archive(tmp_path, data)
 
     def config(limit: int | None) -> archivey.ArchiveyConfig:
-        limits = archivey.ListingLimits(max_metadata_bytes=limit)
+        limits = archivey.config.ListingLimits(max_metadata_bytes=limit)
         return archivey.ArchiveyConfig(listing_limits=limits)
 
     with pytest.raises(ResourceLimitError, match="max_metadata_bytes=10"):
         open_archive(path, config=config(10))
+    # The table and the member each fit the limit alone but not together: the
+    # table is charged to the same total as the listed member, so the walk that
+    # lists the member is refused. A separate budget for the table would list it.
+    table = len(b"a-long-member-name.txt/\n")
+    with open_archive(path) as reader:
+        reader.members()
+        member = reader._resource_usage().listing_metadata_bytes
+    limit = table + member - 1
+    assert max(table, member) <= limit
+    reader = open_archive(path, config=config(limit))
+    with reader, pytest.raises(ResourceLimitError, match=f"max_metadata_bytes={limit}"):
+        reader.members()
     for limit in (None, 1024):
         with open_archive(path, config=config(limit)) as reader:
             assert reader.read("a-long-member-name.txt") == b"data"
@@ -553,11 +567,6 @@ def test_a_time_past_the_datetime_range(tmp_path: Path) -> None:
         assert member.modified is None
         codes = [d.code for d in member.diagnostics]
         assert codes == [DiagnosticCode.MEMBER_TIMESTAMP_INVALID]
-
-
-def test_the_reader_uses_only_public_archivey() -> None:
-    """Written as a format added from outside would be."""
-    assert_only_public_archivey(ar_reader.__file__)
 
 
 def test_the_reader_is_a_sequential_reader() -> None:
@@ -597,7 +606,9 @@ def test_streaming_header_size_does_not_drive_the_allocation(
     def walk() -> None:
         with (
             pytest.raises(TruncatedError),
-            open_archive(source, format=fmt, streaming=True) as reader,
+            open_archive(
+                source, format=fmt, **open_mode(source, streaming=True)
+            ) as reader,
         ):
             for _member, _stream in reader.stream_members():
                 pass

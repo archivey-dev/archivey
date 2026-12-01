@@ -14,29 +14,26 @@ import pytest
 
 import archivey
 from archivey import (
-    AccessCost,
     ArchiveFormat,
     ArchiveyConfig,
     ArchiveyError,
-    CompressionAlgorithm,
     CorruptionError,
-    DecoderLimits,
     DiagnosticCode,
     DiagnosticPolicy,
-    ExtractionStatus,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
-    Verification,
     detect_format,
     open_archive,
 )
+from archivey.config import DecoderLimits
+from archivey.cost import AccessCost
 from archivey.diagnostics import UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
-from archivey.internal import native
 from archivey.internal.backends import cab_reader
 from archivey.internal.streams.codecs import deps, lzx_decoder
 from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
+from archivey.types import CompressionAlgorithm, ExtractionStatus, Verification
 from tests.cab_util import (
     FRAME,
     BitWriter,
@@ -50,6 +47,7 @@ from tests.cab_util import (
     code_lengths,
     write_cab,
 )
+from tests.kernels_util import use_python_twin
 
 LIBARCHIVE = Path(__file__).parent / "fixtures" / "external" / "cab_libarchive"
 _RNG = random.Random(7)
@@ -104,17 +102,17 @@ CASES = {"stored": CabFolder("none"), "mszip": CabFolder("mszip"), **LZX_CASES}
     params=[
         "python",
         pytest.param(
-            "archivey-codecs",
+            "archivey-speedups",
             marks=pytest.mark.skipif(
-                not deps.archivey_codecs.available(), reason="needs archivey-codecs"
+                not deps.archivey_speedups.available(), reason="needs archivey-speedups"
             ),
         ),
     ],
 )
 def lzx_kernel(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Every test with each LZX decoder: archivey's own, and archivey-codecs'."""
+    """Every test with each LZX decoder: archivey's own, and archivey-speedups'."""
     if request.param == "python":
-        monkeypatch.setattr(native, "lzx", lambda *_a, **_k: None)
+        use_python_twin(monkeypatch, "lzx")
     return request.param
 
 
@@ -226,18 +224,14 @@ def test_members_read_in_order_decode_each_frame_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = 0
-    python = LzxDecoder.decode_frame
-    kernel = native.NativeLzx.decode_frame
+    real = cab_reader._FolderStream._lzx_frame
 
-    def counting(self: LzxDecoder | native.NativeLzx, size: int) -> bytes:
+    def counting(self: cab_reader._FolderStream, size: int) -> bytes:
         nonlocal calls
         calls += 1
-        if isinstance(self, LzxDecoder):
-            return python(self, size)
-        return kernel(self, size)
+        return real(self, size)
 
-    monkeypatch.setattr(LzxDecoder, "decode_frame", counting)
-    monkeypatch.setattr(native.NativeLzx, "decode_frame", counting)
+    monkeypatch.setattr(cab_reader._FolderStream, "_lzx_frame", counting)
     raw = _case("lzx-16")
     with open_archive(io.BytesIO(raw)) as reader:
         for name in NAMES:
@@ -495,18 +489,14 @@ def test_a_refused_block_fails_only_the_members_that_reach_it(
 
 def test_an_empty_member_decodes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
-    python = LzxDecoder.decode_frame
-    kernel = native.NativeLzx.decode_frame
+    real = cab_reader._FolderStream._lzx_frame
 
-    def counting(self: LzxDecoder | native.NativeLzx, size: int) -> bytes:
+    def counting(self: cab_reader._FolderStream, size: int) -> bytes:
         nonlocal calls
         calls += 1
-        if isinstance(self, LzxDecoder):
-            return python(self, size)
-        return kernel(self, size)
+        return real(self, size)
 
-    monkeypatch.setattr(LzxDecoder, "decode_frame", counting)
-    monkeypatch.setattr(native.NativeLzx, "decode_frame", counting)
+    monkeypatch.setattr(cab_reader._FolderStream, "_lzx_frame", counting)
     files = [CabFile("a", TEXT), CabFile("empty", b"")]
     with open_archive(io.BytesIO(_cab(CabFolder("lzx"), files))) as reader:
         assert reader.read("empty") == b""
@@ -688,7 +678,7 @@ def test_kept_block_tables_are_weighed_against_max_metadata_bytes() -> None:
     raw = _shared_blocks(4, 100)
     weight = cab_reader._BLOCK_WEIGHT * 100
     config = archivey.ArchiveyConfig(
-        listing_limits=archivey.ListingLimits(max_metadata_bytes=3 * weight)
+        listing_limits=archivey.config.ListingLimits(max_metadata_bytes=3 * weight)
     )
     with open_archive(io.BytesIO(raw), config=config) as reader:
         members = reader.members()
@@ -1388,7 +1378,7 @@ def test_the_order_replay_goes_on_from_where_a_member_ends(
 
 
 def test_format_is_listed() -> None:
-    assert ArchiveFormat.CAB in archivey.list_supported_formats()
+    assert ArchiveFormat.CAB in archivey.core.list_supported_formats()
 
 
 @pytest.mark.parametrize("method", ["none", "mszip", "lzx"])

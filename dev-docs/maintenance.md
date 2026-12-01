@@ -37,11 +37,12 @@ those use the AI plan's quota.
 | `heap-corruption-soak.yml` | on demand, and on PRs that change it | no | a whole-suite pass died (exit 128 or more, or a `Fatal Python error`); see [Known issues](known-issues.md), "Intermittent Linux full-suite heap corruption" |
 | `scheduled-failure-alert.yml` | each time a watched workflow finishes a scheduled or post-merge (`push`) run on `main` | no | its own script failed. A failed scheduled run, or a failed post-merge run of a workflow that runs after a merge to `main`, opens one issue per workflow, assigned to the maintainer; each later failure comments on it and the next green scheduled run closes it. Each failure report lists the failed jobs (none when the run started no jobs or its jobs could not be read) and marks as **new** the ones the previous report did not name (`scripts/ci/scheduled_failure_alert.py`). A run red only because jobs never got a runner (cancelled before any step) changes nothing, unless the workflow's previous scheduled or post-merge run lost a job the same way; then it reports and names the lost jobs. GitHub's own failure email goes only to whoever last edited the cron line, which is often the merge-queue bot |
 | `conflict-notice.yml` | each push to `main`, and hourly | no | its own script failed; it only comments on PRs |
+| `pr-dashboard.yml` | pull request and comment events, after each review-loop or risk-label run, and every 30 minutes | no | its own script failed; it only rewrites the pinned "PR dashboard" issue, whose `Updated` line then goes stale (`scripts/review/pr_dashboard.py`) |
 | `rapidgzip-truncation-sweep.yml`, `writer-timestamps.yml` | on demand (the sweep also after a merge to `main` that changes it); never on a PR | no | investigation probes; ignore unless you are working on them |
 | `dmg-macos.yml` | weekly (Tuesday 06:41 UTC), on demand, and after a merge to `main` that changes the DMG code, its test writer or the check; never on a PR (dispatch it on the branch instead) | no | an image from `tests/dmg_build.py` failed `hdiutil verify`, `fsck_hfs -n` or its mount check, or archivey's listing of a fresh `hdiutil create` image differs from the mounted volume; the table is the run's job summary ([DMG](formats/dmg.md) §8); not a required check and not a release gate |
 | `xar-oracle.yml` | on demand only | no | an investigation probe: compares archivey's XAR reads with Apple's `xar` and bsdtar on macOS ([XAR](formats/xar.md) §3); ignore unless you are working on XAR |
 | `publish.yml` | a `v*` tag, or on demand | no | see [Release checklist](release-checklist.md) §6 |
-| `codecs-publish.yml` | a `codecs-v*` tag, on demand, and on a pull request that changes `packages/archivey-codecs/` or the workflow | no | a wheel failed to build or failed the package's tests on one platform, or the sdist or its metadata check failed; a tag or dispatch publishes archivey-codecs (see [Release checklist](release-checklist.md#archivey-codecs-releases)) |
+| `speedups-publish.yml` | a `speedups-v*` tag, on demand, and on a pull request that changes `packages/archivey-speedups/` or the workflow | no | a wheel failed to build or failed the package's tests on one platform, or the sdist or its metadata check failed; a tag or dispatch publishes archivey-speedups (see [Release checklist](release-checklist.md#archivey-speedups-releases)) |
 
 At the lower budget, review rounds are the cost to control. The implementing agent adds
 the `review` label when its PR is ready ([Review loop](review-loop.md)). To refuse a round
@@ -88,9 +89,9 @@ Atheris writes the crashing input as an artifact of the run.
 ## The benchmark went red
 
 `benchmark-wall.yml` fails when a case is slower than on the commit the last run
-measured, or a case exceeds the 13x sanity ceiling. Both commits run on the same
-runner in the same job, three times each, so a runner's speed does not move the
-comparison; the job summary has the table.
+measured, or a case exceeds the 13x sanity ceiling by at least 1 ms. Both commits run
+on the same runner in the same job, three times each, so a runner's speed does not
+move the comparison; the job summary has the table.
 
 1. Compare the failing case against the merges between the two commits named in the
    summary. If nothing in that code path changed, rerun the job once: the two commits

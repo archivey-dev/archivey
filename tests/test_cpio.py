@@ -26,13 +26,16 @@ from archivey import (
     detect_format,
     open_archive,
 )
+from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SpecialFileDataContext
 from archivey.formats import SequentialReader
-from archivey.internal.backends import cpio_reader
-from archivey.internal.backends.cpio_reader import MAX_NAME_BYTES, CpioReader
+from archivey.internal.backends.cpio_reader import (
+    MAX_NAME_BYTES,
+    CpioHandler,
+    CpioReader,
+)
 from archivey.internal.listing_limits import member_metadata_bytes
-from tests.public_names import assert_only_public_archivey
-from tests.streams_util import ShortReadBytesIO
+from tests.streams_util import ShortReadBytesIO, open_mode
 
 CPIO = archivey.ArchiveFormat.CPIO
 DATA = Path(__file__).parent / "fixtures" / "cpio"
@@ -131,7 +134,7 @@ def test_list_and_read(name: str) -> None:
         if variant == "crc":
             with reader.open("dir/blocks.bin") as stream:
                 stream.read()
-                assert stream.verified is archivey.Verification.CHECKSUM
+                assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
 @pytest.mark.parametrize("name", ARCHIVES)
@@ -142,7 +145,7 @@ def test_stream_from_a_pipe(name: str) -> None:
     members = []
     # A binary archive has no magic: on a nameless stream, detection runs no probe.
     fmt = CPIO if variant == "bin" else None
-    with open_archive(_Pipe(data), streaming=True, format=fmt) as reader:
+    with open_archive(_Pipe(data), pipe=True, format=fmt) as reader:
         assert reader.format == CPIO
         for member, stream in reader.stream_members():
             members.append(member)
@@ -165,7 +168,7 @@ def test_extract(tmp_path: Path, name: str, pipe: bool) -> None:
     data = (DATA / f"{name}.cpio").read_bytes()
     dest = tmp_path / "out"
     source = _Pipe(data) if pipe else DATA / f"{name}.cpio"
-    with open_archive(source, streaming=pipe) as reader:
+    with open_archive(source, pipe=pipe) as reader:
         reader.extract_all(dest, on_blocked="skip")
     for member_name, content in CONTENT.items():
         assert (dest / member_name).read_bytes() == content
@@ -179,7 +182,7 @@ def test_a_compressed_archive_from_a_pipe_reaches_the_checksum() -> None:
     buffer's read-ahead; that end counts as reached, so the gzip trailer raises every
     file and verify_all() fails nothing."""
     data = gzip.compress((DATA / "gnu-newc.cpio").read_bytes())
-    with open_archive(_Pipe(data), streaming=True) as reader:
+    with open_archive(_Pipe(data), pipe=True) as reader:
         report = reader.verify_all()
         files = [m for m in reader.members_report().members if m.is_file]
     assert report.failures == ()
@@ -200,7 +203,7 @@ def test_an_os_pipe(tmp_path: Path) -> None:
     try:
         with (
             open(read_fd, "rb", buffering=0) as pipe,
-            open_archive(pipe, streaming=True) as reader,
+            open_archive(pipe, pipe=True) as reader,
         ):
             names = [m.name for m, _ in reader.stream_members()]
     finally:
@@ -269,6 +272,15 @@ def _binary(name: bytes) -> bytes:
     return out
 
 
+def test_the_binary_probe_answers_with_a_verdict() -> None:
+    """The probe knows yes from no, so it answers a match or no."""
+    probe = CpioHandler.probe
+    assert probe is not None
+    assert probe(_binary(b"hello")) is archivey.detection.DetectionConfidence.PROBABLE
+    assert probe(b"\xc7\x71" + b"\0" * 30) is DetectionConfidence.REJECTED
+    assert probe(b"not a cpio archive at all") is DetectionConfidence.REJECTED
+
+
 def test_a_big_endian_binary_archive() -> None:
     """GNU cpio writes the binary header in host order; a big-endian host's archive
     starts ``71 C7`` and reads the same, as ``bin-be``."""
@@ -323,7 +335,7 @@ def test_inside_a_compression_stream(
     fmt = archivey.ArchiveFormat(CPIO.container, stream)
     assert detect_format(io.BytesIO(data)).format == fmt
     source = _Pipe(data) if pipe else io.BytesIO(data)
-    with open_archive(source, streaming=pipe) as reader:
+    with open_archive(source, pipe=pipe) as reader:
         assert reader.format == fmt
         members = []
         for member, member_stream in reader.stream_members():
@@ -403,7 +415,7 @@ def test_a_cut_archive_keeps_the_members_before_the_cut(
     source = _Pipe(cut) if pipe else _archive(tmp_path, cut)
     names = []
     with (
-        open_archive(source, streaming=pipe) as reader,
+        open_archive(source, pipe=pipe) as reader,
         pytest.raises(TruncatedError),
     ):
         for member, stream in reader.stream_members():
@@ -508,7 +520,7 @@ def test_too_many_held_links(tmp_path: Path) -> None:
     links = [(f"l{i}".encode(), _FILE, 7, 6, b"") for i in range(5)]
     data = _newc(*links, (b"data", _FILE, 7, 6, b"x"))
     config = archivey.ArchiveyConfig(
-        listing_limits=archivey.ListingLimits(max_members=2)
+        listing_limits=archivey.config.ListingLimits(max_members=2)
     )
     with (
         pytest.raises(ResourceLimitError, match="waiting for their data"),
@@ -525,7 +537,7 @@ def test_held_links_count_with_the_members_listed_before_them(tmp_path: Path) ->
     links = [(f"l{i}".encode(), _FILE, 7, 3, b"") for i in range(2)]
     data = _without_trailer(_newc(*files, *links))
     config = archivey.ArchiveyConfig(
-        listing_limits=archivey.ListingLimits(max_members=4)
+        listing_limits=archivey.config.ListingLimits(max_members=4)
     )
     with (
         pytest.raises(
@@ -547,7 +559,7 @@ def test_held_link_names_count_toward_max_metadata_bytes(tmp_path: Path) -> None
     links = [(b"%02d" % i + b"a" * 1000, _FILE, 7, 30, b"") for i in range(20)]
     data = _without_trailer(_newc(*links))
     config = archivey.ArchiveyConfig(
-        listing_limits=archivey.ListingLimits(max_metadata_bytes=10_000)
+        listing_limits=archivey.config.ListingLimits(max_metadata_bytes=10_000)
     )
     with (
         pytest.raises(ResourceLimitError, match="max_metadata_bytes=10000"),
@@ -566,7 +578,7 @@ def test_held_link_names_count_with_the_members_listed_before_them(
     links = [(b"%d" % i + b"l" * 749, _FILE, 7, 3, b"") for i in range(2)]
     data = _without_trailer(_newc(*files, *links))
     config = archivey.ArchiveyConfig(
-        listing_limits=archivey.ListingLimits(max_metadata_bytes=10_000)
+        listing_limits=archivey.config.ListingLimits(max_metadata_bytes=10_000)
     )
     with (
         pytest.raises(
@@ -599,11 +611,11 @@ def test_a_held_link_is_counted_once(tmp_path: Path) -> None:
         members = reader.members()
     weight = sum(member_metadata_bytes(m) for m in members)
     assert len(members) == 4
-    exact = archivey.ListingLimits(max_members=4, max_metadata_bytes=weight)
+    exact = archivey.config.ListingLimits(max_members=4, max_metadata_bytes=weight)
     config = archivey.ArchiveyConfig(listing_limits=exact)
     with open_archive(path, config=config) as reader:
         assert [m.name for m in reader.members()] == ["data", "l0", "l1", "l2"]
-    under = archivey.ListingLimits(max_members=4, max_metadata_bytes=weight - 1)
+    under = archivey.config.ListingLimits(max_members=4, max_metadata_bytes=weight - 1)
     config = archivey.ArchiveyConfig(listing_limits=under)
     with pytest.raises(ResourceLimitError), open_archive(path, config=config) as reader:
         reader.members()
@@ -623,7 +635,7 @@ def test_a_held_link_keeps_its_stored_name(tmp_path: Path) -> None:
     assert counts[DiagnosticCode.MEMBER_NAME_NORMALIZED] == 1
     strict = archivey.ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
     with (
-        pytest.raises(archivey.DiagnosticRaisedError),
+        pytest.raises(archivey.exceptions.DiagnosticRaisedError),
         open_archive(path, config=strict) as reader,
     ):
         reader.members()
@@ -692,9 +704,15 @@ def test_the_cost_follows_the_compression_layer(compressed: bool) -> None:
     with open_archive(io.BytesIO(gzip.compress(data) if compressed else data)) as r:
         cost = r.info.cost
     assert (cost.listing_cost, cost.access_cost) == (
-        (archivey.ListingCost.REQUIRES_DECOMPRESSION, archivey.AccessCost.SOLID)
+        (
+            archivey.cost.ListingCost.REQUIRES_DECOMPRESSION,
+            archivey.cost.AccessCost.SOLID,
+        )
         if compressed
-        else (archivey.ListingCost.REQUIRES_SCANNING, archivey.AccessCost.DIRECT)
+        else (
+            archivey.cost.ListingCost.REQUIRES_SCANNING,
+            archivey.cost.AccessCost.DIRECT,
+        )
     )
 
 
@@ -772,7 +790,7 @@ def test_afio_large_headers(tmp_path: Path) -> None:
     )
     data += bytes(-len(data) % 5120)  # afio's block size
     for source in (_archive(tmp_path, data), _Pipe(data)):
-        with open_archive(source, streaming=True) as reader:
+        with open_archive(source, **open_mode(source, streaming=True)) as reader:
             got = [
                 (m.name, m.uid, m.size, s.read()) for m, s in reader.stream_members()
             ]
@@ -834,11 +852,6 @@ def test_afio_large_header_damage(tmp_path: Path) -> None:
         opened(extra)
 
 
-def test_the_reader_uses_only_public_archivey() -> None:
-    """Written as a format added from outside would be."""
-    assert_only_public_archivey(cpio_reader.__file__)
-
-
 def test_the_reader_is_a_sequential_reader() -> None:
     assert issubclass(CpioReader, SequentialReader)
 
@@ -874,7 +887,7 @@ def _spanning_levels(data: bytes, *, streaming: bool) -> tuple[list, list]:
 
 
 _SPANNED = _newc((b"a", _FILE, 1, 1, b"first " * 400), (b"b", _FILE, 2, 1, b"x" * 9))
-_V = archivey.Verification
+_V = archivey.types.Verification
 
 
 def test_a_compressed_cpio_file_lists_at_the_codec_checksum_ceiling() -> None:

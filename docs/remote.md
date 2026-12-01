@@ -122,7 +122,7 @@ for one reader, whatever the number of member streams open at once. Past that, m
 more requests, not more memory.
 
 Archivey learns the size at open and reads by range, so a source opened this way can seek:
-`streaming=True` isn't needed, and ZIP, 7z, RAR, ISO and the other formats that need a seekable
+`pipe=True` isn't needed, and ZIP, 7z, RAR, ISO and the other formats that need a seekable
 source all work. [Choosing how to read](reading.md) applies unchanged. Reading in one pass, in
 archive order, is still the cheapest way to read many members.
 
@@ -153,7 +153,7 @@ in. `requests` counts the requests so far, and `request_start` and `request_end`
 the current one asks for:
 
 ```python
-def show(progress: archivey.SourceProgress) -> None:
+def show(progress: archivey.types.SourceProgress) -> None:
     if progress.request_done:
         print(f"request {progress.requests}: {progress.request_received} bytes")
 

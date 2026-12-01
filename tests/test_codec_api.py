@@ -26,22 +26,20 @@ from archivey import (
     DiagnosticCode,
     FormatDetectionError,
     FormatPolicy,
-    FormatSupport,
     MemberType,
     PackageNotInstalledError,
-    PluginStream,
     ResourceLimitError,
     StreamFormat,
     TruncatedError,
     UnsupportedFeatureError,
-    Verification,
     detect_format,
     format_availability,
-    list_supported_formats,
     open_archive,
     open_stream,
 )
 from archivey.config import DecoderLimits
+from archivey.core import list_supported_formats
+from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError
 from archivey.formats import (
     CodecCall,
@@ -58,6 +56,7 @@ from archivey.formats import (
 )
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
+from archivey.types import FormatSupport, PluginStream, Verification
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_api import _compressed_archive, _compressed_plugin
 from tests.test_format_api_sequential import (
@@ -350,7 +349,13 @@ class ProbedDecompressor(ToyDecompressor):
 
 class ProbedHandler(CodecHandler):
     stream_format = ProbedStream.PROBED
-    probe = staticmethod(lambda prefix: prefix.startswith(_PROBED_MAGIC))
+    probe = staticmethod(
+        lambda prefix: (
+            DetectionConfidence.PROBABLE
+            if prefix.startswith(_PROBED_MAGIC)
+            else DetectionConfidence.REJECTED
+        )
+    )
 
     def decompressor(self, call: CodecCall) -> ProbedDecompressor:
         return ProbedDecompressor()
@@ -377,6 +382,49 @@ def test_a_probe_finds_a_codec_with_no_magic(tmp_path: Path) -> None:
         assert detect_format(io.BytesIO(data), config=config).format == probed
         with open_stream(io.BytesIO(data)) as stream:
             assert stream.read() == _TEXT
+
+
+def test_a_codec_probe_grades_its_match(tmp_path: Path) -> None:
+    """A weak match on an unnamed source is a ``GUESS``; the extension raises it."""
+
+    class GuessingHandler(ProbedHandler):
+        pass
+
+    GuessingHandler.probe = staticmethod(
+        lambda prefix: (
+            DetectionConfidence.GUESS
+            if prefix.startswith(_PROBED_MAGIC)
+            else DetectionConfidence.REJECTED
+        )
+    )
+    data = _probed(_TEXT)
+    config = ArchiveyConfig(always_probe_content=True)
+    with registration_scope():
+        register_codec(GuessingHandler)
+        info = detect_format(io.BytesIO(data), config=config)
+        assert info.confidence is DetectionConfidence.GUESS
+        path = tmp_path / "notes.toyprobed"
+        path.write_bytes(data)
+        assert detect_format(path).confidence is DetectionConfidence.PROBABLE
+
+
+def test_a_codec_probe_that_answers_a_bool_is_no_match(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class BoolHandler(ProbedHandler):
+        pass
+
+    BoolHandler.probe = staticmethod(lambda prefix: True)  # type: ignore[assignment]
+    config = ArchiveyConfig(always_probe_content=True)
+    with registration_scope():
+        register_codec(BoolHandler)
+        with (
+            caplog.at_level(logging.DEBUG, logger="archivey.detection"),
+            pytest.raises(FormatDetectionError),
+        ):
+            detect_format(io.BytesIO(_probed(_TEXT)), config=config)
+    levels = [r.levelno for r in caplog.records if "plugin probe" in r.getMessage()]
+    assert levels == [logging.WARNING]
 
 
 def test_a_probe_that_raises_is_no_match(caplog: pytest.LogCaptureFixture) -> None:

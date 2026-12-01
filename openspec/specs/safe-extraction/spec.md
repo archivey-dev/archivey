@@ -105,7 +105,7 @@ is reject/raise, with one rewrite:
   all strip the root. A re-root is a name rewrite: `AbortOn.NAME_SANITIZED` raises
   `NameRewrittenError` on it and `presented_name` records it, unless the filter
   dropped the member or renamed it.
-- **`archivey.sanitize_names`** is a public `MemberFilter` that rewrites instead of
+- **`archivey.paths.sanitize_names`** is a public `MemberFilter` that rewrites instead of
   refusing, at any policy: it strips a root, resolves `..` against the segment before
   it and drops a `..` with nothing to climb out of (`a/../b` → `b`, `../x` → `x`),
   removes bidi override/isolate characters, appends `_` to a Windows-reserved stem
@@ -1426,7 +1426,7 @@ unexpected programming exceptions are always-stop and are not swallowed.
 
 ### Requirement: A ZIP extracted from a non-seekable source is settled at the end of the pass
 
-A ZIP read from a non-seekable source (`streaming=True`) gives each member's type, mode,
+A ZIP read from a non-seekable source (`pipe=True`) gives each member's type, mode,
 host and comment, and the order that decides `is_current`, only in its central
 directory, after the last member. During the pass, `extract_all` SHALL write the data of
 each member the selection may take into one staging directory, named `.archivey-tmp-`

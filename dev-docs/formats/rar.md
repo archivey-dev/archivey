@@ -11,7 +11,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | --- | --- |
 | Read | Yes — metadata natively, member data through RARLAB `unrar` or `rar` |
 | Write | **Not shipped**, for any format — no `archivey.create`, no writer module ([writing design](../investigations/archive-writing-design.md)) |
-| Source | Seekable in both access modes; non-seekable with `streaming=True` and RARLAB `unrar` 7.00 or later, one volume only (§2.6) |
+| Source | Seekable in both access modes; non-seekable with `pipe=True` and RARLAB `unrar` 7.00 or later, one volume only (§2.6) |
 | Listing cost | `REQUIRES_SCANNING` — a header-to-header walk cached at open (§1). RAR5 with QO: read the copies, skip matching FILE headers on the walk (§1.1) |
 | Access cost | `SOLID` for a solid archive, `DIRECT` otherwise. `solid_block_count` is always `None` (§1) |
 | Stream capability | `FORWARD_ONLY` — of the source, which a pass reads front to back (§2.6). Member streams are a separate question (§5) |
@@ -163,16 +163,16 @@ cut, prints "Unexpected end of archive" and exits nonzero. Until then archivey r
 `CorruptionError` at open ("Unexpected EOF while reading RAR3 block header" or "… header
 body", and the RAR5 equivalents) and listed nothing. Only a file that ends before the
 header's declared bytes counts as a cut: a declared size that is invalid while the bytes
-are present (a RAR3 size below 7, a RAR5 size over 2 MiB, a size vint over 10 bytes)
-stays `CorruptionError`. A cut exactly at a header boundary lists the members before
-the cut, then warns: RAR5 writers always close a volume with `ENDARC`, so a RAR5 walk
-that reaches end of file without one emits `ARCHIVE_EOF_MARKER_MISSING`
-(`expected_marker="end_of_archive_block"`, `format="rar"`, `observed_kind="absent"`)
-once per archive after the members, naming the volumes that lacked it. That is TAR's
-missing-trailer rule: the listing completes, and `DiagnosticPolicy.STRICT` refuses it
-after delivery. A volume in a set needs the block too — its flags are what say another
-volume follows — so a set whose volumes all end in `ENDARC` emits nothing. RAR 1.5-4 is
-left alone: old writers may omit the end block,
+are present (a RAR3 size below 7, a RAR5 size vint over 3 bytes, the RAR5 note's limit,
+which keeps a header under 2 MiB) stays `CorruptionError`. A cut exactly at a header
+boundary lists the members before the cut, then warns: RAR5 writers always close a
+volume with `ENDARC`, so a RAR5 walk that reaches end of file without one emits
+`ARCHIVE_EOF_MARKER_MISSING` (`expected_marker="end_of_archive_block"`, `format="rar"`,
+`observed_kind="absent"`) once per archive after the members, naming the volumes that
+lacked it. That is TAR's missing-trailer rule: the listing completes, and
+`DiagnosticPolicy.STRICT` refuses it after delivery. A volume in a set needs the block
+too — its flags are what say another volume follows — so a set whose volumes all end in
+`ENDARC` emits nothing. RAR 1.5-4 is left alone: old writers may omit the end block,
 so its absence there is not evidence of a cut. **With header encryption (`-hp`) a cut
 inside a header is a truncated listing too.** Each header there is a salt (RAR3, 8 bytes)
 or IV (RAR5, 16 bytes) and then whole 16-byte cipher blocks, and a writer never stops
@@ -400,6 +400,33 @@ practice such a header is the volume's end block, since a member that continues 
 volume's last. With no continuing member the set ends at the damaged volume. When the
 next volume is also missing, the reader raises the usual `TruncatedError` and its
 message names the damaged header as well.
+
+*Split flags and names* (`_damaged_split_continues`). One damaged byte can set a
+followed header's `SPLIT_BEFORE` or `SPLIT_AFTER` flag or change its name. The split
+merge used to trust all three: `Mismatched RAR split continuation` then failed the open
+with nothing listed, the same flag on the first volume's first member gave "Need first
+volume", and a wrong `SPLIT_AFTER` ended the read pass at that member with
+`TruncatedError`. When either header of a possible merge is damaged, the walk decides
+instead. A continuation is never in the volume of the part it continues, so inside one
+volume a damaged header's `SPLIT_BEFORE` is cleared and the member is listed on its own,
+and a damaged header's `SPLIT_AFTER` is cleared when another member follows it. The same
+`SPLIT_BEFORE` on the first volume's first member is cleared, and a damaged last
+member's `SPLIT_AFTER` is cleared when the volume's intact end block says no volume
+follows (`_settle_damaged_split_after`). An intact header's `SPLIT_BEFORE` is not
+cleared, so one after a damaged member in the same volume is still refused. (A member
+merged from a damaged first part and an intact last one carries `damaged_header`, so its
+last part's `SPLIT_AFTER` is cleared when another member follows it in that volume,
+where it is false anyway.) Across a volume boundary the intact header's flag decides
+(both damaged: both flags must agree), and the names are not compared. The merged member
+keeps its first part's name and its `damaged_header`, and its data is still checked by
+the last part's digest. Whether the walk goes on to the next volume is the volume's last
+member's `SPLIT_AFTER`, which an intact end block overrides. So with no end block, or a
+damaged one, a damaged last member's `SPLIT_AFTER` still decides, as the *Volume sets*
+paragraph says, and a damaged flag on an earlier member does not. Measured with `unrar`
+7.00: `SPLIT_BEFORE` set on the second header of `basic_nonsolid__rar4.rar` or
+`basic_nonsolid__.rar` lists all six members, and one damaged name byte in either part
+of `tinyvol` tests `payload.bin` OK under the first part's name. archivey lists and
+reads the same.
 
 *Encrypted headers.* As for a cut and a damaged end block, this needs the header
 password proven. Unproven, a CRC mismatch reads the same as a wrong key, so it stays the
@@ -1297,6 +1324,37 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 - **A RAR 1.5-4 symlink's target** is its data: up to 64 KiB of it is kept as the walk
   passes it, for `_ensure_link_target`.
 
+### 2.7 Salvage mode
+
+`open_archive(salvage=True)` (`openspec/changes/salvage-rar-search/design.md`). Where
+the walk stops on damage, `rar_search` searches forward through the shared driver
+(`internal/salvage.search_forward`) and the walk reads on from the header it finds.
+
+- **Finders.** RAR5: a header that passes its CRC-32. Headers over 4 KiB get their CRC
+  from prefix CRCs of the window, so crafted input is hashed about once per byte. RAR
+  1.5-4: a `FILE` or `SUB` header that passes its CRC16, confirmed by the header after
+  its data (an unconfirmed one is listed, `confirmed=False`). Quick-open copies are not
+  members.
+- **Where it starts.** RAR5 right after the bad header. RAR 1.5-4 at the data offset
+  of the last header read, since that header's sizes may be the damage.
+- **Lost start.** No signature, under a `.rar` name or `format="rar"`: both finders,
+  and the first confirmed header sets the version. A damaged MAIN is read past the same
+  way. Without MAIN, the flags come from the file headers (and, for a later volume,
+  from volume 1). No comment is read past damage, except the one right after a MAIN
+  that a lost start's search finds first: that MAIN is the archive's own.
+- **Volumes.** Each volume is its own search layer (`volume_index` in the contexts).
+  After a volume that ends in damage the walk goes on to every later volume given;
+  members there are `method="next_volume"`.
+- **Reading.** A found member always reads through a synthetic archive (no include
+  mask, no pass over the original). A found solid member whose stream runs through lost
+  bytes raises `CorruptionError` before any program runs; stored members read anyway.
+  `unar` refuses found members that need a program. `-hp` archives are not searched
+  (`SALVAGE_UNAVAILABLE`).
+- **Measured** (15 damage kinds each, members read back byte-exact; pinned in
+  `tests/test_rar_salvage.py`): `many_list_store_nonsolid__.rar` 2 607 default, 2 608
+  `unrar x`, 3 356 salvage; `many_list_store__.rar` 10 442 / 10 443 / 14 484; the same
+  256 files as RAR 2.9, 2 217 / 2 586 / 3 342.
+
 ## 3. In the wild
 
 **The format is defined by one vendor's tool, and that tool is not redistributable.** RAR
@@ -1749,17 +1807,18 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   with placeholder names (`internal/backends/rar_synthetic.py`); a pass copies batches
   or runs of streams, and the whole archive only in the fallbacks §2.3 lists. Every copy
   is charged to `SpoolLimits.max_bytes`. Design and measurements:
-  `openspec/changes/rar-synthetic-archives` (PR 1151). With `unrar` 7.00 or later, the
-  copies that would be whole (over 64 MiB, a member or solid chain the limit has no room
-  for, a stream-source solid pass of several runs or whose whole copy does not fit) are
-  written as rolling volumes instead (`internal/backends/rar_rolling.py`): `unrar -vp`
-  prompts before each next volume and holds none open at the prompt, so one volume is on
-  disk at a time. A non-last part carries no checksum (`MergeArchive` checks a part only
-  against one its header holds), every part is at least a quarter of a volume (one
-  decoder read takes bytes from one part only), and a member that fits in one volume, or
-  is too small for two parts, is not split: it starts the next volume. 6.x has the same
-  `-vp` code but no 6.x binary was run, so it keeps the whole copies. Decoding every RAR
-  1.5-4 compressed comment in one run with the same writer is still tracked internally.
+  `openspec/changes/archive/2026-11-27-rar-synthetic-archives` (PR 1151). With `unrar`
+  7.00 or later, the copies that would be whole (over 64 MiB, a member or solid chain
+  the limit has no room for, a stream-source solid pass of several runs or whose whole
+  copy does not fit) are written as rolling volumes instead
+  (`internal/backends/rar_rolling.py`): `unrar -vp` prompts before each next volume and
+  holds none open at the prompt, so one volume is on disk at a time. A non-last part
+  carries no checksum (`MergeArchive` checks a part only against one its header holds),
+  every part is at least a quarter of a volume (one decoder read takes bytes from one
+  part only), and a member that fits in one volume, or is too small for two parts, is
+  not split: it starts the next volume. 6.x has the same `-vp` code but no 6.x binary
+  was run, so it keeps the whole copies. Decoding every RAR 1.5-4 compressed comment in
+  one run with the same writer is still tracked internally.
 
 - ~~**Does `ListingCost.INDEXED` mean "cheap" or "already paid"?**~~ Neither: it names
   how the member list is read on the source, so RAR reports `REQUIRES_SCANNING` like TAR

@@ -14,20 +14,18 @@ import pytest
 import archivey
 from archivey import (
     ArchiveFormat,
-    CompressionAlgorithm,
     CorruptionError,
     DiagnosticCode,
-    HashAlgorithm,
     MemberType,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
-    Verification,
     detect_format,
     open_archive,
 )
 from archivey.config import AcceleratorMode
 from archivey.diagnostics import MemberTimestampContext, UnknownMemberTypeContext
+from archivey.types import CompressionAlgorithm, HashAlgorithm, Verification
 from tests.conftest import requires
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
@@ -51,7 +49,9 @@ def _open(raw: bytes, **kwargs: object) -> archivey.ArchiveReader:
 
 
 def _limits(**kwargs: int) -> archivey.ArchiveyConfig:
-    return archivey.ArchiveyConfig(listing_limits=archivey.ListingLimits(**kwargs))
+    return archivey.ArchiveyConfig(
+        listing_limits=archivey.config.ListingLimits(**kwargs)
+    )
 
 
 # --- archives bsdtar wrote --------------------------------------------------------
@@ -788,6 +788,21 @@ def test_deep_paths_are_charged_to_max_metadata_bytes() -> None:
         _open(raw, config=_limits(max_metadata_bytes=charged - 1))
 
 
+def test_non_ascii_paths_are_weighed_like_listed_names() -> None:
+    # The path text is weighed by the listing's rule for a name, four bytes a
+    # character once it is not ASCII, and the raw path by its UTF-8 length.
+    tree = XarFile("\u00e9", type="directory")
+    for _ in range(19):
+        tree = XarFile("\u00e9", type="directory", children=[tree])
+    raw = write_xar([tree])
+    charged = sum(4 * (2 * k - 1) + (3 * k - 1) for k in range(1, 21))
+    with pytest.raises(
+        ResourceLimitError,
+        match=f"max_metadata_bytes={charged - 1} .*{charged} bytes of paths before",
+    ):
+        _open(raw, config=_limits(max_metadata_bytes=charged - 1))
+
+
 def test_a_file_without_data_is_empty() -> None:
     with _open(write_xar([XarFile("empty.txt")])) as reader:
         (member,) = reader.members()
@@ -797,7 +812,7 @@ def test_a_file_without_data_is_empty() -> None:
 
 
 def test_a_pipe_is_refused() -> None:
-    with pytest.raises(archivey.StreamNotSeekableError):
+    with pytest.raises(archivey.exceptions.StreamNotSeekableError):
         open_archive(NonSeekableBytesIO(write_xar(TREE)), format=ArchiveFormat.XAR)
 
 

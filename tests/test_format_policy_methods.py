@@ -1,4 +1,4 @@
-"""``FormatPolicy(exclude=)`` with :class:`~archivey.CompressionAlgorithm` entries: member
+"""``FormatPolicy(exclude=)`` with :class:`~archivey.types.CompressionAlgorithm` entries: member
 compression methods a call may not decode.
 
 The ZIP archives come from the test-only encoders in ``tests/zip_legacy_build.py``. The
@@ -22,8 +22,6 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyError,
     ArchiveyUsageError,
-    CompressionAlgorithm,
-    CompressionMethod,
     ContainerFormat,
     CorruptionError,
     DiagnosticCode,
@@ -35,6 +33,7 @@ from archivey import (
 )
 from archivey.format_policy import excluded_method_refusal
 from archivey.internal.streams.codecs import lzma_codec, xz_decoder, zip_legacy_codec
+from archivey.types import CompressionAlgorithm, CompressionMethod
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_legacy_build import (
     LegacyEntry,
@@ -161,7 +160,7 @@ def test_a_data_pass_refuses_an_excluded_member_without_decoding_it(
     data = _legacy_zip(descriptor=descriptor)
     source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
     seen: dict[str, bytes | str] = {}
-    with open_archive(source, config=_NO_LEGACY, streaming=pipe) as reader:
+    with open_archive(source, config=_NO_LEGACY, pipe=pipe) as reader:
         for member, stream in reader.stream_members():
             assert stream is not None
             try:
@@ -568,7 +567,7 @@ def test_the_blocks_before_an_excluded_xz_block_still_read() -> None:
     for pipe in (False, True):
         source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
         got = b""
-        with open_archive(source, config=config, streaming=pipe) as reader:
+        with open_archive(source, config=config, pipe=pipe) as reader:
             for _member, stream in reader.stream_members():
                 assert stream is not None
                 with pytest.raises(UnsupportedFeatureError, match=r"BCJ"):

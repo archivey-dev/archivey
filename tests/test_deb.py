@@ -18,15 +18,14 @@ import archivey
 from archivey import (
     ArchiveFormat,
     CorruptionError,
-    HashAlgorithm,
     MemberType,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
-    Verification,
     detect_format,
     open_archive,
 )
+from archivey.types import HashAlgorithm, Verification
 from tests.conftest import requires_zstd
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
@@ -165,7 +164,7 @@ def _source(data: bytes, pipe: bool) -> io.BytesIO:
 @pytest.mark.parametrize("kind", FIXTURES)
 def test_dpkg_deb_packages_list_as_dpkg_deb_unpacks_them(kind: str, pipe: bool) -> None:
     raw = (DATA / f"hello-{kind}.deb").read_bytes()
-    with open_archive(_source(raw, pipe), streaming=pipe) as reader:
+    with open_archive(_source(raw, pipe), pipe=pipe) as reader:
         listed = {}
         for member, stream in reader.stream_members():
             listed[member.name] = (member.type, stream.read() if stream else None)
@@ -238,7 +237,7 @@ def test_a_gnu_ar_name_with_a_slash_is_a_deb() -> None:
 )
 def test_every_compression_dpkg_deb_reads(control_kind: str, data_kind: str) -> None:
     raw = _deb(control_kind=control_kind, data_kind=data_kind)
-    with open_archive(NonSeekableBytesIO(raw), streaming=True) as reader:
+    with open_archive(NonSeekableBytesIO(raw), pipe=True) as reader:
         read = {m.name: s.read() for m, s in reader.stream_members() if s}
         extra = dict(reader.info.extra)
     assert read["usr/a"] == b"alpha"
@@ -371,7 +370,7 @@ def test_a_data_member_in_debian_is_refused(
     seen = []
     with (
         pytest.raises(CorruptionError, match="DEBIAN/") as caught,
-        open_archive(_source(raw, pipe), streaming=pipe) as reader,
+        open_archive(_source(raw, pipe), pipe=pipe) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
@@ -403,7 +402,7 @@ def test_sanitize_names_cannot_move_a_data_member_into_debian(
         pytest.raises(CorruptionError, match="DEBIAN/"),
         open_archive(io.BytesIO(_deb(data=data))) as reader,
     ):
-        reader.extract_all(tmp_path, filter=archivey.sanitize_names)
+        reader.extract_all(tmp_path, filter=archivey.paths.sanitize_names)
     assert sorted(p.name for p in (tmp_path / "DEBIAN").iterdir()) == [
         "control",
         "md5sums",
@@ -428,12 +427,46 @@ def test_a_control_member_outside_debian_is_refused(
     seen = []
     with (
         pytest.raises(CorruptionError, match="outside DEBIAN/") as caught,
-        open_archive(_source(_deb(control=control), pipe), streaming=pipe) as reader,
+        open_archive(_source(_deb(control=control), pipe), pipe=pipe) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
     assert caught.value.member_name == listed
     assert seen == ["DEBIAN/", "DEBIAN/control"]
+
+
+def test_a_control_member_under_a_control_symlink_is_refused() -> None:
+    """The control tar is held to the symlink rules too (``open_nested(under=)``):
+    ``s -> .`` then ``s/control`` writes through the symlink on extraction."""
+    control = [
+        ("./", None),
+        ("./control", CONTROL),
+        ("./s@symlink", b"."),
+        ("./s/control", CONTROL),
+    ]
+    with (
+        pytest.raises(CorruptionError, match="under a symlink") as caught,
+        open_archive(io.BytesIO(_deb(control=control))) as reader,
+    ):
+        reader.members()
+    assert caught.value.member_name == "DEBIAN/s/control"
+
+
+def test_a_control_directory_at_a_control_symlinks_path_is_refused() -> None:
+    control = [
+        ("./", None),
+        ("./control", CONTROL),
+        ("./s@symlink", b"x"),
+        ("./s/", None),
+    ]
+    with (
+        pytest.raises(
+            CorruptionError, match="symlink at the path of a directory"
+        ) as caught,
+        open_archive(io.BytesIO(_deb(control=control))) as reader,
+    ):
+        reader.members()
+    assert caught.value.member_name == "DEBIAN/s/"
 
 
 def test_a_control_member_with_dotdot_inside_debian_is_listed() -> None:
@@ -546,7 +579,7 @@ def test_a_data_symlink_into_debian_is_refused(
     seen = []
     with (
         pytest.raises(CorruptionError, match="symlink to a path in DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), streaming=pipe) as reader,
+        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
@@ -594,7 +627,7 @@ def test_a_later_data_symlink_that_sends_an_earlier_one_into_debian_is_refused(
     seen = []
     with (
         pytest.raises(CorruptionError, match="symlink to a path in DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), streaming=pipe) as reader,
+        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
@@ -614,7 +647,7 @@ def test_a_data_symlink_into_debian_by_its_lexical_target_is_refused(
     data = [("./y@symlink", b"a/b"), ("./x@symlink", b"y/../DEBIAN/control")]
     with (
         pytest.raises(CorruptionError, match="symlink to a path in DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), streaming=pipe) as reader,
+        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -640,7 +673,7 @@ def test_a_file_over_a_data_symlink_keeps_it_in_the_tree(
     ]
     with (
         pytest.raises(CorruptionError, match="symlink to a path in DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), streaming=pipe) as reader,
+        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -716,7 +749,7 @@ def test_a_data_symlink_sharing_its_path_is_refused(
     directory is refused there too."""
     with (
         pytest.raises(CorruptionError, match=message) as caught,
-        open_archive(_source(_deb(data=data), pipe), streaming=pipe) as reader,
+        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -783,7 +816,7 @@ def test_a_data_member_under_a_data_symlink_is_refused_whatever_is_selected(
     raw = _deb(data=data)
     with (
         pytest.raises(CorruptionError, match="under a symlink") as caught,
-        open_archive(_source(raw, pipe), streaming=pipe) as reader,
+        open_archive(_source(raw, pipe), pipe=pipe) as reader,
     ):
         reader.extract_all(
             tmp_path, members=lambda m: m.name != "y", overwrite=overwrite
@@ -836,7 +869,7 @@ def test_a_hard_link_to_a_data_symlink_is_checked_as_a_symlink(
     ``h/DEBIAN/postinst`` lands in ``DEBIAN`` through ``h -> .``."""
     with (
         pytest.raises(CorruptionError, match="DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), streaming=pipe) as reader,
+        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -888,9 +921,9 @@ def test_symlink_rechecks_count_against_max_members(
     against max_members, so a crafted data tar stops at the limit, in about a second
     at the default, rather than running for minutes."""
     raw = _deb(data=_redirected(links, links))
-    limits = archivey.ListingLimits()
+    limits = archivey.config.ListingLimits()
     if max_members is not None:
-        limits = archivey.ListingLimits(max_members=max_members)
+        limits = archivey.config.ListingLimits(max_members=max_members)
     config = archivey.ArchiveyConfig(listing_limits=limits)
     with (
         pytest.raises(
@@ -922,7 +955,7 @@ def _long_routes(width: int, links: int) -> list[tuple[str, bytes | None]]:
 def test_steps_inside_followed_targets_count_against_max_members(pipe: bool) -> None:
     """Without the charge, the first resolution of each symlink was free, and an
     11 KB package listed for 49 s."""
-    limits = archivey.ListingLimits(max_members=2_000)
+    limits = archivey.config.ListingLimits(max_members=2_000)
     config = archivey.ArchiveyConfig(listing_limits=limits)
     with (
         pytest.raises(
@@ -931,7 +964,7 @@ def test_steps_inside_followed_targets_count_against_max_members(pipe: bool) -> 
         ),
         open_archive(
             _source(_deb(data=_long_routes(20, 20)), pipe),
-            streaming=pipe,
+            pipe=pipe,
             config=config,
         ) as reader,
     ):
@@ -965,7 +998,7 @@ def test_symlinks_that_follow_short_ones_stay_within_max_members() -> None:
 
 def test_symlink_rechecks_within_max_members_list_the_package() -> None:
     raw = _deb(data=_redirected(4, 4))
-    limits = archivey.ListingLimits(max_members=300)
+    limits = archivey.config.ListingLimits(max_members=300)
     with open_archive(
         io.BytesIO(raw), config=archivey.ArchiveyConfig(listing_limits=limits)
     ) as reader:
@@ -1054,7 +1087,7 @@ def test_held_control_files_count_against_max_metadata_bytes() -> None:
     raw = _deb()
 
     def config(limit: int | None) -> archivey.ArchiveyConfig:
-        limits = archivey.ListingLimits(max_metadata_bytes=limit)
+        limits = archivey.config.ListingLimits(max_metadata_bytes=limit)
         return archivey.ArchiveyConfig(listing_limits=limits)
 
     with (
@@ -1084,14 +1117,14 @@ def test_the_md5sums_map_is_charged_for_each_entry() -> None:
     count = 20_000
     sums = b"".join(b"%032x  usr/f%d\n" % (i, i) for i in range(count))
     raw = _deb(control=[("./control", CONTROL), ("./md5sums", sums)])
-    limits = archivey.ListingLimits(max_metadata_bytes=2 * len(sums))
+    limits = archivey.config.ListingLimits(max_metadata_bytes=2 * len(sums))
     config = archivey.ArchiveyConfig(listing_limits=limits)
     with (
         pytest.raises(ResourceLimitError, match="md5sums entries"),
         open_archive(io.BytesIO(raw), config=config) as reader,
     ):
         reader.members()
-    limits = archivey.ListingLimits(max_metadata_bytes=5 * len(sums))
+    limits = archivey.config.ListingLimits(max_metadata_bytes=5 * len(sums))
     config = archivey.ArchiveyConfig(listing_limits=limits)
     with open_archive(io.BytesIO(raw), config=config) as reader:
         assert reader.read("usr/a") == b"alpha"
@@ -1109,7 +1142,7 @@ def test_md5sums_names_are_charged_at_their_str_width(tail: bytes) -> None:
         b"%032x  usr/%s%d%s\n" % (i, b"a" * 1000, i, tail) for i in range(2000)
     )
     raw = _deb(control=[("./control", CONTROL), ("./md5sums", sums)])
-    limits = archivey.ListingLimits(max_metadata_bytes=int(2.5 * len(sums)))
+    limits = archivey.config.ListingLimits(max_metadata_bytes=int(2.5 * len(sums)))
     config = archivey.ArchiveyConfig(listing_limits=limits)
     with (
         pytest.raises(ResourceLimitError, match="md5sums entries"),
@@ -1132,7 +1165,7 @@ def test_reads_out_of_order_charge_the_control_files_once() -> None:
 
     entries = sum(len(name) + _MD5_ENTRY for name in FILES)  # ASCII names
     held = 4 + len(CONTROL) + len(_md5sums(FILES)) + entries
-    limits = archivey.ListingLimits(max_metadata_bytes=listed + held)
+    limits = archivey.config.ListingLimits(max_metadata_bytes=listed + held)
     config = archivey.ArchiveyConfig(listing_limits=limits)
     with open_archive(io.BytesIO(raw), config=config) as reader:
         files = [m.name for m in reader.members() if m.type is MemberType.FILE]
@@ -1163,7 +1196,7 @@ def test_a_huge_version_member_is_refused_before_it_is_read() -> None:
     def refuse() -> None:
         with (
             pytest.raises(ResourceLimitError, match="debian-binary member"),
-            open_archive(NonSeekableBytesIO(bytes(raw)), streaming=True) as reader,
+            open_archive(NonSeekableBytesIO(bytes(raw)), pipe=True) as reader,
         ):
             reader.members()
 

@@ -21,9 +21,10 @@ from typing import Any
 
 import pytest
 
-from archivey import ArchiveyConfig, PartialDataRecovery, Verification, open_archive
-from archivey.config import PartialDataRecoveryStr
+from archivey import ArchiveyConfig, open_archive
+from archivey.config import PartialDataRecovery, PartialDataRecoveryStr
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
+from archivey.types import Verification
 from tests.streams_util import NonSeekableBytesIO
 
 _OFF = ArchiveyConfig(recover_partial_data=PartialDataRecovery.OFF)
@@ -103,7 +104,7 @@ def test_a_damaged_tar_xz_reads_every_whole_member_either_way(
     def source() -> Any:
         return NonSeekableBytesIO(damaged) if pipe else io.BytesIO(damaged)
 
-    kwargs = {"streaming": True} if pipe else {}
+    kwargs = {"pipe": True} if pipe else {}
     on = _members(source(), ArchiveyConfig(), **kwargs)
     whole = [e for e in on if isinstance(e, tuple) and isinstance(e[1], bytes)]
     assert len(whole) >= 5, "the damage must come after several whole members"
@@ -167,7 +168,7 @@ def test_the_accelerator_fallback_keeps_the_setting(monkeypatch: Any) -> None:
     damage, after the stream was opened: it still does no second decode when the
     setting is off."""
     pytest.importorskip("rapidgzip")
-    from archivey import AcceleratorMode
+    from archivey.config import AcceleratorMode
     from archivey.internal.streams.decompressor_stream import DecompressorStream
 
     built: list[DecompressorStream] = []
@@ -253,7 +254,7 @@ _SOURCES = ["file", "streaming", "pipe"]
 
 def _open(data: bytes, how: str, config: ArchiveyConfig) -> Any:
     if how == "pipe":
-        return open_archive(NonSeekableBytesIO(data), config=config, streaming=True)
+        return open_archive(NonSeekableBytesIO(data), config=config, pipe=True)
     return open_archive(io.BytesIO(data), config=config, streaming=how == "streaming")
 
 
@@ -488,7 +489,7 @@ def test_a_deferred_check_is_reported_when_found(n: int) -> None:
 def test_a_limit_is_never_deferred(how: str, level: PartialDataRecovery) -> None:
     """A limit stops the read that crosses it at every level: at ALL only a verdict
     on the data waits for the next read."""
-    from archivey import DecoderLimits
+    from archivey.config import DecoderLimits
     from archivey.exceptions import ResourceLimitError
 
     buf = io.BytesIO()

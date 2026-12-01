@@ -72,7 +72,7 @@ zero SHALL be reported with `ARCHIVE_TRAILING_DATA`. The archive SHALL be solid.
 | `--ssl-encrypt`, wrong password | `EncryptionError`, wrong password |
 | `--ssl-encrypt`, damaged padding | `CorruptionError` |
 | `--gpg-encrypt` | `UnsupportedFeatureError` |
-| A pipe, `streaming=True` | The same files |
+| A pipe, `pipe=True` | The same files |
 
 ### Requirement: Check every digest the header states
 
@@ -82,12 +82,19 @@ at the payload's end. Each file of a payload with a stated digest SHALL have
 `verifiable=CHECKSUM`; a match SHALL raise each to `verified=CHECKSUM`; a mismatch SHALL
 raise `CorruptionError` from the walk and make each a failure of `verify_all()`.
 
+An encrypted payload's digests cover its ciphertext, and the decrypted files are right
+only under the right key, which the openssl check (the compressor's magic or a TAR
+header) does not confirm. For its files a mismatch SHALL still raise and make each a
+failure of `verify_all()`, but the digests SHALL NOT set `verifiable=CHECKSUM` nor raise
+`verified`: those come from the files' own reads.
+
 #### Scenario: digests
 
 | Case | Expected |
 | --- | --- |
 | An unchanged fixture | `verify_all()` empty; every file `CHECKSUM` |
 | One byte of an uncompressed payload changed | Listing raises; `verify_all()` returns every file of that payload |
+| An unchanged `--ssl-encrypt` fixture, uncompressed TAR, right password | `verify_all()` empty; no file `CHECKSUM` |
 
 ### Requirement: Name makeself when another forced format fails on one
 

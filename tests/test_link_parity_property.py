@@ -54,13 +54,8 @@ except ImportError:  # pragma: no cover - [core-only] leg
         raise
     pytest.skip("hypothesis not installed (dev group)", allow_module_level=True)
 
-from archivey import (
-    ExtractionPolicy,
-    OnBlocked,
-    OnError,
-    OverwritePolicy,
-    open_archive,
-)
+from archivey import ExtractionPolicy, open_archive
+from archivey.types import OnBlocked, OnError, OverwritePolicy
 
 pytestmark = pytest.mark.skipif(
     not hasattr(os, "symlink") or os.name == "nt", reason="POSIX symlinks"
@@ -254,6 +249,21 @@ def _quiet() -> Iterator[None]:
         ("file", "A", b"f0"),
         ("hard", "a", "src1"),
         ("hard", "a/x", "src1"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
+# On a case-insensitive filesystem only: the hard link ``A`` lands on ``a``'s entry and
+# is taken back when the file ``A`` comes, which leaves a link to ``src1`` there. The
+# made run sent the file ``A`` over ``src1``, its file's only claim (#1814).
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "a", b"f0"),
+        ("hard", "A", "src1"),
+        ("file", "A", b"f2"),
+        ("file", "a", b"f3"),
     ],
     overwrite=OverwritePolicy.REPLACE,
     policy=ExtractionPolicy.STRICT,

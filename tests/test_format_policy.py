@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from archivey import (
-    DEFAULT_ARCHIVEY_CONFIG,
     ArchiveFormat,
     ArchiveMember,
     ArchiveyConfig,
@@ -27,16 +26,17 @@ from archivey import (
     FormatDetectionError,
     FormatPolicy,
     MemberType,
-    OptionalLibrary,
     PackageNotInstalledError,
     StreamFormat,
-    StreamNotSeekableError,
     UnsupportedFeatureError,
     detect_format,
     open_archive,
     open_stream,
 )
+from archivey.config import DEFAULT_ARCHIVEY_CONFIG
+from archivey.detection import DetectionConfidence
 from archivey.detection_cost import TierSkipReason
+from archivey.exceptions import StreamNotSeekableError
 from archivey.formats import (
     FormatHandler,
     IndexedFormatHandler,
@@ -53,6 +53,7 @@ from archivey.formats import (
 )
 from archivey.internal.detection import probe_config
 from archivey.internal.format_adapter import REPLACEABLE_CONTAINERS, registration_scope
+from archivey.types import OptionalLibrary
 from tests.test_codec_api import TAR_TOY, TOY, ToyHandler, ToyStream, toy_compress
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
 from tests.test_format_api_sequential import (
@@ -312,9 +313,13 @@ def test_an_off_plugin_runs_no_probe_even_when_every_probe_is_asked_for(
 ) -> None:
     calls: list[bytes] = []
 
-    def probe(prefix: bytes) -> bool:
+    def probe(prefix: bytes) -> DetectionConfidence:
         calls.append(prefix)
-        return prefix.startswith(_MAGIC)
+        return (
+            DetectionConfidence.PROBABLE
+            if prefix.startswith(_MAGIC)
+            else DetectionConfidence.REJECTED
+        )
 
     plugin = _plugin_with("probed", probe=probe)
     data = build_toya(_ENTRIES)
@@ -354,9 +359,13 @@ def _probe_only_sequential(
     calls."""
     fmt = ArchiveFormat(ToysContainer.PROBED, S.UNCOMPRESSED)
 
-    def probe(prefix: bytes) -> bool:
+    def probe(prefix: bytes) -> DetectionConfidence:
         calls.append(prefix)
-        return prefix.startswith(_TOYS_MAGIC)
+        return (
+            DetectionConfidence.PROBABLE
+            if prefix.startswith(_TOYS_MAGIC)
+            else DetectionConfidence.REJECTED
+        )
 
     class Probed(SequentialFormatHandler):
         format = fmt
@@ -765,7 +774,7 @@ def test_a_replacement_is_not_given_a_pipe() -> None:
 
     with pytest.raises(StreamNotSeekableError):
         open_archive(
-            io.BufferedReader(Pipe(_zip_bytes())), streaming=True, config=_REPLACE_ZIP
+            io.BufferedReader(Pipe(_zip_bytes())), pipe=True, config=_REPLACE_ZIP
         )
     assert _opened == []
 

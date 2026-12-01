@@ -18,14 +18,9 @@ from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 
-from archivey import (
-    ArchiveFormat,
-    DetectionConfidence,
-    FormatInfo,
-    detect_format,
-    open_archive,
-)
+from archivey import ArchiveFormat, detect_format, open_archive
 from archivey.config import ArchiveyConfig
+from archivey.detection import DetectionConfidence, FormatInfo
 from archivey.exceptions import FormatDetectionError
 from archivey.format_policy import FormatPolicy
 from archivey.internal.source import ArchiveSource
@@ -95,7 +90,7 @@ def test_zip_no_span_marker_magic(pipe: bool) -> None:
     info = detect_format(io.BytesIO(data))
     assert info == FormatInfo(ArchiveFormat.ZIP, DetectionConfidence.CERTAIN, "magic")
     source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, streaming=pipe) as archive:
+    with open_archive(source, pipe=pipe) as archive:
         assert [(m.name, s.read()) for m, s in archive.stream_members()] == [
             ("a.txt", b"hello")
         ]
@@ -910,7 +905,7 @@ def test_lzma_alone_zero_output_gate_costs_no_real_stream(tmp_path: Path) -> Non
         codecs_module.LzmaAloneCodec().content_probe(
             sdk_empty, source_length=len(sdk_empty)
         )
-        is False
+        is DetectionConfidence.REJECTED
     )
     path = tmp_path / "empty.lzma"
     path.write_bytes(sdk_empty)

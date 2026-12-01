@@ -142,8 +142,8 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   restart from as it reads, so a seek jumps to the nearest one instead of decompressing from the
   start. rapidgzip can crash on some damaged data, so it runs in a separate process, for bzip2 too,
   and if it crashes, the standard library's decoder takes over and reports what it finds. To avoid
-  it, pass `config=archivey.ArchiveyConfig(use_rapidgzip=archivey.AcceleratorMode.OFF,
-  use_indexed_bzip2=archivey.AcceleratorMode.OFF)`.
+  it, pass `config=archivey.ArchiveyConfig(use_rapidgzip=archivey.config.AcceleratorMode.OFF,
+  use_indexed_bzip2=archivey.config.AcceleratorMode.OFF)`.
 
     rapidgzip gives the same results as the standard library except for three crafted shapes. The
     first is a ZIP member or 7z coder holding two DEFLATE streams, with a size and CRC that cover
@@ -197,9 +197,10 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   lists any bytes that pass as one of its headers, so the same file gives you members that other
   tools and archivey's default reading don't list. A header of an archive stored inside a member
   passes too, and a crafted file can put one anywhere. Extraction checks every found member as it
-  checks any other, so the guarantees at the top of this page still hold. This release adds the
-  option before any format supports it: every format reads as it does without `salvage=True` and
-  records `SALVAGE_UNAVAILABLE`.
+  checks any other, so the guarantees at the top of this page still hold. TAR (compressed or
+  not), CPIO, ar (a `.deb` package's outer layer among them), RAR and 7z have salvage support;
+  every other format reads as it does without `salvage=True` and records
+  `SALVAGE_UNAVAILABLE`.
 
 ## Decoders in a child process
 
@@ -293,10 +294,18 @@ in the repository measures what each limit costs in time and memory on your mach
   `extraction_limits.max_ratio`, which 0.4.0 removed.
 - **`listing_limits.max_members`**, default 262,144, caps the members an archive can list. It costs
   about 25-50 µs and 1.5 KiB of memory per member, under 15 s and 384 MiB at the default.
-- **`listing_limits.max_metadata_bytes`**, default 64 MiB, caps the text kept for names, comments
-  and link targets. A ZIP read from a pipe also keeps up to this much of its small members' data, in
-  case they are links, on top of the text. It costs about 1.7 MiB of memory per MiB counted, 110 MiB
-  at the default, and up to 64 MiB more for a ZIP read from a pipe.
+- **`listing_limits.max_metadata_bytes`**, default 64 MiB, is a weighted budget for the metadata a
+  listing keeps: names, comments, link targets and the text in `extra`. It's a safety weight against
+  hostile archives, not a memory cap; for a hard ceiling, set a memory limit on the process or
+  container. It weighs what the archive controls, plus a fixed weight, mostly measured, for each
+  small record an archive can repeat without adding a member, but not the overhead of ordinary text
+  or the fixed cost of each member. Some formats also hold a total of their own to the same amount:
+  ISO for the UDF paths it builds at open, CAB for the block tables it reads when a member is
+  opened. A ZIP read from a pipe also keeps up to this much of its small members' data, in case they
+  are links; past that it drops the longest, and a link whose data was dropped reports
+  `SYMLINK_TARGET_UNAVAILABLE`. Memory held can be more or less than the weight, by format and
+  metadata: a ZIP of 1,000-byte names holds about 1.7 MiB per MiB weighed, member objects included,
+  so about 110 MiB at the default.
 - **`listing_limits.max_decoded_bytes`**, default 4 GiB, caps what one listing decodes before you
   read anything: listing a `.tar.gz` decodes all of it. For an archive that holds archives, such as
   a `.pkg`'s payloads or a `.deb`'s tars, it caps all of them together. Member data you read doesn't

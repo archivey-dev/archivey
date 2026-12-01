@@ -20,23 +20,22 @@ from archivey import (
     ArchiveyConfig,
     ContainerFormat,
     CorruptionError,
-    DecoderLimits,
     EncryptionError,
-    ListingLimits,
     PackageNotInstalledError,
     ResourceLimitError,
     StreamFormat,
     TruncatedError,
     UnsupportedFeatureError,
-    Verification,
     detect_format,
     open_archive,
 )
+from archivey.config import DecoderLimits, ListingLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.formats import SequentialReader
 from archivey.internal.backends import makeself_reader
 from archivey.internal.backends.makeself_reader import MakeselfReader
 from archivey.internal.streams import crypto
+from archivey.types import Verification
 from tests.conftest import requires_zstd
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
@@ -121,7 +120,7 @@ def test_detection_by_the_header_whatever_the_name() -> None:
 
 def test_a_pipe_reads_in_one_pass() -> None:
     data = (DATA / "xz-2.7.1.run").read_bytes()
-    with open_archive(NonSeekableBytesIO(data), streaming=True) as reader:
+    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
         got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert {k: v for k, v in got.items() if k in FILES} == FILES
 
@@ -714,9 +713,7 @@ def test_openssl_payloads_read_with_the_password(name: str) -> None:
 @pytest.mark.parametrize("name", OPENSSL)
 def test_openssl_payloads_read_from_a_pipe(name: str) -> None:
     data = (DATA / name).read_bytes()
-    with open_archive(
-        NonSeekableBytesIO(data), streaming=True, password="secret"
-    ) as reader:
+    with open_archive(NonSeekableBytesIO(data), pipe=True, password="secret") as reader:
         got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert {k: v for k, v in got.items() if k in FILES} == FILES
 
@@ -771,7 +768,7 @@ def test_a_digest_over_ciphertext_does_not_check_the_decrypted_files() -> None:
 def test_a_later_walk_reuses_the_provider_answer() -> None:
     asked: list[int] = []
 
-    def provider(request: archivey.PasswordRequest) -> bytes | None:
+    def provider(request: archivey.config.PasswordRequest) -> bytes | None:
         asked.append(request.attempt)
         return b"secret" if len(asked) == 1 else None
 

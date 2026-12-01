@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import BinaryIO, TextIO, cast
 
-from archivey import ArchiveReader, ExtractionProgress
+from archivey import ArchiveReader
 from archivey.cli.common import open_for_cli, outer_format_for
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.filters import MemberSelection
@@ -33,7 +33,7 @@ from archivey.exceptions import (
     ReadError,
     UnsupportedFeatureError,
 )
-from archivey.types import ArchiveMember, MemberType
+from archivey.types import ArchiveMember, ExtractionProgress, MemberType
 
 # Codes saying a digest went unchecked: the bytes were read but nothing confirmed them,
 # so the run is not a clean verification. Archive-level digests count too, such as
@@ -231,8 +231,8 @@ def run_test(
                 print(f"skip {escape_member_name(link.name)}", file=err)
         if members_total is not None:
             members_total += len(unverified)
-        # Only 7z and RAR4 leave a link to verify, and neither opens in the streaming
-        # mode the CLI uses for a pipe, so ``reader`` is open for random access here.
+        # Only 7z and RAR4 leave a link to verify, and neither opens in the pipe mode
+        # the CLI uses for a pipe, so ``reader`` is open for random access here.
         # The cast states that for the type checker only. If that stops holding,
         # ``open()`` on the streaming reader raises ``ArchiveyUsageError``, which
         # ``_verify_links`` catches so the link counts as a FAIL instead of ending the

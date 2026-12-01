@@ -10,9 +10,9 @@ format added from outside uses, and is registered as a built-in the way ISO is.
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/ar_reader.py`, an `ArHandler` (`SequentialFormatHandler`) and an `ArReader` (`SequentialReader`), registered with `register_builtin_format` |
+| Read | Yes. `internal/backends/ar_reader.py`, an `ArHandler` (`SequentialFormatHandler`) and an `ArReader` (`SequentialReader`), registered from core's format table |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
-| Source | A file, a stream that can seek, or a pipe (`streaming=True`). Inside any single-file compression stream (`.a.gz`, `.ar.xz`, …), as TAR is |
+| Source | A file, a stream that can seek, or a pipe (`pipe=True`). Inside any single-file compression stream (`.a.gz`, `.ar.xz`, …), as TAR is |
 | Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is |
 | Access cost | `DIRECT` from a source that can seek; inside a compression stream, `SOLID`, as a compressed TAR is |
 | Core dependencies | None |
@@ -75,6 +75,13 @@ per file:
   timestamp past `datetime`'s range (12 decimal digits reach the year 33658) is
   `modified=None`.
 
+With `open_archive(salvage=True)`, where a header fails, the walk searches forward at
+2-byte steps for the next header that passes the search's check and lists every member
+after the damage with `MEMBER_FOUND_BY_SCAN`. A GNU `/123` name whose table was lost
+keeps that raw name, with `"name"` in `unchecked`; a found `//` table names the members
+after it (`openspec/changes/salvage-mode`, design decision 8). A `.deb` uses the same
+search on its ar level.
+
 ### 2.3 Member data
 
 Nothing here is format-specific: a member's data is the span after its header (after the
@@ -112,11 +119,10 @@ ar names are archive-controlled bytes like any format's, and go through the same
 extraction rules ([`threat-model.md`](../threat-model.md)). The format-specific surface is
 memory a header can ask for:
 
-- The `//` long-name table is held for the whole walk, so it is capped at
-  `ListingLimits.max_metadata_bytes` on its own: a larger table raises
-  `ResourceLimitError`. The cap is a separate check, not a share of the listing's
-  running count: the table is held beside the member names, which the listing
-  counts as usual.
+- The `//` long-name table is held for the whole walk, so its size is charged to
+  `ListingLimits.max_metadata_bytes` before it is read, in the same running total as
+  the members' names and fields: a table that would take the total over the cap raises
+  `ResourceLimitError`. The charge is released when the walk ends.
 - A BSD name is read into memory before the member, so it is bounded: over 64 KiB, or
   longer than its member, is `CorruptionError` before it is read.
 - Size fields are parsed but never allocated; member data is streamed by the framework.
@@ -136,8 +142,8 @@ memory a header can ask for:
 - **Built in, not a separate package.** The maintainer's call (2026-10-28): with
   explicit `register_format()` and no entry-point autoload, a package needs an install
   and a registration call, which breaks one library for every format. The reader still
-  imports only public names (apart from `register_builtin_format` and the `override`
-  decorator), so it stays an example of a format written against `archivey.formats`.
+  imports only public names (core's format table registers its handler), so it stays an
+  example of a format written against `archivey.formats`.
 - **The dialect goes in `extra["ar.dialect"]`, not `format_version`.** A dialect is not
   a version, and TAR, whose dialects (v7, ustar, GNU, PAX) are the nearest precedent,
   reports `format_version=None`.
@@ -174,4 +180,5 @@ Compress corpus harnesses compare the reader with those libraries.
   dialects; binutils `bfd/archive.c` is GNU's.
 - llvm-ar's [`--format`](https://llvm.org/docs/CommandGuide/llvm-ar.html) options and its
   darwin padding.
-- `openspec/changes/plugin-api/tasks.md` §3a, the reader's history as a plugin.
+- `openspec/changes/archive/2026-11-27-plugin-api/tasks.md` §3a, the reader's history as
+  a plugin.

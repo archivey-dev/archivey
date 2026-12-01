@@ -41,10 +41,10 @@ from archivey import (
     ArchiveyError,
     ArchiveyUsageError,
     DiagnosticPolicy,
-    StreamNotSeekableError,
     open_archive,
     open_stream,
 )
+from archivey.exceptions import StreamNotSeekableError
 from archivey.types import HashAlgorithm, MemberType
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.sample_archives import (
@@ -159,7 +159,7 @@ def test_pipe_metadata_stays_absent_and_costs_no_decode(
     from archivey.types import HashAlgorithm
 
     path = _archive("single-file", key, tmp_path)
-    with open_archive(_NonSeekable(path.read_bytes()), streaming=True) as reader:
+    with open_archive(_NonSeekable(path.read_bytes()), pipe=True) as reader:
         member = next(iter(reader))
         assert member.size is None
         assert HashAlgorithm.CRC32 not in member.hashes
@@ -460,14 +460,14 @@ def test_trailing_index_formats_refuse_a_pipe_loudly(key: str, tmp_path: Path) -
     path = _archive("basic", key, tmp_path)
     data = path.read_bytes()
     with pytest.raises(StreamNotSeekableError):
-        open_archive(_NonSeekable(data), streaming=True)
+        open_archive(_NonSeekable(data), pipe=True)
 
 
 @pytest.mark.parametrize("key", ["tar", "tar.gz", "zip"])
 def test_front_indexed_formats_accept_a_pipe(key: str, tmp_path: Path) -> None:
     """F8 (guardrail): the other side of the same rule."""
     path = _archive("basic", key, tmp_path)
-    with open_archive(_NonSeekable(path.read_bytes()), streaming=True) as reader:
+    with open_archive(_NonSeekable(path.read_bytes()), pipe=True) as reader:
         assert sum(1 for _ in reader) > 0
 
 
@@ -690,7 +690,7 @@ def test_single_file_compressed_size_is_absent_for_a_pipe(tmp_path: Path) -> Non
     count", which would cost a whole pass at open on a pipe.
     """
     path = _archive("single-file", "gz", tmp_path)
-    with open_archive(_NonSeekable(path.read_bytes()), streaming=True) as reader:
+    with open_archive(_NonSeekable(path.read_bytes()), pipe=True) as reader:
         assert next(iter(reader)).compressed_size is None
 
 
@@ -894,11 +894,12 @@ def test_rewind_policy_escalates_on_every_qualifying_seek(tmp_path: Path) -> Non
     not a guard. Deduplication is a presentation concern for the report; escalation is
     control flow for a caller who explicitly asked to be stopped.
     """
-    from archivey import ArchiveyConfig, DiagnosticRaisedError
+    from archivey import ArchiveyConfig
     from archivey.diagnostics import (
         DiagnosticCode,
         DiagnosticPolicy,
     )
+    from archivey.exceptions import DiagnosticRaisedError
 
     config = ArchiveyConfig(
         diagnostic_policy=DiagnosticPolicy(
@@ -998,8 +999,8 @@ def test_trailing_data_is_reported(tail: bytes, tail_id: str, tmp_path: Path) ->
     The concatenated case is deliberate: two tars really are two archives and the reader
     listed only the first.
     """
-    from archivey import DiagnosticRaisedError
     from archivey.diagnostics import DiagnosticCode
+    from archivey.exceptions import DiagnosticRaisedError
 
     path = tmp_path / f"{tail_id}.tar"
     path.write_bytes(_one_member_tar() + tail)

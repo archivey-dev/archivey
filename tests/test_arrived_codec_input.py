@@ -35,13 +35,8 @@ from typing import BinaryIO
 
 import pytest
 
-from archivey import (
-    ArchiveFormat,
-    ArchiveyConfig,
-    ProcessIsolation,
-    open_archive,
-    open_stream,
-)
+from archivey import ArchiveFormat, ArchiveyConfig, open_archive, open_stream
+from archivey.config import ProcessIsolation
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyError
 from archivey.types import ContainerFormat
@@ -51,6 +46,7 @@ from tests.streams_util import (
     ShortReadNonSeekable,
     make_lzip_member,
     make_unix_compress,
+    open_mode,
 )
 
 # Compressible text and random bytes, so both long matches and literal runs cross the
@@ -161,7 +157,9 @@ def _outcome(
     members: list[tuple[str, bytes | None]] = []
     error: tuple[str, str] | None = None
     try:
-        with open_archive(source, format=fmt, streaming=True, config=config) as reader:
+        with open_archive(
+            source, format=fmt, **open_mode(source, streaming=True), config=config
+        ) as reader:
             try:
                 for member, stream in reader.stream_members():
                     if stream is None:

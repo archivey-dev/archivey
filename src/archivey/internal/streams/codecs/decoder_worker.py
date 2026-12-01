@@ -3,7 +3,7 @@
 A native decoder can take the whole process down on hostile input, and no ``try`` can
 catch that. ``ArchiveyConfig.process_isolation`` decides which decoders run in a child
 process instead: pyppmd and rapidgzip by default, every native decoder under
-``NATIVE_DECODERS``, archivey-codecs' decoding kernels included. The child runs this
+``NATIVE_DECODERS``, archivey-speedups' decoding kernels included. The child runs this
 file as a script (``python -P decoder_worker.py``), owns one decoder object at a time,
 and answers one request at a time; the parent keeps all the decoding logic.
 
@@ -43,7 +43,7 @@ Child to parent, one per request (two per ``OPEN``):
   ``is_finished`` and ``can_accept_more_data``, a ``result`` that is not bytes, and the
   lengths (not the bytes) of ``unused_data`` and ``unconsumed_tail``: both are the end
   of input the parent sent, so the parent rebuilds them from its copy. For
-  archivey-codecs it also holds a ``report`` of the kernel's attributes
+  archivey-speedups it also holds a ``report`` of the kernel's attributes
   (:class:`_Codecs`).
 - ``ERR``: payload ``ERROR_SEPARATOR``-joined module, qualified type name, errno (or
   empty) and message, UTF-8. See :func:`error_payload`.
@@ -328,9 +328,9 @@ def _load_ppmd8() -> Callable[..., Any]:
 
 
 class KernelPanic(Exception):
-    """A Rust panic in an archivey-codecs kernel. PyO3 raises ``PanicException``, a
+    """A Rust panic in an archivey-speedups kernel. PyO3 raises ``PanicException``, a
     ``BaseException`` that ``_serve`` would not report, so :class:`_Codecs` raises this
-    instead, and the parent rebuilds it as a panic (``native_child.ChildPanic``)."""
+    instead, and the parent rebuilds it as a panic (``kernels.child.ChildPanic``)."""
 
 
 def _kernel_call(function: Callable[..., Any], args: Any, kwargs: Any) -> Any:
@@ -345,7 +345,7 @@ def _kernel_call(function: Callable[..., Any], args: Any, kwargs: Any) -> Any:
 
 
 class _Codecs:
-    """archivey-codecs' decoding kernels, one kernel object at a time.
+    """archivey-speedups' decoding kernels, one kernel object at a time.
 
     ``build`` makes the object from its dotted name in the package (such as
     ``"lzw.Decompressor"`` or ``"lzx.Decompressor"``); every other ``CALL``
@@ -360,6 +360,9 @@ class _Codecs:
         "header_params",
         "nine_bit_widens",
         "clear_offsets",
+        "output_size",
+        "total_in",
+        "total_out",
     )
 
     def __init__(self, module: Any) -> None:
@@ -377,10 +380,26 @@ class _Codecs:
             target = getattr(target, part)
         self._kernel = _kernel_call(target, args, kwargs)
 
-    def lzo1x(self, block: bytes, max_size: int) -> bytes:
+    def lzo1x(self, block: bytes, out_size: int | None, max_size: int | None) -> bytes:
         """One LZO1X block: the package's ``lzo1x.decompress``."""
-        decompress = self._module.lzo1x.decompress
-        return _kernel_call(decompress, (block,), {"max_size": max_size})
+        return self._one_shot("lzo1x", block, out_size, max_size)
+
+    def lzfse(self, data: bytes, out_size: int | None, max_size: int | None) -> bytes:
+        """One LZFSE stream: the package's ``lzfse.decompress``."""
+        return self._one_shot("lzfse", data, out_size, max_size)
+
+    def lzvn(self, data: bytes, out_size: int | None, max_size: int | None) -> bytes:
+        """Raw LZVN: the package's ``lzvn.decompress``."""
+        return self._one_shot("lzvn", data, out_size, max_size)
+
+    def _one_shot(
+        self, kernel: str, data: bytes, out_size: int | None, max_size: int | None
+    ) -> bytes:
+        """``kernel.decompress(data, ...)``, given ``out_size`` or ``max_size``."""
+        decompress = getattr(self._module, kernel).decompress
+        sizes = {"out_size": out_size, "max_size": max_size}
+        given = {name: size for name, size in sizes.items() if size is not None}
+        return _kernel_call(decompress, (data,), given)
 
     def report(self) -> dict[str, object]:
         report: dict[str, object] = {}
@@ -402,8 +421,8 @@ class _Codecs:
 _MISSING = object()
 
 
-def _load_archivey_codecs() -> Callable[..., Any]:
-    module = importlib.import_module("archivey_codecs")
+def _load_archivey_speedups() -> Callable[..., Any]:
+    module = importlib.import_module("archivey_speedups")
     return lambda: _Codecs(module)
 
 
@@ -421,7 +440,7 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "snappy": _load_snappy,
     "ppmd7": _load_ppmd7,
     "ppmd8": _load_ppmd8,
-    "archivey_codecs": _load_archivey_codecs,
+    "archivey_speedups": _load_archivey_speedups,
 }
 
 # Codecs whose decoder's ``unused_data`` is not part of the state, because reading it

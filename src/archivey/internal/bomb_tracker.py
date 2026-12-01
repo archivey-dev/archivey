@@ -30,6 +30,7 @@ from archivey.config import (
 )
 from archivey.exceptions import ResourceLimitError
 from archivey.internal.overrides import override
+from archivey.internal.streams.callers_source import from_callers_source
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
@@ -482,7 +483,13 @@ class _RatioCheck:
             try:
                 data = read_blocking(self._inner, step)
             except Exception as e:
-                if not parts or not self._holds_errors:
+                # A stop from ``on_source_read`` (or the caller's source failing)
+                # raises from this read: it is the caller's, not a decoder error that
+                # waits behind the bytes gathered before it. Those bytes are dropped,
+                # and the position stays past them. That is safe for a stop, which
+                # every later read raises again; an error from the caller's source
+                # that does not repeat lets a retry skip them.
+                if not parts or not self._holds_errors or from_callers_source(e):
                     raise
                 self._held = e
                 break
@@ -550,7 +557,7 @@ class _RatioCheck:
 
 class DecodeRatioGuard(_RatioCheck, DelegatingStream):
     """A compressed container's decoded stream (a ``.tar.gz``), refused once it has
-    decoded past :attr:`~archivey.DecoderLimits.max_ratio` of the archive's size.
+    decoded past :attr:`~archivey.config.DecoderLimits.max_ratio` of the archive's size.
 
     Listing such an archive decodes all of it, member data included, before
     extraction counts a byte, so a few hundred bytes of bzip2 could keep ``members()``
@@ -658,7 +665,7 @@ class ReadRatioTally:
 
 class MemberRatioCheck(_RatioCheck):
     """The reads and seeks of a member's decoded stream on ``open()`` or
-    ``stream_members()``, held to :attr:`~archivey.DecoderLimits.max_ratio` as
+    ``stream_members()``, held to :attr:`~archivey.config.DecoderLimits.max_ratio` as
     extraction holds what it writes.
 
     The member stream (``ArchiveStreamImpl``) drives it: its reads, seeks and its

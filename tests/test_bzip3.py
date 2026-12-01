@@ -13,21 +13,20 @@ from archivey import (
     ArchiveyConfig,
     ContainerFormat,
     CorruptionError,
-    DecoderLimits,
     FormatDetectionError,
     FormatPolicy,
     PackageNotInstalledError,
-    ProcessIsolation,
     ResourceLimitError,
-    ResourceUnavailableError,
     StreamFormat,
     TruncatedError,
-    Verification,
     detect_format,
     open_archive,
 )
+from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection_cost import TierSkip, TierSkipReason
+from archivey.exceptions import ResourceUnavailableError
 from archivey.internal.streams.codecs import bzip3_codec
+from archivey.types import Verification
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 
@@ -105,7 +104,7 @@ def test_a_tar_inside_is_found() -> None:
 @needs_bzip3
 def test_reads_from_a_pipe_in_small_pieces() -> None:
     source = NonSeekableBytesIO((FIXTURES / "lines.txt.bz3").read_bytes())
-    with open_archive(source, streaming=True) as archive:
+    with open_archive(source, pipe=True) as archive:
         for _member, stream in archive.stream_members():
             assert stream is not None
             pieces = []
@@ -440,7 +439,8 @@ def test_the_package_is_imported_here_only_under_none() -> None:
 
     script = (
         "import sys, archivey\n"
-        "from archivey import ArchiveyConfig, ProcessIsolation, open_archive\n"
+        "from archivey import ArchiveyConfig, open_archive\n"
+        "from archivey.config import ProcessIsolation\n"
         "for iso in (ProcessIsolation.KNOWN_CRASHES, ProcessIsolation.NONE):\n"
         "    with open_archive(sys.argv[1], config=ArchiveyConfig("
         "process_isolation=iso)) as a:\n"

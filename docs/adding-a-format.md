@@ -81,14 +81,8 @@ members comes after the index. All numbers are little-endian.
 ```python
 from collections.abc import Iterator
 
-from archivey import (
-    ArchiveFormat,
-    ArchiveMember,
-    HashAlgorithm,
-    MemberType,
-    PluginContainer,
-    StreamFormat,
-)
+from archivey import ArchiveFormat, ArchiveMember, MemberType, StreamFormat
+from archivey.types import HashAlgorithm, PluginContainer
 from archivey.formats import (
     IndexedFormatHandler,
     IndexedReader,
@@ -291,6 +285,13 @@ Where the compressed data ends depends on the method:
 - For every method, bytes left after that end raise `CorruptionError`.
 - A **stream format** ends where its format says. Bytes after that end are reported as
   `ARCHIVE_TRAILING_DATA`, as they are for a file of that format.
+- A **stream format with `one_stream=True`** is a member's data that is one stream and
+  nothing else, as in XAR. Bytes after its end raise `CorruptionError`, as for a
+  method, and a second bzip2 or LZMA Alone stream is such bytes. It takes `ZLIB`,
+  `BZIP2`, `XZ`, `LZMA_ALONE`, `ZSTD`, `LZ4` and `BROTLI`; any other stream format
+  raises `UnsupportedFeatureError`. One exception, as for a ZIP member: when rapidgzip
+  decodes, several zlib streams whose last trailer matches the Adler-32 of them all
+  read as one.
 
 **A file in independent blocks.** Some formats store a file as fixed-size blocks, each
 compressed on its own, so a reader can start at any block: SquashFS, CAB, WIM and CSO all
@@ -467,9 +468,9 @@ the walk yielded before it.
 
 What archivey does with the spans:
 
-- **Pipes and passes.** Opened with `streaming=True`, the walk is the reader's one
-  forward pass, so `stream_members()`, iteration and `extract_all()` each read the
-  archive once, from a pipe too. The listing limits count members as they arrive.
+- **Pipes and passes.** Opened with `streaming=True` (or `pipe=True`, for a pipe), the
+  walk is the reader's one forward pass, so `stream_members()`, iteration and
+  `extract_all()` each read the archive once. The listing limits count members as they arrive.
 - **Random access on a file.** Opened from a file or a seekable stream without
   `streaming=True`, archivey walks the archive once to list it and records where each
   member's data starts. `open()` and `read()` then read a member directly, in any order.
@@ -506,7 +507,10 @@ bytes, from a file or a pipe.
   then decodes its first 512 bytes, the same bytes it decodes to find a TAR inside, and
   looks for your `magic` in them. So a sequential format's magic must end within the
   first 512 bytes, and registration refuses one that does not. A format found only by its
-  `probe` is not found inside a compressor: name it with its extension or `format=`.
+  `probe` is found inside a compressor where the name says so (`.cpio.gz`) or with
+  `always_probe_content=True`: the probe runs on those 512 decoded bytes. Only `PROBABLE`, or a
+  `GUESS` the name raises, counts there: a `GUESS` the name does not back leaves the file a plain
+  compressed file, which opens for sure.
 - **Cost.** One compression stream holds every member, so the archive is solid:
   `archive.info.is_solid` is `True`, the listing needs decompression, and with random
   access, reading a member before the last one read decodes again from the nearest
@@ -589,6 +593,20 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   member first: rename it (and a hard link's `link_target` with it: the inner listing
   has normalized it already, and archivey normalizes the renamed one again), or add
   `MemberSpan.digests` from a checksum list the outer archive keeps.
+- **Borders between trees.** A walk that joins several trees into one listing names
+  the borders between them, and archivey checks each inner member against them.
+  `open_nested(data, fmt, under="Payload/")` lists the inner members in that folder and
+  refuses one that extracts outside it (`Payload/../Bom` would replace the outer
+  `Bom`). `keep_out=("DEBIAN/",)` names folders no inner member may reach, under any
+  spelling a filesystem takes for the same folder, by a hard link or through the inner
+  archive's own symlinks (`d -> .`, then `d/DEBIAN/control`). With either, a member
+  under a symlink of the inner archive is refused, since where it lands depends on
+  which members are extracted.
+- **Data read whole.** A walk that reads an inner member's data itself, as a `.deb`
+  reads `control` for the archive info, calls `data, span = context.read_nested(span)`
+  and yields the returned span. Its data is served from the bytes read, which count
+  once toward `max_decoded_bytes`, not twice. Charge them with `charge_metadata`
+  first.
 - **Cost.** Inner members are decoded data, so the rules of the next section hold: a
   pass reads them once, and `open()` of one afterwards walks the archive again to it.
   Have `archive_info()` return `ReaderArchiveInfo(is_solid=True)`.
@@ -629,12 +647,19 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   the archive once more, not once per member. With `seekable_members=True`, a seek
   back walks again too. Have `archive_info()` return
   `ReaderArchiveInfo(is_solid=True)` so the cost receipt says so.
-- **Walking again.** Because of that, `walk()` is called again while an earlier walk
-  is still open, and with `concurrent_operations=True` from several threads (archivey
-  holds one lock across each call into the reader and each read of its streams). Keep
-  a walk's state in the generator, not on the reader. A second walk must yield the
-  same members in the same order: archivey finds a member again by its place, and
-  raises `ValueError` if another member is there.
+- **Walking again.** Because of that, outside a pass each open member stream that
+  reads its data through a walk has a walk of its own, so `walk()` is called again
+  while an earlier walk is still open, and with `concurrent_operations=True` from
+  several threads. A pass has the reader to itself: while one runs, nothing else reads
+  the archive. Keep a walk's state in the generator, not on the reader. A second walk
+  must yield the same members in the same order: archivey finds a member again by its
+  place, and raises `ValueError` if another member is there.
+- **Threads.** archivey calls your reader's methods from one thread at a time, and
+  holds one lock per reader across each call into it and each read of the streams it
+  returns, so you need no lock of your own. It never closes a stream while one of its
+  reads runs, and never closes your reader while one of its methods runs.
+  `translate_exception()` is the one method called without that lock: map the
+  exception you are given, and read no state of the reader or its library there.
 - **Link targets.** With `link_target_in_data = True`, a symlink's target is read from
   its decoded data.
 
@@ -926,9 +951,15 @@ archivey recognises a plugin's format by its `magic`, its `extensions`, and an o
   image's at 32 KiB. So detection reads about 32 KiB of a file before it decides that the
   file is in your format, not the 4 KiB a built-in magic near the start needs.
 - An **extension** that a built-in format uses is refused at registration.
-- A **probe** is a function that takes the first bytes of the source and returns `True`
-  for your format. It gets only the bytes detection has already read, and runs after
-  every built-in check. Like a built-in format's probe, it runs when the source's name
+- A **probe** is a function that takes the first bytes of the source and returns a verdict:
+  `DetectionConfidence.REJECTED` when the bytes are not your format, `DetectionConfidence.GUESS`
+  when they might be, and `DetectionConfidence.PROBABLE` when they are. A probe that can only tell
+  yes from no returns `PROBABLE` or `REJECTED`. `detect_format()` reports the verdict as the
+  confidence, and reports a `GUESS` as `PROBABLE` when the source's name has one of your extensions.
+  `CERTAIN` is for exact signatures only: a probe that returns it, or returns `None`, `True` or
+  `False`, counts as no match, with the same warning as a probe that raises. So a probe that forgets
+  a `return` shows up in the log. The probe gets only the bytes detection has already read, and runs
+  after every built-in check. Like a built-in format's probe, it runs when the source's name
   has one of your extensions, when the source has no name at all (a stream passed to
   `open_stream()`), or when `ArchiveyConfig(always_probe_content=True)` is set. So it
   sees untrusted bytes that may not be your format at all. The prefix may be shorter
@@ -968,6 +999,83 @@ reason is internal, so a plugin writes its own.
 
 A library that needs a file name rather than a stream can use `ReaderSource.path`, which is
 the path the archive was opened from, or `None` when it was opened from a stream.
+
+## Fast decoders from archivey-speedups
+
+archivey-speedups, archivey's optional Rust package, has fast versions of some
+decoders. A reader asks for one by name with `context.speedup()`, and a codec with
+`call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
+the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
+for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
+`"crc16_arc"` is a checksum, and checksums run in this process under every isolation
+setting, so that one is not affected. Keep a Python decoder with the same interface for
+the `None` case:
+
+```python
+make = context.speedup("lzw") or my_lzw.Decompressor
+decoder = make(max_width=16, block_mode=True)
+```
+
+The names are `"crc16_arc"`, `"lzfse"`, `"lzo1x"`, `"lzvn"`, `"lzw"` and `"lzx"`;
+`archivey.speedups` has the interface each one returns. A speedup gives the same bytes and
+raises the same errors as a correct Python decoder of the same interface, so the
+choice changes speed only. When a speedup runs in a decoder child, archivey gives
+the child back when the reader closes (for `context.speedup()`) or when the member
+stream closes (for `call.speedup()`). It does so too when the reader's `open` or the
+handler's `decompressor()` raises. A reader that makes an `"lzw"` or `"lzx"`
+decompressor for each member calls its `close()` when the member is done, so it does
+not hold a decoder child per member until the reader closes. Closing twice is harmless,
+so archivey's own close at the end does no harm. The Python decoder you keep for the
+`None` case needs a `close()` too, one that does nothing.
+
+Under `NATIVE_DECODERS`, the first `speedup()` call in a process may start a decoder
+child, to learn what the package can run. Making a decoder or decoding a block then
+takes a decoder child of its own. If none can start then, that call raises
+`ResourceUnavailableError`, as archivey's own decoders do. The fallback happens at the
+`speedup()` call only.
+
+An `"lzw"` decompressor has its own interface, with a `flush()` that marks the end of
+the input. A codec's decompressor signals the end with `end_input()` (see
+`Decompressor`), so a codec that returns one wraps it:
+
+```python
+class LzwCodecDecompressor:
+    def __init__(self, make):
+        self._lzw = make()
+        self._ended = False
+
+    def decompress(self, data, max_length=-1):
+        if not self._ended:
+            return self._lzw.decompress(data, max_length)
+        out = self._lzw.flush(max_length)
+        if not out and self._lzw.truncation is not None:
+            raise EOFError(self._lzw.truncation)
+        return out
+
+    def end_input(self):
+        self._ended = True
+
+    @property
+    def eof(self):
+        # A cut-short stream is not complete: the next call raises.
+        return self._lzw.eof and self._lzw.truncation is None
+
+    @property
+    def needs_input(self):
+        return self._lzw.needs_input and not self._ended
+
+    @property
+    def unused_data(self):
+        return self._lzw.unused_data
+```
+
+When the stream was cut short, `flush()` returns the output decoded before the cut and
+sets `truncation` to the reason. The wrapper then keeps `eof` false and raises
+`EOFError` with that reason from the next call, which archivey reports as
+`TruncatedError` after the output it already returned.
+
+An `"lzx"` decompressor ends at its output size and has no `unused_data`: it decodes
+a CAB folder inside a format reader, not a codec's stream.
 
 ## Replacing a built-in reader
 
@@ -1038,7 +1146,8 @@ archivey raises `TruncatedError`.
 ```python
 import lzham  # a stand-in for the library that decodes the format
 
-from archivey import CorruptionError, PluginStream
+from archivey import CorruptionError
+from archivey.types import PluginStream
 from archivey.formats import CodecHandler, Magic, register_codec
 
 

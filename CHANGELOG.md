@@ -16,8 +16,81 @@ line. How to write the entry: see
 ### Added
 
 - `open_archive(salvage=True)` opts into salvage mode, capped by the new `SalvageLimits`
-  (`ArchiveyConfig.salvage_limits`). No format has a salvage search yet, so every format
-  reads as before and records `SALVAGE_UNAVAILABLE`.
+  (`ArchiveyConfig.salvage_limits`). TAR, CPIO, ar (a `.deb` package's outer layer
+  too) and RAR search past damage for the next header and list what they find, flagged
+  (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. 7z repairs a damaged
+  start or end header, reads a cut archive's header from the copy in its packed area,
+  or else lists its packed streams under `__salvaged__/` (`MEMBER_NAME_UNKNOWN`), each
+  member flagged. Other formats read as before and record `SALVAGE_UNAVAILABLE`.
+- A format or codec plugin can use archivey-speedups' fast decoders:
+  `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
+  can't run. Their interfaces are in the new `archivey.speedups` module.
+
+### Experimental
+
+- `PluginContainer` and `PluginStream` left the package root with no deprecation
+  release; import them from `archivey.types`.
+
+### Changed
+
+- **Breaking:** `from archivey import *` and `from archivey.core import *` bind only the
+  names their `__all__` lists now, 30 and 6, with no warning about the others. Import a
+  moved name by name, from its submodule (see Deprecated).
+- A 7z whose start header is zero, as an interrupted 7-Zip write leaves it, now opens as
+  7-Zip opens it, with `ARCHIVE_STRUCTURE_INCONSISTENT`, instead of raising
+  `CorruptionError`.
+- **Breaking:** a plugin's `probe` (on `FormatHandler` and `CodecHandler`) returns a
+  verdict, not a bool: the new `DetectionConfidence.REJECTED` for no,
+  `DetectionConfidence.GUESS` for a weak match, `DetectionConfidence.PROBABLE` for a
+  match. `detect_format()` reports it as the confidence, raised to `PROBABLE` when the
+  extension names the format. A probe that returns a bool, `None` or `CERTAIN` counts as
+  no match and logs a warning; replace `True` with `DetectionConfidence.PROBABLE` and
+  `False` with `DetectionConfidence.REJECTED`.
+- RAR5: a header whose size field is longer than 3 bytes is refused with
+  `CorruptionError`, as the RAR5 technical note requires ("must not be longer than 3
+  bytes") and as salvage's header search already did; it was read as a header.
+- **Breaking:** with `concurrent_operations=True`, `stream_members()`, `extract_all()`
+  and `verify_all()` no longer run beside other calls: while a pass runs, `open()`,
+  `read()`, `get()`, `members()`, `members_report()`, iteration or another pass raises
+  `ArchiveyUsageError`, as without the flag, and a pass started while one of those calls
+  runs or a member stream from `open()` is open raises too. `info`, `format`, `cost`
+  and `members_report_if_available()` stay readable beside a pass. Without the flag,
+  `extract_all()` and `verify_all()` beside an open member stream now raise too, as
+  `stream_members()` did. Several open member streams, and `open()`, `read()`, `get()`
+  and `members()` from several threads, work as before.
+- **Breaking:** `reader.close()` never waits for another thread and never raises
+  because of one: it marks the reader closed and returns. A reader call still running
+  raises `ArchiveyUsageError` at its next check, and a member stream still open reports
+  `closed` at once and raises `ValueError` on its next call, also a read already
+  running; an error a call was already raising is kept. The archive is released when
+  the last running call returns. `close()` from a callback of the reader's own call
+  (`on_progress`, `on_diagnostic`, a password provider) no longer raises: it stops that
+  call, which is how to cancel an `extract_all()`. Closing a member stream from such a
+  callback raises `ArchiveyUsageError`, and `info` read there gives its last value
+  without reading the archive.
+- A streaming pass over a format with an index (a ZIP, 7z, RAR, ISO, CAB and others)
+  reads the whole index before its first member, so `members_report_if_available()`
+  gives the same answer inside the loop as before it.
+
+### Deprecated
+
+- The package root keeps 30 names: `open_archive`, `open_stream`, `detect_format`,
+  `format_availability`, the reader, member, format, policy and report types, and the
+  errors callers catch most. The other 67 come from the submodule that defines them,
+  such as `archivey.config.DecoderLimits`, `archivey.types.OverwritePolicy` and
+  `archivey.exceptions.ReadError`; the [API page](docs/api.md) heads each entry with
+  its full name. `archivey.<name>` still works for 65 of them in 0.6 with a
+  `DeprecationWarning` that names the new import, and 0.7.0 removes it. The other two
+  are experimental (see Experimental). `sanitize_names` moved to `archivey.paths`. A
+  reference to `sanitize_names`, `list_known_formats` or `list_supported_formats`
+  pickled by 0.5 or earlier names `archivey`, so it loads in 0.6 with the warning and
+  not in 0.7.0; load and save it again under 0.6 to record the new module.
+  `archivey.core.__all__` keeps only its six functions. `AcceleratorMode`,
+  `DEFAULT_ARCHIVEY_CONFIG`, `ExtractionLimits`, `ListingLimits`, `DetectionConfidence`,
+  `FormatAvailability`, `FormatSupport` and `MissingComponent` still work from it in 0.6
+  with the same warning. `ArchiveyConfig` and `FormatInfo` still import from
+  `archivey.core` with no warning, because its signatures name them, and stay through
+  0.6; import them from `archivey.config` and `archivey.detection`.
 
 ## [0.5.1] - 2026-11-20
 

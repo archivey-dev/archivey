@@ -20,19 +20,20 @@
 
 ## 2. TAR (PR 2)
 
-- [ ] 2.1 `find_header` for TAR (magic + checksum; v7 rule).
-- [ ] 2.2 Walk: start search where the default ends on damage; confirmed / unconfirmed;
+- [x] 2.1 `find_header` for TAR (magic + checksum; v7 headers on a plausibility check).
+- [x] 2.2 Walk: start search where the default ends on damage; confirmed / unconfirmed;
   resume normal walk.
-- [ ] 2.3 Lost start via `format=` / extension (core, shared).
-- [ ] 2.4 Tests: damage corpus (cuts, zeroed regions, byte flips, lost start, 64 KiB
+- [x] 2.3 Lost start via `format=` / extension (core, shared).
+- [x] 2.4 Tests: damage corpus (cuts, zeroed regions, byte flips, lost start, 64 KiB
   gap), add-only prefix test, nested-tar case, compressed TAR, GNU tar oracle (skips
   without it).
 
 ## 3. CPIO and ar (PR 3)
 
-- [ ] 3.1 CPIO `find_header` per variant; walk.
-- [ ] 3.2 ar `find_header`; GNU/BSD names; walk.
-- [ ] 3.3 Tests as 2.4.
+- [x] 3.1 CPIO `find_header` per variant; walk.
+- [x] 3.2 ar `find_header`; GNU/BSD names; walk.
+- [x] 3.3 Tests as 2.4 (crafted bytes; GNU `ar` when installed; no `cpio` tool here).
+- [x] 3.4 deb: the ar search at the package level.
 
 ## 4. CLI (PR 4, after #1715)
 

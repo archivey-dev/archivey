@@ -29,19 +29,21 @@ archivey.open_archive(
     *,
     format: ArchiveFormat | None = None,
     streaming: bool = False,
+    pipe: bool = False,
     seekable_members: bool = False,
     concurrent_operations: bool = False,
     password: PasswordInput = None,
     encoding: str | None = None,
     config: ArchiveyConfig | None = None,
     parent: ForwardArchiveReader | None = None,
-) -> ArchiveReader  # ForwardArchiveReader when streaming may be True; see below
+) -> ArchiveReader  # ForwardArchiveReader when streaming or pipe may be True; see below
 ```
 
-The return type SHALL follow the access mode, through two `typing.overload`
-signatures: `streaming=False` (the default, or the literal `False`) returns
-`ArchiveReader`, and `streaming=True` or a `bool` whose value is not known statically
-returns `ForwardArchiveReader`. `ForwardArchiveReader` is the public ABC that
+The return type SHALL follow the access mode, through three `typing.overload`
+signatures: `streaming` and `pipe` both `False` (the defaults, or the literal `False`)
+return `ArchiveReader`; `streaming=True`, `pipe=True` (whatever `streaming` says, since
+`pipe=True` implies it), or a `bool` for either whose value is not known statically
+return `ForwardArchiveReader`. `ForwardArchiveReader` is the public ABC that
 declares every reader method except `members()`, `get()`, `open()` and `read()`, the
 four a streaming reader refuses; `ArchiveReader` subclasses it and adds those four.
 The distinction SHALL be static only: every reader returned at run time is an
@@ -126,9 +128,10 @@ Handoff mechanics (one shared collector/budget, no copy/re-seed): see
 
 `open_archive()` SHALL accept two keyword-only booleans, both defaulting to `False`:
 
-- `concurrent_operations=True` — reader operations may overlap: any number of member
-  streams may be open simultaneously, and passes and `extract_all()` run beside random
-  access and one another (full contract: `reader-concurrency`)
+- `concurrent_operations=True` — random-access operations may overlap: any number of
+  member streams may be open simultaneously, and lookup calls may run from several
+  threads. A pass (`stream_members()`, `extract_all()`, `verify_all()`) still has the
+  reader to itself in both modes (full contract: `reader-concurrency`)
 - `seekable_members=True` — every member stream from random `open()` is seekable;
   `stream_members()` yields stay forward-only (below)
 
@@ -401,6 +404,18 @@ report for backends that carry one; `None` only when nothing is materialized and
 scan would be required. Returning an incomplete report to a caller MUST NOT change
 the complete-or-raise behaviour of `members()` / `get(name)`; the report self-labels
 via `error` and those methods still raise.
+
+`members_report_if_available()` SHALL give the same answer before a pass and at any
+point during it: the report published when the pass started, or `None`. Inside a pass
+it reads nothing and takes no token (`reader-concurrency`, "A pass has the reader to
+itself"). After a pass that reached its end it returns the full report: every member
+(`error is None`), or, on a damaged archive, the members before the damage with the
+`error`. After a pass left part-way (a `break`) it returns what it returned before the
+pass: the full report on a format with an upfront index, `None` on one without (TAR, a
+ZIP with no central directory, a directory). A streaming pass stopped by a listing limit
+leaves `None`. So that the answer does not depend on when the loop asks, every streaming
+pass over a format with an upfront index reads the whole index when it starts, before
+its first member, as `members()` would (maintainer, 2026-11-24).
 
 On `streaming=True`, `members_report()` MAY start or finish the single forward
 pass and thereby consume it; it still returns a report instead of raising on
@@ -804,7 +819,7 @@ cumulative snapshot without being retained twice. A standalone `ArchiveStream`
 `MEMBER_DIRECTORY_DATA_IGNORED`) SHALL be paired with a stream when its size is known as
 the pass reaches it, which holds in every format and both access modes but one: a ZIP
 directory whose local header defers its sizes to a data descriptor (bit 3, which every
-writer to a pipe sets), read from a source that cannot seek, is paired with `None`,
+writer to a pipe sets), read as a pipe (`pipe=True`), is paired with `None`,
 since its data has gone past before the descriptor says it is data (`format-zip`, "Two
 shapes read differently from a pipe"). That stream SHALL deliver the bytes `open()`
 delivers for the directory, under the same checks (the stored digest,
@@ -818,8 +833,8 @@ agree: a stream where `open()` reads, `None` where it refuses.
 | Case | Expected |
 | --- | --- |
 | Directory member declaring no data | Stream `None` |
-| ZIP directory written with a data descriptor (bit 3) declaring 12 bytes, from a source that cannot seek | Stream `None`; `MEMBER_DIRECTORY_DATA_IGNORED` when the central directory arrives, its message saying the pass yields no stream for it; from a seekable source, with or without `streaming=True`, the row below |
-| Directory member declaring 12 bytes (ZIP, RAR, an old-style TAR `d/`), from a file or a forward-only source | A stream; `read()` returns the 12 bytes `open()` returns, and raises the `CorruptionError` `open()` raises when they fail the CRC-32 |
+| ZIP directory written with a data descriptor (bit 3) declaring 12 bytes, under `pipe=True`, whether or not the source can seek | Stream `None`; `MEMBER_DIRECTORY_DATA_IGNORED` when the central directory arrives, its message saying the pass yields no stream for it; from a seekable source without `pipe=True`, the row below |
+| Directory member declaring 12 bytes (ZIP, RAR, an old-style TAR `d/`), opened in random access or a one-pass read, `pipe=True` included (a ZIP's under `pipe=True` only when bit 3 is clear: the row above covers bit 3) | A stream; `read()` returns the 12 bytes `open()` returns, and raises the `CorruptionError` `open()` raises when they fail the CRC-32 |
 | TAR `DIRTYPE` header with a size the walk cannot tell from the trailer | Stream `None` (no `size`; `open()` refuses it) |
 | `MemberType.ANTI` | Stream `None` |
 
@@ -885,25 +900,23 @@ yielded; resyncing past such damage is out of scope. (The pass also raises for r
 other than damage, such as `ListingLimits` or a diagnostic set to raise.)
 
 A `stream_members()` invocation is an exclusive one-pass/data-path operation in
-both modes. It SHALL NOT overlap random `open()`, materialization, another
-iteration/data pass, unrelated extraction, or reader close. On a reader opened with
-`concurrent_operations=True`, random `open()` / `read()` / `get()` / `members()`,
-iteration, further `stream_members()` passes and `extract_all()` MAY run beside it, on
-every format (`reader-concurrency`, "Random-access calls beside a pass"). An
-`extract_all()` owner MAY invoke it as a child pass and MAY read/close the yielded
-child stream. Unrelated overlap SHALL raise `ArchiveyUsageError` at the later op and
-leave the active pass/stream valid. (Unlike random `open()`, whose independently
-owned streams may coexist when `CONCURRENT` is declared — see `reader-concurrency`.)
+both modes, with or without `concurrent_operations=True`. It SHALL NOT overlap random
+`open()`, `read()`, `get()`, `members()`, iteration, another pass or extraction: the
+later op SHALL raise `ArchiveyUsageError` and leave the active pass/stream valid, and
+the pass SHALL raise when it starts if a stream from `open()` is still open
+(`reader-concurrency`, "A pass has the reader to itself"). An `extract_all()` owner MAY
+invoke it as a child pass and MAY read/close the yielded child stream.
 
-Reader close is the one exception, and only while the pass is suspended at a yield
-(the caller holds the iterator and is not inside a `next()` call). `close()` and
-`with`-exit then close the reader, as `zipfile.ZipFile.close()` does with member
-handles open, in this order: the backend's pass is wound down (its last yielded
-stream closed, then its pass-scoped resources such as a solid block or an `unrar`
-pipe released), then any other member stream still open is closed, and only then is
-the archive torn down. Resuming that iterator SHALL raise `ArchiveyUsageError`. A
-pass that is executing (inside `next()`, e.g. a selector on another thread) still
-makes `close()` raise (maintainer's ruling, 2026-10-10).
+Reader close is never refused (`reader-concurrency`, "Reader close marks the reader
+closed"). While the pass is suspended at a yield (the caller holds the iterator and is
+not inside a `next()` call), `close()` and `with`-exit close the reader, as
+`zipfile.ZipFile.close()` does with member handles open, in this order: the backend's
+pass is wound down (its last yielded stream closed, then its pass-scoped resources
+such as a solid block or an `unrar` pipe released), then any other member stream still
+open is closed, and only then is the archive torn down. Resuming that iterator SHALL
+raise `ArchiveyUsageError` (maintainer's ruling, 2026-10-10). A pass that is executing
+(inside `next()`, e.g. a selector, or on another thread) stops at its next checkpoint
+and raises `ArchiveyUsageError`; its wind-down and the teardown run after it.
 
 The returned `MemberPass` SHALL be an iterator of `(member, stream)` pairs that also has
 `close()` and works as a context manager whose exit calls `close()`. Closing a pass
@@ -913,7 +926,7 @@ the pass releases the reader. Closing does not give a streaming reader a second 
 finishes the interrupted walk. Closing an ended or closed pass SHALL do nothing, and
 advancing a closed pass SHALL end the iteration. Closing a pass that is executing
 (another thread inside `next()`, or a selector closing its own pass) SHALL raise
-`ArchiveyUsageError` and leave the pass running, as `reader.close()` does; a
+`ArchiveyUsageError` and leave the pass running; a
 `ValueError` the pass itself raises on close SHALL reach the caller unchanged. A plain
 `for` loop over a pass SHALL behave as before.
 
@@ -927,10 +940,10 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 | `stream_members(lambda m: m.name.endswith(".txt"))` | Only `.txt`; unselected never opened, except data-stored symlink targets when `read_link_targets=True`; original mutable members |
 | Fully read stream, then inspect member | Late-bound fields (e.g. size/CRC) visible on same object |
 | Advance after one yield | Prior stream closed/invalidated first |
-| Random `open()` during active pass | `ArchiveyUsageError`; pass remains usable. Under `concurrent_operations=True`: admitted |
+| Random `open()` during active pass | `ArchiveyUsageError`, in both modes; pass remains usable |
 | Close/abandon partial generator | Current stream closed; pass ownership released once |
 | `reader.close()` / `with`-exit while the pass is suspended at a yield | Reader closed; yielded stream closed; next `next()` → `ArchiveyUsageError`; a body exception propagates unchanged |
-| `reader.close()` while the pass is executing (another thread inside `next()`) | `ArchiveyUsageError`; reader stays open; pass remains usable |
+| `reader.close()` while the pass is executing (another thread inside `next()`) | `close()` returns; the pass raises `ArchiveyUsageError` at its next checkpoint; teardown after it |
 | Random `open()` into solid block | Re-decode from block start + skip; no diagnostic, no warning — discoverable via `reader.cost.access_cost` and the `open()` docstring |
 | Unencrypted solid 7z, selector excludes a symlink, pass to the end (default config), either access mode | The link's target is resolved; its folder is decoded up to the link once |
 | Pass to the end without `members()`, either access mode, over a ZIP, 7z, RAR4 or RAR5 holding symlinks (default config) | Each yielded symlink ends with the same `link_target` a `members()` call would set, unset where that read cannot produce one |
@@ -1025,12 +1038,16 @@ be idempotent.
   `__enter__`, iteration/listing/lookup, metadata/cost, `open`/`read`,
   `stream_members`, extraction) SHALL raise `ArchiveyUsageError`. Repeated
   `close()` / `__exit__` are no-ops.
+- `close()` SHALL mark the reader closed and return, in both modes, without
+  waiting for or raising because of a call running on another thread
+  (`reader-concurrency`, "Reader close marks the reader closed"). A call already
+  running stops at its next checkpoint with `ArchiveyUsageError`.
 - `close()` SHALL close every member stream still open on that reader, in the
-  order they were opened, and SHALL do so only after the reader has actually
-  transitioned to closed (so a `close()` that raises leaves streams untouched).
-  A member stream SHALL NOT outlive its reader — reading one afterwards raises
-  as it would for any closed stream. This matches `zipfile.ZipFile.close()` and
-  `tarfile.TarFile.close()`.
+  order they were opened: each reports `closed` at once, and the inner close runs
+  when no call is running. A member stream SHALL NOT outlive its reader: a call on
+  one afterwards raises as it would for any closed stream, also a read that was
+  already running. This matches `tarfile.TarFile.close()`; `zipfile.ZipFile.close()`
+  leaves a member handle readable.
 - Each stream close releases that stream's lease, so backend teardown still runs
   once, after the last stream closes — the source is never torn down underneath
   a stream still reading through it.
@@ -1049,10 +1066,11 @@ be idempotent.
   iterator alive exits cleanly, and a body exception is never replaced by a
   close-time usage error.
 
-**Under `MemberStreams.CONCURRENT`:** `reader.close()` drains in-flight worker
-`open()`/`read()` before transitioning to closed (see `reader-concurrency`).
-Without `CONCURRENT`, concurrent close with an actively executing worker call is
-rejected.
+**From a callback.** `close()` from a callback of the reader's own call
+(`on_progress`, `on_diagnostic`, a password provider, `on_source_read`, `filter=`) is
+allowed and is the way to cancel that call: the call stops at the checkpoint after the
+callback returns and raises `ArchiveyUsageError`. A member stream's own `close()` from
+such a callback raises `ArchiveyUsageError`.
 
 Lease/token/teardown once-guards and dual-failure `ExceptionGroup` rules:
 `reader-concurrency`.
@@ -1064,9 +1082,9 @@ Lease/token/teardown once-guards and dual-failure `ExceptionGroup` rules:
 | Open stream, then close reader (no concurrent I/O) | New reader ops → `ArchiveyUsageError`; the stream is closed by that `close()`; backend released after it |
 | Idle open stream + `reader.close()` | Close succeeds and closes the stream; a later read raises; `stream.close()` is a no-op |
 | Several open streams + `reader.close()` | All are closed; teardown runs once, after the last |
-| `close()` raises (executing pass/worker) | Reader stays open; member streams untouched |
+| `close()` while a pass or worker executes | Returns; the call raises `ArchiveyUsageError` at its next checkpoint; teardown after it |
 | `close()` while a pass is suspended at a yield | Reader closed; yielded stream closed; resuming the pass → `ArchiveyUsageError` |
-| Stream dropped without close | `IOBase.__del__` closes it, which releases its lease; nothing the reader or the stream holds may keep it alive |
+| Stream dropped without close | Its finalizer closes it, which releases its lease; nothing the reader or the stream holds may keep it alive |
 | Caller-supplied `BinaryIO`, all closed | Library does not call `close()` on that source |
 | `open_archive()` context exits | Reader closed; any member stream still open is closed with it, then the backend is released |
 | Op after reader close | `ArchiveyUsageError` |
@@ -1126,11 +1144,11 @@ When a format's password check can admit wrong values, a candidate SHALL NOT be
 accepted or added to known-good on that weak check alone if another distinct
 candidate may be tried.
 
-**Confirmation is a rejection filter, not a proof.** Its job is to stop a wrong candidate
-from shadowing a correct one; the authoritative digest still runs on the caller's own
-stream. Confirmation SHALL therefore be bounded, and SHALL obey "Bounded implicit
-temporary storage" — no plaintext buffering proportional to unit size, and no decode work
-proportional to unit size where a cheaper signal decides the same question.
+**Confirmation is a rejection filter, not a proof.** Its job is to stop a wrong
+candidate from shadowing a correct one; the authoritative digest still runs on the
+caller's own stream. Confirmation SHALL therefore be bounded, and SHALL obey "Bounded
+implicit temporary storage" — no plaintext buffering proportional to unit size, and no
+decode work proportional to unit size where a cheaper signal decides the same question.
 
 A confirmation step SHALL yield one of three verdicts:
 
@@ -1141,17 +1159,17 @@ A confirmation step SHALL yield one of three verdicts:
 | `INCONCLUSIVE` | the candidate survived its budget without reaching a deciding signal |
 
 The budget has **two** halves, and a spec that names only the first does not bound the
-work. The plaintext half is `PASSWORD_CONFIRM_PREFIX_BYTES` (64 KiB of decoded output): not one
-byte, and not `DetectionBudget.max_prefix_bytes`, since confirm measures decompressed
-output where detection measures source peeks. The compressed half is a cap on how much
-input may be consumed to produce that output, and it SHALL be stated too.
+work. The plaintext half is `PASSWORD_CONFIRM_PREFIX_BYTES` (64 KiB of decoded output):
+not one byte, and not `DetectionBudget.max_prefix_bytes`, since confirm measures
+decompressed output where detection measures source peeks. The compressed half is a cap
+on how much input may be consumed to produce that output, and it SHALL be stated too.
 
 A block-transform codec emits nothing until it has consumed a whole block, so an
 output-only bound does not constrain it: decoding 64 KiB of output from a bzip2 stream
-consumes 905 KB of input (13.8× the bound), against 1.1× for LZMA2. The inner-TAR content
-probe already carries a cap sized for exactly this (`_INNER_TAR_MAX_PROBE_BYTES`, 1 MiB,
-chosen for bzip2's worst-case block), and confirm SHALL use a bound of that shape rather
-than re-derive one.
+consumes 905 KB of input (13.8× the bound), against 1.1× for LZMA2. The inner-TAR
+content probe already carries a cap sized for exactly this
+(`_INNER_TAR_MAX_PROBE_BYTES`, 1 MiB, chosen for bzip2's worst-case block), and confirm
+SHALL use a bound of that shape rather than re-derive one.
 
 Backends SHALL apply the strongest signal reachable, in this order:
 
@@ -1159,57 +1177,72 @@ Backends SHALL apply the strongest signal reachable, in this order:
    data. Confirms only at ≥ 2⁻³²; SHALL NOT reject on its own where a format permits
    writers to vary the bytes it inspects.
 2. **Integrity anchor** — a stored checksum over a decodable prefix of the unit. The
-   **earliest sufficient** anchor SHALL be used, and a plan SHALL stop once checksum-verified
-   bytes reach 4; a shorter verified prefix carries less than 32 bits and SHALL NOT
-   terminate the plan on its own. If that anchor sits **inside** the budget, decode to
-   it and stop. If it sits **past** the budget: a chain with a rejecting codec SHALL NOT
-   walk it (rung 3 settles a wrong key without reading the unit); a chain with no
-   rejecting codec SHALL walk it anyway (nothing else can tell a wrong key from a
-   right one).
+   **earliest sufficient** anchor SHALL be used, and a plan SHALL stop once
+   checksum-verified bytes reach 4; a shorter verified prefix carries less than 32 bits
+   and SHALL NOT terminate the plan on its own. If that anchor sits **inside** the
+   budget, decode to it and stop. If it sits **past** the budget: a chain with a
+   rejecting codec SHALL NOT walk it (rung 3 settles a wrong key without reading the
+   unit); a chain with no rejecting codec SHALL walk it anyway (nothing else can tell a
+   wrong key from a right one).
 3. **Codec rejection** — a chain *rejects* iff it contains a decompressor measured to
    fail on random input. Surviving a bounded prefix yields `INCONCLUSIVE`, not
    `CONFIRMED`. Filters (Delta, BCJ) never reject. A codec not yet measured is treated
    as non-rejecting until a test says otherwise.
 
-**When no digest exists anywhere in the unit**, the backend SHALL NOT invent an unbounded
-decode to discover that. A rejecting chain uses the prefix (`INCONCLUSIVE` on survive); a
-non-rejecting chain stops at the budget and the caller's read-time digest is
-authoritative. Candidate ambiguity does not change this: an unbounded multi-candidate pass
-exists to find whose output matches a stored checksum, and there is none to match.
+**When no digest exists anywhere in the unit**, the backend SHALL NOT invent an
+unbounded decode to discover that. A rejecting chain uses the prefix (`INCONCLUSIVE` on
+survive); a non-rejecting chain stops at the budget and the caller's read-time digest is
+authoritative. Candidate ambiguity does not change this: an unbounded multi-candidate
+pass exists to find whose output matches a stored checksum, and there is none to match.
 
-**When a digest exists but sits past the budget**, rung 2 governs, and the unbounded pass a
-non-rejecting chain runs there is per candidate when the set is ambiguous.
+**When a digest exists but sits past the budget**, rung 2 governs, and the unbounded
+pass a non-rejecting chain runs there is per candidate when the set is ambiguous.
 
-**Resolving several candidates.** A `CONFIRMED` candidate SHALL be accepted at once,
-and no later candidate SHALL be probed for that unit. A `REJECTED` candidate SHALL be
-skipped. An `INCONCLUSIVE` candidate SHALL NOT be accepted while static candidates remain
-to probe: every remaining static candidate SHALL be probed with the same bounded plan.
-Then:
+**Resolving several candidates.** A `CONFIRMED` candidate SHALL be accepted at once, and
+no later candidate SHALL be probed for that unit. A `REJECTED` candidate SHALL be
+skipped. An `INCONCLUSIVE` candidate SHALL NOT be accepted while static candidates
+remain to probe: every remaining static candidate SHALL be probed with the same bounded
+plan. Then:
 
-- one survivor SHALL be accepted, `INCONCLUSIVE`;
-- several survivors SHALL each, in candidate order, run the **full check**: the plan that
-  walks to the unit's end anchor whatever the codec. The first survivor it confirms SHALL
-  be accepted. When the unit has no anchor to walk to, the first survivor SHALL be
+- one survivor SHALL be accepted, `INCONCLUSIVE`, when no provider can be asked for the
+  unit, or when the unit has no full check (it is read once, or a plugin gave no
+  `full_check`): the provider is then not asked first. When a provider can be asked and
+  there is a full check, the survivor SHALL run it as several do, and a `REJECTED`
+  result SHALL lead to the provider: the survivor may be a known-good
+  password from another unit, and the provider may hold this unit's own. With no
+  provider, a lone survivor means every other static candidate was rejected, so the
+  read's own check reports a wrong one and the unit is decoded once;
+- several survivors SHALL each, in candidate order, run the **full check**: the plan
+  that walks to the unit's end anchor whatever the codec. The first survivor it confirms
+  SHALL be accepted. When the unit has no anchor to walk to, the first survivor SHALL be
   accepted, `INCONCLUSIVE`. When the full check rejects every survivor, the provider, if
   any, SHALL be consulted as if no static candidate had survived;
-- provider answers SHALL NOT be gathered this way: the provider stays lazy, and its first
-  answer that is not `REJECTED` SHALL be accepted.
+- provider answers SHALL NOT be gathered this way: the provider stays lazy, and is
+  asked one answer at a time. An `INCONCLUSIVE` answer SHALL run the full check first
+  when the unit has one, and a `REJECTED` result SHALL lead to the next provider call;
+  the first answer that neither the bounded plan nor the full check rejects SHALL be
+  accepted. The rule is the same for the built-in readers and for a format plugin's
+  `NeedsPassword` request (`format-plugins`).
 
 **A unit read once** (a ZIP member from a pipe) has no second walk for the full check.
 There the backend SHALL run each candidate's bounded plan on a kept prefix of the unit's
 input, at most `PASSWORD_CONFIRM_MAX_INPUT_BYTES` and its encryption header, replayed to
 the accepted candidate. A plan that would walk past the kept prefix ends there
 `INCONCLUSIVE`. Several survivors SHALL NOT run the full check: the first SHALL be
-accepted, `INCONCLUSIVE`, and its read-time digest decides, as for one candidate. This is
-a choice that MAY change: spooling the whole unit would allow the full check.
+accepted, `INCONCLUSIVE`, and its read-time digest decides, as for one candidate. This
+is a choice that MAY change: spooling the whole unit would allow the full check.
 
 The full check is proportional to the unit's size, and it SHALL run only for candidates
-that survived the bounded plan when more than one did.
+that survived the bounded plan when more than one did, for a lone survivor while a
+provider can still be asked for the unit, and for an `INCONCLUSIVE` provider answer.
 
 A `CONFIRMED` candidate SHALL be added to known-good. An `INCONCLUSIVE` candidate
 SHALL be added to known-good only when the candidate set is unambiguous. The
 candidate loop remains `_PasswordCandidates.attempt`; confirmation supplies the
-bounded probe and the full check. A second driver SHALL NOT be introduced.
+bounded probe and the full check. A format plugin's `NeedsPassword` request SHALL run
+through the same loop, which also tries the request's saved winner first, leaves the
+provider out of a replacement open, and lets go of the plugin's guards around each
+provider call. A second driver SHALL NOT be introduced.
 
 Accepting an `INCONCLUSIVE` candidate SHALL emit `ENCRYPTED_MEMBER_UNVERIFIED` if the
 caller then abandons the member's stream before its declared digest is reached.
@@ -1222,10 +1255,13 @@ a provider that can return another answer. Provider stays lazy (no advance
 enumeration). Duplicates are not distinct. Provider-raised `EncryptionError` is
 provider failure — propagate unchanged, not as candidate exhaustion.
 
-If confirmation fails and candidates are exhausted, report the irreducible
-ambiguity (wrong password **or** corrupt unit). MAY use `EncryptionError`. SHALL
-NOT return an unvalidated candidate. A single distinct static candidate MAY keep
-the format's normal lazy streaming path.
+If confirmation fails and candidates are exhausted, report the irreducible ambiguity
+(wrong password **or** corrupt unit). This holds whenever at least one candidate was
+rejected only by the unit's data checksum (the full check), even when other candidates
+were rejected earlier by a stronger check: rejecting a different key is no evidence
+against the one the checksum rejected. MAY use `EncryptionError`. SHALL NOT return an
+unvalidated candidate. A single distinct static candidate MAY keep the format's normal
+lazy streaming path.
 
 #### Scenario: weak-check confirmation matrix
 
@@ -1417,10 +1453,11 @@ as member data are read only when configured"); like `listing_limits`, it holds 
 reader's lifetime.
 
 `on_diagnostic` runs synchronously after count/retention/logging updates. Snapshot
-reads from a callback are allowed. Starting another operation on the same
-emitting reader/stream SHALL be rejected: the reader's operation gate raises
-`ArchiveyUsageError`, and a re-entrant call that gets as far as emitting a diagnostic
-of its own raises `ArchiveyUsageError` from the collector; other readers OK.
+reads from a callback are allowed; `info` there answers the last published snapshot.
+`close()` of the reader is allowed and stops the emitting call. Starting another
+operation on the same emitting reader/stream SHALL be rejected: the reader's operation
+gate raises `ArchiveyUsageError`, and a re-entrant call that gets as far as emitting a
+diagnostic of its own raises `ArchiveyUsageError` from the collector; other readers OK.
 Callbacks hold no Archivey collector/reader/stream/backend/registry lock
 (`diagnostics` / `reader-concurrency`).
 
@@ -1915,7 +1952,7 @@ API.
 #### Scenario: no published constructor
 
 `dev-docs/api-surface.txt` lists no `init` line for `archivey.ArchiveStream` or
-`archivey.MemberPass`.
+`archivey.reader.MemberPass`.
 
 ### Requirement: verify_all checks every member and keeps going
 
@@ -2265,3 +2302,21 @@ reporting work SHALL be done beyond checking that it is unset.
 - **WHEN** the callback raises `KeyboardInterrupt` or any other exception
 - **THEN** the call into archivey that read raises that exception, also under
   `extract_all(on_error="continue")`
+
+### Requirement: Deprecate the RAR glob concatenation switch
+
+`ArchiveyConfig.rar_allow_glob_member_concatenation` SHALL stay a `bool` field that
+defaults to `False`, and SHALL change no read: no RAR read refuses a member for a name
+whose mask selects other members. A caller constructing a config with the field set to
+`True` SHALL get a `DeprecationWarning` naming the field; the copies archivey makes of
+that config for itself SHALL NOT warn again. The field SHALL be removed in a later
+minor release.
+
+#### Scenario: deprecated field matrix
+
+| Case | Expected |
+| --- | --- |
+| `ArchiveyConfig()` | No warning |
+| `ArchiveyConfig(rar_allow_glob_member_concatenation=True)` | `DeprecationWarning` naming the field; reads are the same as with `False` |
+| `open_stream(src, config=cfg)` with `cfg` built with the field `True` | No second warning from archivey's own copy |
+| `ArchiveyConfig(rar_allow_glob_member_concatenation="false")` | `ArchiveyUsageError` at construction, as before |

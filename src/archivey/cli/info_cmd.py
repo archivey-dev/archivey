@@ -6,7 +6,7 @@ import os
 import sys
 from typing import TextIO
 
-from archivey import FormatInfo, detect_format, open_archive
+from archivey import detect_format, open_archive
 from archivey.cli.common import (
     is_read_once,
     read_once_refusal,
@@ -25,6 +25,7 @@ from archivey.cli.progress import make_progress_callback
 from archivey.cli.sources import is_remote, resolve_archive, url_label
 from archivey.config import ArchiveyConfig, PasswordInput
 from archivey.cost import CostReceipt
+from archivey.detection import FormatInfo
 from archivey.exceptions import ArchiveyError
 from archivey.terminal import escape_control_chars
 from archivey.types import ArchiveFormat
@@ -123,11 +124,11 @@ def run_info(
 
     pwd: PasswordInput = resolve_password(password)
     identity_printed = False
-    # A read-once path opens in streaming mode, as in the other verbs: nothing below
-    # needs random access, and a random-access open of a pipe always fails.
+    # A read-once path opens in pipe mode, as in the other verbs: nothing below
+    # needs random access, and only pipe mode reads a pipe.
     source = resolve_archive(archive)
     remote = is_remote(archive)
-    streaming = not remote and is_read_once(archive)
+    pipe = not remote and is_read_once(archive)
     # A status line while the open reads the file, cleared before the first line.
     progress = make_progress_callback(hide_progress=hide_progress, stream=err)
     if progress is not None:
@@ -138,7 +139,7 @@ def run_info(
             opened = open_archive(
                 source,
                 password=pwd,
-                streaming=streaming,
+                pipe=pipe,
                 config=with_source_progress(config, progress),
             )
         finally:
@@ -180,7 +181,7 @@ def run_info(
         # says nothing about it.
         if not identity_printed and (remote or _can_reread(archive)):
             _print_identity(archive, detect_format(source, config=config), out)
-        refusal = read_once_refusal(archive, exc, streaming=streaming)
+        refusal = read_once_refusal(archive, exc, pipe=pipe)
         if refusal is not None:
             _field("open", escape_control_chars(refusal), err)
         else:

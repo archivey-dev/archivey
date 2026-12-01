@@ -1,7 +1,7 @@
 """The shared structures archivey reads formats with, open to formats from outside.
 
 **Experimental.** This interface, and the names that exist only for it
-(:class:`~archivey.PluginContainer`, :class:`~archivey.PluginStream`,
+(:class:`~archivey.types.PluginContainer`, :class:`~archivey.types.PluginStream`,
 ``FormatPolicy.replace`` and ``FormatInfo.from_plugin``), is outside the stability
 policy: any release may change or remove it, a patch release included, with no
 deprecation warning first. Pin the exact archivey version a plugin is tested with.
@@ -53,11 +53,10 @@ import io
 import struct
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Generator, Iterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import (
-    TYPE_CHECKING,
     Any,
     BinaryIO,
     ClassVar,
@@ -67,9 +66,11 @@ from typing import (
     Protocol,
     TypeVar,
     cast,
+    overload,
 )
 
 from archivey.config import ArchiveyConfig, DecoderLimits
+from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticContext,
@@ -77,28 +78,36 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, TruncatedError
 from archivey.internal.arg_checks import check_bool
+from archivey.internal.filters import collision_key, extracted_segments
+from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.naming import normalize_member_name
+from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
-from archivey.internal.password import PasswordConfirmVerdict
+from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.streamtools import ensure_bufferedio
 from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
 from archivey.internal.unix_mode import special_file_type
+from archivey.speedups import (
+    BlockDecompress,
+    Crc16,
+    LzwFactory,
+    LzxFactory,
+    SpeedupName,
+)
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     CompressionAlgorithm,
     MemberType,
+    PasswordConfirmVerdict,
     PluginContainer,
     PluginStream,
     SpecialFileType,
     StreamFormat,
 )
-
-if TYPE_CHECKING:
-    from archivey.internal.nesting import NestDraws
-    from archivey.internal.resource_usage import ResourceUsageRecorder
 
 __all__ = [
     "CodecCall",
@@ -126,8 +135,11 @@ __all__ = [
     "SequentialReader",
     "block_stream",
     "buffered_stream",
+    "collision_key",
+    "extracted_segments",
     "register_codec",
     "register_format",
+    "str_retained_bytes",
     "unix_member_type",
 ]
 
@@ -506,6 +518,8 @@ class ForwardStream:
         self._handed_off = False
         # The stream take() returned last, until the walk moves past its bytes.
         self._taken: _TakenBytes | None = None
+        # Bytes counted in ``_offset`` that are not skipped yet (``_skip_later``).
+        self._owed = 0
 
     @property
     def offset(self) -> int:
@@ -522,6 +536,7 @@ class ForwardStream:
             # Moves no bytes, so an open take() stays open.
             return b""
         self._end_take()
+        self._pay_owed()
         data = self._read_fn(n)
         self._offset += len(data)
         return data
@@ -553,6 +568,7 @@ class ForwardStream:
         if not n:
             return
         self._end_take()
+        self._pay_owed()
         self._skip_fn(self._offset, n)
         self._offset += n
 
@@ -572,6 +588,7 @@ class ForwardStream:
             raise ValueError(f"ForwardStream.take() takes a size of 0 or more, got {n}")
         self._check_not_handed_off()
         self._end_take()
+        self._pay_owed()
         taken = self._taken = _TakenBytes(self, n)
         # Unbuffered, so that a read after the walk moved on raises at once rather than
         # returning what a buffer pulled in earlier.
@@ -592,7 +609,7 @@ class ForwardStream:
     def decompress(self, stream_format: StreamFormat | PluginStream) -> ForwardStream:
         """The rest of the archive, from :attr:`offset` on, decoded as a
         ``stream_format`` compression stream (``StreamFormat.GZIP``, ``XZ``, ``ZSTD``,
-        …, or the :class:`~archivey.PluginStream` of a codec added with
+        …, or the :class:`~archivey.types.PluginStream` of a codec added with
         :func:`register_codec`): the payload of an RPM after its headers, say.
 
         Read the archive from the returned stream after this call: this one refuses
@@ -614,7 +631,7 @@ class ForwardStream:
         package the policy turns off (``exclude_libraries`` or ``only_libraries``)
         reads as missing. ``only`` and the
         format entries of ``exclude`` do not apply, since they check only the file the
-        call opens. A :class:`~archivey.CompressionAlgorithm` in ``exclude`` does: a
+        call opens. A :class:`~archivey.types.CompressionAlgorithm` in ``exclude`` does: a
         format whose method it lists (``StreamFormat.XZ`` under
         ``exclude={CompressionAlgorithm.XZ}``) raises ``UnsupportedFeatureError``.
 
@@ -624,6 +641,7 @@ class ForwardStream:
         """
         self._check_not_handed_off()
         self._end_take()
+        self._pay_owed()
         if self._decompress_fn is None:
             raise ArchiveyUsageError(
                 "this ForwardStream was not built by archivey and cannot decompress"
@@ -631,6 +649,35 @@ class ForwardStream:
         decoded = self._decompress_fn(self._offset, stream_format)
         self._handed_off = True
         return decoded
+
+    def _move_to(self, offset: int, seek: Callable[[int], object]) -> None:
+        """Move the stream to ``offset``, back or forward, with ``seek`` moving what
+        it reads there. Internal (salvage: a walk moving to a header its search
+        found); not for plugins, whose walks read forward."""
+        self._check_not_handed_off()
+        self._end_take()
+        # A skip not paid yet is dropped: the stream is moved from where it is.
+        self._owed = 0
+        seek(offset)
+        self._offset = offset
+
+    def _skip_later(self, n: int) -> None:
+        """Count ``n`` bytes as skipped, and skip them only before the next read,
+        skip, take or decompress. Internal (salvage: archivey moving past the data of
+        a member the walk found but could not confirm). The walk moves back into that
+        data with :meth:`_move_to` to search on, which drops the skip, so a decoded
+        layer does not decode the data only to seek back into it."""
+        self._check_not_handed_off()
+        self._end_take()
+        self._owed += n
+        self._offset += n
+
+    def _pay_owed(self) -> None:
+        """Skip what :meth:`_skip_later` left, from where the stream really is."""
+        owed = self._owed
+        if owed:
+            self._owed = 0
+            self._skip_fn(self._offset - owed, owed)
 
     def _check_not_handed_off(self) -> None:
         if self._handed_off:
@@ -706,16 +753,11 @@ class ReaderContext:
     # error ``verify_all()`` returns for every covered file) and keeps its result, so
     # a second call decodes nothing. Internal, set by the adapter; not for plugins.
     _spanning_pass: Callable[[Callable[[], None]], None] | None = None
-    # ``_decompress_coder(data, stream_format, size)`` decodes ``data``, a container
-    # coder's whole data in ``stream_format``, as ``decompress`` does, except that a
-    # byte after the end raises ``CorruptionError`` (as for a ZIP member) instead of
-    # being reported as trailing data, and bzip2 and LZMA Alone end at their first
-    # stream, as a ZIP or 7z member's bzip2 does. Continuations the codec's data
-    # defines for a member (further xz streams and their padding, zstd and LZ4
-    # frames) still read. Internal, set by the adapter; not for plugins.
-    _decompress_coder: (
-        Callable[[BinaryIO, StreamFormat, int | None], BinaryIO] | None
-    ) = None
+    # ``_checkpoint()`` raises the closed error when the reader was closed while a
+    # ``_spanning_pass`` runs; the pass calls it between the bounded reads it makes
+    # (each run, each slice), so a close() stops it within one of them. Internal,
+    # set by the adapter; not for plugins.
+    _checkpoint: Callable[[], None] | None = None
     # What the reader draws decoded bytes from on its nest's account, for a built-in
     # reader that decodes past members itself (CAB's folder skip). Internal, set by
     # the adapter; not for plugins.
@@ -731,6 +773,11 @@ class ReaderContext:
     # while listing work runs on this thread, so a member read is not counted.
     # Internal, set by the adapter; not for plugins.
     _listing_draw: Callable[[int], None] | None = None
+    # ``_salvage(stream)`` gives the salvage search of the layer ``stream`` reads
+    # (``internal.salvage.WalkSalvage``), or ``None`` when the reader does not
+    # salvage or reads that layer forward only. Internal, set by the adapter; not
+    # for plugins.
+    _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
     # ``_keep_metadata(n, what)`` counts ``n`` bytes the reader keeps for as long as
     # it is open (DMG's APFS object maps and trees) toward
     # ``ListingLimits.max_metadata_bytes``, with what the listing holds, at any time:
@@ -750,6 +797,7 @@ class ReaderContext:
                 CompressionAlgorithm | StreamFormat | PluginStream,
                 int | None,
                 bytes | None,
+                bool,
             ],
             BinaryIO,
         ],
@@ -779,6 +827,14 @@ class ReaderContext:
         self._hold = hold
         self._charge_metadata = charge_metadata
         self._open_nested = open_nested
+        from archivey.internal.kernels import KernelLease
+
+        # The kernel objects ``speedup()`` handed out, given back at close. Not a
+        # class annotation: the kernels module imports this one, so the name would not
+        # resolve for ``typing.get_type_hints``. Made here, not on first use: two
+        # threads asking at once would each make one, and what the lost one tracked
+        # would never be given back.
+        self._kernel_lease = KernelLease()
 
     @property
     def encoding(self) -> str | None:
@@ -919,7 +975,12 @@ class ReaderContext:
         self._charge_key_derivation(rounds)
 
     def open_nested(
-        self, data: BinaryIO | io.RawIOBase, format: ArchiveFormat
+        self,
+        data: BinaryIO | io.RawIOBase,
+        format: ArchiveFormat,
+        *,
+        under: str | None = None,
+        keep_out: Iterable[str] = (),
     ) -> Iterator[MemberSpan]:
         """Read ``data``, an archive stored inside this one, as members of this one.
 
@@ -958,12 +1019,34 @@ class ReaderContext:
         on in the same inner archive, so a pass over the members in order reads each
         inner archive once.
 
+        A reader that joins several trees into one listing names the borders between
+        them, which extraction cannot know, and archivey checks each inner member
+        against them before the span is yielded, raising ``CorruptionError`` for one
+        that crosses a border:
+
+        - ``under="Payload/"`` lists the inner members under that folder: archivey
+          renames each one (``.`` becomes the folder itself) and a hard link's
+          ``link_target`` with it, and refuses one whose name or hard-link target
+          extracts outside the folder under any policy or filter (``Payload/../Bom``).
+        - ``keep_out=("DEBIAN/",)`` names folders of the listing no inner member may
+          reach: by its name under any spelling extraction or a filesystem makes one
+          with the folder (``debian/x``, ``usr\\..\\DEBIAN/x``, ``DEBIAN./x``), by a
+          hard link, or through the inner archive's own symlinks (``d -> .`` then
+          ``d/DEBIAN/control``, or a symlink whose target lands there).
+
+        With either, a member under a symlink of the inner archive is refused, and so
+        is a symlink at the path of a directory or of another symlink: where such a
+        member lands depends on the members a caller extracts. Following the inner
+        archive's symlinks costs one step per path segment against
+        ``ListingLimits.max_members``. Folders are relative to the listing's root, and
+        a rooted one or one with ``..`` raises ``ArchiveyUsageError``.
+
         The caller's ``FormatPolicy`` holds as for :meth:`decompress`: a replaced
         format is read by its replacement, ``exclude_libraries`` and ``only_libraries``
         hold, and under
         ``plugins=False`` a plugin format or codec raises ``UnsupportedFeatureError``,
         and so does a format whose compression decodes with a
-        :class:`~archivey.CompressionAlgorithm` ``exclude`` lists. ``only`` and the
+        :class:`~archivey.types.CompressionAlgorithm` ``exclude`` lists. ``only`` and the
         format entries of ``exclude`` check only the file the call opens, and a method
         entry holds for the inner reader's members too. A format that needs a
         seekable source (7z, or RAR without RARLAB ``unrar`` 7.00 or later) raises
@@ -979,7 +1062,81 @@ class ReaderContext:
             raise ArchiveyUsageError(
                 "ReaderContext.open_nested() is not available for this reader"
             )
-        return self._open_nested(cast(BinaryIO, data), format)
+        from archivey.internal.nested_borders import Borders, bordered
+
+        # Borders are checked after ``format``: a wrong one is a plugin bug, raised as
+        # it is.
+        spans = self._open_nested(cast(BinaryIO, data), format)
+        try:
+            borders = Borders(
+                format, under, keep_out, self._config.listing_limits.max_members
+            )
+        except BaseException:
+            close = getattr(spans, "close", None)
+            if close is not None:
+                close()
+            raise
+        return bordered(spans, borders) if borders.active else spans
+
+    def read_nested(self, span: MemberSpan) -> tuple[bytes, MemberSpan]:
+        """Read the data of ``span``, a span :meth:`open_nested` yielded, whole, as a
+        ``.deb`` reader reads its ``control`` file to fill the archive info.
+
+        Returns the bytes and the same span with its data served from them, to yield
+        in place of ``span``. The inner reader counted the bytes toward
+        ``max_decoded_bytes`` as it decoded them, and the returned span's data does
+        not count them again, as a stream of the same bytes would. Charge what the
+        walk keeps of them with :meth:`charge_metadata` before the call, since the
+        call reads them all. A span with no data gives ``b""``.
+
+        Call it before yielding ``span``, on its data as :meth:`open_nested` gave it,
+        before anything reads it: what was read already is not returned. A span whose
+        data :meth:`open_nested` did not make raises ``ArchiveyUsageError``.
+        """
+        from archivey.internal.format_adapter import read_nested
+
+        return read_nested(span)
+
+    @overload
+    def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
+    @overload
+    def speedup(
+        self, name: Literal["lzfse", "lzo1x", "lzvn"]
+    ) -> BlockDecompress | None: ...
+    @overload
+    def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
+    @overload
+    def speedup(self, name: Literal["lzx"]) -> LzxFactory | None: ...
+    @overload
+    def speedup(self, name: SpeedupName) -> object | None: ...
+    def speedup(self, name: SpeedupName) -> object | None:
+        """archivey-speedups' fast decoder ``name``, or ``None`` when it can't run here, so
+        the reader falls back to a Python decoder of its own with the same interface::
+
+            crc = context.speedup("crc16_arc") or my_crc16
+
+        ``None`` when archivey-speedups is not installed, too old for this speedup, or
+        excluded by the caller's library policy, and, for a decoder (every name but the
+        ``"crc16_arc"`` checksum, which runs in this process under every setting),
+        under ``ProcessIsolation.NATIVE_DECODERS`` when no decoder child can run it. The
+        names and their interfaces are in :mod:`archivey.speedups`. archivey gives
+        back the decoder child of every object made from the result when the
+        reader closes. Another name raises ``ArchiveyUsageError``."""
+        from archivey.internal import kernels
+        from archivey.internal.config import ProcessIsolation
+
+        config = self._config
+        return kernels.for_plugin(
+            name,
+            config.formats._libraries_off,
+            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
+            lease=self._kernel_lease,
+        )
+
+    def _release_kernels(self) -> None:
+        """Give back the decoder children of the kernel objects :meth:`speedup` handed
+        out. The adapter calls it when the reader closes."""
+        self._kernel_lease.release()
 
     def normalize_name(self, name: str, member_type: MemberType) -> str:
         """The name archivey gives a member: ``./a//b`` becomes ``a/b``, and a
@@ -1081,6 +1238,7 @@ class ReaderContext:
         *,
         size: int | None = None,
         properties: bytes | None = None,
+        one_stream: bool = False,
     ) -> BinaryIO:
         """Decode one member's compressed bytes with archivey's own decoders.
 
@@ -1101,7 +1259,7 @@ class ReaderContext:
         with its own framing, decoded as a file of that format is: ``ZLIB`` (deflate
         with the zlib header and Adler-32), ``GZIP``, ``XZ``, ``LZMA_ALONE``, ``LZIP``
         and the others ``StreamFormat`` names, or a registered codec's
-        :class:`~archivey.PluginStream` member. Any other method raises
+        :class:`~archivey.types.PluginStream` member. Any other method raises
         ``UnsupportedFeatureError``, and one whose optional package is missing raises
         ``PackageNotInstalledError``.
 
@@ -1111,7 +1269,7 @@ class ReaderContext:
         raises ``PackageNotInstalledError``.
         ``only`` and the format entries of ``exclude`` do not apply: they check only the
         file the call opens, so a member stored with ``StreamFormat.XZ`` decodes under
-        ``exclude={StreamFormat.XZ}``. A :class:`~archivey.CompressionAlgorithm` in
+        ``exclude={StreamFormat.XZ}``. A :class:`~archivey.types.CompressionAlgorithm` in
         ``exclude`` does apply: ``exclude={CompressionAlgorithm.XZ}`` refuses that
         call, for ``CompressionAlgorithm.XZ`` or ``StreamFormat.XZ``, with
         ``UnsupportedFeatureError`` before the codec runs.
@@ -1125,15 +1283,44 @@ class ReaderContext:
         and bytes after that end are reported as ``ARCHIVE_TRAILING_DATA``, as for a
         file of that format; under ``DiagnosticPolicy.STRICT`` that report raises.
 
+        ``one_stream=True`` says ``data`` is one stream of a stream format and nothing
+        else, as a XAR member's data is: bytes after the end raise ``CorruptionError``,
+        as for a method, and ``BZIP2`` and ``LZMA_ALONE`` end at their first stream, so
+        a second one is such bytes. Continuations the format itself defines (further
+        xz streams and their padding, zstd and LZ4 frames) still read. It takes
+        ``ZLIB``, ``BZIP2``, ``XZ``, ``LZMA_ALONE``, ``ZSTD``, ``LZ4`` and ``BROTLI``;
+        any other stream format raises ``UnsupportedFeatureError``. For a method it
+        changes nothing. One exception, as for a ZIP member: under rapidgzip, several
+        zlib streams whose last trailer matches the Adler-32 of them all read as one
+        (``openspec/specs/seekable-decompressor-streams``).
+
         ``size`` is the decoded length when the format stores it. Raw LZMA1 may have
         no end marker and needs it then.
         """
-        return self._decompress(data, method, size, properties)
+        return self._decompress(data, method, size, properties, one_stream)
 
 
 class FormatReader(ABC):
     """One open archive. Subclass :class:`IndexedReader` or :class:`SequentialReader`,
-    not this class."""
+    not this class.
+
+    Threads, in three rules:
+
+    1. archivey calls the methods of one reader from one thread at a time.
+    2. A pass has the reader to itself from its start to its last cleanup step:
+       nothing else reads the archive while it runs. Outside a pass, each open member
+       stream that reads its data through a walk has a walk of its own, so ``walk()``
+       may run again while an earlier walk is open; keep a walk's state in the
+       generator.
+    3. A stream that ``open_member`` returned may be read while other streams of the
+       same reader are open, each by one thread at a time.
+
+    archivey serializes your reader's methods and the reads of the streams it returns
+    with one lock per reader; you need no lock of your own. In both modes archivey
+    never calls a stream's ``close()`` while one of its reads runs, and never tears
+    your reader down while one of its methods runs. :meth:`translate_exception` is the
+    one method called without that lock: map the exception you are given, and read no
+    state of the reader or its library there."""
 
     def archive_info(self) -> ReaderArchiveInfo:
         """Archive-level details. The default says nothing beyond the defaults."""
@@ -1160,7 +1347,8 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
     type checker matches what :meth:`iter_members` yields with what
     :meth:`open_member` receives. archivey never looks inside a locator.
 
-    archivey calls the methods of one reader from one thread at a time.
+    archivey calls the methods of one reader from one thread at a time (see
+    :class:`FormatReader` for the thread rules).
     """
 
     member_list_upfront: ClassVar[bool] = True
@@ -1200,7 +1388,8 @@ class SequentialReader(FormatReader):
     seekable source archivey records where each member's data starts, so
     ``open_archive(path).open(name)`` reads it directly, with no walk.
 
-    archivey calls the methods of one reader from one thread at a time.
+    archivey calls the methods of one reader from one thread at a time (see
+    :class:`FormatReader` for the thread rules).
     """
 
     link_target_in_data: ClassVar[bool] = False
@@ -1260,7 +1449,7 @@ class FormatHandler(ABC):
 
     format: ClassVar[ArchiveFormat]
     """The format, with ``StreamFormat.UNCOMPRESSED``. A plugin builds it from a
-    :class:`~archivey.PluginContainer` member; a built-in format keeps its
+    :class:`~archivey.types.PluginContainer` member; a built-in format keeps its
     :class:`~archivey.ContainerFormat` member. A handler that replaces a built-in reader
     through ``FormatPolicy(replace=)`` uses the built-in format, such as
     ``ArchiveFormat.ZIP``, and is not registered."""
@@ -1274,10 +1463,22 @@ class FormatHandler(ABC):
     """Exact signatures. One counts only when no built-in signature matched. A
     replacement plugin declares none."""
 
-    probe: ClassVar[Callable[[bytes], bool] | None] = None
+    probe: ClassVar[Callable[[bytes], DetectionConfidence] | None] = None
     """A content check for a format with no exact signature. It gets only the bytes
     detection already read from the start of the source, and runs after every
-    built-in probe. A replacement plugin declares none."""
+    built-in probe. A replacement plugin declares none.
+
+    It answers with a verdict: :attr:`DetectionConfidence.REJECTED
+    <archivey.detection.DetectionConfidence.REJECTED>` when the bytes are not the format,
+    :attr:`DetectionConfidence.GUESS <archivey.detection.DetectionConfidence.GUESS>` for a
+    weak match, :attr:`DetectionConfidence.PROBABLE
+    <archivey.detection.DetectionConfidence.PROBABLE>` for a match. A probe that only tells
+    yes from no answers ``PROBABLE`` or ``REJECTED``. archivey reports the verdict as
+    the detection's confidence, and reports a ``GUESS`` as ``PROBABLE`` when the
+    source's extension names the format. Inside a compressor, a ``GUESS`` the extension
+    does not raise is no match: the source stays the compressed file. Any other answer,
+    ``None``, a bool or ``CERTAIN`` among them, is a plugin bug: archivey logs it and
+    takes it as no match, as it does a probe that raises."""
 
     uses_encoding: ClassVar[bool] = False
     """Whether the reader applies ``encoding=`` (through
@@ -1448,6 +1649,51 @@ class CodecCall:
     data declares may raise ``ResourceLimitError`` instead, which detection reads as
     "can't tell". ``None`` for every other read."""
 
+    # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
+    # excluded libraries and isolation, and the lease of what it hands out. Internal.
+    # An init-only argument, kept on the instance by ``__post_init__``: not a field,
+    # so ``fields()`` and ``asdict()`` show the documented four, while
+    # ``dataclasses.replace`` still passes it on (it reads an init-only argument with
+    # a default from the instance). A copied call asks with the caller's policy, and
+    # what it hands out is given back with the stream.
+    _speedups: InitVar[object] = None
+
+    def __post_init__(self, _speedups: object) -> None:
+        object.__setattr__(self, "_speedups", _speedups)
+
+    @overload
+    def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
+    @overload
+    def speedup(
+        self, name: Literal["lzfse", "lzo1x", "lzvn"]
+    ) -> BlockDecompress | None: ...
+    @overload
+    def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
+    @overload
+    def speedup(self, name: Literal["lzx"]) -> LzxFactory | None: ...
+    @overload
+    def speedup(self, name: SpeedupName) -> object | None: ...
+    def speedup(self, name: SpeedupName) -> object | None:
+        """archivey-speedups' fast decoder ``name``, or ``None`` when it can't run for
+        this call, as :meth:`ReaderContext.speedup` gives it::
+
+            make = call.speedup("lzw") or my_lzw.Decompressor
+
+        archivey gives back the decoder child of every object made from the
+        result when the stream closes, or when ``decompressor()`` raises. The
+        decompressor it returns may compare equal to another, or have no hash: each
+        one gives back only its own."""
+        from archivey.internal import kernels
+
+        # A call built by hand, as a plugin's own tests do, asks with the defaults.
+        state = self.__dict__.get("_speedups")  # set by ``__post_init__``
+        if not isinstance(state, kernels.CallSpeedups):
+            state = kernels.CallSpeedups(frozenset(), isolated=False)
+            object.__setattr__(self, "_speedups", state)
+        return kernels.for_plugin(
+            name, state.excluded, isolated=state.isolated, lease=state.lease
+        )
+
 
 class CodecHandler(ABC):
     """One compression stream format: what identifies it, and its decoder. Never
@@ -1463,7 +1709,7 @@ class CodecHandler(ABC):
     """
 
     stream_format: ClassVar[PluginStream]
-    """The format, a member of a :class:`~archivey.PluginStream` subclass. Its value
+    """The format, a member of a :class:`~archivey.types.PluginStream` subclass. Its value
     is the file extension, without the dot."""
 
     extension_aliases: ClassVar[tuple[str, ...]] = ()
@@ -1473,10 +1719,11 @@ class CodecHandler(ABC):
     magic: ClassVar[tuple[Magic, ...]] = ()
     """Exact signatures. One counts only when no built-in signature matched."""
 
-    probe: ClassVar[Callable[[bytes], bool] | None] = None
+    probe: ClassVar[Callable[[bytes], DetectionConfidence] | None] = None
     """A content check for a format with no exact signature. It gets only the bytes
     detection already read from the start of the source, and runs after every
-    built-in probe."""
+    built-in probe. It answers with a verdict, as :attr:`FormatHandler.probe`
+    does."""
 
     concatenated: ClassVar[bool] = True
     """Whether a stream may follow the first, its output after the first's, as

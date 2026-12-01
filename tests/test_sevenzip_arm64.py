@@ -1,4 +1,4 @@
-"""The 7z ARM64 branch filter (method ``0x0A``), decoded by archivey-codecs or in Python.
+"""The 7z ARM64 branch filter (method ``0x0A``), decoded by archivey-speedups or in Python.
 
 The oracles are 7-Zip itself (archives it writes, and with ``-m1=Copy`` the filtered
 bytes it stores) and ``_reference``, a word-by-word port of liblzma's ``arm64_code``
@@ -21,13 +21,13 @@ from archivey.exceptions import TruncatedError, UnsupportedFeatureError
 from archivey.internal.backends import sevenzip_parser, sevenzip_pipeline
 from archivey.internal.backends.sevenzip_parser import SevenZipCoder
 from archivey.internal.backends.sevenzip_pipeline import plan_folder
+from archivey.internal.kernels.python import filters as twin
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64, arm64_decode
 from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     BranchFilterDecoder,
     FilterStream,
-    PythonBranch,
     branch_maker,
 )
 from archivey.types import OptionalLibrary
@@ -37,11 +37,11 @@ from tests.conftest import requires_binary, sevenzip_lists_arm64
 @pytest.fixture(params=["python", "codecs"])
 def excluded(request: pytest.FixtureRequest) -> frozenset[OptionalLibrary]:
     """The excluded libraries for a run with the Python filter, or with
-    archivey-codecs' kernel (skipped when the package is not installed)."""
+    archivey-speedups' kernel (skipped when the package is not installed)."""
     if request.param == "python":
-        return frozenset({OptionalLibrary.ARCHIVEY_CODECS})
-    if not deps.archivey_codecs.available():
-        pytest.skip("archivey-codecs is not installed")
+        return frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+    if not deps.archivey_speedups.available():
+        pytest.skip("archivey-speedups is not installed")
     return frozenset()
 
 
@@ -52,8 +52,8 @@ def _decoder(
         FILTER_ARM64, start_offset, excluded=excluded, natives=IN_PROCESS
     )
     assert make_branch is not None
-    python = OptionalLibrary.ARCHIVEY_CODECS in excluded
-    assert isinstance(make_branch(), PythonBranch) is python
+    python = OptionalLibrary.ARCHIVEY_SPEEDUPS in excluded
+    assert isinstance(make_branch(), (twin.Arm64Decoder, twin.RiscvDecoder)) is python
     return BranchFilterDecoder(make_branch=make_branch, unpack_size=unpack_size)
 
 

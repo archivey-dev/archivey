@@ -6,7 +6,7 @@ XAR archives (what Apple's `xar` and `bsdtar --format xar` write, and the XAR la
 macOS installer package `.pkg` or `.xip` file opened with `format=ArchiveFormat.XAR`)
 are read through the unified `ArchiveReader` API. A `.pkg` or `.xip` otherwise opens as
 `ArchiveFormat.PKG`, which lists its payloads' files. The reader is a built-in written
-against `archivey.formats` and registered with `register_builtin_format`. The format
+against `archivey.formats` and registered from core's format table. The format
 handbook is `dev-docs/formats/xar.md`.
 
 ## Related specs
@@ -94,7 +94,9 @@ member's name (`app.pkg/Payload/...`), as `pkgutil --expand-full` unpacks it. A 
 that holds no CPIO, or is stored with a XAR encoding archivey does not read or the
 configuration turns off, SHALL be listed as it is. The listing SHALL check each expanded
 payload's XAR checksum and raise `CorruptionError` when it fails. A payload file, or a
-hard link's target, that extracts outside its folder SHALL raise `CorruptionError`.
+hard link's target, that extracts outside its folder SHALL raise `CorruptionError`, and
+so SHALL a payload file under a symlink of its payload and any other XAR member that can
+land in a payload's folder, another payload included.
 `format=ArchiveFormat.XAR` SHALL list the XAR members as they are. Detection SHALL
 answer `PKG` for XAR magic when the name ends in `.pkg`, `.mpkg` or `.xip`, or, for any
 name but `.xar`, when the start of the table of contents names a `Distribution` or

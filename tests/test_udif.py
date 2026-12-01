@@ -23,14 +23,13 @@ from archivey import (
     ArchiveFormat,
     ArchiveyConfig,
     CorruptionError,
-    StreamCapability,
     UnsupportedFeatureError,
     detect_format,
     format_availability,
-    list_known_formats,
-    list_supported_formats,
     open_archive,
 )
+from archivey.core import list_known_formats, list_supported_formats
+from archivey.cost import StreamCapability
 from archivey.internal.registry import get_registry
 from archivey.types import FormatSupport
 from tests.streams_util import NonSeekableBytesIO
@@ -158,7 +157,7 @@ def test_a_non_seekable_source_cannot_see_the_trailer() -> None:
     compressed = zlib.compress(payload)
     blob = _udif(compressed + b"\x00" * 40_000)
     with open_archive(
-        NonSeekableBytesIO(blob), streaming=True, config=_ALWAYS_PROBE
+        NonSeekableBytesIO(blob), pipe=True, config=_ALWAYS_PROBE
     ) as reader:
         assert reader.format == ArchiveFormat.ZLIB
         for _member, stream in reader.stream_members():

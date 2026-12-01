@@ -236,7 +236,7 @@ def test_tier_path_lists_name_paths_that_exist() -> None:
         + prep.DEEP_CORE
         + prep.PROCESS_FILES
         + prep.NEW_PARSER_DIRS
-        + (prep.API_SURFACE, prep.CODECS_API)
+        + (prep.API_SURFACE, prep.SPEEDUPS_API)
         + prep.NOT_LIGHT
         + tuple(prep.MAINTAINER_FILES)
     ):
@@ -399,10 +399,10 @@ def test_maintainer_decisions_in_the_api_surface() -> None:
     api = _diff(
         prep.API_SURFACE,
         added=[
-            "class archivey.AbortOn(StrEnum, Flag)",  # same name: not a removal
+            "class archivey.types.AbortOn(StrEnum, Flag)",  # same name: not a removal
             "class archivey.NewThing",
             "init archivey.NewThing(x: int) -> None",  # not top level by kind
-            "method archivey.AbortOn.helper(self) -> None",  # not top level
+            "method archivey.types.AbortOn.helper(self) -> None",  # not top level
             "module archivey.extras",
             "cli-verb verify",
             # A widened type and a new optional parameter take nothing away.
@@ -415,11 +415,11 @@ def test_maintainer_decisions_in_the_api_surface() -> None:
             "method archivey.R.ins(self, new: int, a: int) -> X",
             "method archivey.R.kw(self, a: int, *, new: int = 0) -> X",
             "cli-option extract --overwrite [action=Store choices={error, rename}]",
-            "value archivey.AbortOn.BLOCKED_MEMBER = 'blocked'",
+            "value archivey.types.AbortOn.BLOCKED_MEMBER = 'blocked'",
             "alias archivey.AbortOnStr = Literal['blocked']",
         ],
         removed=[
-            "class archivey.AbortOn(StrEnum)",
+            "class archivey.types.AbortOn(StrEnum)",
             "field archivey.Member.size: int",
             "# a comment",
             "method archivey.R.open(self, name: str) -> X",
@@ -428,7 +428,7 @@ def test_maintainer_decisions_in_the_api_surface() -> None:
             "method archivey.R.ins(self, a: int) -> X",
             "method archivey.R.kw(self, a: int) -> X",
             "cli-option extract --overwrite [action=Store choices={error, rename, skip}]",
-            "value archivey.AbortOn.BLOCKED_MEMBER = 'blocked_member'",
+            "value archivey.types.AbortOn.BLOCKED_MEMBER = 'blocked_member'",
             "alias archivey.AbortOnStr = Literal['blocked_member']",
         ],
     )
@@ -439,7 +439,7 @@ def test_maintainer_decisions_in_the_api_surface() -> None:
         "removes a parameter: method archivey.R.get default",
         "reorders positional parameters: method archivey.R.ins",
         "reorders positional parameters: method archivey.R.swap",
-        "removes a public value: value archivey.AbortOn.BLOCKED_MEMBER 'blocked_member'",
+        "removes a public value: value archivey.types.AbortOn.BLOCKED_MEMBER 'blocked_member'",
         "adds a top-level name: class archivey.NewThing",
         "adds a top-level name: cli-verb verify",
         "adds a top-level name: module archivey.extras",
@@ -683,7 +683,7 @@ def test_review_tier_reads_adds_renames_and_texts_from_git(
 def test_a_new_parser_codec_or_kernel_file_is_deep() -> None:
     for new in (
         "src/archivey/internal/backends/cab_reader.py",
-        "packages/archivey-codecs/src/kernels/lzfse.rs",
+        "packages/archivey-speedups/src/kernels/lzfse.rs",
     ):
         t = prep.tier([new, "tests/test_cab.py"], added=[new, "tests/test_cab.py"])
         assert (t.name, t.new_parsers) == ("deep", [new])
@@ -703,12 +703,12 @@ def test_tier_is_deep_on_a_public_api_change() -> None:
     t = prep.tier(["src/archivey/core.py", "dev-docs/api-surface.txt"])
     assert (t.name, t.api_changed) == ("deep", True)
     assert "public API: changed (dev-docs/api-surface.txt)" in prep.tier_report(t)
-    stub = "packages/archivey-codecs/python/archivey_codecs/lzx.pyi"
-    codecs = prep.tier([stub, "packages/archivey-codecs/src/lib.rs"])
+    stub = "packages/archivey-speedups/python/archivey_speedups/lzx.pyi"
+    codecs = prep.tier([stub, "packages/archivey-speedups/src/lib.rs"])
     assert codecs.reasons == [f"public API: {stub}"]
     # The package's Python code alone is not its API.
     assert (
-        prep.tier(["packages/archivey-codecs/python/archivey_codecs/lzx.py"]).name
+        prep.tier(["packages/archivey-speedups/python/archivey_speedups/lzx.py"]).name
         == "standard"
     )
 
@@ -762,3 +762,42 @@ def test_the_moved_script_finds_the_repository_only_from_its_own_folder(
 
     assert "tier: " in run("scripts/review/.review_prep_base.py").stdout
     assert run("scripts/.review_prep_base.py").returncode != 0
+
+
+_SURFACE_BEFORE = """\
+# header
+module archivey
+class archivey.Thing()
+field archivey.Thing.size: int
+module archivey.formats
+class archivey.formats.Magic(NamedTuple)
+field archivey.formats.Magic.data: bytes
+function archivey.formats.register_format(handler) -> None
+"""
+
+
+def test_the_surface_count_names_each_module_whose_public_names_changed() -> None:
+    """The tier report says how many public names a module had and has, so a pull
+    request that grows ``archivey.formats`` shows by how much ("28 to 31")."""
+    after = _SURFACE_BEFORE + (
+        "function archivey.formats.str_retained_bytes(value: str) -> int\n"
+        "method archivey.formats.Magic.extra(self) -> None\n"
+    )
+    assert prep.public_name_counts(_SURFACE_BEFORE) == {
+        "archivey": 1,
+        "archivey.formats": 2,
+    }
+    assert prep.surface_count_lines(_SURFACE_BEFORE, after) == [
+        "  archivey.formats: 2 to 3 public names"
+    ]
+    assert prep.surface_count_lines(_SURFACE_BEFORE, _SURFACE_BEFORE) == []
+    # A module the base lacks counts from 0.
+    assert prep.surface_count_lines(None, _SURFACE_BEFORE) == [
+        "  archivey: 0 to 1 public names",
+        "  archivey.formats: 0 to 2 public names",
+    ]
+    t = prep.tier([prep.API_SURFACE])
+    t.surface_counts = prep.surface_count_lines(_SURFACE_BEFORE, after)
+    report = prep.tier_report(t)
+    at = report.index(f"public API: changed ({prep.API_SURFACE})")
+    assert report[at + 1] == "  archivey.formats: 2 to 3 public names"

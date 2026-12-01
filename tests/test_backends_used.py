@@ -18,7 +18,6 @@ import pytest
 from archivey import (
     ArchiveFormat,
     ArchiveyConfig,
-    BackendUse,
     ContainerFormat,
     FormatPolicy,
     StreamFormat,
@@ -31,6 +30,7 @@ from archivey.internal.external import unar
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder, handler_name
 from archivey.internal.streams.codecs import Codec, open_codec_stream
+from archivey.types import BackendUse
 from tests.conftest import requires, requires_zstd
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_policy import StdlibZipPlugin
@@ -185,7 +185,7 @@ def test_a_forward_zip_aes_read_lists_cryptography() -> None:
     # A non-seekable source reads through ZipForwardReader, which decrypts itself.
     data = (_FIXTURES / "external" / "aes_ae1_pyzipper036.zip").read_bytes()
     source = io.BufferedReader(NonSeekableBytesIO(data))
-    with open_archive(source, password="secret", streaming=True) as reader:
+    with open_archive(source, password="secret", pipe=True) as reader:
         for member, stream in reader.stream_members():
             if stream is not None:
                 assert stream.read()
@@ -266,7 +266,7 @@ def test_compress_utils_is_recorded_when_chosen(
     def package(data: bytes, size: int) -> bytes:
         return b""
 
-    monkeypatch.setattr(lzo_decoder, "_archivey_codecs", lambda *_a: None)
+    monkeypatch.setattr(lzo_decoder, "_archivey_speedups", lambda *_a: None)
     monkeypatch.setattr(lzo_decoder, "_compress_utils", lambda *_a: package)
     usage = ResourceUsageRecorder()
     assert lzo_decoder.lzo1x_decompressor(usage=usage) is package

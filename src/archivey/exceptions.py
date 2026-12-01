@@ -418,8 +418,8 @@ class PackageNotInstalledError(ArchiveyError):
 
     missing: tuple[MissingComponent, ...]
     """The packages and programs this raise is about, a
-    :class:`~archivey.MissingComponent` each: the type
-    :attr:`FormatAvailability.missing <archivey.FormatAvailability.missing>` is made of,
+    :class:`~archivey.types.MissingComponent` each: the type
+    :attr:`FormatAvailability.missing <archivey.types.FormatAvailability.missing>` is made of,
     though a refusal can name a component no availability query reports, such as a
     program a member read needs or a package a plugin imports for some files only.
     Usually one. When there are more, each is an alternative the message names,
@@ -457,10 +457,12 @@ class ArchiveyUsageError(Exception):
 
     It covers what the argument types alone cannot rule out: calling a method the
     reader's mode forbids (``members()`` on a ``streaming=True`` reader), using a closed
-    reader, opening a second overlapping member stream without
-    ``concurrent_operations=True`` (the message names the ``open_archive()`` call site),
-    and driving the reader from inside a diagnostic callback. Those raise this class
-    itself.
+    reader (also a call that was running when the reader closed), opening a second
+    overlapping member stream without ``concurrent_operations=True`` (the message names
+    the ``open_archive()`` call site), calling the reader beside a running pass or
+    starting a pass beside another call or an open member stream, and driving the
+    reader from inside one of its own callbacks, ``close()`` excepted. Those raise this
+    class itself.
 
     A wrong argument raises it too, as a private subclass that is also a
     ``TypeError`` (an argument of a type the call cannot use: ``config="strict"``,
@@ -588,3 +590,30 @@ def exception_detail(exc: BaseException, *, with_type: bool = False) -> str:
     if not text:
         return name
     return f"{name}: {text}" if with_type else text
+
+
+#: The public names of this module. The most used of them are also re-exported at
+#: the package root (see archivey.__all__).
+__all__ = [
+    "ArchiveyError",
+    "ArchiveyUsageError",
+    "CorruptionError",
+    "DiagnosticRaisedError",
+    "EncryptionError",
+    "ExtractionError",
+    "FilterRejectionError",
+    "FormatDetectionError",
+    "LinkTargetNotFoundError",
+    "LinkTargetNotFoundReason",
+    "NameCollisionError",
+    "NameRewrittenError",
+    "OpenError",
+    "PackageNotInstalledError",
+    "ReadError",
+    "ResourceLimitError",
+    "ResourceUnavailableError",
+    "SourceChangedError",
+    "StreamNotSeekableError",
+    "TruncatedError",
+    "UnsupportedFeatureError",
+]

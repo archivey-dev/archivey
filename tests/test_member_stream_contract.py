@@ -25,17 +25,11 @@ from pathlib import Path
 
 import pytest
 
-from archivey import (
-    AcceleratorMode,
-    ArchiveStream,
-    ArchiveyConfig,
-    ArchiveyUsageError,
-    StreamNotSeekableError,
-    list_known_formats,
-    open_archive,
-)
+from archivey import ArchiveStream, ArchiveyConfig, ArchiveyUsageError, open_archive
+from archivey.config import AcceleratorMode
+from archivey.core import list_known_formats
 from archivey.cost import StreamCapability
-from archivey.exceptions import TruncatedError
+from archivey.exceptions import StreamNotSeekableError, TruncatedError
 from archivey.types import (
     ArchiveFormat,
     CompressionAlgorithm,
@@ -868,7 +862,7 @@ def test_nested_archive_from_a_pass_handle_is_a_non_seekable_source(
             open_archive(stream)
     for stream in pass_handle():
         if key in _STREAMS_FROM_PIPE:
-            with open_archive(stream, streaming=True) as inner:
+            with open_archive(stream, pipe=True) as inner:
                 assert inner.cost.stream_capability is StreamCapability.FORWARD_ONLY
                 streams = [s for _, s in inner.stream_members() if s is not None]
                 assert len(streams) == file_count

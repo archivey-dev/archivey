@@ -2,7 +2,7 @@
 
 LZO1X has no stream framing of its own: a block is decoded whole, to a size the
 container stores (a SquashFS block, an lzop block). Three decoders can decode a block,
-tried in this order: ``archivey-codecs`` (a Rust port of archivey's Python decoder)
+tried in this order: ``archivey-speedups`` (a Rust port of archivey's Python decoder)
 when it is installed and allowed; ``compress-utils`` (its LZO1X decoder is derived
 from lzokay) when it is installed and built with LZO1X, which is a build option
 (``is_available``); and archivey's decoder in Python (:func:`lzo1x_decompress_python`).
@@ -16,8 +16,8 @@ input, write past the limit or copy from before the start of the output raises
 length other than 3, which no writer produces. liblzo2, and so ``lzop``, accepts any
 length there; the Linux kernel and all three decoders archivey uses refuse it.
 compress-utils and the Python decoder agree on every block measured
-(``dev-docs/investigations/lzo-compress-utils-vs-python-lzo.md``); archivey-codecs
-gives the Python decoder's bytes and messages (``tests/test_native_kernels.py``).
+(``dev-docs/investigations/lzo-compress-utils-vs-python-lzo.md``); archivey-speedups
+gives the Python decoder's bytes and messages (``tests/test_kernels.py``).
 
 The lzop format (``lzop`` 1.04, ``header.c`` and ``lzop.c``): a 9-byte magic, a header
 with the method, flags, mode, mtime and stored name, closed by a checksum, then blocks.
@@ -40,7 +40,7 @@ from archivey.exceptions import (
     ResourceUnavailableError,
     UnsupportedFeatureError,
 )
-from archivey.internal import native
+from archivey.internal import kernels
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import DecoderChildImportError
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
@@ -144,30 +144,30 @@ def _compress_utils(
     return decompress
 
 
-def _archivey_codecs(
+def _archivey_speedups(
     excluded: frozenset[OptionalLibrary],
     natives: Natives,
     usage: ResourceUsageRecorder | None,
 ) -> Callable[[bytes, int], bytes] | None:
-    """archivey-codecs' LZO1X kernel when :mod:`archivey.internal.native` allows it,
-    with :func:`lzo1x_decompress_python`'s contract: at most ``limit`` bytes, and
-    :class:`LzoError` with the same message on damage. Under ``NATIVE_DECODERS`` each
-    block decodes in a decoder child (:mod:`archivey.internal.native_child`)."""
-    module = native.decoding_kernels("lzo1x", excluded, isolated=natives.isolated)
-    if module is None:
+    """archivey-speedups' LZO1X kernel when :func:`archivey.internal.kernels.lzo1x`
+    picks it, with :func:`lzo1x_decompress_python`'s contract: at most ``limit``
+    bytes, and :class:`LzoError` with the same message on damage. Under
+    ``NATIVE_DECODERS`` each block decodes in a decoder child."""
+    kernel = kernels.lzo1x(excluded, isolated=natives.isolated)
+    if kernel.library is None:
         return None
-    kernel = module.lzo1x.decompress
-    errors = (module.CodecError,)
+    decode = kernel.decompress
     if usage is not None:
-        usage.note_backend("library", OptionalLibrary.ARCHIVEY_CODECS.value, "lzo")
+        usage.note_backend("library", kernel.library.value, "lzo")
 
     def decompress(data: bytes, limit: int) -> bytes:
         # ``max_size``: a SquashFS block gives only the most it may decode to.
-        with native.panic_to_corruption("LZO1X"):
-            try:
-                return kernel(data, max_size=limit)
-            except errors as exc:
-                raise LzoError(str(exc)) from None
+        try:
+            return decode(data, max_size=limit)
+        except CorruptionError as exc:
+            if kernels.caused_by_panic(exc):
+                raise
+            raise LzoError(str(exc)) from None
 
     return decompress
 
@@ -178,11 +178,11 @@ def lzo1x_decompressor(
     usage: ResourceUsageRecorder | None = None,
 ) -> Callable[[bytes, int], bytes]:
     """The LZO1X block decoder to use, in this order (design question 11):
-    archivey-codecs when installed and allowed; compress-utils when present, allowed
+    archivey-speedups when installed and allowed; compress-utils when present, allowed
     and built with LZO1X; else :func:`lzo1x_decompress_python`, which is Python and so
     runs in this process whatever ``natives`` says. ``usage`` records the package that
     decodes."""
-    kernel = _archivey_codecs(excluded, natives, usage)
+    kernel = _archivey_speedups(excluded, natives, usage)
     if kernel is not None:
         return kernel
     package = _compress_utils(excluded, natives, usage)
