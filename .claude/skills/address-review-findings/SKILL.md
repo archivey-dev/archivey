@@ -483,9 +483,10 @@ comment, so the approval has to be given again. Significant means what would mak
 review ask to see it: a new code path, a changed contract or behaviour, a redesign, or a
 fix that grew beyond what the reviewer described. A conditional approval's own fixes, a
 merge of `main` with no conflict to resolve, a rename, docs or comments are not. The loop
-puts `ok:opus` back with its next approving round; a second model puts its label back
-with its recheck. Never add an `ok:` label yourself for a review you did not run, and
-never `second-model: waived`, which is the maintainer's.
+puts `ok:opus` back with its next approving round, and a second model's label comes back
+by itself when its recheck approves. A label you take off stays off until then: the
+earlier approval does not put it back. Never add an `ok:` label yourself, and never
+`second-model: waived`, which is the maintainer's.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a
