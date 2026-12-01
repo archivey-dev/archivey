@@ -43,7 +43,9 @@ if TYPE_CHECKING:
 
 
 def _restore_exception(
-    cls: type[BaseException], args: tuple[object, ...], state: dict[str, object]
+    cls: type[BaseException],
+    args: tuple[object, ...],
+    state: dict[str, object] | None = None,
 ) -> BaseException:
     """Rebuild a pickled or copied exception without calling its ``__init__``.
 
@@ -52,10 +54,17 @@ def _restore_exception(
     escapes it again, and a subclass with a required keyword argument
     (:class:`DiagnosticRaisedError`) cannot be rebuilt at all. Restoring ``args`` and
     the instance state directly avoids both.
+
+    ``__reduce__`` passes the state as the third item, not as an argument here, so
+    ``pickle`` and ``copy`` record the new exception before they copy the state: a
+    state that refers back to it (an ``extract_all()`` report whose result holds the
+    raised error) then gets this object, not a second copy. ``state`` is accepted
+    here for pickles made before that.
     """
     exc = cls.__new__(cls)
     exc.args = args
-    exc.__dict__.update(state)
+    if state is not None:
+        exc.__dict__.update(state)
     return exc
 
 
@@ -112,6 +121,13 @@ class ArchiveyError(Exception):
     stay.
     """
 
+    report: ExtractionReport | None = None
+    """The :class:`~archivey.ExtractionReport` of the whole call, when
+    ``extract_all()`` raised this error at its end, after trying every member (under
+    the default ``on_problem="finish"``, or the deprecated ``on_blocked="raise"``):
+    what happened to each one, the failed and refused ones included. ``None`` on an
+    error raised any other way."""
+
     def __init__(
         self,
         message: str,
@@ -135,7 +151,7 @@ class ArchiveyError(Exception):
     @override
     def __reduce__(self) -> tuple[object, ...]:
         # Pickle and copy without re-running __init__; see _restore_exception.
-        return (_restore_exception, (type(self), self.args, self.__dict__))
+        return (_restore_exception, (type(self), self.args), self.__dict__)
 
     @override
     def __str__(self) -> str:
@@ -290,10 +306,11 @@ class FilterRejectionError(ExtractionError):
     isolate). The member is ``BLOCKED`` whichever check fired, and the message says which.
 
     ``report`` is the :class:`~archivey.ExtractionReport` of the whole call when
-    ``extract_all()`` raised this at its end under ``on_blocked="raise"``, after
-    extracting every member it could: every refused member is in it as ``BLOCKED``.
+    ``extract_all()`` raised this at its end, after extracting every member it could
+    (under the default ``on_problem="finish"``, or the deprecated
+    ``on_blocked="raise"``): every refused member is in it as ``BLOCKED``.
     It is ``None`` when the error stopped the call at the first refusal
-    (``abort_on=["blocked_member"]``), and on the error a ``BLOCKED`` result holds.
+    (``on_problem="stop"``), and on the error a ``BLOCKED`` result holds.
     """
 
     def __init__(
@@ -321,11 +338,11 @@ class FilterRejectionError(ExtractionError):
 class NameCollisionError(ExtractionError):
     """A member resolved to a destination another member of this run already claimed.
 
-    Raised only when the caller opted in with ``AbortOn.NAME_COLLISION``; without that
-    opt-in a collision is not an error at all — ``OverwritePolicy`` resolves it and both
-    members' ``ExtractionResult`` records the outcome. It is raised for *every*
-    non-``TRUSTED`` collision regardless of how the policy would have resolved it, since
-    the trigger is the collision itself, not its resolution.
+    Raised only when the caller opted in with the deprecated ``AbortOn.NAME_COLLISION``;
+    without that opt-in a collision is not an error at all — ``OverwritePolicy``
+    resolves it and both members' ``ExtractionResult`` records the outcome. It is raised
+    for *every* non-``TRUSTED`` collision regardless of how the policy would have
+    resolved it, since the trigger is the collision itself, not its resolution.
     """
 
 
@@ -333,9 +350,9 @@ class NameRewrittenError(ExtractionError):
     """A member name was rewritten: to its portable spelling, or re-rooted inside the
     destination.
 
-    Raised only when the caller opted in with ``AbortOn.NAME_SANITIZED`` — a narrow
-    escape hatch for callers who require the on-disk name to match the archive's byte
-    for byte. Without the opt-in the rewrite is a success, recorded as
+    Raised only when the caller opted in with the deprecated ``AbortOn.NAME_SANITIZED``
+    — a narrow escape hatch for callers who require the on-disk name to match the
+    archive's byte for byte. Without the opt-in the rewrite is a success, recorded as
     ``ExtractionResult.presented_name``.
     """
 
@@ -495,7 +512,7 @@ class ArchiveyUsageError(Exception):
     @override
     def __reduce__(self) -> tuple[object, ...]:
         # Pickle and copy without re-running __init__; see _restore_exception.
-        return (_restore_exception, (type(self), self.args, self.__dict__))
+        return (_restore_exception, (type(self), self.args), self.__dict__)
 
     @override
     def __str__(self) -> str:
@@ -522,7 +539,8 @@ class DiagnosticRaisedError(ArchiveyError):
     """A diagnostic was escalated to an error via :class:`~archivey.diagnostics.DiagnosticPolicy`.
 
     Always-stop: extraction MUST NOT catch this as a per-member failure under
-    ``OnError.CONTINUE``. Carries the escalated :class:`~archivey.diagnostics.Diagnostic`.
+    ``on_problem="continue"``. Carries the escalated
+    :class:`~archivey.diagnostics.Diagnostic`.
     """
 
     def __init__(

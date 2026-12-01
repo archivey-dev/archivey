@@ -91,6 +91,7 @@ See [Extracting](extracting.md).
 ::: archivey.types.ExtractionProgress
 ::: archivey.ExtractionPolicy
 ::: archivey.types.OverwritePolicy
+::: archivey.OnProblem
 ::: archivey.types.OnError
 ::: archivey.types.AbortOn
 ::: archivey.types.OnBlocked
