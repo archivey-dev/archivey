@@ -115,3 +115,70 @@ def test_the_unar_finder_searches_once_after_a_miss(
     assert _finder._candidates(None) == []
     assert _finder._candidates(None) == []
     assert sorted(searches) == sorted(_finder._names)
+
+
+def test_a_kept_miss_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, searches: list[str]
+) -> None:
+    """Folder times miss some installs (a tool behind a symlink whose target appears
+    outside ``PATH``, a file that only gains its execute bit), so a kept miss is
+    searched again after ``MISS_SECONDS``."""
+    now = [1000.0]
+    monkeypatch.setattr(which_module.time, "monotonic", lambda: now[0])
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    assert which("archivey-test-tool", str(folder)) is None
+    now[0] += which_module.MISS_SECONDS / 2
+    assert which("archivey-test-tool", str(folder)) is None
+    assert len(searches) == 1
+    now[0] += which_module.MISS_SECONDS
+    assert which("archivey-test-tool", str(folder)) is None
+    assert len(searches) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges")
+def test_a_symlink_target_installed_outside_path_is_found_once_the_miss_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, searches: list[str]
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(which_module.time, "monotonic", lambda: now[0])
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    target = tmp_path / "opt" / "archivey-test-tool"
+    (folder / "archivey-test-tool").symlink_to(target)
+    assert which("archivey-test-tool", str(folder)) is None
+    target.parent.mkdir()
+    _install(target.parent, "archivey-test-tool")
+    now[0] += which_module.MISS_SECONDS + 1
+    assert which("archivey-test-tool", str(folder)) is not None
+
+
+def test_a_change_of_the_current_directory_policy_is_searched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, searches: list[str]
+) -> None:
+    """``NoDefaultCurrentDirectoryInExePath`` decides whether Windows searches the
+    working directory, so a miss seen under one setting says nothing about the
+    other."""
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    assert which("archivey-test-tool", str(tmp_path)) is None
+    monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+    assert which("archivey-test-tool", str(tmp_path)) is None
+    assert len(searches) == 2
+
+
+def test_a_hit_does_not_stat_the_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, searches: list[str]
+) -> None:
+    """A tool in the first folder costs what ``shutil.which`` costs: the folders
+    later on ``PATH`` are not looked at."""
+    stamped: list[list[str]] = []
+    real = which_module._stamp
+    monkeypatch.setattr(
+        which_module, "_stamp", lambda folders: stamped.append(folders) or real(folders)
+    )
+    first = tmp_path / "first"
+    first.mkdir()
+    _install(first, "archivey-test-tool")
+    path_env = os.pathsep.join([str(first), str(tmp_path / "later")])
+    assert which("archivey-test-tool", path_env) is not None
+    assert stamped == []

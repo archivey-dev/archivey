@@ -111,12 +111,12 @@ class _UnrarProbe:
     that lets a later call skip the subprocess.
 
     Keyed on the absolute candidate, not on ``PATH``. The ``PATH`` search
-    (:func:`archivey.internal.external.which.which`) keeps a miss only while ``PATH``
-    and its folders are unchanged, so a newly installed binary is visible without
-    editing ``PATH``. The finder walks ``unrar`` then ``rar``; one cache entry per
-    resolved absolute path it has probed (on a stable ``PATH``, at most one per name).
-    Entries persist for the process lifetime so a lookalike ``unrar`` plus a
-    usable ``rar`` does not re-probe both on every member read.
+    (:func:`archivey.internal.external.which.which`) keeps a miss for at most a few
+    seconds and only while ``PATH`` and its folders are unchanged, so a newly installed
+    binary is visible without editing ``PATH``. The finder walks ``unrar`` then ``rar``;
+    one cache entry per resolved absolute path it has probed (on a stable ``PATH``, at
+    most one per name). Entries persist for the process lifetime so a lookalike
+    ``unrar`` plus a usable ``rar`` does not re-probe both on every member read.
     The lookup does not key cwd or ``PATHEXT`` (Windows ``which`` consults both).
     ``version`` is parsed from the same banner as ``is_rarlab`` — a genuine
     RARLAB binary that is too old (or unparseable) stays ``is_rarlab=True``.
@@ -381,8 +381,8 @@ def find_rarlab_unrar(program: str | None = None) -> str:
     ``unrar`` wins when both names resolve to a usable binary. A lookalike or
     too-old ``unrar`` does not hide a usable ``rar``. ``PATH`` comes first; on
     Windows, WinRAR's own folder is tried after it (:func:`winrar_install_candidates`).
-    A ``which`` miss is kept only while ``PATH`` and its folders are unchanged.
-    Spawn sites still only run ``p`` (see :func:`open_unrar_p`).
+    A ``which`` miss is kept for at most a few seconds, while ``PATH`` and its folders
+    are unchanged. Spawn sites still only run ``p`` (see :func:`open_unrar_p`).
 
     ``program`` is ``ArchiveyConfig.unrar_path``: when set, it is the only binary
     tried, neither ``PATH`` nor the WinRAR folder is searched, and it is held to the

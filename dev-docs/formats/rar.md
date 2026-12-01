@@ -105,15 +105,17 @@ Everything about that boundary is a consequence:
   parsed, is still cached as RARLAB (`is_rarlab=True`) and still refused
   (`PackageNotInstalledError` names the floor and the version found). A lookalike
   or too-old `unrar` does not hide a usable `rar`. The `PATH` search
-  (`archivey.internal.external.which`) keeps a miss only while `PATH`, `PATHEXT`, the
-  working directory and the modification time of each folder on `PATH` are unchanged, so
-  installing `unrar` into a directory already on `PATH` is visible without editing the
-  string (a file already there that only gains its execute bit is not: the folder's time
-  does not change); a hit is searched again on every call. Without the kept miss, each
-  RAR open on a Windows runner spent about 50 ms searching (#1872). The banner verdict
-  is cached for the resolved (absolute) candidate together with its stat identity
-  (`st_dev` / `st_ino` / `st_mtime_ns` / `st_size`); a hit, a durable "not RARLAB"
-  answer, or a too-old RARLAB answer is reused only while that identity is
+  (`archivey.internal.external.which`) keeps a miss for at most 5 seconds, and only
+  while `PATH`, `PATHEXT`, the working directory, `NoDefaultCurrentDirectoryInExePath`
+  and the modification time of each folder on `PATH` are unchanged, so installing
+  `unrar` into a directory already on `PATH` is visible on the next call without editing
+  the string. An install that changes no folder on `PATH` (a file that only gains its
+  execute bit, a symlink whose target appears elsewhere) is visible once the miss
+  expires. A hit is searched again on every call and stats no folder. Without the kept
+  miss, each RAR open on a Windows runner spent about 50 ms searching (#1872). The
+  banner verdict is cached for the resolved (absolute) candidate together with its stat
+  identity (`st_dev` / `st_ino` / `st_mtime_ns` / `st_size`); a hit, a durable "not
+  RARLAB" answer, or a too-old RARLAB answer is reused only while that identity is
   unchanged. A probe that times out (10 s) is cached as "not RARLAB" with a
   `timed_out` mark, so a hung binary costs one timeout per process rather than one per
   member read; the refusal names the binary and says it did not answer, on every lookup.
