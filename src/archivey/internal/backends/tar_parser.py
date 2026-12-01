@@ -1505,6 +1505,9 @@ class TarWalker:
         self._end = end
         self._pos = 0  # where the next header starts, once the current data is skipped
         self._stream_pos = 0  # forward-only: bytes consumed from the stream so far
+        # While a far look checks the clean tail after its block: where the hold
+        # counts from (salvage_confirms).
+        self._hold_from: int | None = None
         self._global: dict[bytes, PaxValue] = {}
         self._global_view: Mapping[bytes, PaxValue] = _ReadOnly({})
         self._global_binary = False
@@ -1891,7 +1894,9 @@ class TarWalker:
         the zero block before ``pos``, the archive's clean end."""
         return self._clean_tail(pos, BLOCKSIZE) is True
 
-    def salvage_confirms(self, *, far_to: int | None = None) -> bool | None:
+    def salvage_confirms(
+        self, *, far_to: int | None = None, keep: int | None = None
+    ) -> bool | None:
         """Whether the block where the next header starts confirms the member listed
         past the default walk's end: a header that passes the search's own check, or
         the archive's clean end (the end-of-archive marker, then only zeros).
@@ -1912,6 +1917,12 @@ class TarWalker:
         last :data:`_FORWARD_HOLD` bytes before the block, and :attr:`looked_far`
         is set. ``far_to`` bounds that look in the second pass: past it the answer
         is ``None``, and the reader answers from what the first pass listed.
+        ``keep`` is where the second pass's search goes on if the block does not
+        confirm the member. No later pass searches the bytes the look decodes
+        past, so the look checks them as the search would, and stops at the
+        first header among them: the member is then not confirmed, and the
+        search finds that header (review K14 on #1774). A header inside a real
+        member's data, which the one pass skips, is listed then: recall first.
         """
         self.looked_far = False
         if self.end is not None:
@@ -1923,6 +1934,16 @@ class TarWalker:
             # hold before that; a restart point ahead is seeked to (_Window.skip_to).
             self.looked_far = True
             window = self._window()
+            # The second pass: the bytes the look passes are searched as it passes
+            # them, and a header among them answers that the member is not
+            # confirmed, with the window still holding that header.
+            if (
+                keep is not None
+                and pos - keep > _FORWARD_HOLD
+                and self._scan_toward(window, keep, pos)
+            ):
+                self._stream_pos = window.tell()
+                return False
             window.skip_to(pos, keep=_FORWARD_HOLD)
             self._stream_pos = window.tell()
             look: bytes | _HoldExceeded = self._peek(pos, BLOCKSIZE)
@@ -1932,10 +1953,62 @@ class TarWalker:
             if not self._seekable:
                 self._confirm_at = pos
             return None
-        return len(look) == BLOCKSIZE and (
-            passes_header_search(look)
-            or (look == _ZERO_BLOCK and self.zeros_to_end(pos + BLOCKSIZE))
+        if len(look) < BLOCKSIZE:
+            return False
+        if passes_header_search(look):
+            return True
+        if look != _ZERO_BLOCK:
+            return False
+        # After a far look, the clean tail is read forward from the block, which
+        # the walk decodes from next anyway: its hold counts from there, not from
+        # the window's start before it (review K13 on #1774).
+        self._hold_from = pos if self.looked_far else None
+        try:
+            return self.zeros_to_end(pos + BLOCKSIZE)
+        finally:
+            self._hold_from = None
+
+    def _scan_toward(self, window: _Window, start: int, pos: int) -> bool:
+        """Decode forward from ``start`` toward ``pos``, checking each block with
+        salvage's header search; ``True`` at the first that passes, with the
+        window still holding it. The window keeps :data:`_FORWARD_HOLD` bytes
+        behind each step, and is left with its read position at its start."""
+        find = tar_header_search().find_header
+        window.keep_behind(_FORWARD_HOLD)
+        at = max(start, -(-window.start // BLOCKSIZE) * BLOCKSIZE)
+        hit = False
+        while at < pos:
+            stop = min(pos, at + _SCAN_STEP)
+            data = window.peek(at, stop - at + BLOCKSIZE - 1)
+            if find(data, 0, stop - at) is not None:
+                hit = True
+                break
+            if len(data) < stop - at:
+                break
+            at = stop
+            window.seek(at)
+            window._trim()
+        window.seek(window.start)
+        return hit
+
+    def clean_end_span(self) -> tuple[int, int] | None:
+        """The offsets where a member's data could end for the clean end to confirm
+        it (:meth:`salvage_confirms`: a zero block, then only zeros to the end,
+        within :data:`_CLEAN_END_SCAN`), as the first and last such offset, once a
+        codec walk has read to the stream's end. Only the zeros its window still
+        holds count, so an offset before them is not in the span. ``None`` when the
+        walk has not read to the end, or no offset qualifies."""
+        window = self._win
+        if window is None or window.eof_at is None:
+            return None
+        end = window.eof_at
+        data = window.peek(window.start, end - window.start)
+        zeros = window.start + len(data.rstrip(b"\0"))
+        first = max(
+            -(-zeros // BLOCKSIZE) * BLOCKSIZE, end - _CLEAN_END_SCAN - BLOCKSIZE
         )
+        last = end - 2 * BLOCKSIZE
+        return (first, last) if first <= last else None
 
     def points_past_end(self) -> bool:
         """Whether the next header's offset is past the archive's end, as far as the
@@ -2333,6 +2406,8 @@ class TarWalker:
     def _beyond_hold(self, pos: int) -> bool:
         held = self._held_block
         start = held[0] if held is not None else self._stream_pos
+        if self._hold_from is not None:
+            start = max(start, self._hold_from)
         return pos - start > _FORWARD_HOLD
 
     def _peek(self, pos: int, count: int) -> bytes:
@@ -3292,6 +3367,9 @@ _CLEAN_END_SCAN = 1 << 20
 # damaged header: the span a RAR pipe holds (rar_forward.KEEP_BYTES), which the
 # maintainer ruled the pipe limit for both (2026-11-21).
 _FORWARD_HOLD = 4 << 20
+
+# How far one step of the second pass's checked look decodes (_scan_toward).
+_SCAN_STEP = 1 << 20
 
 _FORWARD_HOLD_NOTE = (
     "; from a file, the walk could check the header its size points at and go on: "

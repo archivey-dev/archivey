@@ -329,9 +329,17 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     inside the gaps, in order, each search bounded by its gap's end. A member found
     there is checked as in pass 1 while the block after its data is inside the gap
     or within 4 MiB; a block past the gap and the hold is not decoded to: it
-    confirms the member when pass 1 listed a member at that offset or found the
-    clean end there. A search pass 2 would need behind where it stands searches the
-    4 MiB window it keeps (option (b) of PR 1768), never a third pass.
+    confirms the member when pass 1's searches found a header at that offset (a
+    chain that made no member included), or the zeros pass 1 read to the stream's
+    end make it the clean end. A look inside the gap that passes more than 4 MiB of
+    a member's data checks each block it passes with the search's own check and
+    stops at the first that passes: the member is then not confirmed, and the
+    search goes on from that header, so no byte of the gap goes unsearched (review
+    round 6 of PR 1774, K13/K14). A search pass 2 would need behind where it stands
+    searches the 4 MiB window it keeps (option (b) of PR 1768), never a third pass.
+    **Limit:** a header inside a real member's data, more than 4 MiB before its
+    end and inside a gap, is listed (recall first), where the one pass skips it
+    with the member confirmed.
   - **The listing** keeps archive order: the members pass 1 lists after its first
     gap are held until pass 2 has searched the gaps, then listed with pass 2's in
     order of their offsets. Each byte is examined once per layer: a gap is a range

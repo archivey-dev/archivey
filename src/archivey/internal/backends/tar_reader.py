@@ -784,9 +784,12 @@ class _SalvageWalk:
     first pass reads the layer forward once, and ``gaps`` holds, in order, the
     ranges of found members' data it read past without searching them, which the
     second pass searches. ``known`` is where the chain of each member the first
-    pass listed past the default end starts, and ``clean_end`` where its clean end
-    is: the second pass confirms from them a member whose data ends past the
-    range it searches. ``gap`` is that range while the second pass runs.
+    pass listed past the default end starts, and every header its searches found,
+    a chain that made no member included; ``clean_end`` is where a step found the
+    clean end, and ``clean_span`` where it can start in the zeros the first pass
+    read to the stream's end: the second pass confirms from them a member whose
+    data ends past the range it searches. ``gap`` is that range while the second
+    pass runs.
     """
 
     default_end: TarEnd | None = None
@@ -799,6 +802,7 @@ class _SalvageWalk:
     gaps: list[_Gap] = field(default_factory=list)
     known: set[int] = field(default_factory=set)
     clean_end: int | None = None
+    clean_span: tuple[int, int] | None = None
     gap: tuple[int, int] | None = None
 
     def search_starts(self, walker: TarWalker) -> None:
@@ -1383,6 +1387,9 @@ class TarReader(BaseArchiveReader):
             salvage.begin(entry, last_member, index)
             entry = self._salvage_next(walker, start, salvage)
         if salvage.gaps and not salvage.limit_reached:
+            # Where the first pass's read reached the stream's end inside a search,
+            # no step saw the clean end: the zeros it read there say where it is.
+            salvage.clean_span = walker.clean_end_span()
             held += self._second_pass(walker, salvage, held)
             held.sort(key=lambda item: item.found.offset)
         for item in held:
@@ -1504,6 +1511,10 @@ class TarReader(BaseArchiveReader):
                 salvage.limit_reached = result.limit_reached
                 return None
             found = result.found
+            # A block that passes the search's check confirms a member whose data
+            # ends there, whether or not its chain makes a member: the second pass
+            # answers from these past its gap (review K13 on #1774).
+            salvage.known.add(found)
             salvage.chain_found(walker)
             try:
                 with self._translated_errors():
@@ -1550,7 +1561,10 @@ class TarReader(BaseArchiveReader):
         gap = salvage.gap
         try:
             with self._translated_errors(), self._walk_guard():
-                looked = walker.salvage_confirms(far_to=None if gap is None else gap[1])
+                looked = walker.salvage_confirms(
+                    far_to=None if gap is None else gap[1],
+                    keep=None if gap is None else entry.header.offset + BLOCKSIZE,
+                )
         except CorruptionError as exc:
             if from_source_callback(exc):
                 raise
@@ -1562,7 +1576,12 @@ class TarReader(BaseArchiveReader):
         known = looked is None and not self._streaming
         if known:
             pos = walker.position
-            looked = pos in salvage.known or pos == salvage.clean_end
+            span = salvage.clean_span
+            looked = (
+                pos in salvage.known
+                or pos == salvage.clean_end
+                or (span is not None and span[0] <= pos <= span[1])
+            )
         # ``None``: a forward-only walk cannot see the block after the data within
         # the span it holds. The member's size is then trusted: the walk reads
         # on through its data. When the block there does not confirm the member, or

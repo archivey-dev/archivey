@@ -13,6 +13,7 @@ from __future__ import annotations
 import bz2
 import gzip
 import io
+import lzma
 import random
 import shutil
 import subprocess
@@ -2774,3 +2775,105 @@ def test_a_chain_where_a_second_pass_member_ends_is_reached() -> None:
     ]
     assert plain[0][3] == ("l3", "u2", 6 << 20, (False, True))
     assert _salvage_snapshot(gzip.compress(data, 1)) == plain
+
+
+@pytest.mark.parametrize("compress", [gzip.compress, lzma.compress])
+def test_a_found_member_past_the_hold_is_confirmed_by_the_clean_end(
+    compress: Callable[[bytes], bytes],
+) -> None:
+    """A member found after the damage whose data runs more than 4 MiB, with the
+    archive's end-of-archive marker after it: the plain walk confirms it by the
+    clean end, and so does the codec walk, whose look at the block decodes
+    forward to it (review K13 on #1774, site 1: the clean-tail check measured
+    the hold from the window's start, 4 MiB back, and answered "not clean")."""
+    rng = random.Random(1)
+    data = (
+        _member("a", b"abc")
+        + b"\x01" * BLOCKSIZE
+        + _member("big", rng.randbytes(6_000_000))
+        + bytes(2 * BLOCKSIZE)
+    )
+    plain = _salvage_snapshot(data)
+    assert plain[0][-1] == ("big", None, 6_000_000, (True, False))
+    assert _salvage_snapshot(compress(data)) == plain
+
+
+def _dense_generated_tar(seed: int) -> bytes:
+    """A damaged tar like :func:`_generated_tar`, with shapes that one leaves out
+    (review round 6 on #1774): members of 3.9 to 4.4 MB, just past the 4 MiB hold,
+    liars of 3 to 10 MiB back to back, PAX ``x`` headers, and global headers that
+    set ``uname``, ``gname`` or ``path`` before any item."""
+    rng = random.Random(seed)
+
+    def header(name: str, size: int, *, v7: bool = False) -> bytes:
+        info = tarfile.TarInfo(name)
+        info.size = size
+        block = bytearray(info.tobuf(tarfile.USTAR_FORMAT))
+        if v7:
+            block[257:265] = bytes(8)
+            block[148:156] = b" " * 8
+            block[148:156] = b"%06o\x00 " % sum(block)
+        return bytes(block)
+
+    def body(size: int) -> bytes:
+        return rng.randbytes(size) + bytes(-size % BLOCKSIZE)
+
+    out = header("a", 3) + body(3) + b"\x01" * BLOCKSIZE
+    for i in range(rng.randrange(8, 22)):
+        if rng.random() < 0.2:
+            out += _global_header({rng.choice(["uname", "gname", "path"]): f"g{i}"})
+        draw = rng.random()
+        if draw < 0.18:
+            out += header(
+                f"l{i}", rng.randrange(3 << 20, 10 << 20), v7=rng.random() < 0.3
+            )
+            out += body(rng.randrange(0, 6) * BLOCKSIZE)
+        elif draw < 0.26:
+            out += b"\x01" * BLOCKSIZE
+        elif draw < 0.32:
+            info = tarfile.TarInfo(f"x{i}")
+            info.size = rng.randrange(0, 5000)
+            info.pax_headers = {"uname": "loc"}
+            out += info.tobuf(tarfile.PAX_FORMAT) + body(rng.randrange(0, 5000))
+        else:
+            size = rng.choice(
+                [
+                    rng.randrange(0, 200_000),
+                    rng.randrange(3_900_000, 4_400_000),
+                    rng.randrange(0, 2_000_000),
+                ]
+            )
+            out += header(f"r{i}", size, v7=rng.random() < 0.2) + body(size)
+    return out + bytes(2 * BLOCKSIZE)
+
+
+# Seeds of _dense_generated_tar whose codec listing differed from the plain one at
+# round 6 of #1774. K13: gzip 3 (site 2, a pass-2 member ending at a global header
+# that pass 1 found in a chain that made no member), gzip 7, 14 and 73 (site 3,
+# the clean end that pass 1 reached inside a search). K14: xz 7 and 51 (a liar
+# inside a gap: the second pass's look decoded past members and lost them), gzip
+# 102, 158 and 171 (the look moved the window past held members, which kept
+# stale PAX records). A sweep of 600 gzip seeds and 60 xz seeds lists the same.
+_DENSE_SEEDS = [
+    ("gz", 3),
+    ("gz", 7),
+    ("gz", 14),
+    ("gz", 73),
+    ("gz", 102),
+    ("gz", 158),
+    ("gz", 171),
+    ("xz", 7),
+    ("xz", 51),
+]
+
+
+@pytest.mark.parametrize(("codec", "seed"), _DENSE_SEEDS)
+def test_a_dense_codec_tar_salvages_what_the_same_tar_salvages(
+    codec: str, seed: int
+) -> None:
+    """The codec walk confirms, finds and names what the plain walk does, also
+    where the second pass answers from what the first pass read, and where it
+    looks past a liar's claimed end inside the gap it searches."""
+    data = _dense_generated_tar(seed)
+    packed = gzip.compress(data, 1) if codec == "gz" else lzma.compress(data, preset=0)
+    assert _salvage_snapshot(packed) == _salvage_snapshot(data)
