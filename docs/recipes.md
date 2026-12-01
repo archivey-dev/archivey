@@ -396,7 +396,10 @@ Extract into a private staging folder next to the destination, and move it into 
 the whole extraction succeeded. Whatever goes wrong, the destination never holds part of an upload:
 
 ```python
+import os
 import shutil
+import stat
+import sys
 import tempfile
 from pathlib import Path
 
@@ -417,6 +420,22 @@ LIMITS = archivey.config.ExtractionLimits(
 )
 
 
+def remove_staging(staging):
+    """Delete ``staging``, read-only files too: Windows refuses to delete those. A link
+    is deleted, never followed."""
+
+    def make_writable_and_retry(function, path, error):
+        if function not in (os.unlink, os.rmdir) or os.path.islink(path):
+            raise error if isinstance(error, BaseException) else error[1]
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(staging, onexc=make_writable_and_retry)
+    else:
+        shutil.rmtree(staging, onerror=make_writable_and_retry)
+
+
 def extract_upload(upload, dest):
     """Extract ``upload`` into ``dest``, a folder that must not hold anything yet, and
     return the paths written, under ``dest``."""
@@ -429,7 +448,7 @@ def extract_upload(upload, dest):
         staging.rename(dest)
     except BaseException as error:
         try:
-            shutil.rmtree(staging)
+            remove_staging(staging)
         except Exception as cleanup:  # the extraction's error stays the one raised
             error.add_note(f"The staging folder {staging} was not removed: {cleanup!r}")
         raise
@@ -442,8 +461,8 @@ default `policy="strict"` refuses or rewrites every kind of unsafe member archiv
 whose name lands on a file already written under another spelling (`a.txt` and `A.txt`), because
 `overwrite` stays `"error"`. A name stored twice is not one: the later copy replaces the earlier,
 as tar does. On any exception, including a limit, the staging folder and everything in it are
-deleted. If that fails too, such as for a read-only file on Windows, the extraction's error is still
-the one raised, with a note naming the folder left behind. The staging folder is in the
+deleted, read-only files too. If a file still can't be deleted, the extraction's error is still the
+one raised, with a note naming the folder left behind. The staging folder is in the
 destination's parent, so the final `rename` doesn't copy anything. It fails if `dest` is a file or
 a folder with anything in it. An empty folder at `dest` is replaced on Linux and macOS, and refused
 on Windows. The function returns the paths it wrote, under `dest`: the report's own paths name the

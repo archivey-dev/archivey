@@ -810,8 +810,10 @@ class ForwardArchiveReader(ABC):
         :class:`~archivey.OnProblem`. A refused member is never written.
 
         ``on_error``, ``on_blocked`` and ``abort_on`` are the deprecated spellings
-        (0.6.0) and keep their old behaviour, with a ``DeprecationWarning``; archivey
-        0.7.0 removes them. They cannot be combined with ``on_problem``.
+        (0.6.0) and keep their 0.5 behaviour, with a ``DeprecationWarning``, except
+        that an exception raised by ``on_progress`` or ``on_source_read`` now stops the
+        run and is raised as itself under every value; archivey 0.7.0 removes them.
+        They cannot be combined with ``on_problem``.
 
         ``dry_run=True`` runs the same extraction into a private scratch directory and
         removes it afterwards. Every check runs and every member body is read and

@@ -273,7 +273,9 @@ with archivey.open_archive("download.zip") as archive:
         report = archive.extract_all("out/")
     except (archivey.ArchiveyError, OSError) as e:
         report = getattr(e, "report", None)
-        if report is None:  # not the end-of-call error: the run stopped early
+        # None means the run stopped early, not at the end of the call; anything else
+        # that is not an ExtractionReport comes from an exception of your own.
+        if not isinstance(report, archivey.ExtractionReport):
             raise
         for result in report:
             if result.status is archivey.types.ExtractionStatus.BLOCKED:
