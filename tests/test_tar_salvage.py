@@ -13,6 +13,7 @@ from __future__ import annotations
 import bz2
 import gzip
 import io
+import logging
 import lzma
 import random
 import shutil
@@ -2147,9 +2148,9 @@ def test_a_decoder_ratio_refusal_in_the_first_pass_keeps_the_held_members() -> N
 def test_the_second_pass_parses_a_pax_header_in_the_room_later_members_hold(
     codec: str | None,
 ) -> None:
-    """A PAX global header in the first gap is parsed within what the listing has
-    not retained, the members the first pass held after the gap not counted: they
-    give way to the earlier members, so the listing is the start of the one
+    """A PAX global header in the first gap is parsed in the room the members the
+    first pass held after the gap make by being dropped: they give way to the
+    earlier members, so the listing is the start of the one
     without a limit, then the limit's error (review C9 on #1889: the header's
     parse failed first, and only ``a`` and ``liar1`` were listed)."""
     data = _two_gaps({"uname": "local-owner"})
@@ -2257,6 +2258,86 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
     assert unlimited[len(limited)] == state["refused"]
 
 
+def _limited_listing(
+    data: bytes, limits: ListingLimits
+) -> tuple[list[str], ArchiveyError | None]:
+    """The names a salvage listing of ``data`` under ``limits`` yields, the decoder
+    ratio lifted, and the error that ends it, if any."""
+    config = ArchiveyConfig(
+        listing_limits=limits, decoder_limits=DecoderLimits(max_ratio=None)
+    )
+    out: list[str] = []
+    with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        try:
+            out.extend(member.name for member, _ in reader.stream_members())
+        except ArchiveyError as exc:
+            return out, exc
+    return out, None
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize("cap", [4100, 4300, 4600, 6000])
+def test_the_second_pass_reads_no_extended_header_past_the_metadata_cap(
+    codec: str | None, cap: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An extended header the second pass parses is refused before its data is
+    read when it does not fit in what is left of ``max_metadata_bytes``, the
+    members held after it included; they give way only by being dropped first
+    (review C12 on #1889: the held members were left out of the budget, so a
+    4,014-byte header was read with 3,974 bytes left)."""
+    from archivey.internal.backends.tar_parser import _Charger
+    from archivey.internal.backends.tar_reader import TarReader
+
+    data = _two_gaps({"comment": "x" * 4000})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    readers: list[Any] = []
+    original_step = TarReader._step
+    original_claim = _Charger.claim
+    over: list[tuple[int, int]] = []
+
+    def step(self: Any, walker: Any) -> Any:
+        if not readers:
+            readers.append(self)
+        return original_step(self, walker)
+
+    def claim(self: Any, nbytes: int, what: str, **kwargs: Any) -> None:
+        # The claim passes only before the bytes are read: what the listing
+        # retains then, and the claimed bytes, must fit in the cap.
+        original_claim(self, nbytes, what, **kwargs)
+        counted = readers[0]._listing_tracker.metadata_bytes
+        if counted + nbytes > cap:
+            over.append((nbytes, cap - counted))
+
+    monkeypatch.setattr(TarReader, "_step", step)
+    monkeypatch.setattr(_Charger, "claim", claim)
+    limited, error = _limited_listing(data, ListingLimits(max_metadata_bytes=cap))
+    monkeypatch.undo()
+    assert over == []
+    unlimited = _limited_listing(data, ListingLimits())[0]
+    assert limited == unlimited[: len(limited)]
+    if limited != unlimited:
+        assert isinstance(error, ResourceLimitError)
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_found_offsets_held_after_a_gap_give_way_to_a_header_in_it(
+    codec: str | None,
+) -> None:
+    """The offsets of headers the first pass's search found after a gap, charged to
+    ``max_metadata_bytes``, give way to a PAX header the second pass parses in the
+    gap, as the members held after it do: the members first in archive order win
+    (review C15 on #1889: three later offsets refused the header, and only ``s0``
+    and ``s1`` were listed from the gap, fewer than before two passes)."""
+    data = _two_gaps({"uname": "local-owner"})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    limited, error = _limited_listing(data, ListingLimits(max_metadata_bytes=450))
+    assert isinstance(error, ResourceLimitError)
+    assert limited == _limited_listing(data, ListingLimits())[0][: len(limited)]
+    assert limited[:7] == ["a", "liar1", "s0", "s1", "s2", "s3", "s4"]
+
+
 def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> None:
     """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
     the caller's, not a listing limit: it leaves the read where it is raised,
@@ -2287,6 +2368,105 @@ def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> 
         reader.members_report()
     assert raised
     assert calls_after == []
+
+
+def test_a_logging_handlers_limit_error_leaves_the_read_at_once() -> None:
+    """A ``ResourceLimitError`` out of an application's logging handler is the
+    caller's, as one out of a callback is: it leaves the read where it is raised,
+    with no more members or log records (review C13 on #1889: 20 more members and
+    20 more records came first)."""
+
+    class Stop(ResourceLimitError):
+        pass
+
+    records_after: list[logging.LogRecord] = []
+    raised = False
+
+    class Handler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            nonlocal raised
+            if raised:
+                records_after.append(record)
+                return
+            if "15817728" in record.getMessage():
+                raised = True
+                raise Stop("the handler stops here")
+
+    handler = Handler(logging.INFO)
+    logger = logging.getLogger("archivey")
+    logger.addHandler(handler)
+    yielded_after: list[str] = []
+    try:
+        with (
+            open_archive(io.BytesIO(_two_gaps()), salvage=True) as reader,
+            pytest.raises(Stop),
+        ):
+            for member, _ in reader.stream_members():
+                if raised:
+                    yielded_after.append(member.name)
+    finally:
+        logger.removeHandler(handler)
+    assert raised
+    assert records_after == []
+    assert yielded_after == []
+
+
+class _Unwritable(RuntimeError):
+    """A caller's exception that refuses new attributes with a ``TypeError`` and
+    raises on reading one it lacks."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise TypeError("no new attributes")
+
+    def __getattribute__(self, name: str) -> object:
+        if name.startswith("_archivey"):
+            raise TypeError("no such attribute")
+        return super().__getattribute__(name)
+
+
+def test_a_callbacks_exception_that_refuses_attributes_propagates_as_itself() -> None:
+    """An exception out of a caller's callback whose type refuses attribute writes,
+    or reads, propagates as itself: archivey marks where it came from without the
+    type's attribute hooks (review C14 on #1889: a ``TypeError`` from the
+    exception's ``__setattr__`` propagated in its place)."""
+    raised: list[BaseException] = []
+
+    def callback(diagnostic: object) -> None:
+        exc = _Unwritable("the caller stops here")
+        raised.append(exc)
+        raise exc
+
+    config = ArchiveyConfig(on_diagnostic=callback)
+    with (
+        open_archive(io.BytesIO(_two_gaps()), salvage=True, config=config) as reader,
+        pytest.raises(_Unwritable) as caught,
+    ):
+        reader.members_report()
+    assert caught.value is raised[0]
+
+
+def test_reading_and_setting_archiveys_marks_calls_no_attribute_hook() -> None:
+    """Every mark archivey keeps on an exception, which may be a caller's, is read
+    and set without the exception type's attribute hooks (review C14 on #1889)."""
+    from archivey.internal.callback_scope import raised_by_callback
+    from archivey.internal.reader_state import is_closed_reader_error
+    from archivey.internal.streams.callers_source import (
+        from_callers_source,
+        from_source_callback,
+        mark_source_callback,
+    )
+
+    exc = _Unwritable("the caller's")
+    for read in (
+        raised_by_callback,
+        is_closed_reader_error,
+        from_callers_source,
+        from_source_callback,
+    ):
+        assert read(exc) is False
+    mark_source_callback(exc)
+    assert from_source_callback(exc) is True
+    assert from_callers_source(exc) is True
 
 
 def _member(name: str, content: bytes) -> bytes:
