@@ -3392,7 +3392,10 @@ class _FileSpan:
     window serves that from its buffer (review K1 on #1889: a flood of found
     headers read the file once per header). More than one, because the look at the
     block after each found member's data reads elsewhere between two searches. Each
-    slice is one asked for: a search's window, a look's step or a header."""
+    slice is one asked for: a search's window, a look's step or a header. A slice
+    longer than :data:`_FILE_SLICE_MAX`, such as a long PAX header's, is not kept,
+    and one the window has moved past is dropped, so the window keeps at most
+    :data:`_FILE_SLICES` times that (review C5 on #1889)."""
 
     def __init__(self, inner: BinaryIO, start: int, length: int = 0) -> None:
         self._inner = inner
@@ -3421,8 +3424,9 @@ class _FileSpan:
                 break
         else:
             out = self._read(first, stop)
-        slices.insert(0, (first, out))
-        del slices[_FILE_SLICES:]
+        if len(out) <= _FILE_SLICE_MAX:
+            slices.insert(0, (first, out))
+            del slices[_FILE_SLICES:]
         return out
 
     def _read(self, first: int, stop: int) -> bytes:
@@ -3448,6 +3452,10 @@ class _FileSpan:
         drop = min(span.stop, self.length)
         self.start += drop
         self.length -= drop
+        start = self.start
+        self._slices = [
+            (at, held) for at, held in self._slices if at + len(held) > start
+        ]
 
 
 class _FileWindow(_Window):
@@ -3535,6 +3543,9 @@ _FORWARD_HOLD = 4 << 20
 
 # How far one step of the second pass's checked look decodes (_scan_toward).
 _SCAN_STEP = 1 << 20
+# The longest slice a plain file's window keeps (_FileSpan): a search's window or a
+# look's step, with the rest of a header that starts in its last block.
+_FILE_SLICE_MAX = max(WINDOW_SIZE, _SCAN_STEP) + BLOCKSIZE
 
 _FORWARD_HOLD_NOTE = (
     "; from a file, the walk could check the header its size points at and go on: "
