@@ -3148,6 +3148,44 @@ def test_a_plain_files_window_keeps_only_bounded_slices_it_still_holds() -> None
     assert span[(1 << 20) : (1 << 20) + 10] == data[(3 << 20) : (3 << 20) + 10]
 
 
+def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_of_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The re-walk after each gap finds where its held members start without
+    looking at every held member before them: over many gaps the walk looks at
+    each held member a bounded number of times, not once per gap (review C6 on
+    #1889)."""
+    from archivey.internal.backends import tar_reader
+
+    rng = random.Random(11)
+    gaps, per_gap = 24, 40
+    data = _member("a", b"a")
+    for unit in range(gaps):
+        start = len(data) + BLOCKSIZE
+        data += b"\x01" * BLOCKSIZE + _header(f"liar{unit}", (9 << 19) - BLOCKSIZE)
+        data += rng.randbytes(1 << 20)
+        data += b"".join(_member(f"u{unit}m{i}", b"x" * 100) for i in range(per_gap))
+        data += rng.randbytes(start + (9 << 19) + 4096 - len(data))
+    data += bytes(2 * BLOCKSIZE)
+
+    looks = 0
+    original = tar_reader._Held
+
+    class Counting(original):  # type: ignore[valid-type,misc]
+        def __getattribute__(self, name: str) -> object:
+            nonlocal looks
+            if name == "found":
+                looks += 1
+            return super().__getattribute__(name)
+
+    monkeypatch.setattr(tar_reader, "_Held", Counting)
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    held = sum(name.startswith("u") for name in names)
+    assert held >= (gaps - 1) * per_gap
+    assert looks < 8 * held, looks / held
+
+
 class _ShortReads(_ReadCounting):
     """A seekable stream whose reads return at most 777 bytes, as
     ``RawIOBase.read`` allows before the end."""
