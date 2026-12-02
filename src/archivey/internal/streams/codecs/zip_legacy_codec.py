@@ -27,6 +27,8 @@ class ShrinkCodec(StreamCodec):
     """
 
     codec = Codec.SHRINK
+    # A corrupt code raises only once the bytes before it are handed out.
+    holds_back_errors = True
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
@@ -47,6 +49,8 @@ class ImplodeCodec(StreamCodec):
     """
 
     codec = Codec.IMPLODE
+    # A corrupt code raises only once the bytes before it are handed out.
+    holds_back_errors = True
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
@@ -69,6 +73,8 @@ class ReduceCodec(StreamCodec):
     """
 
     codec = Codec.REDUCE
+    # A corrupt code raises only once the bytes before it are handed out.
+    holds_back_errors = True
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
@@ -86,6 +92,8 @@ class DclImplodeCodec(StreamCodec):
     end code, so it needs no size."""
 
     codec = Codec.DCL_IMPLODE
+    # A corrupt code raises only once the bytes before it are handed out.
+    holds_back_errors = True
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:

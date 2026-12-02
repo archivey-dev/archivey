@@ -169,6 +169,8 @@ class _Entry(NamedTuple):
     id: str
     path: str
     raw_path: bytes
+    name_encoding: str | None
+    """The codec of the deepest component of ``path`` a fallback decoded."""
     kind: str
     link: str | None
     """The ``<type link=…>`` attribute of a hard link: ``"original"`` on the entry
@@ -198,6 +200,7 @@ class _Frame:
         "id",
         "index",
         "link",
+        "name_encoding",
         "name_xml",
         "path",
         "raw_path",
@@ -216,6 +219,8 @@ class _Frame:
         self.has_data = False
         self.path: str | None = None
         self.raw_path = b""
+        # The codec of the deepest component of the path a fallback decoded.
+        self.name_encoding: str | None = None
         # The first <name>, as stored (whether base64, and its text): a repeat of
         # it is accepted (``_set_path``).
         self.name_xml: tuple[bool, str] | None = None
@@ -367,10 +372,10 @@ class _TocParser:
                 raw = base64.b64decode(text, validate=True)
             except binascii.Error:
                 raise CorruptionError("a XAR file name is not valid base64") from None
-            name = self._context.decode_name(raw)
+            name, encoding = self._context.decode_name_and_encoding(raw)
         else:
             raw = text.encode("utf-8", "surrogateescape")
-            name = text
+            name, encoding = text, None
         if not name:
             raise CorruptionError("a XAR file has an empty name")
         enclosing = self._files[-2] if len(self._files) > 1 else None
@@ -379,8 +384,11 @@ class _TocParser:
         else:
             path = f"{enclosing.path}/{name}"
             raw_path = enclosing.raw_path + b"/" + raw
+            if encoding is None:
+                encoding = enclosing.name_encoding
         self._charge(str_retained_bytes(path) + len(raw_path), path)
         frame.path, frame.raw_path = path, raw_path
+        frame.name_encoding = encoding
 
     def _charge(self, nbytes: int, path: str) -> None:
         """Charge each full path, its name and raw bytes together, to
@@ -416,6 +424,7 @@ class _TocParser:
             id=frame.id,
             path=frame.path,
             raw_path=frame.raw_path,
+            name_encoding=frame.name_encoding,
             kind=frame.fields.get("type", "file").strip(),
             link=frame.link,
             target=frame.fields.get("link"),
@@ -627,6 +636,7 @@ class XarReader(IndexedReader[_Location]):
             type=kind,
             name=entry.path,
             raw_name=entry.raw_path,
+            name_encoding=entry.name_encoding,
         )
         if kind is MemberType.FILE:
             member.size = entry.data.size if entry.data is not None else 0

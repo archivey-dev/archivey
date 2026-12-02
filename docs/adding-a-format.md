@@ -123,10 +123,12 @@ class ToyReader(IndexedReader[Locator]):
                 pos + 2 + name_len, "<BIIQ"
             )
             pos += 2 + name_len + 17
+            name, name_encoding = self._context.decode_name_and_encoding(raw_name)
             member = ArchiveMember(
                 type=MemberType.DIRECTORY if is_dir else MemberType.FILE,
-                name=self._context.decode_name(raw_name),
+                name=name,
                 raw_name=raw_name,
+                name_encoding=name_encoding,
                 size=0 if is_dir else size,
                 hashes={} if is_dir else {HashAlgorithm.CRC32: crc.to_bytes(4)},
             )
@@ -189,10 +191,12 @@ alone, or a directory's added `/`, is not reported. A hard link's `link_target` 
 another member, so archivey normalizes it the same way, as in every format: give it as
 the archive stores it too.
 `ReaderContext.decode_name()` decodes stored bytes the way the built-in formats do: valid
-UTF-8 wins, then the caller's `fallback_encoding`, then UTF-8 with no byte lost. Set
-`uses_encoding = True` on the handler and the member's `raw_name` to the stored bytes:
-a member whose `raw_name` is not valid UTF-8 is then reported as
-`MEMBER_NAME_FALLBACK_ENCODING`, naming the codec, as in the built-in formats.
+UTF-8 wins, then the caller's `fallback_encoding`, then UTF-8 with no byte lost. For a
+member's name, `decode_name_and_encoding()` also returns the codec that decoded it
+(`None` for valid UTF-8): set it as the member's `name_encoding`, and archivey reports
+the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. A reader that decodes a
+path one component at a time sets the codec of the deepest component that went through
+the fallback. Set `uses_encoding = True` on the handler when it decodes names this way.
 
 Three helpers fill fields many formats store the same way, and report a bad value as a
 built-in format does:
@@ -447,8 +451,9 @@ class ToysReader(SequentialReader):
                 return
             raw = stream.read_exact(name_len)
             kind = {b"F": MemberType.FILE, b"L": MemberType.SYMLINK}[code]
+            name, name_encoding = self._context.decode_name_and_encoding(raw)
             member = ArchiveMember(
-                type=kind, name=self._context.decode_name(raw), raw_name=raw
+                type=kind, name=name, raw_name=raw, name_encoding=name_encoding
             )
             digest = MemberDigest("crc32", crc.to_bytes(4, "big"))
             yield MemberSpan(member, length, (digest,))

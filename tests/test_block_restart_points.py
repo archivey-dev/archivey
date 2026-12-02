@@ -1,7 +1,7 @@
 """Restart points at the blocks of lzop, legacy LZ4 and Snappy, and at further LZ4 frames.
 
 Each of these formats compresses every block on its own, and no checksum covers more
-than one block, so a decode can start at any block (``BlockResumable``). With declared
+than one block, so a decode can start at any block (``restart_points``). With declared
 seek demand, a forward read records each block's start, and a seek back resumes at the
 block it lands in instead of decoding from the start of the file. Nothing indexes the
 blocks without decoding them, so a seek forward still decodes its way there.

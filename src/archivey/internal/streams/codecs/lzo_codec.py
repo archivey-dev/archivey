@@ -21,7 +21,6 @@ from archivey.internal.streams.codecs.base import (
     MetadataContext,
     StreamCodec,
 )
-from archivey.internal.streams.codecs.framed_decoder import BLOCKS_ONLY, StreamIndex
 from archivey.internal.streams.codecs.lzo_decoder import (
     LZOP_BLOCK_SIZE,
     LZOP_MAGIC,
@@ -88,6 +87,11 @@ class LzopCodec(StreamCodec):
     codec = Codec.LZOP
     stream_format = StreamFormat.LZOP
     magic = (MagicSignature(0, LZOP_MAGIC, ArchiveFormat.LZOP),)
+    # lzop compresses every block on its own: a decode can start at any block, and
+    # with declared seek demand or restart points every block it checks is a seek
+    # point (the default ``stream_index``).
+    restart_points = True
+    holds_back_errors = True
 
     @override
     def missing_speedups(
@@ -103,16 +107,8 @@ class LzopCodec(StreamCodec):
         return LzopDecompressor(
             lzo1x_decompressor(config.excluded_libraries, config.natives, config.usage),
             _block_check(config),
+            restart=params.restart,
         )
-
-    @override
-    def stream_index(
-        self, params: CodecParams, config: StreamConfig
-    ) -> StreamIndex | None:
-        del params
-        # Declared seek demand or restart points only, as bzip2 and bzip3: every block
-        # a decode checks is a seek point (``LzopDecompressor.take_block_starts``).
-        return BLOCKS_ONLY if config.records_restart_points else None
 
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:

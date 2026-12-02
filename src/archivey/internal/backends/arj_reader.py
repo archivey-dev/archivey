@@ -451,7 +451,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
     def _member(self, header: _Header) -> ArchiveMember:
         context = self._context
         raw = header.name
-        name = context.decode_name(raw)
+        name, name_encoding = context.decode_name_and_encoding(raw)
         if header.host_os in _BACKSLASH_HOSTS:
             # On the decoded name: in a double-byte code page (cp932) 0x5C can be the
             # second byte of a character.
@@ -499,6 +499,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             type=member_type,
             name=name,
             raw_name=raw,
+            name_encoding=name_encoding,
             size=header.size if has_data else None,
             compressed_size=header.stored if has_data else None,
             mode=header.mode & 0o7777 if unix else None,

@@ -717,14 +717,12 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         self._encoding = encoding
         # The Joliet tree's files by extent, and by extent and the ASCII runs of their
         # name, built the first time a Rock Ridge name is not UTF-8 and ``fallback_encoding``
-        # does not decode it; and the entries whose name was taken from their Joliet
-        # counterpart, by ``id()``, to report on the member. The keys are entries of
-        # ``self._volume``, which the reader holds for its whole life.
+        # does not decode it. The keys are entries of ``self._volume``, which the
+        # reader holds for its whole life.
         self._joliet_files: dict[int, list[IsoEntry]] | None = None
         self._joliet_files_by_runs: dict[
             tuple[int, tuple[str, ...]], list[IsoEntry]
         ] = {}
-        self._joliet_named: dict[int, IsoEntry] = {}
         # Each Rock Ridge directory's children by stored name, by ``id()`` of the
         # directory, built the first time a link target is followed through it, so
         # following many targets through one wide directory stays linear.
@@ -1022,14 +1020,16 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         stem, version = _strip_version(base, listed=True)
         return parent + sep + stem, version
 
-    def _version_order(self, item: tuple[str, bytes, object]) -> tuple[str, int]:
+    def _version_order(
+        self, item: tuple[str, bytes, IsoEntry, str | None]
+    ) -> tuple[str, int]:
         """Sort key putting each plain-ISO name's versions in ascending order."""
         presented, version = self._split_version(item[0])
         return presented, version or 0
 
     def _group_versions(
-        self, files: list[tuple[str, bytes, IsoEntry]]
-    ) -> list[tuple[str, bytes, IsoEntry]]:
+        self, files: list[tuple[str, bytes, IsoEntry, str | None]]
+    ) -> list[tuple[str, bytes, IsoEntry, str | None]]:
         """``files`` in record order, each name's versions together in ascending order.
 
         For Joliet. The versions of one name move to where its first record is, so the
@@ -1038,7 +1038,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         """
         first_at: dict[str, int] = {}
         keys: list[tuple[int, int]] = []
-        for index, (path, _, _) in enumerate(files):
+        for index, (path, _, _, _) in enumerate(files):
             presented, version = self._split_version(path)
             keys.append((first_at.setdefault(presented, index), version or 0))
         order = sorted(range(len(files)), key=keys.__getitem__)
@@ -1047,57 +1047,57 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
     def _decode_bytes_name(
         self, raw: bytes, *, rr_entry: IsoEntry | None = None
     ) -> str:
-        """Decode a Rock Ridge or plain ISO 9660 name, or a Rock Ridge link target.
+        """Decode a Rock Ridge or plain ISO 9660 name, or a Rock Ridge link target, as
+        :meth:`_decode_name_and_codec` does."""
+        return self._decode_name_and_codec(raw, rr_entry=rr_entry)[0]
+
+    def _decode_name_and_codec(
+        self, raw: bytes, *, rr_entry: IsoEntry | None = None
+    ) -> tuple[str, str | None]:
+        """Decode a Rock Ridge or plain ISO 9660 name, and say how it was decoded.
 
         Nothing in the image says which charset these bytes are in: a Rock Ridge name
-        is whatever the writer's locale was. UTF-8 is tried first; bytes that are not
-        valid UTF-8 are decoded with ``fallback_encoding`` when the caller gave one, as TAR
-        does for its names, then by the name of the Joliet counterpart of the Rock
-        Ridge record ``rr_entry`` when one is given (``_joliet_name``), and with UTF-8
-        and ``surrogateescape`` otherwise.
+        is whatever the writer's locale was. UTF-8 is tried first (codec ``None``);
+        bytes that are not valid UTF-8 are decoded with ``fallback_encoding`` when the
+        caller gave one (that codec), as TAR does for its names, then by the name of
+        the Joliet counterpart of the Rock Ridge record ``rr_entry`` when one is given
+        (``_joliet_name``; codec ``""``, since no codec decoded these bytes), and with
+        UTF-8 and ``surrogateescape`` otherwise (``"surrogateescape"``).
 
         Decoding always returns. A codec ``open_archive`` accepted can still fail on
         these bytes (``utf-32`` on a length that is not a multiple of four, or
         ``idna``, which has no ``surrogateescape``); the name then decodes as it would
         with no ``fallback_encoding``.
         """
-        decoded = self._decode_known(raw)
-        if decoded is None and rr_entry is not None:
+        known = self._decode_known_and_codec(raw)
+        if known is not None:
+            return known
+        if rr_entry is not None:
             # Only a Rock Ridge image has Rock Ridge names and link targets to fall
             # back from.
             assert self._namespace == "rock_ridge"
-            decoded = self._joliet_name(rr_entry, raw)
-        if decoded is None:
-            decoded = raw.decode("utf-8", errors="surrogateescape")
-        return decoded
-
-    def _fallback_codec(self, raw: bytes) -> str | None:
-        """The codec :meth:`_decode_bytes_name` used for ``raw`` past UTF-8: the
-        caller's fallback encoding, ``"surrogateescape"``, or ``None`` for UTF-8."""
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError:
-            pass
-        else:
-            return None
-        if self._encoding is not None:
-            try:
-                raw.decode(self._encoding, errors="surrogateescape")
-            except UnicodeError:
-                pass
-            else:
-                return self._encoding
-        return "surrogateescape"
+            borrowed = self._joliet_name(rr_entry, raw)
+            if borrowed is not None:
+                return borrowed, ""
+        return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     def _decode_known(self, raw: bytes) -> str | None:
         """``raw`` as UTF-8, else with ``fallback_encoding``; ``None`` when neither applies."""
+        known = self._decode_known_and_codec(raw)
+        return None if known is None else known[0]
+
+    def _decode_known_and_codec(self, raw: bytes) -> tuple[str, str | None] | None:
+        """``raw`` as UTF-8 (codec ``None``), else with ``fallback_encoding`` (that
+        codec); ``None`` when neither applies."""
         try:
-            return raw.decode("utf-8")
+            return raw.decode("utf-8"), None
         except UnicodeDecodeError:
             pass
         if self._encoding is not None:
             try:
-                return raw.decode(self._encoding, errors="surrogateescape")
+                return raw.decode(self._encoding, errors="surrogateescape"), (
+                    self._encoding
+                )
             except UnicodeError:
                 pass
         return None
@@ -1131,7 +1131,6 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         name, _ = _strip_version(_decode_joliet(ident), listed=False)
         if not _ascii_runs_match(raw, name):
             return None
-        self._joliet_named[id(entry)] = counterpart
         return name
 
     def _index_joliet_files(self, root: IsoEntry) -> None:
@@ -1195,12 +1194,15 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         name = _decode_joliet(entry.ident)
         return _strip_version(name, listed=False)[0]
 
-    def _entry_name(self, entry: IsoEntry) -> tuple[str, bytes]:
-        """One entry's own name in the selected namespace, and its bytes.
+    def _entry_name(self, entry: IsoEntry) -> tuple[str, bytes, str | None]:
+        """One entry's own name in the selected namespace, its bytes, and where a
+        fallback decoded it, as :meth:`_decode_name_and_codec` gives it: the codec,
+        ``""`` for a Rock Ridge name taken from the Joliet tree, or ``None`` for a
+        name read as stored.
 
         In the Rock Ridge namespace the ``NM`` name wins, and the entry's ISO 9660
         identifier stands in when there is none (:func:`_nm_name`). Either is bytes in
-        no declared charset, decoded as :meth:`_decode_bytes_name` says.
+        no declared charset, decoded as :meth:`_decode_name_and_codec` says.
 
         Decoding never raises: a name that is not valid in its namespace's encoding is
         rendered (surrogateescape for the byte namespaces; for Joliet's UTF-16, a lone
@@ -1209,16 +1211,19 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         and the UTF-8 of the decoded name for Joliet, a lone surrogate as its three
         bytes.
         """
+        if self._namespace == "joliet":
+            name = _decode_joliet(entry.ident)
+            return name, name.encode("utf-8", errors="surrogatepass"), None
+        rr_entry = None
+        raw = entry.ident
         if self._namespace == "rock_ridge":
             nm = _nm_name(entry)
             if nm is not None:
-                return self._decode_bytes_name(nm, rr_entry=entry), nm
-            ident = _iso_ident_name(entry)
-            return self._decode_bytes_name(ident), ident
-        if self._namespace == "joliet":
-            name = _decode_joliet(entry.ident)
-            return name, name.encode("utf-8", errors="surrogatepass")
-        return self._decode_bytes_name(entry.ident), entry.ident
+                raw, rr_entry = nm, entry
+            else:
+                raw = _iso_ident_name(entry)
+        name, codec = self._decode_name_and_codec(raw, rr_entry=rr_entry)
+        return name, raw, codec
 
     def _children(
         self, directory: IsoEntry, use_rr: bool
@@ -1365,8 +1370,16 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             return volume.joliet.root
         return volume.primary.root
 
-    def _walk_entries(self) -> Iterator[tuple[str, bytes, IsoEntry, bool]]:
-        """Yield ``(namespace path, its bytes, entry, superseded)`` per entry.
+    def _walk_entries(
+        self,
+    ) -> Iterator[tuple[str, bytes, IsoEntry, bool, str | None]]:
+        """Yield ``(namespace path, its bytes, entry, superseded, fallback)`` per entry.
+
+        ``fallback`` is the codec of the deepest component of the path a fallback
+        codec decoded, as :meth:`_entry_name` gives it for that component; ``""`` when
+        every component that is not UTF-8 took its Joliet name; ``None`` when every
+        component is UTF-8. Each component keeps the provenance of its own decode,
+        since the joined bytes may decode differently from the parts.
 
         The path is only a rendering of the entry: a Rock Ridge name holding ``/``,
         or two entries sharing one name, lists each entry. Each directory extent is
@@ -1381,11 +1394,13 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         root = self._tree_root()
         use_rr = self._namespace == "rock_ridge"
         seen_extents = {root.extent}
-        stack: list[tuple[str, bytes, IsoEntry]] = [("/", b"", root)]
+        stack: list[tuple[str, bytes, IsoEntry, str | None]] = [("/", b"", root, None)]
         while stack:
-            dirpath, raw_dirpath, directory = stack.pop()
-            dirs: list[tuple[str, bytes, IsoEntry]] = []
-            files: list[tuple[str, bytes, IsoEntry]] = []
+            dirpath, raw_dirpath, directory, dir_fallback = stack.pop()
+            # Each listing keeps its own name's provenance beside its path: two
+            # ``CL`` placeholders can resolve to one entry under different names.
+            dirs: list[tuple[str, bytes, IsoEntry, str | None]] = []
+            files: list[tuple[str, bytes, IsoEntry, str | None]] = []
             for child, named in self._children(directory, use_rr):
                 if (
                     use_rr
@@ -1394,30 +1409,36 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
                     and self._is_rr_moved(child)
                 ):
                     continue
-                name, raw_name = self._entry_name(named)
+                name, raw_name, fallback = self._entry_name(named)
                 path = self._join(dirpath, name)
                 raw_path = raw_name if dirpath == "/" else raw_dirpath + b"/" + raw_name
-                (dirs if child.is_dir else files).append((path, raw_path, child))
+                # A borrowed Joliet name ("") does not hide a codec a shallower
+                # component used: no codec decoded it, but one decoded the path.
+                if fallback is None or (fallback == "" and dir_fallback):
+                    fallback = dir_fallback
+                (dirs if child.is_dir else files).append(
+                    (path, raw_path, child, fallback)
+                )
             if self._namespace == "iso9660":
                 files.sort(key=self._version_order)
             elif self._namespace == "joliet":
                 files = self._group_versions(files)
             newest: dict[str, int] = {}
-            for path, _, _ in files:
+            for path, _, _, _ in files:
                 presented, version = self._split_version(path)
                 if version is not None:
                     newest[presented] = max(newest.get(presented, version), version)
-            for path, raw_path, entry in dirs:
-                yield path, raw_path, entry, False
-            for path, raw_path, entry in files:
+            for path, raw_path, entry, fallback in dirs:
+                yield path, raw_path, entry, False, fallback
+            for path, raw_path, entry, fallback in files:
                 presented, version = self._split_version(path)
                 superseded = version is not None and version < newest[presented]
-                yield path, raw_path, entry, superseded
-            for path, raw_path, entry in reversed(dirs):
+                yield path, raw_path, entry, superseded, fallback
+            for path, raw_path, entry, fallback in reversed(dirs):
                 if entry.children is None or entry.extent in seen_extents:
                     continue
                 seen_extents.add(entry.extent)
-                stack.append((path, raw_path, entry))
+                stack.append((path, raw_path, entry, fallback))
 
     @override
     def iter_members(self) -> Iterator[MemberRecord[IsoEntry | UdfEntry]]:
@@ -1444,13 +1465,18 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         else:
             assert self._volume is not None
             block_size = self._volume.block_size
-            for index, (ns_path, raw_path, entry, superseded) in enumerate(
+            for index, (ns_path, raw_path, entry, superseded, fallback) in enumerate(
                 self._walk_entries()
             ):
                 if not entry.is_dir and entry.data_length:
                     listed_extents.add(entry.extent * block_size)
                 member = self._make_member(
-                    ns_path, raw_path, entry, index, superseded=superseded
+                    ns_path,
+                    raw_path,
+                    entry,
+                    index,
+                    superseded=superseded,
+                    fallback=fallback,
                 )
                 yield MemberRecord(member, entry)
         self._report_files_in_other_trees(listed_extents)
@@ -1669,12 +1695,14 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         index: int,
         *,
         superseded: bool = False,
+        fallback: str | None = None,
     ) -> ArchiveMember:
         """The member for one walked entry, named as the image presents it.
 
         ``ns_path`` is the path :meth:`_walk_entries` rendered in the selected
-        namespace (:meth:`_entry_name` says which name source wins), and ``raw_path``
-        its bytes. Where each other field comes from:
+        namespace (:meth:`_entry_name` says which name source wins), ``raw_path``
+        its bytes, and ``fallback`` where a fallback decoded it, as the walk gives
+        it. Where each other field comes from:
 
         - type: a Rock Ridge symlink, else the record's directory flag, else OTHER when
           a Rock Ridge ``PX`` mode is not a regular file's and the extent is empty,
@@ -1736,7 +1764,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         if special is not None and member.type is MemberType.FILE:
             self._context.report(*special_file_has_data_report(member), member=member)
         self._report_invalid_dates(member, invalid_dates)
-        self._report_name_fallbacks(member, entry, rr, index)
+        self._report_name_fallbacks(member, entry, rr, index, fallback)
         return member
 
     def _member_type(
@@ -1842,21 +1870,24 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         entry: IsoEntry,
         rr: RockRidge | None,
         index: int,
+        fallback: str | None,
     ) -> None:
         """Report a member whose name did not come from where its namespace puts it.
 
-        Four cases: a Rock Ridge name that is not UTF-8 and was taken from the Joliet
-        tree; any other Rock Ridge or plain name that is not UTF-8, which the fallback
-        decoded; a record in a Rock Ridge image with no Rock Ridge entries at all; and
-        a Rock Ridge ``NM`` entry that spells an empty name. The last two leave the
-        member under its ISO 9660 name.
+        Four cases: every Rock Ridge component of the path that is not UTF-8 took
+        its Joliet name (``fallback`` is ``""``); a fallback codec decoded some
+        component (``fallback`` names the deepest such codec, which the member
+        carries as ``name_encoding``); a record in a Rock Ridge image with no Rock
+        Ridge entries at all; and a Rock Ridge ``NM`` entry that spells an empty name.
+        The last two leave the member under its ISO 9660 name. :meth:`_walk_entries`
+        gives the rule for ``fallback``.
         """
-        if id(entry) in self._joliet_named:
+        if fallback == "":
             self._context.report(
                 DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
                 (
-                    "Rock Ridge name is not valid UTF-8; the name is taken from the "
-                    f"Joliet tree: {quoted(member.name)}"
+                    "A Rock Ridge name in the path is not valid UTF-8; it is taken "
+                    f"from the Joliet tree: {quoted(member.name)}"
                 ),
                 NameEncodingContext(
                     archive_name=self._archive_name,
@@ -1869,30 +1900,29 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
                 ),
                 member=member,
             )
-        elif self._namespace in ("rock_ridge", "iso9660") and member.raw_name:
-            codec = self._fallback_codec(member.raw_name)
-            if codec is not None:
-                how = (
-                    "with surrogate escapes"
-                    if codec == "surrogateescape"
-                    else f"with the fallback encoding {codec!r}"
-                )
-                self._context.report(
-                    DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
-                    (
-                        "ISO member name is not valid UTF-8 and declares no encoding; "
-                        f"decoded {how}, so a different fallback_encoding could "
-                        f"change it: {quoted(member.name)}"
-                    ),
-                    NameEncodingContext(
-                        archive_name=self._archive_name,
-                        member_name=member.name,
-                        member_id=index,
-                        raw_name_base64=raw_name_to_base64(member.raw_name),
-                        fallback_encoding=codec,
-                    ),
-                    member=member,
-                )
+        elif fallback is not None:
+            codec = member.name_encoding = fallback
+            how = (
+                "with surrogate escapes"
+                if codec == "surrogateescape"
+                else f"with the fallback encoding {codec!r}"
+            )
+            self._context.report(
+                DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
+                (
+                    "ISO member name is not valid UTF-8 and declares no encoding; "
+                    f"decoded {how}, so a different fallback_encoding could "
+                    f"change it: {quoted(member.name)}"
+                ),
+                NameEncodingContext(
+                    archive_name=self._archive_name,
+                    member_name=member.name,
+                    member_id=index,
+                    raw_name_base64=raw_name_to_base64(member.raw_name),
+                    fallback_encoding=codec,
+                ),
+                member=member,
+            )
         if self._namespace == "rock_ridge" and rr is None:
             # The image is Rock Ridge but this record's System Use area carries none
             # (absent or damaged). The member is kept under its ISO 9660 name; what the
@@ -2045,9 +2075,6 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         parts: list[str] = []
         for component in target.split(b"/"):
             here = self._rock_ridge_child(directory, component)
-            # ``_joliet_name`` registers ``here`` for the member's diagnostic, as the
-            # walk's own ``_entry_name`` does with the same entry and bytes, so which
-            # of the two runs first changes nothing.
             parts.append(self._decode_bytes_name(component, rr_entry=here))
             directory = here if here is not None and here.is_dir else None
         return "/".join(parts)
