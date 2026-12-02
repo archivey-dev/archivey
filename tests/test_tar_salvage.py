@@ -1513,7 +1513,10 @@ def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
         report = reader.members_report()
     assert [m.name for m in report.members] == plain.names
     assert len(report.members) == count + 1
-    assert source.read_bytes <= 2 * len(source.getvalue()) + (256 << 10)
+    # Two passes, plus the format probes and the read-ahead: about 230 KiB over two
+    # passes on Python 3.13 and 300 KiB on 3.14 with every extra installed, where one
+    # read is 64 KiB longer. A third decode would add the whole file (40 MiB here).
+    assert source.read_bytes <= 2 * len(source.getvalue()) + (1 << 20)
 
 
 @pytest.mark.parametrize(
