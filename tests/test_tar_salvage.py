@@ -2045,6 +2045,36 @@ def test_the_listing_limit_keeps_the_members_before_the_later_ones(
     assert names[:3] == ["a", "liar1", "s0"]
 
 
+@pytest.mark.parametrize(
+    ("seed", "kind", "max_members"),
+    [(155, "ustar", 14), (107, "v7", 12), (271, "ustar", 17)],
+)
+def test_a_listing_limit_hit_in_the_first_pass_still_rewalks_the_gaps(
+    seed: int, kind: str, max_members: int
+) -> None:
+    """When the listing limit stops the first pass, the second pass still decides
+    the held members again after each gap (``_rewalk``): a PAX global header a
+    member there confirms names the members after it as in the listing without a
+    limit, which this one is the start of. Found by a parity sweep of the C4 fix
+    on #1889, which skipped the re-walk once the limit had refused a member."""
+    data = _generated_tar(seed, kind=kind)
+    lifted = DecoderLimits(max_ratio=None)
+
+    def names(limits: ListingLimits) -> list[str]:
+        config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError:
+                pass
+        return out
+
+    limited = names(ListingLimits(max_members=max_members))
+    assert len(limited) == max_members
+    assert limited == names(ListingLimits())[:max_members]
+
+
 def _member(name: str, content: bytes) -> bytes:
     info = tarfile.TarInfo(name)
     info.size = len(content)
