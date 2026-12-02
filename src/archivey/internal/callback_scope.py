@@ -11,6 +11,16 @@ As a second guard, each dispatch site of a caller's callback (``on_diagnostic``,
 runs it inside :func:`user_callback`. A window records the depth it was entered at and
 is active only at that depth, so a callback does not pass the gate either, while a
 window that the callback's own calls open (a reader the callback opens) still works.
+
+An application's logging handler runs in the same scope: the loggers in
+:mod:`archivey.internal.logs` hand their records to the handlers inside
+:class:`user_callback` (review C13 on #1889).
+
+:class:`user_callback` also marks an exception that left the caller's code
+(:func:`raised_by_callback`), for code that recovers from archivey's own limits. Marks
+on an exception (:func:`set_mark`) are kept in its own ``__dict__``, read and written
+without its type's attribute hooks, so a caller's exception that overrides them
+propagates as itself (review C14 on #1889).
 """
 
 from __future__ import annotations
@@ -24,12 +34,37 @@ _local = threading.local()
 _FROM_USER_CALLBACK = "_archivey_raised_by_user_callback"
 
 
+def _marks(exc: BaseException) -> dict[str, object] | None:
+    """The exception's ``__dict__``, without its type's ``__getattribute__``."""
+    try:
+        marks = object.__getattribute__(exc, "__dict__")
+    except AttributeError:
+        return None
+    return marks if type(marks) is dict else None
+
+
+def has_mark(exc: BaseException, mark: str) -> bool:
+    """Whether :func:`set_mark` marked ``exc`` with ``mark``."""
+    marks = _marks(exc)
+    return marks is not None and marks.get(mark) is True
+
+
+def set_mark(exc: BaseException, mark: str) -> None:
+    """Mark ``exc`` with ``mark``, an attribute name, in its ``__dict__``, without
+    calling its type's ``__setattr__``. An exception with no ``__dict__`` is not
+    marked."""
+    marks = _marks(exc)
+    if marks is not None:
+        marks[mark] = True
+
+
 def raised_by_callback(exc: BaseException) -> bool:
-    """Whether ``exc`` left a caller's callback run in :class:`user_callback`: it is
+    """Whether ``exc`` left a caller's callback or logging handler run in
+    :class:`user_callback`: it is
     the caller's, even when its type is one archivey raises itself (a
     ``ResourceLimitError``), so code that recovers from archivey's own refusals
     lets it through."""
-    return getattr(exc, _FROM_USER_CALLBACK, False) is True
+    return has_mark(exc, _FROM_USER_CALLBACK)
 
 
 def callback_depth() -> int:
@@ -53,7 +88,4 @@ class user_callback:
     ) -> None:
         _local.depth -= 1
         if exc is not None:
-            try:
-                setattr(exc, _FROM_USER_CALLBACK, True)
-            except AttributeError:  # an exception type that refuses new attributes
-                pass
+            set_mark(exc, _FROM_USER_CALLBACK)
