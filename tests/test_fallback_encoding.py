@@ -591,3 +591,17 @@ def test_an_iso_name_under_a_directory_taken_from_joliet_claims_no_codec() -> No
     for name in ("onlyé/", "onlyé/inner/", "onlyé/inner/f.txt"):
         assert names[name] == (None, [""]), name
     assert names["long\udce9name.txt"] == ("surrogateescape", ["surrogateescape"])
+
+
+def test_name_encoding_does_not_depend_on_keeping_the_report() -> None:
+    """The field records the decode; the report follows the retention budget."""
+    config = ArchiveyConfig(max_retained_diagnostic_references=0)
+    with archivey.open_archive(io.BytesIO(_zip_with_name(_RAW)), config=config) as r:
+        (member,) = r.members()
+    assert member.name_encoding == "cp437"
+    assert member.diagnostics == ()
+
+
+def test_a_name_breaking_its_declared_utf8_carries_the_fallback_codec() -> None:
+    """A ZIP name whose UTF-8 flag its bytes refute goes through the fallback too."""
+    assert _name_encodings(_flagged_zip_with_name(_RAW)) == ["cp437"]
