@@ -2689,6 +2689,71 @@ def test_a_callers_sources_limit_error_leaves_the_read_at_once(kind: str) -> Non
     assert yielded_after == []
 
 
+def test_an_fsspec_file_systems_relayed_refusal_leaves_the_read_at_once() -> None:
+    """Another reader's real refusal that an fsspec file system's range read
+    passes on is the caller's code, as one out of the caller's own stream is: it
+    leaves the salvage read at once, with no more members after it (review C23 on
+    #1889: 24 more members came first)."""
+    fsspec = pytest.importorskip("fsspec")
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    stop = _genuine_refusal()
+    raised = False
+
+    class Relaying(MemoryFileSystem):
+        def cat_file(
+            self, path: str, start: Any = None, end: Any = None, **kw: Any
+        ) -> Any:
+            nonlocal raised
+            if not raised and start is not None and start > 15_000_000:
+                raised = True
+                raise stop
+            return super().cat_file(path, start=start, end=end, **kw)
+
+    fs = Relaying(skip_instance_cache=True)
+    fs.store = {}
+    fs.pipe("/c23/a.tar", _two_gaps())
+    of = fsspec.core.OpenFile(fs, "/c23/a.tar")
+    yielded_after: list[str] = []
+    with (
+        open_archive(of, salvage=True) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        for member, _ in reader.stream_members():
+            if raised:
+                yielded_after.append(member.name)
+    assert raised
+    assert info.value is stop
+    assert yielded_after == []
+
+
+def test_a_volume_streams_relayed_refusal_is_the_callers_code() -> None:
+    """Another reader's real refusal that one of the caller's volume streams
+    passes on leaves the joined source marked as the caller's code, as one out of
+    a single stream is (review C23 on #1889). No salvage format reads a volume
+    list, so the source is checked directly."""
+    from archivey.internal.callback_scope import from_callers_code, is_own_refusal
+    from archivey.internal.volumes import resolve_source
+
+    stop = _genuine_refusal()
+
+    class Volume(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            raise stop
+
+        def readinto(self, buffer: Any, /) -> int:
+            raise stop
+
+    resolved = resolve_source([io.BytesIO(b"a" * 1000), Volume(b"b" * 1000)])
+    with resolved.source as source:
+        source.seek(1500)
+        with pytest.raises(ResourceLimitError) as info:
+            source.read(10)
+    assert info.value is stop
+    assert from_callers_code(stop)
+    assert not is_own_refusal(stop)
+
+
 class _Unwritable(RuntimeError):
     """A caller's exception that refuses new attributes with a ``TypeError``,
     raises on reading one it lacks, and hides its ``__dict__`` behind a property

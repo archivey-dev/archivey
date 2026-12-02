@@ -85,11 +85,12 @@ def is_own_refusal(exc: BaseException) -> bool:
 def from_callers_code(exc: BaseException) -> bool:
     """Whether ``exc`` left the caller's code: a callback run in
     :class:`user_callback`, an application's logging handler (``logs``), or the
-    caller's own source stream (``ArchiveSource``). It is the caller's, even when its
+    source a reader reads (``ArchiveSource``: the caller's stream, a volume list's
+    streams or an fsspec file system). It is the caller's, even when its
     type is one archivey raises itself (a ``ResourceLimitError``), and even when it
     is a real refusal of another reader's limits that the caller passes on: code
-    that recovers from archivey's own refusals lets it through (review C21 on
-    #1889). Each boundary where archivey calls the caller's code marks what leaves
+    that recovers from archivey's own refusals lets it through (review C21, C23
+    on #1889). Each boundary where archivey calls the caller's code marks what leaves
     it (:func:`mark_callers_code`), whatever made the exception and when."""
     return has_mark(exc, _FROM_CALLERS_CODE)
 

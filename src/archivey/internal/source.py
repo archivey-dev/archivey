@@ -453,9 +453,13 @@ class ArchiveSource(ReadOnlyIOStream):
         self._length = length
         self._name = name
         self._caller_stream = caller_stream
-        # Whether reads go to the caller's own stream, whose exceptions leave the
-        # caller's code (:meth:`_relayed`). ``for_stream(internal=True)`` clears it.
-        self._relays = caller_stream is not None
+        # Whether what leaves a read or seek is the caller's code (:meth:`_relayed`).
+        # Every source reads something of the caller's: its stream, a volume list's
+        # streams, an fsspec file system's range reads or decompressor, or a file
+        # through the OS, and none of them raises a refusal of archivey's own. Only a
+        # member stream archivey opens nested is archivey's, and
+        # ``for_stream(internal=True)`` clears it there (review C23 on #1889).
+        self._relays = True
         self._seek_is_expensive = seek_is_expensive
         self._owned = owned
         self._buffer = buffer
@@ -494,10 +498,11 @@ class ArchiveSource(ReadOnlyIOStream):
         assert gatherer is None or not seekable, "a gatherer on a seekable source"
 
     def _relayed(self, exc: BaseException) -> None:
-        """Mark ``exc``, leaving a read or seek, as out of the caller's code when this
-        source reads the caller's own stream: a refusal of archivey's limits that
-        the stream passes on (another reader's) is not this reader's to recover from
-        (review C21 on #1889)."""
+        """Mark ``exc``, leaving a read or seek, as out of the caller's code unless
+        this source reads a member stream of archivey's own: a refusal of archivey's
+        limits that the caller's stream, volume or file system passes on (another
+        reader's) is not this reader's to recover from (reviews C21 and C23 on
+        #1889)."""
         if self._relays:
             mark_callers_code(exc)
 
