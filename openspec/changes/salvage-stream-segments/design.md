@@ -1,10 +1,10 @@
 # Design — salvage, step 6: stream segments
 
-The salvage design (draft PR #1399) holds the maintainer's rulings of 2026-11-20 in its
-§0; "Q*n*" below is one of them. This change builds on step 3 (`salvage-mode`): the
-`salvage=` switch, `SalvageLimits`, `MEMBER_FOUND_BY_SCAN`, `ARCHIVE_REGION_SKIPPED`
-and the search driver with a step parameter. It is design only; nothing in `src/`
-changes until its PRs.
+The [salvage design](../../../dev-docs/investigations/salvage-design.md) holds the
+maintainer's rulings of 2026-11-20 in its §0; "Q*n*" below is one of them. This change
+builds on step 3 (`salvage-mode`): the `salvage=` switch, `SalvageLimits`,
+`MEMBER_FOUND_BY_SCAN`, `ARCHIVE_REGION_SKIPPED` and the search driver with a step
+parameter. It is design only; nothing in `src/` changes until its PRs.
 
 **Updated 2026-12-01** after the maintainer's review of PR #1758, which kept the segment
 model and bzip2 first and asked for the plan to be brought up to date first. Since the

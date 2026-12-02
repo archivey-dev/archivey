@@ -2,8 +2,9 @@
 
 ## Why
 
-In the salvage corpus (salvage design, draft PR #1399, §3), `plain.tar.bz2` gives 168
-members to archivey and to GNU tar, and 300 to a block-by-block prototype;
+In the salvage corpus ([salvage
+design](../../../dev-docs/investigations/salvage-design.md) §3), `plain.tar.bz2` gives
+168 members to archivey and to GNU tar, and 300 to a block-by-block prototype;
 `multiblock.tar.xz` gives 431 and 689. The codecs carry what is needed: a bzip2 block
 has its own magic and CRC, an xz block its own header CRC and check, and gzip members,
 BGZF and mgzip blocks, lzip members, zstd frames and LZ4 frames each start fresh. Today
