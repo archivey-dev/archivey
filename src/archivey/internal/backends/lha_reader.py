@@ -670,20 +670,21 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             name, bar, link_target = name.partition("|")
             if not bar:
                 link_target = None
-            elif raw.count(b"|") == bars:
-                # The stored name is name|target; raw_name keeps the name's bytes.
-                # A 0x7C can be a cp932 second byte, so the bytes are cut only when
-                # every 0x7C in them decoded as a bar.
-                raw = raw[: raw.index(b"|")]
-                # The codec covers name and target together. A name whose own bytes
-                # are valid UTF-8 and read the same alone owes it nothing: only the
-                # target needed the fallback.
+            else:
+                # The codec covers name and target together. A name whose bytes up
+                # to the first 0x7C are valid UTF-8 and read the same alone owes it
+                # nothing: only the target needed the fallback.
                 try:
-                    alone = raw.decode("utf-8").replace("\\", "/")
+                    alone = raw.split(b"|", 1)[0].decode("utf-8").replace("\\", "/")
                 except UnicodeDecodeError:
                     alone = None
                 if alone == name:
                     name_encoding = None
+                if raw.count(b"|") == bars:
+                    # The stored name is name|target; raw_name keeps the name's
+                    # bytes. A 0x7C can be a cp932 second byte, so the bytes are cut
+                    # only when every 0x7C in them decoded as a bar.
+                    raw = raw[: raw.index(b"|")]
         elif method == _DIRECTORY:
             member_type = MemberType.DIRECTORY
         else:

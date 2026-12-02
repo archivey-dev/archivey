@@ -30,7 +30,7 @@ line. How to write the entry: see
   opened with `parent=` inherit it. By default each format keeps its own fallback:
   cp437 for ZIP, the host's code page for RAR 1.5-4, surrogate escapes for the others.
   `ArchiveMember.name_encoding` names the fallback codec that decoded a member's name
-  (`None` for a UTF-8 or declared-encoding name); a plugin sets it from
+  (`None` when no fallback did, as for a UTF-8 name); a plugin sets it from
   `ReaderContext.decode_name_and_encoding()`.
 - `ArchiveyConfig.UNTRUSTED`, the settings for files you didn't make, such as uploads:
   `FormatPolicy.COMMON`, `DiagnosticPolicy.STRICT`, `NATIVE_DECODERS`, lower listing,

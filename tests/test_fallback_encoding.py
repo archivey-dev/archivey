@@ -405,19 +405,31 @@ def _name_and_codec(data: bytes, raw_name: bytes, config: ArchiveyConfig):
     return member.name, member.name_encoding, reported
 
 
-def test_an_lha_symlink_whose_target_alone_needs_the_fallback() -> None:
-    """``link|caf\xe9``: the name ``link`` is valid UTF-8 and reads the same alone, so
-    it carries no codec and no name report, though the target went through cp1252."""
+@pytest.mark.parametrize(
+    ("stored", "codec", "raw_name", "target"),
+    [
+        (b"link|caf\xe9", "cp1252", b"link", "caf\u00e9"),
+        # The target's second byte is 0x7C, so raw_name keeps the whole stored
+        # bytes; the name still reads the same alone.
+        (b"link|\x81\x7c", "cp932", b"link|\x81\x7c", "\uff0d"),
+    ],
+)
+def test_an_lha_symlink_whose_target_alone_needs_the_fallback(
+    stored: bytes, codec: str, raw_name: bytes, target: str
+) -> None:
+    """``link|<target>``: the name ``link`` is valid UTF-8 and reads the same alone, so
+    it carries no codec and no name report, though the target went through the
+    fallback."""
     from tests.lha_util import Member, archive
 
-    data = archive([Member(b"link|caf\xe9", method="-lhd-", level=1, mode=0o120777)])
-    config = ArchiveyConfig(fallback_encoding="cp1252")
+    data = archive([Member(stored, method="-lhd-", level=1, mode=0o120777)])
+    config = ArchiveyConfig(fallback_encoding=codec)
     with archivey.open_archive(io.BytesIO(data), config=config) as r:
         (member,) = r.members()
     assert (member.name, member.raw_name, member.link_target) == (
         "link",
-        b"link",
-        "caf\u00e9",
+        raw_name,
+        target,
     )
     assert member.name_encoding is None
     assert [d for d in member.diagnostics if d.code is _FALLBACK] == []
