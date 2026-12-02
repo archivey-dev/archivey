@@ -286,3 +286,16 @@ def test_two_decodes_that_put_a_block_at_different_input_offsets_raise() -> None
         stream.seek(0)
         with pytest.raises(CorruptionError, match="do not agree"):
             stream.read()
+
+
+def test_without_seek_demand_no_block_is_kept() -> None:
+    """A forward read keeps no block as a seek point: the blocks it reports are
+    checked and dropped."""
+    raw = _blocks(b"abc", b"defg", b"hi")
+    stream = _ToyCodec().open_framed(
+        io.BytesIO(raw), CodecParams(), StreamConfig(seekable=False)
+    )
+    assert isinstance(stream, DecompressorStream)
+    with stream:
+        assert stream.read() == b"abcdefghi"
+        assert not any(isinstance(p.state, BlockState) for p in stream._seek_points)
