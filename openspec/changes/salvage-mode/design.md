@@ -384,15 +384,18 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     first, before those bytes are read, so the total never passes the cap (review C12).
     A member whose data ends where a dropped offset was is not listed: that offset may
     have confirmed it. A refusal in pass 2 that dropping cannot make room for ends it as
-    in pass 1, and nothing past where pass 2 stood is listed (review C9, K9). An
-    exception out of a caller's callback or logging handler is not a limit: it leaves
-    the read at once (review C11, C13). The search after a header the look
-    found does not count the bytes the look counted (review C8). Where
-    `max_search_bytes` stops a search, nothing past that offset is listed, a member pass
-    1 held there included, as the `search_limit` record says (review C1 on #1889). Pass
-    2 starts each gap with the state a search from its start has in a one-pass walk (the
-    PAX global records), kept with the gap: a global header pass 1 read later applies
-    only to what follows it.
+    in pass 1, and nothing past where pass 2 stood is listed (review C9, K9). Only a
+    refusal of archivey's shared limits (the listing limits, the decoder bomb guard, a
+    member's header budget; `callback_scope.own_refusal`) is recovered from. Any other
+    exception, whatever its type, leaves the read at once: one out of a caller's
+    callback, a logging handler or the caller's own source stream, and a limit a codec
+    raises itself, whether archivey's codec or a plugin's (review C11, C13, C18). The
+    search after a header the look found does not count the bytes the look counted
+    (review C8). Where `max_search_bytes` stops a search, nothing past that offset is
+    listed, a member pass 1 held there included, as the `search_limit` record says
+    (review C1 on #1889). Pass 2 starts each gap with the state a search from its start
+    has in a one-pass walk (the PAX global records), kept with the gap: a global header
+    pass 1 read later applies only to what follows it.
   - **The re-walk after a gap** (maintainer ruling, review round 4 of PR 1774, K10;
     round 5, K12). Pass 2 learns two things pass 1 could not know, and both change how
     the one pass reads the held members. A global header inside a gap reaches only pass

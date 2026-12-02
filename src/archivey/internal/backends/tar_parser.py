@@ -65,6 +65,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.callback_scope import own_refusal
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES
 from archivey.internal.overrides import override
 from archivey.internal.salvage import (
@@ -1374,9 +1375,11 @@ class _Charger:
         if nbytes > self.left and self._make_room is not None:
             self.left += self._make_room(nbytes - self.left, self._at)
         if nbytes > self.left:
-            raise ResourceLimitError(
-                f"Listing limit reached: max_metadata_bytes={self.cap} ({what} of "
-                f"{self.name} weighs {nbytes} bytes, {max(self.left, 0)} left)"
+            raise own_refusal(
+                ResourceLimitError(
+                    f"Listing limit reached: max_metadata_bytes={self.cap} ({what} of "
+                    f"{self.name} weighs {nbytes} bytes, {max(self.left, 0)} left)"
+                )
             )
         self.left -= nbytes
 

@@ -29,6 +29,7 @@ from archivey.config import (
     ExtractionLimits,
 )
 from archivey.exceptions import ResourceLimitError
+from archivey.internal.callback_scope import own_refusal
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_callers_source
 from archivey.internal.streams.resume import ask_resume_offset
@@ -115,8 +116,10 @@ def refuse_past_archive_ratio(
         consumed=consumed,
     )
     if refusal is not None:
-        raise AlwaysStopResourceLimitError(
-            f"{refusal} ({total} bytes of {counted})", member_name=member_name
+        raise own_refusal(
+            AlwaysStopResourceLimitError(
+                f"{refusal} ({total} bytes of {counted})", member_name=member_name
+            )
         )
 
 
@@ -202,9 +205,11 @@ class BombTracker:
             return
         self._entry_count += 1
         if self._max_entries is not None and self._entry_count > self._max_entries:
-            raise AlwaysStopResourceLimitError(
-                f"Entry-count limit reached: max_entries={self._max_entries} "
-                f"(would write entry {self._entry_count})"
+            raise own_refusal(
+                AlwaysStopResourceLimitError(
+                    f"Entry-count limit reached: max_entries={self._max_entries} "
+                    f"(would write entry {self._entry_count})"
+                )
             )
 
     def refund(self, member_bytes: int, *, entry: bool = True) -> None:
@@ -255,11 +260,13 @@ class BombTracker:
         if size is None or not compressed_size or compressed_size <= 0:
             return
         if size > max(self._ratio_floor, self._max_ratio * compressed_size):
-            raise ResourceLimitError(
-                f"Decompression ratio {size / compressed_size:.0f}:1 exceeds limit "
-                f"max_ratio={self._max_ratio:.0f}:1 (from recorded sizes: "
-                f"{size} bytes from {compressed_size} compressed)",
-                member_name=member.name,
+            raise own_refusal(
+                ResourceLimitError(
+                    f"Decompression ratio {size / compressed_size:.0f}:1 exceeds limit "
+                    f"max_ratio={self._max_ratio:.0f}:1 (from recorded sizes: "
+                    f"{size} bytes from {compressed_size} compressed)",
+                    member_name=member.name,
+                )
             )
 
     def count(self, chunk_bytes: int) -> None:
@@ -281,10 +288,12 @@ class BombTracker:
         ):
             ratio = self._member_bytes / compressed_size
             if ratio > self._max_ratio:
-                raise ResourceLimitError(
-                    f"Decompression ratio {ratio:.0f}:1 exceeds limit "
-                    f"max_ratio={self._max_ratio:.0f}:1",
-                    member_name=member.name,
+                raise own_refusal(
+                    ResourceLimitError(
+                        f"Decompression ratio {ratio:.0f}:1 exceeds limit "
+                        f"max_ratio={self._max_ratio:.0f}:1",
+                        member_name=member.name,
+                    )
                 )
         self._check_archive_ratio()
 
@@ -321,10 +330,12 @@ class BombTracker:
         written = self.total_bytes - self._refunded_bytes
         would_be = written + chunk_bytes
         if self._max_bytes is not None and would_be > self._max_bytes:
-            raise AlwaysStopResourceLimitError(
-                f"Extraction limit reached: max_extracted_bytes={self._max_bytes} "
-                f"(written {written} bytes; the next {chunk_bytes}-byte chunk would "
-                f"make {would_be})"
+            raise own_refusal(
+                AlwaysStopResourceLimitError(
+                    f"Extraction limit reached: max_extracted_bytes={self._max_bytes} "
+                    f"(written {written} bytes; the next {chunk_bytes}-byte chunk would "
+                    f"make {would_be})"
+                )
             )
 
     def _check_archive_ratio(self) -> None:
@@ -360,7 +371,7 @@ class BombTracker:
             ),
         )
         if refusal is not None:
-            raise AlwaysStopResourceLimitError(refusal + detail)
+            raise own_refusal(AlwaysStopResourceLimitError(refusal + detail))
         if self._nest is not None:
             # This extraction's output is one pass over the archive: the nest ratio
             # counts the most any one pass decoded.
@@ -831,10 +842,12 @@ class MemberRatioCheck(_RatioCheck):
         ):
             ratio = position / compressed_size
             if ratio > max_ratio:
-                raise ResourceLimitError(
-                    f"Decompression ratio {ratio:.0f}:1 exceeds limit "
-                    f"max_ratio={max_ratio:.0f}:1",
-                    member_name=self._member_name,
+                raise own_refusal(
+                    ResourceLimitError(
+                        f"Decompression ratio {ratio:.0f}:1 exceeds limit "
+                        f"max_ratio={max_ratio:.0f}:1",
+                        member_name=self._member_name,
+                    )
                 )
         # Raised above before the tally counts this call's output. That leaves at most
         # one step uncounted per refused member: every step before it was counted, and
