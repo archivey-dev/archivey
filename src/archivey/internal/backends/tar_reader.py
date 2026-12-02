@@ -1184,7 +1184,10 @@ class TarReader(BaseArchiveReader):
         Every walk enforces the running total, so the next member may use what the
         listing has not yet retained. Every TAR accounting path enforces the cap, so
         the total never exceeds it (only a link target read on request is weighed
-        without enforcing, and a TAR link's target is in its header).
+        without enforcing, and a TAR link's target is in its header). During the
+        second salvage pass the held members are left out, so a header being parsed
+        and the held members can together reach twice the cap, until the hold after
+        the parse evicts or refuses (review K10 on #1889).
         """
         cap = self._config.listing_limits.max_metadata_bytes
         if cap is None:
@@ -1808,6 +1811,17 @@ class TarReader(BaseArchiveReader):
             name=entry.name.decode("utf-8", "replace"),
         )
 
+    @staticmethod
+    def _pass_refused(
+        exc: ResourceLimitError, salvage: _SalvageWalk, stood: int
+    ) -> None:
+        """End a salvage pass at a ``ResourceLimitError`` that no hold made room
+        for: keep the first refusal for the listing to raise, and list nothing from
+        ``stood``, where the refusing pass stood (``_SalvageWalk.cutoff``)."""
+        if salvage.refused is None:
+            salvage.refused = exc
+        salvage.cutoff = stood if salvage.cutoff is None else min(salvage.cutoff, stood)
+
     def _first_pass_refused(
         self, exc: ResourceLimitError, salvage: _SalvageWalk, held: list[_Held]
     ) -> None:
@@ -1818,16 +1832,13 @@ class TarReader(BaseArchiveReader):
         search had reached, then raises ``exc`` (:meth:`_hold_found`). After a
         decoder refusal the second pass stays bounded: it decodes only offsets the
         ratio guard already judged, and a read past the refused offset raises
-        again (review K7 on #1889)."""
-        if salvage.refused is None:
-            salvage.refused = exc
-        reached = max(
+        again (review K7 on #1889). No ``revisiting`` block is open, so the
+        position is the first pass's own."""
+        stood = max(
             self._salvage_mode.position(self._salvage_layer),
             held[-1].found.offset + 1,
         )
-        salvage.cutoff = (
-            reached if salvage.cutoff is None else min(salvage.cutoff, reached)
-        )
+        self._pass_refused(exc, salvage, stood)
 
     def _hold_found(
         self,
@@ -1889,27 +1900,28 @@ class TarReader(BaseArchiveReader):
         rewalked: GlobalRecords | None = None
         gaps = salvage.gaps
         for number, gap in enumerate(gaps):
-            # A ResourceLimitError here that the holds did not make room for (a
-            # charge of the re-walk's parse, say) ends the pass as in the first
-            # one: what it listed before it stays (review C9 on #1889).
+            at_start, rewalked = rewalked, None
+            gap_stop = gap.stop
+            if salvage.cutoff is not None and gap.start >= salvage.cutoff:
+                # The listing limit lists nothing from here (_hold_found).
+                break
+            if gap_stop <= reached:
+                continue
+            if gap.start >= reached:
+                # A global header the first pass read after this gap does not
+                # apply to what the search finds in it. A walk that ran on into the
+                # gap from the one before has the state in force already.
+                salvage.enter_gap(walker, gap.state, at_start)
+            start = max(gap.start, reached)
+            salvage.gap = (start, gap_stop)
+            confirmed_end: int | None = None
             try:
-                at_start, rewalked = rewalked, None
-                gap_stop = gap.stop
-                if salvage.cutoff is not None and gap.start >= salvage.cutoff:
-                    # The listing limit lists nothing from here (_hold_found).
-                    break
-                if gap_stop <= reached:
-                    continue
-                if gap.start >= reached:
-                    # A global header the first pass read after this gap does not
-                    # apply to what the search finds in it. A walk that ran on into the
-                    # gap from the one before has the state in force already.
-                    salvage.enter_gap(walker, gap.state, at_start)
-                start = max(gap.start, reached)
-                salvage.gap = (start, gap_stop)
-                confirmed_end: int | None = None
-                try:
-                    with self._salvage_mode.revisiting(layer, start, gap_stop):
+                with self._salvage_mode.revisiting(layer, start, gap_stop):
+                    # A refusal no hold made room for (a header bigger than the
+                    # cap, say) ends the pass where it stood, read here before
+                    # revisiting puts the first pass's position back (review C9,
+                    # K9 on #1889).
+                    try:
                         entry = self._salvage_next(walker, start, salvage, end=gap_stop)
                         while entry is not None:
                             found = self._check_found(walker, entry, salvage)
@@ -1937,36 +1949,35 @@ class TarReader(BaseArchiveReader):
                             entry = self._salvage_next(
                                 walker, after, salvage, end=gap_stop
                             )
-                finally:
-                    salvage.gap = None
-                if salvage.limit_reached:
-                    break
-                in_force = walker.global_records()
-                following = gaps[number + 1].start if number + 1 < len(gaps) else None
-                # A member the second pass confirmed whose data ends past the gap: the
-                # one-pass walk goes on there.
-                reached_at = (
-                    confirmed_end
-                    if confirmed_end is not None and confirmed_end >= gap_stop
-                    else None
-                )
-                rewalked = self._rewalk(
-                    walker, salvage, held, gap_stop, following, reached_at
-                )
-                walker.restore_global_records(in_force)
-            except ResourceLimitError as exc:
-                if raised_by_callback(exc) or from_source_callback(exc):
-                    raise
-                if salvage.refused is None:
-                    salvage.refused = exc
-                reached = max(
-                    self._salvage_mode.position(layer),
-                    out[-1].found.offset + 1 if out else gap.start,
-                )
-                salvage.cutoff = (
-                    reached if salvage.cutoff is None else min(salvage.cutoff, reached)
-                )
+                    except ResourceLimitError as exc:
+                        if raised_by_callback(exc) or from_source_callback(exc):
+                            raise
+                        stood = max(
+                            self._salvage_mode.position(layer),
+                            out[-1].found.offset + 1 if out else start,
+                        )
+                        self._pass_refused(exc, salvage, stood)
+            finally:
+                salvage.gap = None
+            if (
+                salvage.limit_reached
+                or salvage.refused is not None
+                and (salvage.cutoff is not None and salvage.cutoff <= gap_stop)
+            ):
                 break
+            in_force = walker.global_records()
+            following = gaps[number + 1].start if number + 1 < len(gaps) else None
+            # A member the second pass confirmed whose data ends past the gap: the
+            # one-pass walk goes on there.
+            reached_at = (
+                confirmed_end
+                if confirmed_end is not None and confirmed_end >= gap_stop
+                else None
+            )
+            rewalked = self._rewalk(
+                walker, salvage, held, gap_stop, following, reached_at
+            )
+            walker.restore_global_records(in_force)
         walker.restore_global_records(final)
         return out
 
@@ -2018,95 +2029,106 @@ class TarReader(BaseArchiveReader):
         # Where the last confirmed member's data ends, while the walk goes on there.
         confirmed_end = reached_at
         changed = False
-        while index < end or confirmed_end is not None:
-            if confirmed_end is not None:
-                if stop is not None and confirmed_end > stop:
-                    return None
-                # The held entries inside a confirmed member's data: the one pass
-                # never reads them as headers.
-                inside = next(
-                    (
-                        i
-                        for i in range(index, end)
-                        if held[i].found.offset >= confirmed_end
-                    ),
-                    end,
-                )
-                for item in held[index:inside]:
-                    self._listing_tracker.release(item.entry)
-                del held[index:inside]
-                end -= inside - index
-                if index == end or held[index].found.offset != confirmed_end:
-                    # No held entry where the one pass goes on: the first pass
-                    # passed a chain there over as noise, or read no header there.
-                    # The one pass reaches it: a global header in it applies.
-                    if not self._reread_reached_chain(walker, confirmed_end):
+        try:
+            while index < end or confirmed_end is not None:
+                if confirmed_end is not None:
+                    if stop is not None and confirmed_end > stop:
                         return None
-                    changed = True
-                    confirmed_end = None
-                    continue
-            old = held[index]
-            offset = old.found.offset
-            reached = confirmed_end == offset
-            records = walker.global_records()
-            if old.records == records and reached != old.found.searched:
-                # The state the first pass read this entry in: its decisions
-                # stand from here.
-                return None
-            if not walker.reread_at(offset):
-                return None
-            if not reached:
-                salvage.found_at = offset
-                salvage.chain_found(walker)
-            # Pass 1 already recorded each damaged header this chain follows.
-            followed = len(walker.followed)
-            try:
-                with self._translated_errors():
-                    entry = self._step(walker)
-            except CorruptionError as exc:
-                if from_source_callback(exc):
-                    raise
-                entry = None
-            del walker.followed[followed:]
-            if (
-                not isinstance(entry, TarEntry)
-                or entry.data_offset != old.entry.data_offset
-            ):
-                salvage.found_at = None
-                salvage.search_starts(walker)
-                return None
-            salvage.gap = (start, MAX_OFFSET if stop is None else stop)
-            # Outside every gap: the look past the member's claim stops only where
-            # the first pass found a header (review K15 on #1774).
-            if salvage.sorted_known is None:
-                salvage.sorted_known = sorted(salvage.known)
-            salvage.stops = salvage.sorted_known
-            try:
-                found = self._check_found(walker, entry, salvage)
-            finally:
-                salvage.gap = None
-                salvage.stops = None
-            changed = True
-            self._listing_tracker.release(old.entry)
-            # The old entry keeps its slot while the new one is charged, so a
-            # replacement moves no entry after it (review C10 on #1889); an
-            # eviction pops only entries past it.
-            if not self._hold_found(entry, found, salvage, held):
-                del held[index]
-                return None
-            held[index] = _Held(entry, found, records)
-            end = min(end, len(held))
-            index += 1
-            if found.search_from is None:
-                salvage.confirm()
-                confirmed_end = entry.data_end
-            else:
-                # Its chain was found and nothing confirms it: what it changed goes
-                # back, as at the search that follows it in the first pass. A
-                # member the walk reached keeps what its chain changed.
-                if found.searched:
+                    # The held entries inside a confirmed member's data: the one pass
+                    # never reads them as headers.
+                    inside = next(
+                        (
+                            i
+                            for i in range(index, end)
+                            if held[i].found.offset >= confirmed_end
+                        ),
+                        end,
+                    )
+                    for item in held[index:inside]:
+                        self._listing_tracker.release(item.entry)
+                    del held[index:inside]
+                    end -= inside - index
+                    if index == end or held[index].found.offset != confirmed_end:
+                        # No held entry where the one pass goes on: the first pass
+                        # passed a chain there over as noise, or read no header there.
+                        # The one pass reaches it: a global header in it applies.
+                        if not self._reread_reached_chain(walker, confirmed_end):
+                            return None
+                        changed = True
+                        confirmed_end = None
+                        continue
+                old = held[index]
+                offset = old.found.offset
+                reached = confirmed_end == offset
+                records = walker.global_records()
+                if old.records == records and reached != old.found.searched:
+                    # The state the first pass read this entry in: its decisions
+                    # stand from here.
+                    return None
+                if not walker.reread_at(offset):
+                    return None
+                if not reached:
+                    salvage.found_at = offset
+                    salvage.chain_found(walker)
+                # Pass 1 already recorded each damaged header this chain follows.
+                followed = len(walker.followed)
+                try:
+                    with self._translated_errors():
+                        entry = self._step(walker)
+                except CorruptionError as exc:
+                    if from_source_callback(exc):
+                        raise
+                    entry = None
+                del walker.followed[followed:]
+                if (
+                    not isinstance(entry, TarEntry)
+                    or entry.data_offset != old.entry.data_offset
+                ):
+                    salvage.found_at = None
                     salvage.search_starts(walker)
-                confirmed_end = None
+                    return None
+                salvage.gap = (start, MAX_OFFSET if stop is None else stop)
+                # Outside every gap: the look past the member's claim stops only where
+                # the first pass found a header (review K15 on #1774).
+                if salvage.sorted_known is None:
+                    salvage.sorted_known = sorted(salvage.known)
+                salvage.stops = salvage.sorted_known
+                try:
+                    found = self._check_found(walker, entry, salvage)
+                finally:
+                    salvage.gap = None
+                    salvage.stops = None
+                changed = True
+                self._listing_tracker.release(old.entry)
+                # The old entry keeps its slot while the new one is charged, so a
+                # replacement moves no entry after it (review C10 on #1889); an
+                # eviction pops only entries past it.
+                if not self._hold_found(entry, found, salvage, held):
+                    del held[index]
+                    return None
+                held[index] = _Held(entry, found, records)
+                end = min(end, len(held))
+                index += 1
+                if found.search_from is None:
+                    salvage.confirm()
+                    confirmed_end = entry.data_end
+                else:
+                    # Its chain was found and nothing confirms it: what it changed goes
+                    # back, as at the search that follows it in the first pass. A
+                    # member the walk reached keeps what its chain changed.
+                    if found.searched:
+                        salvage.search_starts(walker)
+                    confirmed_end = None
+        except ResourceLimitError as exc:
+            # A refusal no hold made room for, while the entry at ``index`` is
+            # parsed again: nothing from it on is listed (review K9 on #1889).
+            if raised_by_callback(exc) or from_source_callback(exc):
+                raise
+            stood = held[index].found.offset if index < len(held) else start
+            if confirmed_end is not None:
+                stood = min(stood, confirmed_end)
+            self._pass_refused(exc, salvage, stood)
+            return None
         return walker.global_records() if changed else None
 
     def _reread_reached_chain(self, walker: TarWalker, offset: int) -> bool:

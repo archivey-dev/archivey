@@ -379,14 +379,17 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     archive to make room for each; the listing then ends in the limit's error (review
     C4, K5, K7 on #1889). The headers pass 2 parses do not count the held members
     against `max_metadata_bytes`, which give way to them; the hold after the parse
-    enforces the cap, and a refusal in pass 2 that no hold makes room for ends it as in
-    pass 1 (review C9). An exception out of a caller's callback is not a limit: it
-    leaves the read at once (review C11). The search after a header the look found does
-    not count the bytes the look counted (review C8). Where `max_search_bytes` stops a
-    search, nothing past that offset is listed, a member pass 1 held there included, as
-    the `search_limit` record says (review C1 on #1889). Pass 2 starts each gap with the
-    state a search from its start has in a one-pass walk (the PAX global records), kept
-    with the gap: a global header pass 1 read later applies only to what follows it.
+    enforces the cap, so a header being parsed and the held members can together reach
+    twice the cap until that hold evicts or refuses (review K10). A refusal in pass 2
+    that no hold makes room for ends it as in pass 1, and nothing past where pass 2
+    stood is listed (review C9, K9). An exception out of a caller's callback is not a
+    limit: it leaves the read at once (review C11). The search after a header the look
+    found does not count the bytes the look counted (review C8). Where
+    `max_search_bytes` stops a search, nothing past that offset is listed, a member pass
+    1 held there included, as the `search_limit` record says (review C1 on #1889). Pass
+    2 starts each gap with the state a search from its start has in a one-pass walk (the
+    PAX global records), kept with the gap: a global header pass 1 read later applies
+    only to what follows it.
   - **The re-walk after a gap** (maintainer ruling, review round 4 of PR 1774, K10;
     round 5, K12). Pass 2 learns two things pass 1 could not know, and both change how
     the one pass reads the held members. A global header inside a gap reaches only pass
