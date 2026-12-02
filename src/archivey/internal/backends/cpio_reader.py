@@ -768,10 +768,12 @@ class CpioReader(SequentialReader):
         # A device, FIFO or socket is OTHER, as in every format archivey reads; with
         # data it is a FILE whose bytes are the content (DR-25).
         member_type, special = unix_member_type(header.mode, has_data=size > 0)
+        name, name_encoding = context.decode_name_and_encoding(raw)
         member = ArchiveMember(
             type=member_type,
-            name=context.decode_name(raw),
+            name=name,
             raw_name=raw,
+            name_encoding=name_encoding,
             size=size if member_type is MemberType.FILE else None,
             mode=header.mode & 0o7777,
             uid=header.uid,

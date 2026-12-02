@@ -1324,36 +1324,28 @@ class ReaderContext:
 
         Valid UTF-8 wins. Other bytes decode with the caller's fallback encoding
         (:attr:`encoding`) when there is one, else as UTF-8 with ``surrogateescape``, so
-        no byte is lost. A listed member whose ``raw_name`` is not valid UTF-8 is
-        reported as ``MEMBER_NAME_FALLBACK_ENCODING``, naming the codec this method
-        would use for it, when the format sets ``uses_encoding``: set ``raw_name`` to
-        the stored bytes.
+        no byte is lost. For a member's name, use :meth:`decode_name_and_encoding`,
+        which also returns the codec to set as the member's ``name_encoding``.
         """
-        codec = self._fallback_codec(raw)
-        if codec is None:
-            return raw.decode("utf-8")
-        if codec == "surrogateescape":
-            return raw.decode("utf-8", errors="surrogateescape")
-        return raw.decode(codec, errors="surrogateescape")
+        return self.decode_name_and_encoding(raw)[0]
 
-    def _fallback_codec(self, raw: bytes) -> str | None:
-        """The codec :meth:`decode_name` decodes ``raw`` with: ``None`` for valid
-        UTF-8, else the caller's fallback encoding when it decodes ``raw``, else
-        ``"surrogateescape"``."""
+    def decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]:
+        """``raw`` decoded as :meth:`decode_name` decodes it, and the codec that decoded
+        it: ``None`` for valid UTF-8, else the caller's fallback encoding when it
+        decodes ``raw``, else ``"surrogateescape"``. Set the codec of a member's name
+        as its :attr:`~archivey.ArchiveMember.name_encoding`, which archivey reports
+        as ``MEMBER_NAME_FALLBACK_ENCODING`` when it is not ``None``."""
         try:
-            raw.decode("utf-8")
+            return raw.decode("utf-8"), None
         except UnicodeDecodeError:
             pass
-        else:
-            return None
-        if self._encoding is not None:
+        encoding = self._encoding
+        if encoding is not None:
             try:
-                raw.decode(self._encoding, errors="surrogateescape")
+                return raw.decode(encoding, errors="surrogateescape"), encoding
             except UnicodeError:
                 pass
-            else:
-                return self._encoding
-        return "surrogateescape"
+        return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     def decompress(
         self,
@@ -1607,10 +1599,9 @@ class FormatHandler(ABC):
     uses_encoding: ClassVar[bool] = False
     """Whether the reader applies the caller's fallback encoding (through
     :meth:`ReaderContext.decode_name`). When ``False``, the deprecated
-    ``open_archive(encoding=)`` is reported as unused. When ``True``, a listed member
-    whose ``raw_name`` is not valid UTF-8 is reported as
-    ``MEMBER_NAME_FALLBACK_ENCODING``, so ``raw_name`` must be the stored bytes and the
-    format must declare no charset for them."""
+    ``open_archive(encoding=)`` is reported as unused. A member's fallback codec is
+    reported from its :attr:`~archivey.ArchiveMember.name_encoding`
+    (:meth:`ReaderContext.decode_name_and_encoding`)."""
 
     # Private: a built-in reader that reports MEMBER_NAME_FALLBACK_ENCODING itself, so
     # the listing adds no report of its own.

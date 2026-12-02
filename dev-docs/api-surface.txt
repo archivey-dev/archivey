@@ -60,7 +60,7 @@ field archivey.ArchiveInfo.is_multivolume: bool
 field archivey.ArchiveInfo.is_solid: bool
 field archivey.ArchiveInfo.member_count: int | None
 class archivey.ArchiveMember()
-init archivey.ArchiveMember(type: MemberType, name: str, raw_name: bytes | None = None, size: int | None = None, compressed_size: int | None = None, modified: datetime | None = None, accessed: datetime | None = None, created: datetime | None = None, ctime: datetime | None = None, mode: int | None = None, uid: int | None = None, gid: int | None = None, uname: str | None = None, gname: str | None = None, link_target: str | None = None, link_target_member: ArchiveMember | None = None, compression: tuple[CompressionMethod, ...] = <factory>, is_encrypted: bool = False, is_current: bool = True, is_sparse: bool = False, comment: str | None = None, create_system: CreateSystem | None = None, windows_attrs: int | None = None, hashes: Mapping[HashAlgorithm, bytes] = <factory>, extra: MemberExtra = <factory>) -> None
+init archivey.ArchiveMember(type: MemberType, name: str, raw_name: bytes | None = None, size: int | None = None, compressed_size: int | None = None, modified: datetime | None = None, accessed: datetime | None = None, created: datetime | None = None, ctime: datetime | None = None, mode: int | None = None, uid: int | None = None, gid: int | None = None, uname: str | None = None, gname: str | None = None, link_target: str | None = None, link_target_member: ArchiveMember | None = None, compression: tuple[CompressionMethod, ...] = <factory>, is_encrypted: bool = False, is_current: bool = True, is_sparse: bool = False, comment: str | None = None, create_system: CreateSystem | None = None, windows_attrs: int | None = None, hashes: Mapping[HashAlgorithm, bytes] = <factory>, extra: MemberExtra = <factory>, name_encoding: str | None = None) -> None
 field archivey.ArchiveMember.accessed: datetime | None = None
 field archivey.ArchiveMember.comment: str | None = None
 field archivey.ArchiveMember.compressed_size: int | None = None
@@ -80,6 +80,7 @@ field archivey.ArchiveMember.link_target_member: ArchiveMember | None = None
 field archivey.ArchiveMember.mode: int | None = None
 field archivey.ArchiveMember.modified: datetime | None = None
 field archivey.ArchiveMember.name: str
+field archivey.ArchiveMember.name_encoding: str | None = None
 field archivey.ArchiveMember.raw_name: bytes | None = None
 field archivey.ArchiveMember.size: int | None = None
 field archivey.ArchiveMember.type: MemberType
@@ -1414,6 +1415,7 @@ method archivey.formats.ReaderContext.charge_key_derivation(self, rounds: int) -
 method archivey.formats.ReaderContext.charge_metadata(self, nbytes: int, *, what: str) -> None
 property archivey.formats.ReaderContext.config: ArchiveyConfig
 method archivey.formats.ReaderContext.decode_name(self, raw: bytes) -> str
+method archivey.formats.ReaderContext.decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]
 method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: CompressionAlgorithm | StreamFormat | PluginStream, *, size: int | None = None, properties: bytes | None = None, one_stream: bool = False) -> BinaryIO
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
