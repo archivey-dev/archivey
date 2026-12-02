@@ -4117,8 +4117,10 @@ def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -
     ``stop`` that has the ``ustar`` magic or a text checksum field and passes the
     search's checks, whatever stretch of the window it lies in: the scans go a
     stretch at a time and stop at the first hit (C5 follow-up to #1889). Checked
-    against a block-by-block scan over windows of headers (ustar, v7 and ones with
-    a checksum of spaces), text and random blocks."""
+    against a block-by-block scan over windows of headers (ustar, v7, and ustar
+    with a base-256 checksum, which only the ustar scan finds), text and random
+    blocks. Fails with the ustar scan disabled (``_ustar_at`` returning ``None``;
+    review K2 on #1893)."""
     from archivey.internal.backends.tar_parser import (
         passes_header_search,
         tar_header_search,
@@ -4134,9 +4136,11 @@ def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -
         elif roll < 2 * dense:
             blocks.append(_as_v7(_header(f"v{i}", rng.randrange(0, 1 << 20))))
         elif roll < 3 * dense:
-            spaces = bytearray(_as_v7(_header(f"s{i}", 7)))
-            spaces[148:156] = b" " * 8
-            blocks.append(bytes(spaces))
+            # Only the ustar scan finds it: a base-256 checksum is no text.
+            block = bytearray(_header(f"b{i}", 7)[:BLOCKSIZE])
+            block[148:156] = b" " * 8
+            block[148:156] = b"\x80" + sum(block).to_bytes(7, "big")
+            blocks.append(bytes(block))
         elif roll < 0.5:
             blocks.append(bytes(rng.choice(b" 01234567\0") for _ in range(BLOCKSIZE)))
         else:
@@ -4146,11 +4150,7 @@ def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -
 
     def reference(start: int, stop: int) -> int | None:
         for at in range(start, min(stop, len(window) - BLOCKSIZE + 1), BLOCKSIZE):
-            block = window[at : at + BLOCKSIZE]
-            text = all(c in b" 01234567\0" for c in block[148:156]) and any(
-                c in b"01234567" for c in block[148:156]
-            )
-            if (block[257:262] == b"ustar" or text) and passes_header_search(block):
+            if passes_header_search(window[at : at + BLOCKSIZE]):
                 return at
         return None
 

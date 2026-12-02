@@ -3415,8 +3415,11 @@ def _take(buf: bytearray | _FileSpan, at: int, count: int) -> bytes:
     search's window is 1 MiB (C5 follow-up to #1889)."""
     if isinstance(buf, _FileSpan):
         return buf[at : at + count]
-    with memoryview(buf) as view:
-        return bytes(view[at : at + count])
+    # Both views are released here, the slice too: a view still open when the
+    # window grows or trims ``buf`` makes that resize fail, and PyPy frees an
+    # unreleased one only at a later collection (review K1 on #1893).
+    with memoryview(buf) as view, view[at : at + count] as part:
+        return bytes(part)
 
 
 # How many slices a plain file's window keeps (_FileSpan).
@@ -3675,7 +3678,9 @@ def _plausible_v7(block: bytes) -> int | None:
 
 
 # How many bytes of a search's window the header scans take at a time
-# (tar_header_search).
+# (tar_header_search). Small enough that a header near the search's start ends the
+# scan early (a flood of found headers), and large enough that the text-checksum
+# scan's setup per stretch stays small next to the scan itself.
 _FIND_STRETCH = 64 * BLOCKSIZE
 
 
