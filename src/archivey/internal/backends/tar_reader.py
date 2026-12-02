@@ -120,6 +120,7 @@ from archivey.internal.base_reader import (
     open_at_script_payload,
     pass_has_data,
 )
+from archivey.internal.callback_scope import raised_by_callback
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES
@@ -1403,7 +1404,9 @@ class TarReader(BaseArchiveReader):
                 salvage.begin(entry, last_member, index)
                 entry = self._salvage_next(walker, start, salvage)
             except ResourceLimitError as exc:
-                if not held:
+                # A caller's callback raised it: it leaves the read here (review
+                # C11 on #1889).
+                if not held or raised_by_callback(exc) or from_source_callback(exc):
                     raise
                 self._first_pass_refused(exc, salvage, held)
                 break

@@ -20,6 +20,17 @@ from types import TracebackType
 
 _local = threading.local()
 
+# Set on an exception that left a caller's callback (:func:`raised_by_callback`).
+_FROM_USER_CALLBACK = "_archivey_raised_by_user_callback"
+
+
+def raised_by_callback(exc: BaseException) -> bool:
+    """Whether ``exc`` left a caller's callback run in :class:`user_callback`: it is
+    the caller's, even when its type is one archivey raises itself (a
+    ``ResourceLimitError``), so code that recovers from archivey's own refusals
+    lets it through."""
+    return getattr(exc, _FROM_USER_CALLBACK, False) is True
+
 
 def callback_depth() -> int:
     """How many caller's callbacks this thread is running, nested."""
@@ -41,3 +52,8 @@ class user_callback:
         tb: TracebackType | None,
     ) -> None:
         _local.depth -= 1
+        if exc is not None:
+            try:
+                setattr(exc, _FROM_USER_CALLBACK, True)
+            except AttributeError:  # an exception type that refuses new attributes
+                pass
