@@ -177,6 +177,9 @@ MAX_PLUGIN_BLOCK_STATE_BYTES = 256
 _TUPLE_BYTES = 40
 _SLOT_BYTES = 8
 _STR_BYTES = 49
+# A str that is not ASCII: CPython stores 1, 2 or 4 bytes a character behind a larger
+# header; charged as the widest, 4, so the check need not scan the characters.
+_WIDE_STR_BYTES = 80
 _BYTES_BYTES = 33
 _INT_BYTES = 28
 _FLOAT_BYTES = 24
@@ -185,13 +188,15 @@ _FLOAT_BYTES = 24
 def plugin_block_state_problem(state: object) -> str | None:
     """Why a plugin codec's ``BlockStart.state`` is refused, or ``None``.
 
-    The state must be ``None``, a ``bool``, ``int``, ``float``, ``str`` or ``bytes``,
-    or a tuple of those (nested tuples too), taking at most
-    :data:`MAX_PLUGIN_BLOCK_STATE_BYTES` of memory as CPython counts it: a tuple 40
-    bytes and 8 a slot, a ``str`` 49 and a ``bytes`` 33 plus their length, an ``int``
-    28 plus 4 per 30 bits, a ``float`` 24. Plain values pickle and copy, as
-    ``CodecCall`` must, and the bound keeps what core retains for a plugin's blocks
-    small, since the seek table cannot see inside a state.
+    The state must be ``None``, a ``bool``, ``int``, ``float``, ``str`` or ``bytes``, or
+    a tuple of those (nested tuples too), taking at most
+    :data:`MAX_PLUGIN_BLOCK_STATE_BYTES` of memory, charged at least as CPython spends
+    it: a tuple 40 bytes and 8 a slot, an ASCII ``str`` 49 plus its length, any other
+    ``str`` 80 plus 4 a character, a ``bytes`` 33 plus its length, an ``int`` 28 plus 4
+    per 30 bits, a ``float`` 24, ``None`` and the bools nothing. A tuple's slots are
+    charged before its items are looked at, so a long one is refused at once. Plain
+    values pickle and copy, as ``CodecCall`` must, and the bound keeps what core retains
+    for a plugin's blocks small, since the seek table cannot see inside a state.
     """
     weight = 0
     pending = [state]
@@ -200,10 +205,15 @@ def plugin_block_state_problem(state: object) -> str | None:
         # Exact types: a subclass could carry anything.
         kind = type(value)
         if isinstance(value, tuple) and kind is tuple:
-            pending.extend(value)
             weight += _TUPLE_BYTES + _SLOT_BYTES * len(value)
+            if weight <= MAX_PLUGIN_BLOCK_STATE_BYTES:
+                pending.extend(value)
         elif isinstance(value, str) and kind is str:
-            weight += _STR_BYTES + len(value)
+            weight += (
+                _STR_BYTES + len(value)
+                if value.isascii()
+                else _WIDE_STR_BYTES + 4 * len(value)
+            )
         elif isinstance(value, bytes) and kind is bytes:
             weight += _BYTES_BYTES + len(value)
         elif isinstance(value, bool) or value is None:
@@ -592,7 +602,11 @@ class FramedDecoder(BaseDecoder):
         small plain value."""
         fed = self._fed_end - self._stream_comp
         problem = None
-        if type(block.input_offset) is not int or not 0 <= block.input_offset <= fed:
+        # Only the field and the rule go in the message: a rejected value's repr may
+        # be long, or raise.
+        if type(block) is not BlockStart:
+            problem = f"it is a {type(block).__name__}, not a BlockStart"
+        elif type(block.input_offset) is not int or not 0 <= block.input_offset <= fed:
             problem = (
                 f"input_offset must be an int from 0 to {fed}, the bytes this "
                 "decompressor has been fed"
@@ -603,7 +617,7 @@ class FramedDecoder(BaseDecoder):
             problem = plugin_block_state_problem(block.state)
         if problem is not None:
             raise ArchiveyUsageError(
-                f"{self._codec_name}: block_starts() reported {block!r}: {problem}"
+                f"{self._codec_name}: block_starts() reported a bad block: {problem}"
             )
 
     def _end_input(self) -> None:

@@ -1252,8 +1252,9 @@ the decoder a `block_starts()` method (the `RestartableDecompressor` protocol):
   `input_offset` is within the input fed so far. `state` is what a decoder needs to start at the
   block that the block's bytes do not hold, such as a block size from the file's header, or `None`.
   It is `None`, a `bool`, `int`, `float`, `str` or `bytes`, or a tuple of those, taking at most 256
-  bytes of memory as CPython counts it (a `bytes` of up to 223, or a tuple of a few numbers).
-  archivey refuses any other report with `ArchiveyUsageError`.
+  bytes of memory, charged at least as CPython spends it: a `bytes` of up to 223, an ASCII `str` of
+  up to 207 or another `str` of up to 44 characters, or a tuple of a few numbers. archivey refuses
+  any other report with `ArchiveyUsageError`.
 - When the caller asked for seeking, or an archive reads its members out of order,
   archivey keeps those blocks. A seek backward builds
   a new decoder with `call.restart` set to the block, its offsets counted from the start

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import pickle
+import tracemalloc
 from collections.abc import Iterator
 from typing import ClassVar
 
@@ -261,6 +262,13 @@ class _Opaque:
     """Hashable, but not a plain value."""
 
 
+class _NoRepr:
+    """Hashable, not a plain value, and fails to print."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("no repr")
+
+
 class _BadReportDecompressor(BlockDecompressor):
     """Reports its second block as ``bad`` says."""
 
@@ -298,6 +306,8 @@ class _BadReportHandler(BlockHandler):
         {"state": frozenset({1})},
         {"state": b"x" * 224},
         {"state": (1.5,) * 31},
+        {"state": _NoRepr()},
+        {"state": "\U0001f600" * 60},
         {"state": (1, ("x" * 300,))},
     ],
     ids=[
@@ -311,6 +321,8 @@ class _BadReportHandler(BlockHandler):
         "frozenset state",
         "long bytes state",
         "many floats state",
+        "state that fails to print",
+        "non-BMP str state",
         "long nested state",
     ],
 )
@@ -368,3 +380,66 @@ def test_a_seek_into_the_first_block_starts_from_the_stream_start(blk: None) -> 
         assert stream.read(4) == _DATA[3:7]
     assert BlockHandler.calls[-1].restart is None
     assert len(BlockHandler.calls) > 1
+
+
+def test_a_long_tuple_state_is_refused_before_its_items_are_walked() -> None:
+    """A tuple whose slots alone pass the limit is refused without copying them."""
+    from archivey.internal.streams.codecs.framed_decoder import (
+        plugin_block_state_problem,
+    )
+
+    state = (None,) * 1_000_000
+    tracemalloc.start()
+    try:
+        assert plugin_block_state_problem(state) is not None
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 100_000
+
+
+@pytest.mark.parametrize(
+    ("state", "fits"),
+    [
+        ("a" * 207, True),
+        ("a" * 208, False),
+        ("\u00e9" * 44, True),
+        ("\u00e9" * 45, False),
+        ((1 << 30) - 1, True),
+    ],
+    ids=[
+        "ascii at the limit",
+        "ascii past it",
+        "non-ascii at the limit",
+        "non-ascii past it",
+        "one-digit int",
+    ],
+)
+def test_a_str_state_is_weighed_by_its_widest_storage(
+    state: object, fits: bool
+) -> None:
+    from archivey.internal.streams.codecs.framed_decoder import (
+        plugin_block_state_problem,
+    )
+
+    assert (plugin_block_state_problem(state) is None) is fits
+
+
+class _NotBlockStartDecompressor(BlockDecompressor):
+    def block_starts(self) -> list[BlockStart]:
+        return [(0, 0, None)] if super().block_starts() else []  # type: ignore[list-item]
+
+
+class _NotBlockStartHandler(BlockHandler):
+    def decompressor(self, call: CodecCall) -> RestartableDecompressor:
+        return _NotBlockStartDecompressor(call.restart)
+
+
+def test_a_report_that_is_not_a_block_start_is_refused() -> None:
+    with registration_scope():
+        register_codec(_NotBlockStartHandler)
+        with (
+            pytest.raises(ArchiveyUsageError, match="tuple, not a BlockStart"),
+            open_stream(io.BytesIO(blk_compress(*_BLOCKS)), format="blk") as stream,
+        ):
+            stream.read()
