@@ -323,9 +323,11 @@ class FramedDecoder(BaseDecoder):
         # with none shares its offset with the next one, and the point is the next's,
         # as in an index that lists both.
         self._pending_point: SeekPoint | None = None
-        # The last block reported, until output follows it: a later block at the same
-        # output offset replaces it (``_block_points``).
-        self._held_block: SeekPoint | None = None
+        # The blocks reported that output has not yet passed, in output order, one per
+        # output offset: a later block at the same offset replaces the earlier one
+        # (``_block_points``). More than one when a capped call reported blocks past
+        # the output it returned.
+        self._held_blocks: list[SeekPoint] = []
         # The magic-based codecs only (not LZMA Alone): they also judge a short run of
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
@@ -552,13 +554,14 @@ class FramedDecoder(BaseDecoder):
         a codec with ``restart_points`` when the stream keeps seek points (an
         ``index``). ``output_end`` is the output offset just past every byte decoded.
 
-        A block is a point once output follows it: until then it is held, and a later
-        block at the same output offset replaces it. Every pass then offers the same
-        point at an output offset, the later block, whichever call reported each
-        (``DecodeOut``). A block at or before the point this decoder started from is
-        not offered again. Every report is checked, kept or not: a block whose
-        offsets are not ``int`` offsets in what this decompressor was fed, or, for a
-        plugin codec, whose state is not a small plain value
+        A block is a point once output passes its start: until then it is held, and a
+        later block at the same output offset replaces it. A capped call may report
+        several blocks past the output it returned; each waits for its own output. Every
+        pass then offers the same point at an output offset, the later block, whichever
+        call reported each (``DecodeOut``). A block at or before the point this decoder
+        started from is not offered again. Every report is checked, kept or not: a block
+        whose offsets are not ``int`` offsets in what this decompressor was fed, or, for
+        a plugin codec, whose state is not a small plain value
         (:func:`plugin_block_state_problem`), is the codec's bug, and raises
         ``ArchiveyUsageError`` here rather than a confusing error at a later seek.
         """
@@ -573,8 +576,7 @@ class FramedDecoder(BaseDecoder):
             self._check_block(block)
         if self._index is None:
             return []
-        points: list[SeekPoint] = []
-        held = self._held_block
+        held = self._held_blocks
         for block in starts:
             point = SeekPoint(
                 self._stream_dec + block.output_offset,
@@ -583,16 +585,17 @@ class FramedDecoder(BaseDecoder):
             )
             if point.decompressed_offset <= self._start_dec:
                 continue
-            if (
-                held is not None
-                and held.decompressed_offset < point.decompressed_offset
-            ):
-                points.append(held)
-            held = point
-        if held is not None and held.decompressed_offset < output_end:
-            points.append(held)
-            held = None
-        self._held_block = held
+            if held and held[-1].decompressed_offset >= point.decompressed_offset:
+                # The same output offset (reports come in input order, and output
+                # offsets do not go back): the later block wins.
+                held[-1] = point
+            else:
+                held.append(point)
+        ready = 0
+        while ready < len(held) and held[ready].decompressed_offset < output_end:
+            ready += 1
+        points = held[:ready]
+        del held[:ready]
         return points
 
     def _check_block(self, block: BlockStart) -> None:

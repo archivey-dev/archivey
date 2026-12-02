@@ -19,7 +19,7 @@ from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
-from archivey.internal.streams.codecs.framed_decoder import BlockState
+from archivey.internal.streams.codecs.framed_decoder import BlockState, FramedDecoder
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.types import BlockStart
 
@@ -299,3 +299,44 @@ def test_without_seek_demand_no_block_is_kept() -> None:
     with stream:
         assert stream.read() == b"abcdefghi"
         assert not any(isinstance(p.state, BlockState) for p in stream._seek_points)
+
+
+class _BufferingDecompressor(_BlockDecompressor):
+    """Decodes every block it is fed at once and reports them all, but returns at
+    most ``max_length`` bytes a call, keeping the rest for later calls."""
+
+    def __init__(self, restart: BlockStart | None) -> None:
+        super().__init__(restart)
+        self._out = bytearray()
+        self._ended = False
+
+    @override
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        if not self._ended:
+            self._out += super().decompress(data)
+            self._ended = self.eof
+        size = len(self._out) if max_length < 0 else max_length
+        out = bytes(self._out[:size])
+        del self._out[:size]
+        # The stream ends once its last output is handed back.
+        self.eof = self._ended and not self._out
+        self.needs_input = not self._ended and not self._out
+        return out
+
+
+def test_a_block_reported_ahead_of_the_output_waits_for_it() -> None:
+    """A capped call can report blocks past the output it returned; none is a seek
+    point until output passes its start."""
+    raw = _blocks(b"a", b"b", b"c", b"d")
+    decoder = FramedDecoder(
+        lambda restart: _BufferingDecompressor(restart),
+        magic=_ToyCodec().stream_start(CodecParams()),
+        index=_ToyCodec().stream_index(CodecParams(), StreamConfig(seekable=True)),
+        restart_points=True,
+    )
+    first = decoder.feed(raw, 1)
+    assert first.data == b"a"
+    assert [p.decompressed_offset for p in first.points] == []
+    second = decoder.feed(b"", 2)
+    assert second.data == b"bc"
+    assert [p.decompressed_offset for p in second.points] == [1, 2]
