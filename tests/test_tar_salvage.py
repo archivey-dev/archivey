@@ -2013,6 +2013,38 @@ def test_members_held_for_the_second_pass_count_against_the_listing_limits(
         reader.members()
 
 
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize(
+    "limits",
+    [ListingLimits(max_members=5), ListingLimits(max_metadata_bytes=300)],
+    ids=["members", "metadata"],
+)
+def test_the_listing_limit_keeps_the_members_before_the_later_ones(
+    codec: str | None, limits: ListingLimits
+) -> None:
+    """The listing limit stops the listing after the first members in archive
+    order, whichever pass found them: ``s0`` to ``s2``, which the second pass
+    finds in the first gap, come before the members the first pass held after it
+    (review C4 on #1889). Holding those first refused the listing after
+    ``liar1``."""
+    data = _two_gaps()
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    config = ArchiveyConfig(
+        listing_limits=limits, decoder_limits=DecoderLimits(max_ratio=None)
+    )
+    names: list[str] = []
+    with (
+        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        names.extend(member.name for member, _ in reader.stream_members())
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        everything = [member.name for member in reader.members_report().members]
+    assert names == everything[: len(names)]
+    assert names[:3] == ["a", "liar1", "s0"]
+
+
 def _member(name: str, content: bytes) -> bytes:
     info = tarfile.TarInfo(name)
     info.size = len(content)
@@ -3000,11 +3032,13 @@ def test_a_plain_tar_lists_a_header_inside_a_member_as_the_gzip_tar_does() -> No
     assert _salvage_snapshot(gzip.compress(data, 1)) == plain
 
 
-def test_a_plain_tar_walk_seeks_past_a_found_members_data() -> None:
+@pytest.mark.parametrize("deb", [False, True])
+def test_a_plain_tar_walk_seeks_past_a_found_members_data(deb: bool) -> None:
     """A plain file's first pass looks at the block after a found member's data
     with a seek, keeping only the hold before it: it does not read the data it
     passes. ``liar`` claims 200 MiB of a file that holds 64 MiB of members, so a
-    read through would read the whole file twice."""
+    read through would read the whole file twice. A deb's plain data tar, read
+    through a view of the file, seeks the same (review C3 on #1889)."""
     rng = random.Random(5)
     liar = tarfile.TarInfo("liar")
     liar.size = 200 << 20
@@ -3015,9 +3049,14 @@ def test_a_plain_tar_walk_seeks_past_a_found_members_data() -> None:
         + b"".join(_member(f"m{i}", rng.randbytes(1 << 20)) for i in range(64))
         + bytes(2 * BLOCKSIZE)
     )
+    if deb:
+        data = _as_deb(data)
     source = _ReadCounting(data)
     with open_archive(source, salvage=True) as reader:
         names = [m.name for m in reader.members_report().members]
+    if deb:
+        names = [name.removeprefix("data.tar/") for name in names]
+        names = names[names.index("a") :]
     assert names[:2] == ["a", "liar"] and names[-1] == "m63"
     assert source.read_bytes < 0.2 * len(data), source.read_bytes / len(data)
 
