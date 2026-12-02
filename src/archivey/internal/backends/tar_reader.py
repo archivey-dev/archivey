@@ -120,7 +120,7 @@ from archivey.internal.base_reader import (
     open_at_script_payload,
     pass_has_data,
 )
-from archivey.internal.callback_scope import raised_by_callback
+from archivey.internal.callback_scope import is_own_refusal
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES, metadata_limit_error
@@ -1412,9 +1412,10 @@ class TarReader(BaseArchiveReader):
                 salvage.begin(entry, last_member, index)
                 entry = self._salvage_next(walker, start, salvage)
             except ResourceLimitError as exc:
-                # A caller's callback or logging handler raised it: it leaves the
-                # read here (review C11, C13 on #1889).
-                if not held or raised_by_callback(exc) or from_source_callback(exc):
+                # Only a refusal of archivey's own limits is recovered from: one
+                # out of a callback, a logging handler or the caller's source leaves
+                # the read here (review C11, C13, C18 on #1889).
+                if not held or not is_own_refusal(exc):
                     raise
                 self._first_pass_refused(exc, salvage, held)
                 break
@@ -2009,7 +2010,7 @@ class TarReader(BaseArchiveReader):
                                 walker, after, salvage, end=gap_stop
                             )
                     except ResourceLimitError as exc:
-                        if raised_by_callback(exc) or from_source_callback(exc):
+                        if not is_own_refusal(exc):
                             raise
                         stood = max(
                             self._salvage_mode.position(layer),
@@ -2089,7 +2090,13 @@ class TarReader(BaseArchiveReader):
         confirmed_end = reached_at
         changed = False
         try:
-            while index < end or confirmed_end is not None:
+            while True:
+                # Any parse below can drop held entries past it to make room for its
+                # headers (_make_room), so the bound is read again before each step
+                # (review C16 on #1889).
+                end = min(end, len(held))
+                if index >= end and confirmed_end is None:
+                    break
                 if confirmed_end is not None:
                     if stop is not None and confirmed_end > stop:
                         return None
@@ -2166,7 +2173,6 @@ class TarReader(BaseArchiveReader):
                     del held[index]
                     return None
                 held[index] = _Held(entry, found, records)
-                end = min(end, len(held))
                 index += 1
                 if found.search_from is None:
                     salvage.confirm()
@@ -2181,7 +2187,7 @@ class TarReader(BaseArchiveReader):
         except ResourceLimitError as exc:
             # A refusal no hold made room for, while the entry at ``index`` is
             # parsed again: nothing from it on is listed (review K9 on #1889).
-            if raised_by_callback(exc) or from_source_callback(exc):
+            if not is_own_refusal(exc):
                 raise
             stood = held[index].found.offset if index < len(held) else start
             if confirmed_end is not None:

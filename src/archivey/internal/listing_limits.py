@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from archivey.config import ListingLimits
 from archivey.exceptions import ResourceLimitError
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
+from archivey.internal.callback_scope import own_refusal
 from archivey.types import ArchiveMember
 
 if TYPE_CHECKING:
@@ -344,9 +345,11 @@ class ListingLimitTracker:
         limits = self._limits
         max_members = limits.max_members
         if max_members is not None and next_count > max_members:
-            raise ResourceLimitError(
-                f"Listing limit reached: max_members={max_members} (counted "
-                f"{next_count} members, {held} of them {reason})"
+            raise own_refusal(
+                ResourceLimitError(
+                    f"Listing limit reached: max_members={max_members} (counted "
+                    f"{next_count} members, {held} of them {reason})"
+                )
             )
         max_meta = limits.max_metadata_bytes
         if max_meta is not None and next_bytes + self._nested_bytes > max_meta:
@@ -370,12 +373,6 @@ class ListingLimitTracker:
         self._held_bytes = held_bytes
         self.member_count = next_count
         self.metadata_bytes = next_bytes
-
-    @property
-    def held_bytes(self) -> int:
-        """What the members held now (:meth:`hold`) count against
-        ``max_metadata_bytes``."""
-        return self._held_bytes
 
     def release_member(self, member: ArchiveMember) -> None:
         """Take off what :meth:`hold_member` charged for ``member``, if it is held."""
@@ -440,9 +437,11 @@ class ListingLimitTracker:
     def _check_members(self, count: int) -> None:
         max_members = self._limits.max_members
         if max_members is not None and count > max_members:
-            raise ResourceLimitError(
-                f"Listing limit reached: max_members={max_members} "
-                f"(registered {count} members)"
+            raise own_refusal(
+                ResourceLimitError(
+                    f"Listing limit reached: max_members={max_members} "
+                    f"(registered {count} members)"
+                )
             )
 
     def _check_metadata(self, nbytes: int) -> None:
@@ -482,8 +481,10 @@ def check_metadata_bytes(max_meta: int | None, nbytes: int, *, detail: str) -> N
 def metadata_limit_error(max_meta: int, detail: str) -> ResourceLimitError:
     """The refusal of ``max_metadata_bytes``, for a caller on a hot path that compares
     itself and builds ``detail`` only once the limit is crossed."""
-    return ResourceLimitError(
-        f"Listing limit reached: max_metadata_bytes={max_meta} ({detail})"
+    return own_refusal(
+        ResourceLimitError(
+            f"Listing limit reached: max_metadata_bytes={max_meta} ({detail})"
+        )
     )
 
 
@@ -615,8 +616,10 @@ class ListingDecodeCount:
             detail += f"; {what} would decode {n} more"
         # Archive-wide like the nest's totals: nothing that skips one member's failure
         # (``OnError.CONTINUE``, the forward ZIP's drain) may go on decoding past it.
-        return AlwaysStopResourceLimitError(
-            f"Listing limit reached: max_decoded_bytes={self._cap} ({detail})"
+        return own_refusal(
+            AlwaysStopResourceLimitError(
+                f"Listing limit reached: max_decoded_bytes={self._cap} ({detail})"
+            )
         )
 
 
