@@ -354,10 +354,14 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     never a third pass. **Limit:** a header inside a real member's data, more than 4 MiB
     before its end and inside a gap, is listed (recall first), where the one pass skips
     it with the member confirmed; since every walk is two-pass, a plain tar lists it
-    too, as the same tar compressed does. The look's checks are not counted against
-    `max_search_bytes`: it examines each byte of the claim it decodes through once,
-    bytes it decodes anyway, and the search after a hit examines again at most the 4 MiB
-    before it (round 7, K17). Pass 1 keeps the offset of each header its searches find
+    too, as the same tar compressed does. The look's checks count against
+    `max_search_bytes` on every walk: a plain file seeks past those bytes otherwise, and
+    a codec stream counts them the same so the two list the same (review C2 on #1889;
+    before, K17 left them out because a codec decodes them anyway). The look examines
+    each byte of the claim it passes once, and the search after a hit examines again at
+    most the 4 MiB before it (round 7, K17). Where the cap runs out inside the look, the
+    search stops there with its `search_limit` record, and the member is not
+    confirmed. Pass 1 keeps the offset of each header its searches find
     past its first gap, for pass 2 to confirm from, and charges each to
     `max_metadata_bytes` (round 7, K16).
   - **The listing** keeps archive order: the members pass 1 lists after its first
@@ -366,10 +370,15 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     pass 1's search position stepped over without examining it, and pass 2 searches
     it under `SalvageState.revisiting`. A held member counts against the listing
     limits from when it is held (`ListingLimitTracker.hold`, at least the metadata its
-    member keeps), so a listing that crosses a limit stops at that member, as a
-    one-pass walk does. Pass 2 starts each gap with the state a search from its start
-    has in a one-pass walk (the PAX global records), kept with the gap: a global header
-    pass 1 read later applies only to what follows it.
+    member keeps). Where a limit refuses a member, the members first in archive order
+    win, as in a one-pass walk: pass 1 stops there, and pass 2 still lists what it finds
+    in the gaps before it, dropping the held member furthest in the archive to make room
+    for each; the listing then ends in the limit's error (review C4 on #1889). Where
+    `max_search_bytes` stops a search, nothing past that offset is listed, a member pass
+    1 held there included, as the `search_limit` record says (review C1 on #1889). Pass
+    2 starts each gap with the state a search from its start has in a one-pass walk (the
+    PAX global records), kept with the gap: a global header pass 1 read later applies
+    only to what follows it.
   - **The re-walk after a gap** (maintainer ruling, review round 4 of PR 1774, K10;
     round 5, K12). Pass 2 learns two things pass 1 could not know, and both change how
     the one pass reads the held members. A global header inside a gap reaches only pass
@@ -541,8 +550,9 @@ Choices made while building PR 3, and where it departs from the decisions above:
   the full 1 MiB window, served again from the window's memory: a codec window's buffer,
   or on a plain file the last few slices `_FileSpan` read (`_FILE_SLICES`), so a flood
   of found headers reads the file a few times, not once per header, review K1 on PR
-  1889); and the skip past that member's data waits for the walk's next read
-  (`ForwardStream._skip_later`), which the move back to search on drops.
+  1889; it keeps no slice longer than a search window or a look's step, and none it
+  moved past, review C5); and the skip past that member's data waits for the walk's next
+  read (`ForwardStream._skip_later`), which the move back to search on drops.
 - **CPIO damage at the first header**: its magic still names the variant (detection
   needed it), so the search runs for that variant. Binary CPIO has no search.
 - **Lost start (reader side).** `SalvageRequest.lost_start` / `SalvageState.lost_start`
