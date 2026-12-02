@@ -1763,15 +1763,19 @@ class RestartableDecompressor(Decompressor, Protocol):
     - Every decode reports an equal :class:`BlockStart` for a block: the same offsets
       once counted from the start of the data, and an equal ``state``. Of two blocks at
       one output offset (a block with no output, then the next), archivey keeps the
-      later. Two decodes that report different blocks there raise ``CorruptionError``.
+      later. A decode that reports, at an output offset where archivey still keeps a
+      block, one with another input offset or state raises ``CorruptionError``.
     """
 
     def block_starts(self) -> list[BlockStart]:
-        """The blocks begun since the last call, in input order, each with its offsets
-        from this decompressor's first input and output byte. A block with no output
-        may be reported or left out, and a block may be reported before its output
-        comes. Each offset is an ``int`` no larger than the input fed or the output
-        returned so far; archivey raises ``ArchiveyUsageError`` for any other."""
+        r"""The blocks begun since the last call, in input order, each with its offsets
+        from this decompressor's first input and output byte. A block with no output may
+        be reported or left out, and a block may be reported before its output comes, or
+        past the output a call capped by ``max_length`` returned. Both offsets are
+        non-negative ``int`` values, ``input_offset`` no larger than the input fed so
+        far, and ``state`` a small plain value (:class:`BlockStart`); archivey raises
+        ``ArchiveyUsageError`` for any other, whether or not it keeps the
+        block."""
         ...
 
 
@@ -1905,15 +1909,18 @@ class CodecHandler(ABC):
     """Whether the stream is a run of blocks a decode can start at (bzip2, lzop):
     :meth:`decompressor` then returns a :class:`RestartableDecompressor`, built at
     :attr:`CodecCall.restart` when that is set, and a seek backward decodes from the
-    nearest block it reported rather than from the start. A decompressor that does not
+    nearest block archivey kept at or before the target, rather than from the start.
+    The first block, and any block archivey did not keep, decode from the stream's
+    start or from an earlier block. A decompressor that does not
     match this setting raises ``ArchiveyUsageError``, except while detection probes
     the data (:attr:`CodecCall.probe_bound`), when it may be a plain one."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before
     the damage and raises only on a later call. Otherwise, on a source that can seek,
-    archivey decodes that part again to find those bytes before it raises. A
-    detection probe's decompressor need not hold back its errors."""
+    archivey decodes that part again to find those bytes before it raises, unless
+    ``ArchiveyConfig.recover_partial_data`` is ``OFF`` for a stream. A detection
+    probe's decompressor need not hold back its errors."""
 
     @abstractmethod
     def decompressor(self, call: CodecCall) -> Decompressor:

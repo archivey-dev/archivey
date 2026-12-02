@@ -467,6 +467,10 @@ class StreamCodec:
     # decompressor may not hold back errors (bzip2's): a probe stream never decodes
     # again to find the bytes before an error.
     holds_back_errors: ClassVar[bool] = False
+    # A plugin's codec (``codec_adapter.PluginCodec``): its block states are checked
+    # to be small plain values (``framed_decoder.plugin_block_state_problem``). Core's
+    # own codecs report their internal records.
+    plugin_block_states: ClassVar[bool] = False
 
     @property
     def stream_name(self) -> str:
@@ -533,6 +537,7 @@ class StreamCodec:
             frame_check=self.frame_check(),
             restart_points=self.restart_points,
             holds_back_errors=self.holds_back_errors,
+            plugin_states=self.plugin_block_states,
             # The file's own index (a zstd seek table, a bzip3 header walk) only on
             # declared seek demand; restart points alone keep the points a decode finds.
             file_index=config.seekable,

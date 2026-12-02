@@ -62,6 +62,7 @@ class PluginCodec(StreamCodec):
     """
 
     handler: CodecHandler
+    plugin_block_states = True
 
     # Per registration, as ``format_adapter.prefix_probe``'s flag: nothing outlives it.
     _detection_error_logged = False

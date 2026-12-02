@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from archivey.exceptions import ArchiveyUsageError
+from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
@@ -248,3 +248,41 @@ def test_a_detection_probe_may_use_a_decompressor_that_reports_nothing() -> None
     raw = _blocks(b"abc", b"def")
     with _open(_SilentCodec(), raw, probe_read_bound=4) as stream:
         assert stream.read(4) == b"abcd"
+
+
+class _ShiftingDecompressor(_BlockDecompressor):
+    """Reports its blocks one input byte later on every decode after the first."""
+
+    decodes: ClassVar[int] = 0
+
+    def __init__(self, restart: BlockStart | None, **kwargs: Any) -> None:
+        super().__init__(restart, **kwargs)
+        type(self).decodes += 1
+        self._shift = 0 if type(self).decodes == 1 else 1
+
+    def block_starts(self) -> list[BlockStart]:
+        return [
+            BlockStart(s.input_offset + self._shift, s.output_offset, s.state)
+            if s.input_offset
+            else s
+            for s in super().block_starts()
+        ]
+
+
+class _ShiftingCodec(_UnnumberedCodec):
+    @override
+    def decompressor(self, params: CodecParams, config: StreamConfig) -> Any:
+        del config
+        return _ShiftingDecompressor(params.restart, numbered=False)
+
+
+def test_two_decodes_that_put_a_block_at_different_input_offsets_raise() -> None:
+    """A block that a second decode reports at another input offset, with the same
+    state, is not a refinement: the seek table and the data disagree."""
+    raw = _blocks(b"abc", b"defg", b"hi")
+    _ShiftingDecompressor.decodes = 0
+    with _open(_ShiftingCodec(), raw) as stream:
+        assert stream.read() == b"abcdefghi"
+        stream.seek(0)
+        with pytest.raises(CorruptionError, match="do not agree"):
+            stream.read()

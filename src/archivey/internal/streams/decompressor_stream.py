@@ -35,7 +35,7 @@ import lzma
 import math
 import os
 import zlib
-from collections.abc import Callable, Container, Generator, Sequence
+from collections.abc import Callable, Container, Generator, Hashable, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -328,6 +328,19 @@ def _may_recover(exc: Exception) -> bool:
     ):
         return True
     return _is_data_verdict(exc)
+
+
+@dataclass(frozen=True, slots=True)
+class BlockState:
+    """A seek point's state at a block a decompressor can start at: the
+    :attr:`~archivey.formats.BlockStart.state` the block was reported with. Equal by
+    that state, as two reports of the same block are, whatever their offsets counted
+    from. It tells a block, whose state may be ``None``, from the start of a further
+    stream, which needs no restart. Defined here, beside the seek table that compares
+    two decoded block points (``_resolve_same_offset_collision``); a codec imports it
+    from ``framed_decoder``."""
+
+    state: Hashable
 
 
 def _same_state(a: object, b: object) -> bool:
@@ -1497,6 +1510,19 @@ class DecompressorStream(ReadOnlyIOStream):
             # A snapshot (SnapshotState) at an offset the table already has a point
             # for: the point held resumes there, whatever it is.
             return
+        if (
+            isinstance(existing.state, BlockState)
+            and isinstance(point.state, BlockState)
+            and not (existing.from_index or point.from_index)
+        ):
+            # Two decodes' reports of the block at one output offset: the same block,
+            # same input offset and state, or the data disagree. No refinement, as a
+            # pass offers only the later of two blocks there (``_block_points``).
+            if existing.compressed_offset == point.compressed_offset and (
+                existing.state == point.state
+            ):
+                return
+            self._raise_disagreement(existing, point)
         if _same_state(existing.state, point.state) and (
             existing.from_index or point.from_index
         ):
@@ -1535,6 +1561,10 @@ class DecompressorStream(ReadOnlyIOStream):
         # offers an earlier point than one already kept, and snapshots, which that rule
         # does not cover, were settled first. Points without resume state
         # where one is the index's were settled above, without a raise.
+        self._raise_disagreement(existing, point)
+
+    def _raise_disagreement(self, existing: SeekPoint, point: SeekPoint) -> NoReturn:
+        """Raise for two seek points at one output offset that cannot both hold."""
         raise CorruptionError(
             f"The {self._index_source()} and the data do not agree. Output offset "
             f"{point.decompressed_offset} starts at compressed offset "

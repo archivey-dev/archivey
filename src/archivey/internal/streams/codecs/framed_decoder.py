@@ -18,6 +18,7 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
+    BlockState,
     DecodeOut,
     Decoder,
     DecompressorStream,
@@ -30,8 +31,6 @@ from archivey.internal.streams.decompressor_stream import (
 from archivey.types import BlockStart
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable
-
     from archivey.formats import Decompressor
 
 
@@ -75,17 +74,6 @@ def offset0_start(
     if not concatenated or not starts:
         return never_starts
     return stream_magic(*(tuple(bytes([b]) for b in data) for data in starts))
-
-
-@dataclass(frozen=True, slots=True)
-class BlockState:
-    """A seek point's state at a block a decompressor can start at: the
-    :attr:`~archivey.formats.BlockStart.state` the block was reported with. Equal by
-    that state, as two reports of the same block are, whatever their offsets counted
-    from. It tells a block, whose state may be ``None``, from the start of a further
-    stream, which needs no restart."""
-
-    state: Hashable
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +166,48 @@ def _magic_state(data: bytes, magic: StreamMagic) -> bool | None:
     return None if undecided else False
 
 
+# The most a plugin codec's block state may weigh (``plugin_block_state_problem``).
+# The seek table keeps at most ``MAX_SEEK_POINTS`` points, so a state's size bounds
+# what the table can hold for a codec's states, whatever the data.
+MAX_PLUGIN_BLOCK_STATE_BYTES = 256
+_PLAIN_SCALARS = (type(None), bool, int, float)
+
+
+def plugin_block_state_problem(state: object) -> str | None:
+    """Why a plugin codec's ``BlockStart.state`` is refused, or ``None``.
+
+    The state must be ``None``, a ``bool``, ``int``, ``float``, ``str`` or ``bytes``,
+    or a tuple of those (nested tuples too), weighing at most
+    :data:`MAX_PLUGIN_BLOCK_STATE_BYTES`: a ``str`` or ``bytes`` its length, an
+    ``int`` its bytes, any other value 8. Plain values pickle and copy, as
+    ``CodecCall`` must, and the bound keeps what core retains for a plugin's blocks
+    small, since the seek table cannot see inside a state.
+    """
+    weight = 0
+    pending = [state]
+    while pending:
+        value = pending.pop()
+        # Exact types: a subclass could carry anything.
+        kind = type(value)
+        if isinstance(value, tuple) and kind is tuple:
+            pending.extend(value)
+            weight += 8
+        elif isinstance(value, (str, bytes)) and kind in (str, bytes):
+            weight += len(value)
+        elif isinstance(value, int) and kind is int:
+            weight += max(8, (value.bit_length() + 7) // 8)
+        elif kind in _PLAIN_SCALARS:
+            weight += 8
+        else:
+            return (
+                "state must be None, a bool, int, float, str or bytes, or a tuple "
+                f"of those, not {kind.__name__}"
+            )
+        if weight > MAX_PLUGIN_BLOCK_STATE_BYTES:
+            return f"state must weigh at most {MAX_PLUGIN_BLOCK_STATE_BYTES} bytes"
+    return None
+
+
 class FramedDecoder(BaseDecoder):
     """Decode a codec whose library decompressor stops at the end of one stream.
 
@@ -232,9 +262,11 @@ class FramedDecoder(BaseDecoder):
         restart_points: bool = False,
         holds_back_errors: bool = False,
         codec_name: str = "codec",
+        plugin_states: bool = False,
     ) -> None:
         self._new = new_decompressor
         self._codec_name = codec_name
+        self._plugin_states = plugin_states
         self._restart_points = restart_points
         self._holds_back_errors = holds_back_errors
         # The codec's per-frame check test and what it found (``frame_checks``): the
@@ -309,6 +341,7 @@ class FramedDecoder(BaseDecoder):
             restart_points=self._restart_points,
             holds_back_errors=self._holds_back_errors,
             codec_name=self._codec_name,
+            plugin_states=self._plugin_states,
         )
 
     def _take_head(self, data: bytes) -> None:
@@ -496,8 +529,10 @@ class FramedDecoder(BaseDecoder):
         block at the same output offset replaces it. Every pass then offers the same
         point at an output offset, the later block, whichever call reported each
         (``DecodeOut``). A block at or before the point this decoder started from is
-        not offered again. A block whose offsets are not ``int`` offsets within what
-        this decompressor was fed and has decoded is the codec's bug, and raises
+        not offered again. Every report is checked, kept or not: a block whose
+        offsets are not ``int`` offsets in what this decompressor was fed, or, for a
+        plugin codec, whose state is not a small plain value
+        (:func:`check_plugin_block_state`), is the codec's bug, and raises
         ``ArchiveyUsageError`` here rather than a confusing error at a later seek.
         """
         # A detection probe's decompressor may report none
@@ -507,12 +542,13 @@ class FramedDecoder(BaseDecoder):
             return []
         # Drained even without an index, so a read that keeps no points holds none.
         starts: list[BlockStart] = report()
+        for block in starts:
+            self._check_block(block)
         if self._index is None:
             return []
         points: list[SeekPoint] = []
         held = self._held_block
         for block in starts:
-            self._check_block(block, output_end)
             point = SeekPoint(
                 self._stream_dec + block.output_offset,
                 self._stream_comp + block.input_offset,
@@ -532,20 +568,26 @@ class FramedDecoder(BaseDecoder):
         self._held_block = held
         return points
 
-    def _check_block(self, block: BlockStart, output_end: int) -> None:
-        """Refuse a reported block whose offsets are not in the data so far."""
-        limits = (
-            ("input_offset", block.input_offset, self._fed_end - self._stream_comp),
-            ("output_offset", block.output_offset, output_end - self._stream_dec),
-        )
-        for name, value, most in limits:
-            if type(value) is not int or not 0 <= value <= most:
-                raise ArchiveyUsageError(
-                    f"{self._codec_name}: block_starts() reported {block!r}: "
-                    f"{name} must be an int from 0 to {most}, the bytes this "
-                    "decompressor has "
-                    + ("been fed" if name == "input_offset" else "decoded")
-                )
+    def _check_block(self, block: BlockStart) -> None:
+        """Refuse a reported block whose input offset is not in the input fed so far,
+        whose output offset is not a non-negative ``int`` (a block may start past the
+        output a capped call returned), or, for a plugin codec, whose state is not a
+        small plain value."""
+        fed = self._fed_end - self._stream_comp
+        problem = None
+        if type(block.input_offset) is not int or not 0 <= block.input_offset <= fed:
+            problem = (
+                f"input_offset must be an int from 0 to {fed}, the bytes this "
+                "decompressor has been fed"
+            )
+        elif type(block.output_offset) is not int or block.output_offset < 0:
+            problem = "output_offset must be a non-negative int"
+        elif self._plugin_states:
+            problem = plugin_block_state_problem(block.state)
+        if problem is not None:
+            raise ArchiveyUsageError(
+                f"{self._codec_name}: block_starts() reported {block!r}: {problem}"
+            )
 
     def _end_input(self) -> None:
         """Tell the decompressor, when it has an ``end_input()``, that the input ended.
@@ -631,6 +673,7 @@ def FramedDecompressorStream(
     frame_check: FrameCheck | None = None,
     restart_points: bool = False,
     holds_back_errors: bool = False,
+    plugin_states: bool = False,
     file_index: bool = True,
     source_origin: int = 0,
 ) -> DecompressorStream:
@@ -651,6 +694,7 @@ def FramedDecompressorStream(
             restart_points=restart_points,
             holds_back_errors=holds_back_errors,
             codec_name=codec_name,
+            plugin_states=plugin_states,
         ),
         collector=collector,
         codec_name=codec_name,
