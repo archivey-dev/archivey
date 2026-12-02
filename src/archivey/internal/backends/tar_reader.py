@@ -1844,6 +1844,9 @@ class TarReader(BaseArchiveReader):
         for number, gap in enumerate(gaps):
             at_start, rewalked = rewalked, None
             gap_stop = gap.stop
+            if salvage.cutoff is not None and gap.start >= salvage.cutoff:
+                # The listing limit lists nothing from here (_hold_found).
+                break
             if gap_stop <= reached:
                 continue
             if gap.start >= reached:
@@ -1883,7 +1886,7 @@ class TarReader(BaseArchiveReader):
                         entry = self._salvage_next(walker, after, salvage, end=gap_stop)
             finally:
                 salvage.gap = None
-            if salvage.limit_reached or salvage.refused is not None:
+            if salvage.limit_reached:
                 break
             in_force = walker.global_records()
             following = gaps[number + 1].start if number + 1 < len(gaps) else None
