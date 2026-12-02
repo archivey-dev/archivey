@@ -4003,6 +4003,55 @@ def test_a_plain_tar_from_a_short_reading_source_lists_the_same() -> None:
     assert "inside" in names
 
 
+@pytest.mark.parametrize("seed", range(40))
+def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -> None:
+    """The TAR header search returns the first block from ``start`` and before
+    ``stop`` that has the ``ustar`` magic or a text checksum field and passes the
+    search's checks, whatever stretch of the window it lies in: the scans go a
+    stretch at a time and stop at the first hit (C5 follow-up to #1889). Checked
+    against a block-by-block scan over windows of headers (ustar, v7 and ones with
+    a checksum of spaces), text and random blocks."""
+    from archivey.internal.backends.tar_parser import (
+        passes_header_search,
+        tar_header_search,
+    )
+
+    rng = random.Random(seed)
+    blocks = []
+    dense = rng.choice([0.002, 0.02, 0.1])
+    for i in range(rng.randrange(1, 400)):
+        roll = rng.random()
+        if roll < dense:
+            blocks.append(_header(f"u{i}", rng.randrange(0, 1 << 20)))
+        elif roll < 2 * dense:
+            blocks.append(_as_v7(_header(f"v{i}", rng.randrange(0, 1 << 20))))
+        elif roll < 3 * dense:
+            spaces = bytearray(_as_v7(_header(f"s{i}", 7)))
+            spaces[148:156] = b" " * 8
+            blocks.append(bytes(spaces))
+        elif roll < 0.5:
+            blocks.append(bytes(rng.choice(b" 01234567\0") for _ in range(BLOCKSIZE)))
+        else:
+            blocks.append(rng.randbytes(BLOCKSIZE))
+    window = b"".join(blocks) + rng.randbytes(rng.randrange(0, BLOCKSIZE))
+    find = tar_header_search().find_header
+
+    def reference(start: int, stop: int) -> int | None:
+        for at in range(start, min(stop, len(window) - BLOCKSIZE + 1), BLOCKSIZE):
+            block = window[at : at + BLOCKSIZE]
+            text = all(c in b" 01234567\0" for c in block[148:156]) and any(
+                c in b"01234567" for c in block[148:156]
+            )
+            if (block[257:262] == b"ustar" or text) and passes_header_search(block):
+                return at
+        return None
+
+    for _ in range(20):
+        start = rng.randrange(0, len(blocks)) * BLOCKSIZE
+        stop = rng.randrange(start, len(window) + 2 * BLOCKSIZE)
+        assert find(window, start, stop) == reference(start, stop), (start, stop)
+
+
 def test_a_flood_of_found_headers_reads_a_plain_file_about_once() -> None:
     """2000 back-to-back headers after a damaged block, each claiming a size that
     ends in random data: each starts a search just after itself. A plain file's
