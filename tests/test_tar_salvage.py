@@ -2360,9 +2360,10 @@ def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> 
             raised = True
             raise Stop("the caller stops here")
 
-    config = ArchiveyConfig(on_diagnostic=callback)
     with (
-        open_archive(io.BytesIO(_two_gaps()), salvage=True, config=config) as reader,
+        open_archive(
+            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+        ) as reader,
         pytest.raises(Stop),
     ):
         reader.members_report()
@@ -2436,9 +2437,10 @@ def test_a_callbacks_exception_that_refuses_attributes_propagates_as_itself() ->
         raised.append(exc)
         raise exc
 
-    config = ArchiveyConfig(on_diagnostic=callback)
     with (
-        open_archive(io.BytesIO(_two_gaps()), salvage=True, config=config) as reader,
+        open_archive(
+            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+        ) as reader,
         pytest.raises(_Unwritable) as caught,
     ):
         reader.members_report()
