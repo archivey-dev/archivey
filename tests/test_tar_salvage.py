@@ -1490,7 +1490,7 @@ def _liars(count: int, claimed: int, apart: int) -> bytes:
     [
         pytest.param(40, 6 << 20, 1 << 20, id="40-claiming-6MiB"),
         pytest.param(20, 12 << 20, 2 << 20, id="20-claiming-12MiB"),
-        pytest.param(300, 16 << 20, 512, id="300-dense-claiming-16MiB"),
+        pytest.param(300, 16 << 20, 8 << 10, id="300-dense-claiming-16MiB"),
     ],
 )
 def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
@@ -1513,7 +1513,14 @@ def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
         report = reader.members_report()
     assert [m.name for m in report.members] == plain.names
     assert len(report.members) == count + 1
-    assert source.read_bytes <= 2 * len(source.getvalue()) + (256 << 10)
+    # Two passes, plus the format probes and the read-ahead: up to about 300 KiB
+    # (Python 3.14 with every extra installed reads 64 KiB more than 3.13). The slack
+    # must stay below one more decode of the file, or a third pass would go unseen:
+    # every case's compressed file is over 2 MiB (the dense one's 300 headers still
+    # sit inside one 4 MiB hold).
+    slack = 1 << 20
+    assert len(source.getvalue()) > 2 * slack
+    assert source.read_bytes <= 2 * len(source.getvalue()) + slack
 
 
 @pytest.mark.parametrize(
