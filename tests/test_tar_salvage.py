@@ -2911,18 +2911,21 @@ def test_the_rewalk_confirms_a_member_holding_a_tar_as_the_one_pass_does() -> No
 # ---------------------------------------------------------------------------
 
 
-def _header_inside_a_member() -> bytes:
+def _header_inside_a_member(*, inner: bool = True, tail: bool = False) -> bytes:
     """``a``, a damaged block, ``liar`` claiming 20 MiB, then ``m1`` (10 MB) whose
-    data holds a tar header 1 MB in, ``m2``, ``m3`` (12 MB) and the end marker.
-    ``liar``'s claim ends inside ``m3``'s data, so the first pass leaves the
-    range before the last 4 MiB of that claim to the second pass: ``m1`` lies
-    wholly inside it, and the header inside ``m1``'s data lies more than 4 MiB
-    before ``m1``'s end."""
+    data holds a tar header 1 MB in, ``m2``, ``m3`` (12 MB), with ``tail`` a
+    one-byte ``tail``, and the end marker. ``liar``'s claim ends inside ``m3``'s
+    data, so the first pass leaves the range before the last 4 MiB of that claim
+    to the second pass: ``m1`` lies wholly inside it, and the header inside
+    ``m1``'s data lies more than 4 MiB before ``m1``'s end. Without ``inner``,
+    ``m1``'s data holds no header: the second pass checks all of it to confirm
+    ``m1``."""
     rng = random.Random(3)
     liar = tarfile.TarInfo("liar")
     liar.size = 20 << 20
-    inner = _member("inside", b"inner data")
-    body = rng.randbytes(1_000_448) + inner
+    body = rng.randbytes(1_000_448)
+    if inner:
+        body += _member("inside", b"inner data")
     body += rng.randbytes(10_000_000 - len(body))
     return (
         _member("a", b"a")
@@ -2931,8 +2934,58 @@ def _header_inside_a_member() -> bytes:
         + _member("m1", body)
         + _member("m2", rng.randbytes(1_000))
         + _member("m3", rng.randbytes(12_000_000))
+        + (_member("tail", b"t") if tail else b"")
         + bytes(2 * BLOCKSIZE)
     )
+
+
+def _capped_snapshot(source: bytes, cap: int) -> tuple[list[str], list[str]]:
+    """The names a salvage listing under ``max_search_bytes=cap`` lists, and the
+    reasons of its ``ARCHIVE_REGION_SKIPPED`` records."""
+    config = ArchiveyConfig(
+        salvage_limits=SalvageLimits(max_search_bytes=cap),
+        decoder_limits=DecoderLimits(max_ratio=None),
+    )
+    with open_archive(io.BytesIO(source), salvage=True, config=config) as reader:
+        names = [m.name for m in reader.members_report().members]
+        reasons = [
+            d.context.reason
+            for d in reader.diagnostics.retained
+            if isinstance(d.context, RegionSkippedContext)
+        ]
+    return names, reasons
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_the_second_pass_counts_the_bytes_its_look_checks(codec: str | None) -> None:
+    """The second pass's look through ``m1``'s 10 MB of data, to the block after
+    it, checks each block as the search would: those bytes count against
+    ``max_search_bytes``, on a plain file, which seeks past them otherwise, and on
+    a codec stream alike (review C2 on #1889). Under an 8 MiB cap, about 5 MiB of
+    which the first pass spends, the look runs out inside ``m1``'s data: ``m1``
+    is listed, and nothing after it."""
+    data = _header_inside_a_member(inner=False)
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    names, reasons = _capped_snapshot(data, 8 << 20)
+    assert reasons[-1] == "search_limit"
+    assert names == ["a", "liar", "m1"]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_second_pass_stopped_by_the_cap_lists_nothing_after_it(
+    codec: str | None,
+) -> None:
+    """The cap stops the second pass's search inside ``m1``'s data, after
+    ``inside``: ``tail``, which the first pass found past the gap, lies after that
+    point and is not listed, as the search-limit record says (review C1 on
+    #1889)."""
+    data = _header_inside_a_member(tail=True)
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    names, reasons = _capped_snapshot(data, 15 << 19)
+    assert reasons[-1] == "search_limit"
+    assert names == ["a", "liar", "m1", "inside"]
 
 
 def test_a_plain_tar_lists_a_header_inside_a_member_as_the_gzip_tar_does() -> None:
