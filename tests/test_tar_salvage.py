@@ -1220,13 +1220,9 @@ class _Restarts:
     jumps one, or none."""
 
     ahead: bool
-    jumped: bool = False
 
     def jumps(self, target: int) -> bool:
         return self.ahead
-
-    def resume_before(self, target: int) -> int | None:
-        return target if self.ahead else None
 
 
 @pytest.mark.parametrize("indexed", [True, False])
@@ -1875,43 +1871,6 @@ def test_an_on_source_read_error_during_the_search_escapes_unchanged(
     ):
         reader.members()
     assert raised.value is mine
-
-
-@dataclass
-class _FarRestarts:
-    """An indexed codec whose restart point for a target lies ``behind`` bytes
-    before it, after a forward seek has jumped one."""
-
-    behind: int
-    jumped: bool = True
-
-    def jumps(self, target: int) -> bool:
-        return False
-
-    def resume_before(self, target: int) -> int | None:
-        return max(0, target - self.behind)
-
-
-@pytest.mark.parametrize(
-    ("behind", "cheap"),
-    [(64 << 10, True), (4 << 20, True), ((4 << 20) + 1, False)],
-    ids=["near", "at-hold", "past-hold"],
-)
-def test_a_rewind_is_cheap_only_when_its_own_restart_point_is_near(
-    behind: int, cheap: bool
-) -> None:
-    """Whether the first pass searches a gap now or leaves it to the second pass
-    depends on the restart point for that gap's start, not on an earlier jump: a
-    codec with one large frame can jump once and still decode far for a rewind."""
-    restarts = _FarRestarts(behind)
-    inner = io.BytesIO(bytes(64 << 20))
-    walker = tar_parser.TarWalker(
-        inner, seekable=True, rewind_costly=True, restarts=restarts
-    )
-    walker._win = tar_parser._Window(
-        inner, 0, head=b"", seekable=True, restarts=restarts
-    )
-    assert walker.rewind_cheap(50 << 20) is cheap
 
 
 def test_a_global_header_after_a_gap_does_not_apply_to_what_pass_two_finds() -> None:
@@ -2899,9 +2858,10 @@ def _rejected_chains(count: int) -> bytes:
 @pytest.mark.parametrize("codec", ["plain", "gz"])
 def test_the_headers_a_search_finds_are_charged_to_the_listing(codec: str) -> None:
     """The offsets of the headers the searches find, kept for the second pass to
-    confirm from, count against ``max_metadata_bytes``, and only a codec walk past
-    its first gap keeps them (review K16 on #1774): a flood of chains that make no
-    member cannot grow memory the listing limits do not see."""
+    confirm from, count against ``max_metadata_bytes``, and only a walk past its
+    first gap keeps them (review K16 on #1774): a flood of chains that make no
+    member cannot grow memory the listing limits do not see. A plain tar keeps
+    them as a gzip one does: both follow the two-pass rule."""
     data = (
         _member("a", b"abc")
         + b"\x01" * BLOCKSIZE
@@ -2912,17 +2872,9 @@ def test_the_headers_a_search_finds_are_charged_to_the_listing(codec: str) -> No
         + bytes(2 * BLOCKSIZE)
     )
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=64 << 10))
-    if codec == "plain":
-        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
-            # The listing ends in the damage it searched past, as every salvage
-            # listing does.
-            error = reader.members_report().error
-        assert isinstance(error, CorruptionError)
-        return
+    source = data if codec == "plain" else gzip.compress(data, 1)
     with (
-        open_archive(
-            io.BytesIO(gzip.compress(data, 1)), salvage=True, config=config
-        ) as reader,
+        open_archive(io.BytesIO(source), salvage=True, config=config) as reader,
         pytest.raises(ResourceLimitError, match="headers the salvage search found"),
     ):
         reader.members_report()

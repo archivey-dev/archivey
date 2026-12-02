@@ -68,7 +68,6 @@ from archivey.exceptions import (
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES
 from archivey.internal.overrides import override
 from archivey.internal.salvage import (
-    FIRST_WINDOW_SIZE,
     WINDOW_SIZE,
     HeaderSearch,
     SalvageState,
@@ -1482,7 +1481,6 @@ class TarWalker:
         seekable: bool,
         end: int | None = None,
         source_seekable: bool = False,
-        rewind_costly: bool = False,
         restarts: RestartPoints | None = None,
     ) -> None:
         self._stream = stream
@@ -1493,10 +1491,6 @@ class TarWalker:
         self._hold_note = (
             _STREAMING_HOLD_NOTE if source_seekable else _FORWARD_HOLD_NOTE
         )
-        # A seekable stream whose seek back decodes again from a restart point (a
-        # codec stream): salvage reads it through a window (:meth:`_window`), as it
-        # reads a forward-only one.
-        self._rewind_costly = rewind_costly
         # The codec stream's restart points (bgzip, Seekable Zstandard): a move past
         # the window that one lets skip decoding seeks, and keeps nothing behind.
         self._restarts = restarts
@@ -1561,8 +1555,8 @@ class TarWalker:
         # (end, start, exact): the bytes from start to end are all zero, and with
         # exact the byte before start is not (:meth:`_zeros_before`).
         self._zero_tail: tuple[int, int, bool] | None = None
-        # Whether the last salvage_confirms decoded forward past the hold to look
-        # (a codec walk): its window then keeps the last hold before the block.
+        # Whether the last salvage_confirms moved forward past the hold to look (a
+        # random-access walk): its window then keeps the last hold before the block.
         self.looked_far = False
         # A forward-only walk: the furthest offset of the bytes the data of members
         # nothing confirms has handed out (open_held_data), which each count once.
@@ -1762,9 +1756,7 @@ class TarWalker:
         if end is not None and start >= end:
             # Nothing is left to search: a size that points past the archive's end.
             return SearchResult(found=None)
-        windowed = not self._seekable or self._rewind_costly
-        if windowed:
-            self._window().keep_behind(_FORWARD_HOLD)
+        self._window().keep_behind(_FORWARD_HOLD)
         result = search_forward(
             state,
             self._salvage_read,
@@ -1778,7 +1770,7 @@ class TarWalker:
             # so the search floor depends on how far the search read ahead. The
             # small first window lost members on a codec stream that the same
             # plain tar lists.
-            first_window_size=WINDOW_SIZE if windowed else FIRST_WINDOW_SIZE,
+            first_window_size=WINDOW_SIZE,
         )
         found = result.found
         if found is not None:
@@ -1822,6 +1814,8 @@ class TarWalker:
                 head=head,
                 seekable=self._seekable,
                 restarts=self._restarts,
+                # A plain file: the window seeks past bytes rather than read them.
+                size=self._end if self._seekable else None,
             )
             self._stream = cast(BinaryIO, window)
             self._win = window
@@ -1849,15 +1843,14 @@ class TarWalker:
     def reread_at(self, offset: int) -> bool:
         """Put the walk at ``offset``, where a chain the walk parsed before starts,
         to parse it again with other PAX global records (``TarReader._rewalk``).
-        On a codec or forward-only walk, only when that does not go back before
-        what the window keeps, so nothing is decoded again; ``False``, with the
-        walk where it was, otherwise."""
-        if not self._seekable or self._rewind_costly:
-            window = self._window()
-            if offset < window.start:
-                return False
-            window.seek(offset)
-            self._stream_pos = offset
+        Only when that does not go back before what the window keeps, so a codec
+        stream decodes nothing again, and a plain file reads as one does; ``False``,
+        with the walk where it was, otherwise."""
+        window = self._window()
+        if offset < window.start:
+            return False
+        window.seek(offset)
+        self._stream_pos = offset
         self.resume_at(offset)
         return True
 
@@ -1916,8 +1909,9 @@ class TarWalker:
         ends the walk there as a header that does not parse, so a later entry
         confirms the member only on the checks a look makes.
 
-        A walk over a codec stream looks past the hold by decoding forward to the
-        block, which it reads next anyway: the first salvage pass reads the layer
+        A random-access walk looks past the hold by moving its window forward to the
+        block, decoding a codec stream to it, which it reads next anyway, and seeking a
+        plain file to the hold before it: the first salvage pass reads the layer
         forward once (design.md, "the two-pass rule"). The window then keeps the
         last :data:`_FORWARD_HOLD` bytes before the block, and :attr:`looked_far`
         is set. ``far_to`` bounds that look in the second pass: past it the answer
@@ -2029,8 +2023,9 @@ class TarWalker:
         """The offsets where a member's data could end for the clean end to confirm
         it (:meth:`salvage_confirms`: a zero block, then only zeros to the end,
         within :data:`_CLEAN_END_SCAN`), as the first and last such offset, once a
-        codec walk has read to the stream's end. Only the zeros its window still
-        holds count, so an offset before them is not in the span. ``None`` when the
+        random-access walk's window has reached the stream's end. Only the zeros its
+        window still holds count, so an offset before them is not in the span. ``None``
+        when the
         walk has not read to the end, or no offset qualifies."""
         window = self._win
         if window is None or window.eof_at is None:
@@ -2062,29 +2057,12 @@ class TarWalker:
             return not self._read(1)
         return end is not None and pos > end
 
-    def rewind_cheap(self, target: int) -> bool:
-        """Whether a seek back to ``target`` decodes little: a plain file, or an
-        indexed codec stream (one whose seek has jumped a restart point,
-        _Window.indexed) with a restart point at most :data:`_FORWARD_HOLD` bytes
-        before ``target``. The codec picks the restart point for each target, so
-        one cheap seek says nothing of the next."""
-        if not self._seekable:
-            return False
-        if not self._rewind_costly:
-            return True
-        win = self._win
-        if win is None or not win.indexed:
-            return False
-        resume = win.resume_before(target)
-        return resume is not None and target - resume <= _FORWARD_HOLD
-
     def search_floor(self, start: int) -> int:
         """Where a search back into a member's data starts after the walk read past
-        it (see :meth:`salvage_confirms`): ``start``, or on a forward-only walk or a
-        codec walk the first byte its window still keeps, if that is later. The
-        window keeps the last :data:`_FORWARD_HOLD` bytes before where the walk's
-        read ended."""
-        if self._win is None or (self._seekable and not self._rewind_costly):
+        it (see :meth:`salvage_confirms`): ``start``, or the first byte the walk's
+        window still keeps, if that is later. The window keeps the last
+        :data:`_FORWARD_HOLD` bytes before where the walk's read ended."""
+        if self._win is None:
             return start
         return max(start, self._win.start)
 
@@ -2428,14 +2406,10 @@ class TarWalker:
         return self._peek(pos, count)
 
     def _far_look(self, pos: int) -> bool:
-        """Whether ``pos`` is past the hold on a codec walk, which can decode
-        forward to it."""
-        return (
-            self._seekable
-            and self._rewind_costly
-            and self._win is not None
-            and self._beyond_hold(pos)
-        )
+        """Whether ``pos`` is past the hold on a random-access salvage walk, which
+        can move its window forward to it (a plain file seeks, a codec stream
+        decodes)."""
+        return self._seekable and self._win is not None and self._beyond_hold(pos)
 
     def _beyond_hold(self, pos: int) -> bool:
         held = self._held_block
@@ -3163,19 +3137,9 @@ class RestartPoints(Protocol):
     """A codec stream's restart points, as a codec walk's window asks about them
     (``TarReader``'s ``_DecodeThroughSkips``)."""
 
-    @property
-    def jumped(self) -> bool:
-        """Whether a forward seek has jumped a restart point."""
-        ...
-
     def jumps(self, target: int) -> bool:
         """Whether a seek forward to ``target`` would jump a restart point past
         where the stream stands, and so skip decoding the bytes in between."""
-        ...
-
-    def resume_before(self, target: int) -> int | None:
-        """The restart point at or before ``target`` that a seek there decodes
-        from, or ``None`` when the codec gives none."""
         ...
 
 
@@ -3189,16 +3153,18 @@ class _Window:
     copies out only what it returns, so a look ahead or a search that reads the
     same bytes again reads none of the inner stream again.
 
-    A forward-only inner is only read forward. A seekable inner (a codec stream)
-    is seeked back to an offset before the held bytes. Past them, it is seeked only
-    when a restart point lies between the held bytes and the offset
-    (:class:`RestartPoints`: bgzip, Seekable Zstandard): the seek then skips
+    A forward-only inner is only read forward. A seekable inner is seeked back to
+    an offset before the held bytes. Past them, a plain file (``size``, its length)
+    is seeked to the hold before the offset, and the hold is read: the window then
+    holds what a read through would hold, without reading what it passes. A codec
+    stream is seeked only when a restart point lies between the held bytes and the
+    offset (:class:`RestartPoints`: bgzip, Seekable Zstandard): the seek then skips
     decoding the bytes in between, and keeps none of them. Otherwise the codec
     would decode those bytes on a seek anyway, so the window reads through to the
-    offset and keeps the hold it is asked for. Either way the move stops at the
-    stream's end, where a seek past it would count bytes no decoder produced (a
-    size that lies past the end, which the ratio guard then refuses); a read
-    through also learns where the stream ends.
+    offset and keeps the hold it is asked for. Every move stops at the stream's
+    end, where a seek past it would count bytes no decoder produced (a size that
+    lies past the end, which the ratio guard then refuses); a read through also
+    learns where the stream ends.
     """
 
     def __init__(
@@ -3209,10 +3175,13 @@ class _Window:
         head: bytes,
         seekable: bool,
         restarts: RestartPoints | None = None,
+        size: int | None = None,
     ) -> None:
         self._inner = inner
         self._seekable = seekable
         self._restarts = restarts if seekable else None
+        # A plain file's length: a seek forward costs nothing, and none goes past it.
+        self._size = size if seekable else None
         self._buf = bytearray(head)
         self._start = offset
         self._pos = offset
@@ -3228,18 +3197,11 @@ class _Window:
         # The furthest end the held bytes had before a seek moved them.
         self._max_end = offset
 
-    @property
-    def indexed(self) -> bool:
-        """Whether a seek of the inner has jumped a restart point: the codec is
-        indexed, so a seek back costs no decode from the start."""
-        return self._restarts is not None and self._restarts.jumped
-
-    def resume_before(self, target: int) -> int | None:
-        """The restart point a seek of the inner to ``target`` decodes from."""
-        return None if self._restarts is None else self._restarts.resume_before(target)
-
     def _jumps(self, offset: int) -> bool:
-        """Whether a seek of the inner to ``offset`` skips decoding to it."""
+        """Whether a seek of the inner to ``offset`` skips reading to it: always on
+        a plain file, at a restart point on a codec stream."""
+        if self._size is not None:
+            return offset > self.end
         return self._restarts is not None and self._restarts.jumps(offset)
 
     @property
@@ -3293,31 +3255,47 @@ class _Window:
 
     def skip_to(self, offset: int, keep: int = 0) -> None:
         """Move the held bytes forward to end at ``offset``, or at the stream's end
-        if that comes first, keeping the last ``keep`` bytes before it, and put the
-        read position at their start. A codec with a restart point ahead is seeked
+        if that comes first, keeping the last ``keep`` bytes before it, held ones
+        included, and put the read position at their start. A plain file is seeked
+        to the hold and reads it; a codec with a restart point ahead is seeked
         there, keeping nothing; any other inner is read through (see the class
         docstring)."""
         if offset <= self.end:
+            return
+        size = self._size
+        if size is not None:
+            stop = min(offset, size)
+            if stop - keep > self.end:
+                self._inner.seek(stop - keep)
+                self._restart(stop - keep)
+            self._fill(stop)
+            self._drop_before(keep)
+            self._pos = self._start
             return
         if self._jumps(offset):
             self._inner.seek(offset)
             self._restart(offset)
             return
         self._max_end = max(self._max_end, self.end)
-        # Nothing before the read is kept, past what ``keep`` asks for.
-        self._start = self.end
-        self._buf = bytearray()
+        # Nothing is kept past what ``keep`` asks for, held bytes included: those
+        # it covers stay, so a skip just past them, or past the stream's end, gives
+        # none back that the window already had (review A1 on #1774).
+        self._drop_before(keep)
         while self.end < offset:
             data = self._inner.read(min(offset - self.end, 1 << 20))
             if not data:
                 self.eof_at = self.end
                 break
             self._buf += data
-            drop = len(self._buf) - keep
-            if drop > 0:
-                del self._buf[:drop]
-                self._start += drop
+            self._drop_before(keep)
         self._pos = self._start
+
+    def _drop_before(self, keep: int) -> None:
+        """Keep only the last ``keep`` held bytes."""
+        drop = len(self._buf) - keep
+        if drop > 0:
+            del self._buf[:drop]
+            self._start += drop
 
     def peek(self, offset: int, count: int) -> bytes:
         """Up to ``count`` bytes from ``offset`` (at or after :attr:`start`), fewer
@@ -3352,6 +3330,13 @@ class _Window:
                 return
             self._blind = False
             self._buf += data
+        self._note_size()
+
+    def _note_size(self) -> None:
+        """A plain file's held bytes that reach its length reach its end, as a
+        codec read that came back empty there would say."""
+        if self._size is not None and self.end >= self._size:
+            self.eof_at = self._size
 
     def read(self, size: int = -1, /) -> bytes:
         if size < 0:
@@ -3372,6 +3357,7 @@ class _Window:
                 self._blind = False
             self._buf += data
             out += data
+            self._note_size()
         self._pos += len(out)
         self._trim()
         return out

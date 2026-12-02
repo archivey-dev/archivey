@@ -628,9 +628,6 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
         # later; the walk then reads through where it could have seeked, which is
         # never wrong.
         self._restarts_skip_decoding = not restarts_follow_decoding(inner)
-        # Set once a forward seek jumped a restart point: the codec is indexed, so
-        # a salvage walk goes back on it by a seek, not a decode from the start.
-        self.jumped = False
 
     @override
     def read(self, n: int = -1, /) -> bytes:
@@ -649,7 +646,6 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
             if resume is not None:
                 # A restart point past here: the seek to it skips decoding. It is
                 # a point the codec decoded or indexed, so it lies inside the data.
-                self.jumped = True
                 here = inner.seek(resume)
             pos = self._read_to(here, offset)
         return pos
@@ -658,14 +654,6 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
         """Whether a seek to ``target`` would jump a restart point past where the
         stream stands (``tar_parser.RestartPoints``)."""
         return target > self._inner.tell() and self._resume_ahead(target) is not None
-
-    def resume_before(self, target: int) -> int | None:
-        """The restart point at or before ``target`` that a seek there decodes from,
-        when restart points skip decoding."""
-        if not self._restarts_skip_decoding:
-            return None
-        resume = ask_resume_offset(self._inner, target)
-        return None if resume is None or resume > target else resume
 
     def _resume_ahead(self, target: int) -> int | None:
         """The restart point a seek to ``target`` would resume from, when it lies
@@ -783,13 +771,14 @@ class _SalvageWalk:
     search starts from (:meth:`search_state`), and the second pass starts from it
     (:meth:`enter_gap`).
 
-    The two-pass rule (design.md, "Notes from the TAR PR"): on a codec walk the first
-    pass reads the layer forward once, and ``gaps`` holds, in order, the ranges of found
-    members' data it read past without searching them, which the second pass searches.
-    ``known`` is where the chain of each member the first pass listed past the default
-    end starts, and every header its searches found past its first gap, a chain that
-    made no member included (``_note_found``); ``clean_end`` is where a step found the
-    clean end, and ``clean_span`` where it can start in the zeros the first pass read to
+    The two-pass rule (design.md, "Notes from the TAR PR"): on a random-access walk (a
+    plain file or a codec stream) the first pass reads the layer forward once, and
+    ``gaps`` holds, in order, the ranges of found members' data it read past without
+    searching them, which the second pass searches. ``known`` is where the chain of each
+    member the first pass listed past the default end starts, and every header its
+    searches found past its first gap, a chain that made no member included
+    (``_note_found``); ``clean_end`` is where a step found the clean end, and
+    ``clean_span`` where it can start in the zeros the first pass read to
     the stream's end: the second pass confirms from them a member whose data ends past
     the range it searches. ``gap`` is that range while the second pass runs.
     """
@@ -1118,13 +1107,13 @@ class TarReader(BaseArchiveReader):
         # ends, so a walk started over replaces the last one's view.
         self._close_walker_view()
         self._walker_view = view
-        # A codec stream seeks back by decoding again from a restart point, so a
-        # salvage walk reads it through a window (TarWalker.salvage_search).
+        # A salvage walk reads through a window from its first search on, a plain
+        # file's as a codec stream's: both follow the two-pass rule
+        # (TarWalker.salvage_search).
         return TarWalker(
             view,
             seekable=True,
             end=end,
-            rewind_costly=self._compressed,
             restarts=restarts,
         )
 
@@ -1541,7 +1530,7 @@ class TarReader(BaseArchiveReader):
         chain makes a member, and the second pass answers from these past its gap
         (review K13 on #1774). Only the first pass of a walk that has left a gap
         keeps them: the second pass asks only about positions past a gap's end, and
-        a plain or forward-only walk never asks. Each one is charged to
+        a forward-only walk never asks. Each one is charged to
         ``max_metadata_bytes`` (``_FOUND_OFFSET_BYTES``), so a flood of headers
         that make no member cannot grow memory the listing limits do not see
         (review K16)."""
@@ -1574,9 +1563,10 @@ class TarReader(BaseArchiveReader):
         member that nothing confirms: its size points past the archive's end, or
         the block at its claimed end is not a header.
 
-        On a codec walk (the two-pass rule, design.md "Notes from the TAR PR"), the
-        first pass looks at the block after a found member's data by decoding
-        forward to it, whatever its size. When that block does not confirm it, the
+        On a random-access walk (the two-pass rule, design.md "Notes from the TAR
+        PR"), the first pass looks at the block after a found member's data by
+        moving forward to it, whatever its size (a codec decodes, a plain file
+        seeks to the hold before it). When that block does not confirm it, the
         search goes on from the first byte the walk's window still keeps, at most
         4 MiB before the block, and the data before that is a gap for the second
         pass. The second pass does not decode past the gap it searches to look: a
@@ -1654,8 +1644,7 @@ class TarReader(BaseArchiveReader):
             # before it is not found again.
             after_header = entry.header.offset + BLOCKSIZE
             search_from = after_header
-            if far and not walker.rewind_cheap(search_from):
-                # Not on an indexed codec, which goes back to the data by a seek.
+            if far:
                 search_from = walker.search_floor(search_from)
                 unread = search_from - after_header
                 if gap is None and unread:
@@ -1768,14 +1757,14 @@ class TarReader(BaseArchiveReader):
     def _second_pass(
         self, walker: TarWalker, salvage: _SalvageWalk, held: list[_Held]
     ) -> list[_Held]:
-        """The second salvage pass of a codec walk: search the gaps the first pass
+        """The second salvage pass of a random-access walk: search the gaps the first pass
         recorded (``_SalvageWalk.gaps``), in order, and return what it lists there.
         After each gap, the entries the first pass held after it (``held``) are
         decided again when the gap held a PAX global header, or when a member found
         there ends where the one pass goes on (:meth:`_rewalk`).
 
-        The walk goes back to the first gap once, which decodes the stream again
-        from a restart point, and reads forward from there: each search is bounded
+        The walk goes back to the first gap once, which on a codec stream decodes
+        again from a restart point, and reads forward from there: each search is bounded
         by its gap's end, and a member found in a gap is followed by the normal walk
         while that walk stays in the gap. So the layer decodes at most twice,
         whatever the member count. A search the second pass would need behind where
