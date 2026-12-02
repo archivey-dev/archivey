@@ -507,6 +507,15 @@ def _put_winrar_on_path() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _forget_which_misses() -> None:
+    """Start each test with no remembered ``which`` miss: tests stub
+    ``shutil.which``, and a miss kept from an earlier test would hide the stub."""
+    from archivey.internal.external.which import clear_cache
+
+    clear_cache()
+
+
+@pytest.fixture(autouse=True)
 def _no_winrar_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the RARLAB finder look on ``PATH`` only (see :func:`_put_winrar_on_path`).
 

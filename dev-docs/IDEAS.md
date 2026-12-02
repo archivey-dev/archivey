@@ -145,16 +145,19 @@ Each idea carries a status:
   every path would do the same everywhere. It is not clear cut: for a member cut short
   inside a truncated archive, `TruncatedError` is the right answer, so first find out
   which sources raise it, and when.
-- **Salvage mode.** *Designed, not built* (maintainer rulings 2026-11-20; the opt-in
-  `salvage=True` mode is tracked internally). Backups are full of truncated and corrupt
-  archives. Reads already return the readable prefix and then raise, and a member's data
-  error already leaves `stream_members()` running wherever the next member is reachable
-  (ZIP, 7z, RAR, ISO, plain TAR; `archive-reading` spec). A RAR header that fails its
-  CRC is followed by its own sizes when the next header confirms them, and its member
-  is listed with `MEMBER_HEADER_DAMAGED` (`salvage-step-1`). What is left is damage a
-  size cannot cross: the salvage mode would search for the next valid header (RAR by
-  CRC, TAR by checksum, ZIP local headers when the central directory is gone), split
-  compressed streams into segments, and list every recoverable member, flagged.
+- **Salvage mode.** *In progress* (the OpenSpec changes `salvage-mode`,
+  `salvage-rar-search`, `salvage-7z` and `salvage-stream-segments`). The design and the
+  maintainer rulings of 2026-11-20 are in
+  [`investigations/salvage-design.md`](investigations/salvage-design.md), whose §11 says
+  which steps are built. Backups are full of truncated and corrupt archives. Reads
+  already return the readable prefix and then raise, and a member's data error already
+  leaves `stream_members()` running wherever the next member is reachable (ZIP, 7z, RAR,
+  ISO, plain TAR; `archive-reading` spec). A RAR header that fails its CRC is followed
+  by its own sizes when the next header confirms them, and its member is listed with
+  `MEMBER_HEADER_DAMAGED` (`salvage-step-1`). For damage a size cannot cross,
+  `open_archive(salvage=True)` searches for the next valid header in TAR, CPIO, ar, RAR
+  and 7z and lists every member it finds, flagged. Not built yet: splitting compressed
+  streams into segments, and the later steps.
 
 ## Performance
 

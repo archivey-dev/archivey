@@ -8,8 +8,8 @@ the next header confirms its sizes (`2026-11-21-salvage-step-1`, `-step-2-tar`,
 `-step-2-zip`). What it cannot cross is damage that no size confirms: a gap of deleted
 bytes, a zeroed region, a size field that is itself the damaged byte, a lost start. GNU
 tar crosses all of these with a block search; archivey stops. In the salvage corpus
-(salvage design, draft PR #1399, §3) that is the whole gap between archivey
-(657 members) and GNU tar (713) on `plain.tar` and `pax.tar`.
+([salvage design](../../../dev-docs/investigations/salvage-design.md) §3) that is the
+whole gap between archivey (657 members) and GNU tar (713) on `plain.tar` and `pax.tar`.
 
 The maintainer ruled every question of the salvage design on 2026-11-20 (design §0). The
 main rules: salvage is an opt-in `salvage=True`; it only **adds** members, each flagged,

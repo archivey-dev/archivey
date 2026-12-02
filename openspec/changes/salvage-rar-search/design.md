@@ -1,6 +1,7 @@
 # Design — salvage, step 4: RAR header search
 
-This is step 4 of the salvage design (§11 of the design draft, PR #1399). It builds on
+This is step 4 of the
+[salvage design](../../../dev-docs/investigations/salvage-design.md) (§11). It builds on
 two changes:
 
 - **Step 1** (`archive/2026-11-21-salvage-step-1`, merged): the default walk follows a

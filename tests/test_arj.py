@@ -22,6 +22,7 @@ import archivey
 from archivey import (
     ArchiveFormat,
     ArchiveMember,
+    ArchiveyConfig,
     MemberType,
     detect_format,
     open_archive,
@@ -123,7 +124,7 @@ def test_unix_links_and_special_files() -> None:
 def test_links_extract(tmp_path: Path) -> None:
     with open_archive(_FIXTURES / "links.arj") as reader:
         # The archive holds a FIFO, which extraction refuses; the rest is written.
-        reader.extract_all(tmp_path, on_blocked="skip")
+        reader.extract_all(tmp_path, on_problem="continue")
     assert (tmp_path / "small.txt").read_bytes() == b"hello arj\n"
     assert (tmp_path / "hard.txt").read_bytes() == b"hello arj\n"
     assert (tmp_path / "link").is_symlink()
@@ -509,7 +510,9 @@ def test_a_dos_name_splits_on_backslash_after_decoding() -> None:
     # would split the character.
     stored = "表\\a.txt".encode("cp932")
     data = _archive((stored, b"alpha"))
-    with open_archive(io.BytesIO(data), encoding="cp932") as reader:
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="cp932")
+    ) as reader:
         (member,) = reader.members()
     assert member.name == "表/a.txt"
     assert member.raw_name == stored
@@ -632,7 +635,7 @@ def test_a_directory_that_declares_data_keeps_it_and_says_so() -> None:
     (members, codes, reads) = _one(header + body)
     assert members[0].type is MemberType.DIRECTORY
     assert members[0].size == len(body)
-    assert codes == [DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED]
+    assert codes == [DiagnosticCode.MEMBER_DATA_IGNORED]
     assert reads == [body]
 
 

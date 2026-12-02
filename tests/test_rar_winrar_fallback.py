@@ -6,6 +6,7 @@ every platform. ``tests/conftest.py`` turns the fallback off in every other test
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -98,7 +99,7 @@ def test_finder_prefers_path_over_winrar(
     on_path.parent.mkdir()
     on_path.write_bytes(b"MZ")
     monkeypatch.setattr(
-        rar_unrar.shutil,
+        shutil,
         "which",
         lambda name, path=None: str(on_path) if name == "unrar" else None,
     )
@@ -124,7 +125,7 @@ def test_lookalike_on_path_does_not_hide_winrar(
     lookalike.parent.mkdir()
     lookalike.write_bytes(b"MZ")
     monkeypatch.setattr(
-        rar_unrar.shutil,
+        shutil,
         "which",
         lambda name, path=None: str(lookalike) if name == "unrar" else None,
     )

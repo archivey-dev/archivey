@@ -608,7 +608,7 @@ confidence, which are that finding's verdict. Maintainer decision (davitf, 2026-
 ```
 ## Round 2 · 🔄 Request Changes
 
-**Claude Code** · `code-review-skill` · `3060ac51` · scope `9f21ab4..3060ac51`
+**Claude Code** · Opus 5.5 · `code-review-skill` · `3060ac51` · scope `9f21ab4..3060ac51`
 ```
 
 Conditional approval names what it is conditioned on in the heading itself:
@@ -619,7 +619,7 @@ Conditional approval names what it is conditioned on in the heading itself:
 ```
 ### K6 · 🟡 `[important]` · `CONFIRMED` · reach: `normal-use`
 
-**Claude Code** · `code-review-skill` · round 2 · `3060ac51`
+**Claude Code** · Opus 5.5 · `code-review-skill` · round 2 · `3060ac51`
 ```
 
 **Reply on a thread:**
@@ -627,7 +627,7 @@ Conditional approval names what it is conditioned on in the heading itself:
 ```
 ### K6 · still open
 
-**Claude Code** · `code-review-skill` · round 3 · `f65b6d05`
+**Claude Code** · Opus 5.5 · `code-review-skill` · round 3 · `f65b6d05`
 ```
 
 Use `## ` in a review body and `### ` in an inline comment or reply. The level is what
@@ -635,8 +635,11 @@ keeps the raw markdown readable, and it nests a finding's heading under the body
 
 Agents post through the maintainer's account, so the avatar says `davitf` on most
 threads; the header is what makes them scannable. The attribution line names the tool
-you run in, like the footer, and the model behind it when your session tells you which
-one it is: `**Claude Code** · <model> · ...` (leave the model out rather than guess it).
+you run in, like the footer, and the model behind it: `**<tool>** · <model> · ...`. Every
+host names its model, Codex and Antigravity included, so the maintainer can compare
+reviewers later. Give the name your session or the user tells you, with the effort or
+mode when you know it (`GPT 6.2 Sol, medium`). When nothing tells you, write
+`model not stated` in that slot rather than guess a name.
 The examples above say **Claude Code**; a Cursor review says **Cursor**. The model goes
 here, not in the footer, because the footer line is matched verbatim by the posting
 tools. Keep the attribution to one line; the detail belongs under it.
@@ -713,29 +716,27 @@ So:
 ### The approval label
 
 An approval counts only through its `ok:<model>` label, which the required `approvals`
-status reads (`scripts/review/pr_dashboard.py`). The review loop puts `ok:opus` on and
-takes it off by itself. **A second-model review (Codex, Antigravity, Cursor, Fable)
-whose verdict approves**, conditional included, also does these two things after
-submitting the review, but only when the pull request's head is still the commit you
-reviewed (if someone pushed since, say so in the review and add no label):
+status reads (`scripts/review/pr_dashboard.py`). Nobody adds these by hand. The review
+loop puts `ok:opus` on and takes it off when a round closes. **A second-model review
+(Codex, Antigravity, Cursor, Fable)** sets its own label through the PR dashboard
+workflow, within a minute of being submitted: a verdict that approves, conditional
+included, puts `ok:<model>` on, and one that does not takes it off. Fable's label shows
+on the dashboard but does not count toward the deep tier yet.
 
-1. Adds the label named for your model, lower case: `ok:codex`, `ok:antigravity`,
-   `ok:cursor` or `ok:fable` (`gh pr edit <n> --add-label ok:codex`). Fable's counts on
-   the dashboard but not yet toward the deep tier.
-2. Posts a top-level comment whose first line names the commit you reviewed. The
-   dashboard reads only that line, so the header that §6 "Open every comment with a
-   header" asks for comes next, then the attribution line and the footer:
+For that to work, the review must be one the workflow can read:
 
-   ```
-   <!-- archivey-approval model=codex sha=<full 40-character SHA you reviewed> -->
+- **Submitted from the maintainer's account** (where agents post) or as Cursor's app.
+  A review by anyone else sets no label.
+- **Headed the §6 way**, with the verdict on the first line and your model's name in
+  bold on the attribution line: `## Round 2 · ✅ Approve` and then `**Codex** · …`. The
+  workflow reads the model from that bold name and the commit from the review itself,
+  and the dashboard counts the commits pushed after it.
+- **Pinned to the commit you read.** Pass it as `commit_id` to
+  `POST /repos/{owner}/{repo}/pulls/{number}/reviews`, or as `commitID` when you create
+  the pending review through MCP. Commits pushed after it then show on the dashboard as
+  commits since the approval.
 
-   ### Codex · approves `<short SHA>`
-
-   **Codex** · <model> · `code-review-skill`
-   ```
-
-   The dashboard counts the commits made after that SHA. A verdict that does not approve
-   adds no label, and takes off your model's label if it is on.
+Do not add or remove an `ok:` label yourself.
 
 ### Attribution footer
 

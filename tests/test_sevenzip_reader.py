@@ -702,7 +702,7 @@ def _encrypted_codec_archive(tmp_path: Path, *, method: str, payload: bytes) -> 
     ("method", "config_field", "algo"),
     [
         ("Deflate", "use_rapidgzip", CompressionAlgorithm.DEFLATE),
-        ("BZip2", "use_indexed_bzip2", CompressionAlgorithm.BZIP2),
+        ("BZip2", "use_rapidgzip", CompressionAlgorithm.BZIP2),
     ],
 )
 def test_encrypted_deflate_family_seeks_with_accelerator(
@@ -3127,7 +3127,7 @@ def test_real_7z_cli_fifo_is_other_and_not_extracted(tmp_path: Path) -> None:
     with open_archive(archive) as reader:
         types = {m.name: m.type for m in reader.members()}
         assert types == {"fifo": MemberType.OTHER, "reg.txt": MemberType.FILE}
-        reader.extract_all(tmp_path / "out", on_blocked="skip")
+        reader.extract_all(tmp_path / "out", on_problem="continue")
     assert not (tmp_path / "out" / "fifo").exists()
     assert (tmp_path / "out" / "reg.txt").read_bytes() == b"hi"
 

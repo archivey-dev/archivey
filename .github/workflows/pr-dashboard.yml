@@ -5,7 +5,7 @@ name: PR dashboard
 # CI, conflict or behind main, the pull request it is stacked on, and what waits on the
 # maintainer. `scripts/review/pr_dashboard.py` reads GitHub and writes the issue; its
 # docstring says where each column comes from. It only reads pull requests and only
-# writes that one issue and the `approvals` commit status on each pull request's head:
+# writes that one issue, second models' `ok:` labels, and the `approvals` commit status on each pull request's head:
 # success once the `ok:<model>` labels cover what the tier needs (the script's
 # `approvals_status`). Branch protection can require that status. Pin the issue once by
 # hand after the first run creates it.
@@ -19,7 +19,10 @@ name: PR dashboard
 # and the job's own check is left out of the CI cell. That trigger runs the base
 # branch's copy and checks it out, never the pull request's code; stacked pull requests
 # are skipped, so that copy is always the default branch's. There is no
-# `pull_request_review` trigger. No job here is named `approvals`, since a skipped job of
+# `pull_request_review` trigger, which would run the pull request's own copy with a write
+# token: `review-submitted.yml` takes that event with no token, and this workflow runs
+# when it finishes. A second model's review puts its `ok:` label on or takes it off
+# here (`label_changes`). No job here is named `approvals`, since a skipped job of
 # that name on a head could stand in for the required status; the merge queue's one
 # lives alone in `approvals-merge-queue.yml`.
 #
@@ -33,7 +36,7 @@ on:
   issue_comment:
     types: [created]
   workflow_run:
-    workflows: [Review loop, Risk label]
+    workflows: [Review loop, Risk label, Review submitted]
     types: [completed]
   schedule:
     - cron: "*/30 * * * *"
@@ -69,6 +72,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Update the PR dashboard
+        # `bash` sets pipefail, so the script's exit status survives `tee`.
+        shell: bash
         run: |
           python3 scripts/review/pr_dashboard.py | tee -a "$GITHUB_STEP_SUMMARY"
 

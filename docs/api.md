@@ -91,6 +91,7 @@ See [Extracting](extracting.md).
 ::: archivey.types.ExtractionProgress
 ::: archivey.ExtractionPolicy
 ::: archivey.types.OverwritePolicy
+::: archivey.OnProblem
 ::: archivey.types.OnError
 ::: archivey.types.AbortOn
 ::: archivey.types.OnBlocked
@@ -112,6 +113,7 @@ See [Configuration](opening.md#configuration), [Passwords](opening.md#passwords)
 ::: archivey.config.DecoderLimits
 ::: archivey.config.SpoolLimits
 ::: archivey.config.SalvageLimits
+::: archivey.config.RarOptions
 ::: archivey.config.AcceleratorMode
 ::: archivey.config.ProcessIsolation
 ::: archivey.config.RarDecompressor

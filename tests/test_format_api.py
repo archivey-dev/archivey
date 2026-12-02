@@ -28,6 +28,7 @@ import archivey
 from archivey import (
     ArchiveFormat,
     ArchiveMember,
+    ArchiveyConfig,
     ArchiveyUsageError,
     CorruptionError,
     MemberType,
@@ -213,7 +214,7 @@ def test_stream_members_and_extract(toya: ArchiveFormat, tmp_path: Path) -> None
     assert seen["docs/a.txt"] == b"alpha\n"
     dest = tmp_path / "out"
     with open_archive(path) as reader:
-        reader.extract_all(dest, on_blocked="skip")
+        reader.extract_all(dest, on_problem="continue")
     assert (dest / "docs" / "a.txt").read_bytes() == b"alpha\n"
     assert (dest / "b.bin").read_bytes() == bytes(range(256)) * 4
 
@@ -257,7 +258,7 @@ def test_dotdot_member_not_written_outside(toya: ArchiveFormat, tmp_path: Path) 
     dest = tmp_path / "out"
     dest.mkdir()
     with open_archive(path) as reader:
-        reader.extract_all(dest, on_blocked="skip")
+        reader.extract_all(dest, on_problem="continue")
     assert not (tmp_path / "escape.txt").exists()
     assert (dest / "docs" / "a.txt").read_bytes() == b"alpha\n"
     assert (dest / "b.bin").exists()
@@ -1022,7 +1023,9 @@ def test_archive_info_errors_are_translated(
 
 def test_decode_name_fallbacks(toya: ArchiveFormat, tmp_path: Path) -> None:
     path = _write(tmp_path, build_toya([(b"caf\xe9.txt", MemberType.FILE, b"x")]))
-    with open_archive(path, encoding="latin-1") as reader:
+    with open_archive(
+        path, config=ArchiveyConfig(fallback_encoding="latin-1")
+    ) as reader:
         assert [m.name for m in reader.members()] == ["café.txt"]
     with open_archive(path) as reader:
         (member,) = reader.members()
@@ -1035,7 +1038,12 @@ def test_encoding_unused_when_the_plugin_takes_none(
 ) -> None:
     _plugin_with("noenc", uses_encoding=False)
     path = _write(tmp_path, build_toya(_ENTRIES), "t.noenc")
-    with open_archive(path, encoding="latin-1") as reader:
+    # The diagnostic names the deprecated argument alone: a config field applies to
+    # every format, so a format that ignores it is no mistake.
+    with (
+        pytest.warns(DeprecationWarning),
+        open_archive(path, encoding="latin-1") as reader,
+    ):
         assert reader.diagnostics.counts.get(
             archivey.DiagnosticCode.ENCODING_ARGUMENT_UNUSED
         )
@@ -1149,7 +1157,7 @@ def test_a_bad_open_member_is_not_reported_as_corruption_on_any_path(
                 if stream is not None:
                     stream.read()
         else:
-            archive.extract_all(tmp_path / "out", on_blocked="skip")
+            archive.extract_all(tmp_path / "out", on_problem="continue")
     assert not isinstance(exc_info.value, CorruptionError)
 
 
@@ -2790,7 +2798,7 @@ def test_a_directory_with_data_is_reported(
         ]
         reader.members()
         counts = reader.diagnostics.counts
-        assert counts[archivey.DiagnosticCode.MEMBER_DIRECTORY_DATA_IGNORED] == 1
+        assert counts[archivey.DiagnosticCode.MEMBER_DATA_IGNORED] == 1
         assert reader.read("d/") == b"junk"
 
 

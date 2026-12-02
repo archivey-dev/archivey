@@ -448,8 +448,8 @@ Once the round is done, the PR should record what happened to every finding.
 
 - **End every comment, reply and review body with the attribution footer** of the tool
   you run in, written by you; the current posting paths append nothing (`AGENTS.md`
-  §Review workflow). The header's attribution line names the same tool, and the model
-  when your session tells you which one it is (`code-review-skill` §6).
+  §Review workflow). The header's attribution line names the same tool and the model,
+  or `model not stated` when nothing tells you (`code-review-skill` §6).
 
 Reply once per round, not once per fix.
 
@@ -483,9 +483,10 @@ comment, so the approval has to be given again. Significant means what would mak
 review ask to see it: a new code path, a changed contract or behaviour, a redesign, or a
 fix that grew beyond what the reviewer described. A conditional approval's own fixes, a
 merge of `main` with no conflict to resolve, a rename, docs or comments are not. The loop
-puts `ok:opus` back with its next approving round; a second model puts its label back
-with its recheck. Never add an `ok:` label yourself for a review you did not run, and
-never `second-model: waived`, which is the maintainer's.
+puts `ok:opus` back with its next approving round, and a second model's label comes back
+by itself when its recheck approves. A label you take off stays off until then: the
+earlier approval does not put it back. Never add an `ok:` label yourself, and never
+`second-model: waived`, which is the maintainer's.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a

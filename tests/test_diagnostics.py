@@ -26,7 +26,11 @@ from archivey import (
 )
 from archivey.diagnostics import (
     ARCHIVE_INTEGRITY_CODES,
+    DiagnosticContext,
     DiagnosticSummary,
+    DirectoryDataContext,
+    LinkDataContext,
+    LocalHeaderContext,
     MemberTimestampContext,
     NameNormalizationContext,
     ScanRaceContext,
@@ -37,7 +41,7 @@ from archivey.exceptions import (
     FilterRejectionError,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector, EmitLog
-from archivey.types import AbortOn, ArchiveFormat, ExtractionStatus, MemberType, OnError
+from archivey.types import ArchiveFormat, ExtractionStatus, MemberType
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
 
@@ -315,7 +319,8 @@ def test_replaying_stops_at_an_emit_that_differs_from_the_log() -> None:
     }
     # The log was cut at the difference and now describes the second run, so a third
     # run like it replays instead of counting again.
-    assert log.codes == [
+    # A code with one case is its own key; the others key on a (code, ...) tuple.
+    assert [c if isinstance(c, DiagnosticCode) else c[0] for c in log.cases] == [
         DiagnosticCode.SCAN_ENTRY_VANISHED,
         DiagnosticCode.MEMBER_NAME_NORMALIZED,
     ]
@@ -323,6 +328,43 @@ def test_replaying_stops_at_an_emit_that_differs_from_the_log() -> None:
         _emit_race(collector)
         _emit_norm(collector)
     assert collector.snapshot().total_count == 4
+
+
+@pytest.mark.parametrize(
+    ("code", "first", "then"),
+    [
+        (
+            DiagnosticCode.SCAN_ENTRY_VANISHED,
+            ScanRaceContext(entry_kind="directory"),
+            ScanRaceContext(entry_kind="entry"),
+        ),
+        (
+            DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
+            LocalHeaderContext(field="name"),
+            LocalHeaderContext(field="method"),
+        ),
+        (
+            DiagnosticCode.MEMBER_DATA_IGNORED,
+            DirectoryDataContext(),
+            LinkDataContext(),
+        ),
+    ],
+    ids=lambda value: getattr(value, "name", ""),
+)
+def test_replaying_tells_the_cases_of_one_code_apart(
+    code: DiagnosticCode, first: DiagnosticContext, then: DiagnosticContext
+) -> None:
+    # A retry that meets the other case of the code at the same point (a directory
+    # listing that fails on an entry this time, not on the directory) is a new event.
+    strict = DiagnosticCollector(policy=DiagnosticPolicy(raise_on={code}))
+    log = EmitLog()
+    with pytest.raises(DiagnosticRaisedError) as raised, strict.replaying(log):
+        strict.emit(code=code, message="first", context=first)
+    with pytest.raises(DiagnosticRaisedError) as again, strict.replaying(log):
+        strict.emit(code=code, message="then", context=then)
+    assert again.value is not raised.value
+    assert again.value.diagnostic.context == then
+    assert strict.snapshot().counts == {code: 2}
 
 
 def test_replaying_a_run_that_emits_less_does_not_grow_the_log() -> None:
@@ -334,14 +376,14 @@ def test_replaying_a_run_that_emits_less_does_not_grow_the_log() -> None:
     for _ in range(3):
         with collector.replaying(log):
             _emit_race(collector)
-    assert log.codes == [DiagnosticCode.SCAN_ENTRY_VANISHED]
+    assert [code for code, _, _ in log.cases] == [DiagnosticCode.SCAN_ENTRY_VANISHED]
     assert collector.snapshot().counts == {
         DiagnosticCode.MEMBER_NAME_NORMALIZED: 1,
         DiagnosticCode.SCAN_ENTRY_VANISHED: 2,
     }
 
 
-def test_a_settled_log_replays_from_its_codes_alone() -> None:
+def test_a_settled_log_replays_from_its_cases_alone() -> None:
     strict = DiagnosticCollector(
         policy=DiagnosticPolicy(raise_on={DiagnosticCode.SCAN_ENTRY_VANISHED})
     )
@@ -696,8 +738,8 @@ def test_directory_scan_race_diagnostic(
         assert DiagnosticCode.SCAN_ENTRY_VANISHED in reader.diagnostics.counts
 
 
-@pytest.mark.parametrize("on_error", [OnError.CONTINUE, OnError.STOP])
-def test_extraction_blocked_is_result_only(tmp_path: Path, on_error: OnError) -> None:
+@pytest.mark.parametrize("on_problem", ["continue", "keep_partial"])
+def test_extraction_blocked_is_result_only(tmp_path: Path, on_problem: str) -> None:
     """A blocked member is recorded in ``results`` and nowhere else.
 
     The placement clause: extraction returns a per-item report, so the outcome has no
@@ -711,7 +753,7 @@ def test_extraction_blocked_is_result_only(tmp_path: Path, on_error: OnError) ->
     report = open_and_extract(
         io.BytesIO(buf.getvalue()),
         dest,
-        on_error=on_error,
+        on_problem=on_problem,
     )
     blocked = [r for r in report.results if r.status is ExtractionStatus.BLOCKED]
     assert blocked
@@ -725,12 +767,12 @@ def test_extraction_blocked_is_result_only(tmp_path: Path, on_error: OnError) ->
     ]
 
 
-def test_abort_on_blocked_member_stops_despite_continue(tmp_path: Path) -> None:
+def test_stop_ends_the_run_at_the_first_blocked_member(tmp_path: Path) -> None:
     """The named replacement for RAISE-on-EXTRACTION_MEMBER_BLOCKED.
 
     Same behaviour the disposition used to give by accident — abort on the first unsafe
-    member, under ``OnError.CONTINUE`` — now spelled out, and raising the underlying
-    rejection rather than a ``DiagnosticRaisedError``.
+    member — now spelled ``on_problem="stop"``, and raising the underlying rejection
+    rather than a ``DiagnosticRaisedError``.
     """
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
@@ -742,8 +784,7 @@ def test_abort_on_blocked_member_stops_despite_continue(tmp_path: Path) -> None:
         open_and_extract(
             io.BytesIO(buf.getvalue()),
             dest,
-            on_error=OnError.CONTINUE,
-            abort_on={AbortOn.BLOCKED_MEMBER},
+            on_problem="stop",
         )
     # No report is returned, and the later member was never processed.
     assert not (dest / "ok.txt").exists()
@@ -756,9 +797,7 @@ def test_blocked_member_does_not_abort_without_opt_in(tmp_path: Path) -> None:
         zf.writestr("ok.txt", b"y")
     dest = tmp_path / "out"
     dest.mkdir()
-    report = open_and_extract(
-        io.BytesIO(buf.getvalue()), dest, on_error=OnError.CONTINUE
-    )
+    report = open_and_extract(io.BytesIO(buf.getvalue()), dest, on_problem="continue")
     assert [r.status for r in report.results] == [
         ExtractionStatus.BLOCKED,
         ExtractionStatus.EXTRACTED,
@@ -786,7 +825,7 @@ def test_reading_diagnostic_raise_still_halts_extraction(tmp_path: Path) -> None
         open_and_extract(
             io.BytesIO(buf.getvalue()),
             dest,
-            on_error=OnError.CONTINUE,
+            on_problem="continue",
             config=ArchiveyConfig(diagnostic_policy=policy),
         )
     diagnostic = ei.value.diagnostic
@@ -1116,6 +1155,7 @@ def test_archive_integrity_codes_are_all_real_codes() -> None:
         # ``zip -FI`` writes the shape and the bytes are delivered; nothing hidden.
         DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA,
         # A zero-width joiner is part of ordinary emoji and of Indic spelling.
+        DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
         DiagnosticCode.MEMBER_NAME_INVISIBLE_CHARACTER,
         # The name is wrong, not the bytes: the bytes win and the archive reads in full.
         DiagnosticCode.FORMAT_EXTENSION_CONFLICT,
