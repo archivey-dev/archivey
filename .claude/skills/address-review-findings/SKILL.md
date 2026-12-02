@@ -163,9 +163,10 @@ Codex rounds of narrower variants of one finding, and #1833, #1757 and #1767 eac
 fix reopened the same way. If no single guard exists, say so in the reply and fix the
 remaining cases here, or, for a 🟡/🔴, Split them into their own PR or escalate (§6).
 
-To find the class, do these five steps before you write the fix, and again on your own
-fix before you push it. The examples are from #1839, where `ArchiveyFileSystem.close()`
-must drop its garbage-collection finalizer once the reader's teardown is complete:
+To find the class, do these steps before you write the fix, and again on your own fix
+before you push it (step 6 is for your own fix only). The examples are from #1839, where
+`ArchiveyFileSystem.close()` must drop its garbage-collection finalizer once the
+reader's teardown is complete:
 
 1. **Write the invariant as one sentence** — the rule the finding broke, not the input
    that broke it ("the finalizer is registered exactly while teardown may still need a
@@ -186,10 +187,22 @@ must drop its garbage-collection finalizer once the reader's teardown is complet
    completed", "same context object" for "the collector raised it") misses the next
    path; hook the event itself, or give the code that decides a callback to run at that
    point.
+6. **When your fix adds a mechanism, check its invariant on many inputs before you
+   push.** A new hold, give-way, mark, hook or cutoff changes paths the finding never
+   reached. Make the step-1 sentence into a check the code can run: a spy at the point
+   where the invariant must hold ("every passing metadata claim fits in what is left of
+   the cap"), or a property of the result ("a limited listing is the start of the
+   unlimited one"). Run that check over generated inputs and limits, not only the
+   finding's one input. Run it on the head before your fix too: if it does not fail
+   there, it does not check the invariant.
 
 On #1839, Codex rounds 3 and 4 each reopened a fix built on a stand-in check
 (steps 2 and 5), and a self-audit with these steps found one more (step 4) before
-the next round.
+the next round. On #1889, the fix for Codex's C9 let held members give way to the
+budget of a header the second pass parses. The finding's test passed, but two rounds
+later Codex found that the fix let a read go past the metadata cap (C12, blocking)
+and missed a second kind of charge (C15). A spy on every claim, run over 900 generated
+archives and caps (step 6), finds that bug on the old head in seconds.
 
 **After a second model's review, Opus checks your fixes first.** Fix everything from the
 Codex or Antigravity round, then run the `review` label loop until Opus approves the
