@@ -1158,6 +1158,9 @@ archivey raises `TruncatedError`.
 - `probe_bound`: set while detection decodes the start of the data, as the most output
   it reads. A decoder that would reserve much more than that may raise
   `ResourceLimitError`, which detection reads as "can't tell".
+- `restart`: the block a seek starts the decoder at, for a codec with
+  `restart_points` (see [Seeking to a block](#seeking-to-a-block)). `None` at the start
+  of a stream.
 
 ```python
 import lzham  # a stand-in for the library that decodes the format
@@ -1201,7 +1204,8 @@ After the call, archivey reads the format everywhere it reads its own compressor
 - `detect_format`, `format_availability`, the format lists and `format="lzham"`.
 
 archivey reads the decoder's output under the caller's decoder limits and the
-decompression-ratio guard, and a backward seek decodes again from the start. The end of
+decompression-ratio guard, and a backward seek decodes again from the start, or from a
+block for a codec with `restart_points`. The end of
 the data follows the rules of archivey's own codecs:
 
 - Input that ends inside a stream raises `TruncatedError`, and so does an empty file.
@@ -1229,6 +1233,49 @@ has no exact signature, as a format reader's `probe` does. A missing module in
 Registration refuses a `stream_format` that is not a `PluginStream` member, a value
 that a built-in or another codec uses, and an extension that is already claimed,
 `.tar.<value>` included.
+
+A decoder that meets bad data may first return every good byte before the damage and
+raise only on a later call. Set `holds_back_errors` on the handler when it does: on a
+source that can seek, archivey otherwise decodes that part again to find those bytes
+before it raises.
+
+### Seeking to a block
+
+Some formats store a stream as blocks that each decode on their own, as bzip2 and lzop
+do. A seek in such a stream can start at the block it lands in, instead of decoding
+everything before it. To get that, set `restart_points = True` on the handler and give
+the decoder a `block_starts()` method (the `RestartableDecompressor` protocol):
+
+- After each call that decodes, archivey calls `block_starts()`. It returns the blocks
+  the decoder began since the last call, as `BlockStart(input_offset, output_offset,
+  state)`. The offsets count from the decoder's own first input byte and first output
+  byte. `state` is what a decoder needs to start at the block that the block's bytes do
+  not hold, such as a block size from the file's header, or `None`. It must be hashable.
+- When the caller asked for seeking, archivey keeps those blocks. A seek backward builds
+  a new decoder with `call.restart` set to the block, its offsets counted from the start
+  of the data, and feeds it the input from the block's first byte. `decompressor()`
+  builds it there.
+- A decoder built at a block must give the same bytes as a decode from the start, and
+  every decode must report an equal `BlockStart` for a block. Of two blocks at one
+  output offset (a block with no output, then the next), archivey keeps the later. A
+  block with no output may also be left out.
+
+```python
+class BlockHandler(CodecHandler):
+    stream_format = BlockStream.BLK
+    magic = (Magic(0, b"BLK1"),)
+    restart_points = True
+
+    def decompressor(self, call):
+        # From the file's start, or from the block a seek chose: its state is
+        # whatever block_starts() reported for it.
+        return BlockDecoder(start=call.restart)
+```
+
+A decoder that does not match the handler's setting, one with no `block_starts()` for a
+handler with `restart_points` or the other way round, raises `ArchiveyUsageError`. While
+detection probes the data (`call.probe_bound` is set), `decompressor()` may return a plain
+decoder: detection never seeks.
 
 ## Registration and trust
 

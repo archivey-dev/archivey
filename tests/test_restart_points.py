@@ -19,8 +19,9 @@ from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
-from archivey.internal.streams.codecs.block_start import BlockStart, BlockState
+from archivey.internal.streams.codecs.framed_decoder import BlockState
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from archivey.types import BlockStart
 
 _END = 0xFF
 

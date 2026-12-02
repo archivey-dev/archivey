@@ -197,6 +197,7 @@ def codec_call(
         properties=params.properties,
         limits=config.decoder_limits,
         probe_bound=config.probe_read_bound,
+        restart=params.restart,
         _speedups=speedups,
     )
 
@@ -240,6 +241,8 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
         "extension_aliases": tuple(handler.extension_aliases),
         "checks_content": bool(handler.checks_content),
         "concatenated": bool(handler.concatenated),
+        "restart_points": bool(handler.restart_points),
+        "holds_back_errors": bool(handler.holds_back_errors),
     }
     if handler.probe is not None:
         attrs["content_probe"] = _content_probe(handler.probe)
@@ -314,6 +317,9 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
                 f"{name}: magic {magic!r} needs a non-negative offset and at least "
                 "one byte"
             )
+    for flag in ("restart_points", "holds_back_errors"):
+        if not isinstance(getattr(handler, flag), bool):
+            raise ArchiveyUsageError(f"{name}.{flag} must be True or False")
     if handler.probe is not None and not callable(handler.probe):
         raise ArchiveyUsageError(f"{name}.probe must be callable or None")
     check_requires(name, handler.requires)

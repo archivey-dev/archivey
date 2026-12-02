@@ -47,7 +47,6 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
 )
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
-from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.framed_decoder import (
     BLOCKS_ONLY,
     FrameCheck,
@@ -66,6 +65,7 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     BackendKindStr,
+    BlockStart,
     ContainerFormat,
     MagicSignature,
     MissingComponent,
@@ -455,7 +455,7 @@ class StreamCodec:
     # compress, or a format no installer writes). Wrap it in ``staticmethod``.
     script_payload_check: ClassVar[HitValidator | None] = None
     # Whether the codec's stream is a run of blocks a decompressor can start at: its
-    # :meth:`decompressor` returns a :class:`RestartableDecompressor`, built at
+    # :meth:`decompressor` returns a ``RestartableDecompressor``, built at
     # ``params.restart`` when that is set, and every block it reports is a seek point
     # once the stream keeps them (default :meth:`stream_index`). Not
     # ``StreamConfig.restart_points``, which asks the stream to keep its points: this

@@ -58,7 +58,6 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.decoder_worker import compress_utils_has
 from archivey.internal.streams.codecs.isolated import (
     IN_PROCESS,
@@ -66,7 +65,7 @@ from archivey.internal.streams.codecs.isolated import (
     Natives,
     SnappyChildError,
 )
-from archivey.types import OptionalLibrary
+from archivey.types import BlockStart, OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.internal.resource_usage import ResourceUsageRecorder

@@ -16,10 +16,6 @@ from typing import TYPE_CHECKING, BinaryIO
 from archivey.exceptions import TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
-from archivey.internal.streams.codecs.block_start import (
-    BlockStart,
-    BlockState,
-)
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
     DecodeOut,
@@ -31,8 +27,11 @@ from archivey.internal.streams.decompressor_stream import (
     near_stream_magic,
     release_decoder,
 )
+from archivey.types import BlockStart
 
 if TYPE_CHECKING:
+    from collections.abc import Hashable
+
     from archivey.formats import Decompressor
 
 
@@ -79,6 +78,17 @@ def offset0_start(
 
 
 @dataclass(frozen=True, slots=True)
+class BlockState:
+    """A seek point's state at a block a decompressor can start at: the
+    :attr:`~archivey.formats.BlockStart.state` the block was reported with. Equal by
+    that state, as two reports of the same block are, whatever their offsets counted
+    from. It tells a block, whose state may be ``None``, from the start of a further
+    stream, which needs no restart."""
+
+    state: Hashable
+
+
+@dataclass(frozen=True, slots=True)
 class FrameCheck:
     """A codec's test of whether a frame carries a check (``StreamCodec.frame_check``).
 
@@ -116,9 +126,9 @@ def no_file_index(
 
 
 # The :class:`StreamIndex` of a codec whose seek points are the blocks its
-# :class:`RestartableDecompressor` reports as a decode passes them (bzip2, lzop,
-# legacy LZ4, Snappy): no stream start is kept, since a further stream's first block is
-# a point, and nothing indexes the blocks without decoding them.
+# decompressor reports as a decode passes them (bzip2, lzop, legacy LZ4, Snappy): no
+# stream start is kept, since a further stream's first block is a point, and nothing
+# indexes the blocks without decoding them.
 BLOCKS_ONLY = StreamIndex(resumes_at=lambda data: False, build=no_file_index)
 
 
@@ -187,15 +197,15 @@ class FramedDecoder(BaseDecoder):
     With an ``index`` (:class:`StreamIndex`), each further stream's start is a seek
     point, and ``start`` is the point this decoder resumes from. A codec whose stream is
     a run of independent blocks (bzip3) adds a point at each block its decompressor
-    reports (``restart_points``, :class:`RestartableDecompressor`). Its offsets count
-    from that decompressor's start, which this adds. Of two blocks at one output offset
-    the later is kept, and a block is a point only once output follows it. A ``start``
-    at such a block (a :class:`BlockState`) builds the decompressor there:
-    ``new_decompressor`` gets the block as a :class:`BlockStart`, and ``None`` at a
-    stream's start. Each codec's own tool stops at zeros between streams too: ``bzip2``,
-    ``zstd``, ``lz4`` and ``xz --format=lzma``, and 7-Zip for bzip2 and LZMA Alone.
-    ``zstd``, ``lz4`` and ``xz --format=lzma`` also refuse zeros at the end of the file,
-    which archivey accepts on purpose, as for every codec
+    reports (``restart_points``, :class:`~archivey.formats.RestartableDecompressor`).
+    Its offsets count from that decompressor's start, which this adds. Of two blocks at
+    one output offset the later is kept, and a block is a point only once output follows
+    it. A ``start`` at such a block (a :class:`BlockState`) builds the decompressor
+    there: ``new_decompressor`` gets the block as a :class:`BlockStart`, and ``None`` at
+    a stream's start. Each codec's own tool stops at zeros between streams too:
+    ``bzip2``, ``zstd``, ``lz4`` and ``xz --format=lzma``, and 7-Zip for bzip2 and LZMA
+    Alone. ``zstd``, ``lz4`` and ``xz --format=lzma`` also refuse zeros at the end of
+    the file, which archivey accepts on purpose, as for every codec
     (``dev-docs/formats/single-file.md`` §6). A codec with no magic (LZMA Alone) passes
     a :data:`StreamStart` check of the header instead, which may raise to refuse the
     next stream. ``zero_padding=False`` hands zeros to that check too (raw LZMA, where
@@ -243,7 +253,7 @@ class FramedDecoder(BaseDecoder):
         self._fed_end = start.compressed_offset if start is not None else 0
         self._produced = start.decompressed_offset if start is not None else 0
         # Where the current stream's decompressor started, in the source and in the
-        # output: a :class:`RestartableDecompressor` counts its blocks from there.
+        # output: a ``RestartableDecompressor`` counts its blocks from there.
         self._stream_comp = self._fed_end
         self._stream_dec = self._produced
         # A block that starts here or before is the point this decoder started from.

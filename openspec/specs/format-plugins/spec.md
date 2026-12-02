@@ -525,6 +525,32 @@ codec off, and `FormatInfo.from_plugin` SHALL be true for a format that uses it.
 | `open_stream(format=ToyStream.TOY)` before `register_codec()` | `UnsupportedFeatureError` naming `register_codec`, as `open_archive` refuses an unregistered format |
 | `stream_format = StreamFormat.GZIP`, or a value a built-in uses | `ArchiveyUsageError` at registration |
 
+### Requirement: A codec whose stream is a run of blocks restarts a seek at a block
+
+A `CodecHandler` with `restart_points = True` SHALL return a decompressor with
+`block_starts()` (`archivey.formats.RestartableDecompressor`), which reports each block
+it begins as a `BlockStart` with offsets from its own first input and output byte and a
+hashable `state`. When the caller asked for seeking, archivey SHALL keep those blocks as
+seek points, and a seek SHALL build a decompressor with `CodecCall.restart` set to the
+block, its offsets counted from the start of the data, and feed it the input from the
+block's first byte. Of two blocks at one output offset, archivey SHALL keep the later. A
+decompressor that does not match its handler's `restart_points` SHALL raise
+`ArchiveyUsageError`, except during a detection probe. `holds_back_errors = True` SHALL
+tell archivey that the decompressor returns every good byte before damage before it
+raises, so archivey does not decode that part again. The built-in bzip2, bzip3, lzop,
+LZ4 and Snappy codecs SHALL use the same declarations.
+
+#### Scenario: seeking in a block codec
+
+| Case | Expected |
+| --- | --- |
+| `open_stream(seekable=True)`, read to the end, seek back into block 5 | the decompressor is built with `CodecCall.restart == BlockStart(<block 5's input offset>, <its output offset>, 5)`, and the bytes match |
+| the same, `seekable=False` | no decompressor is built with a `restart` |
+| `restart_points = True`, the decompressor has no `block_starts()` | `ArchiveyUsageError` |
+| `restart_points = False`, the decompressor has `block_starts()` | `ArchiveyUsageError` |
+| `restart_points = 1` | `ArchiveyUsageError` at registration |
+| an empty block, then a block at the same output offset | the later block is the seek point, on every read |
+
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 
 `ReaderContext.speedup(name)` and `CodecCall.speedup(name)` SHALL return the named fast

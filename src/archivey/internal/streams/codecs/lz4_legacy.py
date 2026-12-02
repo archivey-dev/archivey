@@ -26,8 +26,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
+from archivey.types import BlockStart
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
