@@ -3135,6 +3135,22 @@ def test_the_second_pass_counts_the_bytes_its_look_checks(codec: str | None) -> 
 
 
 @pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_header_the_look_found_is_listed_at_the_exact_cap(codec: str | None) -> None:
+    """The second pass's look through ``m1``'s data finds ``inside`` and counts the
+    bytes it checked, through that header. The search that goes on from there
+    does not count them again: under a cap of exactly what the walk examined to
+    reach ``inside`` (5,228,032 bytes for the first pass and the gap's first
+    search, 1,000,960 for the look), ``inside`` is listed (review C8 on #1889:
+    the search counted the look's bytes again and stopped before them)."""
+    data = _header_inside_a_member(tail=True)
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    names, reasons = _capped_snapshot(data, 5_228_032 + 1_000_960)
+    assert reasons[-1] == "search_limit"
+    assert names == ["a", "liar", "m1", "inside"]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
 def test_a_second_pass_stopped_by_the_cap_lists_nothing_after_it(
     codec: str | None,
 ) -> None:
