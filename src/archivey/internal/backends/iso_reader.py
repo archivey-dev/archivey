@@ -1047,57 +1047,57 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
     def _decode_bytes_name(
         self, raw: bytes, *, rr_entry: IsoEntry | None = None
     ) -> str:
-        """Decode a Rock Ridge or plain ISO 9660 name, or a Rock Ridge link target.
+        """Decode a Rock Ridge or plain ISO 9660 name, or a Rock Ridge link target, as
+        :meth:`_decode_name_and_codec` does."""
+        return self._decode_name_and_codec(raw, rr_entry=rr_entry)[0]
+
+    def _decode_name_and_codec(
+        self, raw: bytes, *, rr_entry: IsoEntry | None = None
+    ) -> tuple[str, str | None]:
+        """Decode a Rock Ridge or plain ISO 9660 name, and say how it was decoded.
 
         Nothing in the image says which charset these bytes are in: a Rock Ridge name
-        is whatever the writer's locale was. UTF-8 is tried first; bytes that are not
-        valid UTF-8 are decoded with ``fallback_encoding`` when the caller gave one, as TAR
-        does for its names, then by the name of the Joliet counterpart of the Rock
-        Ridge record ``rr_entry`` when one is given (``_joliet_name``), and with UTF-8
-        and ``surrogateescape`` otherwise.
+        is whatever the writer's locale was. UTF-8 is tried first (codec ``None``);
+        bytes that are not valid UTF-8 are decoded with ``fallback_encoding`` when the
+        caller gave one (that codec), as TAR does for its names, then by the name of
+        the Joliet counterpart of the Rock Ridge record ``rr_entry`` when one is given
+        (``_joliet_name``; codec ``""``, since no codec decoded these bytes), and with
+        UTF-8 and ``surrogateescape`` otherwise (``"surrogateescape"``).
 
         Decoding always returns. A codec ``open_archive`` accepted can still fail on
         these bytes (``utf-32`` on a length that is not a multiple of four, or
         ``idna``, which has no ``surrogateescape``); the name then decodes as it would
         with no ``fallback_encoding``.
         """
-        decoded = self._decode_known(raw)
-        if decoded is None and rr_entry is not None:
+        known = self._decode_known_and_codec(raw)
+        if known is not None:
+            return known
+        if rr_entry is not None:
             # Only a Rock Ridge image has Rock Ridge names and link targets to fall
             # back from.
             assert self._namespace == "rock_ridge"
-            decoded = self._joliet_name(rr_entry, raw)
-        if decoded is None:
-            decoded = raw.decode("utf-8", errors="surrogateescape")
-        return decoded
-
-    def _fallback_codec(self, raw: bytes) -> str | None:
-        """The codec :meth:`_decode_bytes_name` used for ``raw`` past UTF-8: the
-        caller's fallback encoding, ``"surrogateescape"``, or ``None`` for UTF-8."""
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError:
-            pass
-        else:
-            return None
-        if self._encoding is not None:
-            try:
-                raw.decode(self._encoding, errors="surrogateescape")
-            except UnicodeError:
-                pass
-            else:
-                return self._encoding
-        return "surrogateescape"
+            borrowed = self._joliet_name(rr_entry, raw)
+            if borrowed is not None:
+                return borrowed, ""
+        return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     def _decode_known(self, raw: bytes) -> str | None:
         """``raw`` as UTF-8, else with ``fallback_encoding``; ``None`` when neither applies."""
+        known = self._decode_known_and_codec(raw)
+        return None if known is None else known[0]
+
+    def _decode_known_and_codec(self, raw: bytes) -> tuple[str, str | None] | None:
+        """``raw`` as UTF-8 (codec ``None``), else with ``fallback_encoding`` (that
+        codec); ``None`` when neither applies."""
         try:
-            return raw.decode("utf-8")
+            return raw.decode("utf-8"), None
         except UnicodeDecodeError:
             pass
         if self._encoding is not None:
             try:
-                return raw.decode(self._encoding, errors="surrogateescape")
+                return raw.decode(self._encoding, errors="surrogateescape"), (
+                    self._encoding
+                )
             except UnicodeError:
                 pass
         return None
@@ -1196,12 +1196,13 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
 
     def _entry_name(self, entry: IsoEntry) -> tuple[str, bytes, str | None]:
         """One entry's own name in the selected namespace, its bytes, and where a
-        fallback decoded it: the codec (:meth:`_fallback_codec`), ``""`` for a Rock
-        Ridge name taken from the Joliet tree, or ``None`` for a name read as stored.
+        fallback decoded it, as :meth:`_decode_name_and_codec` gives it: the codec,
+        ``""`` for a Rock Ridge name taken from the Joliet tree, or ``None`` for a
+        name read as stored.
 
         In the Rock Ridge namespace the ``NM`` name wins, and the entry's ISO 9660
         identifier stands in when there is none (:func:`_nm_name`). Either is bytes in
-        no declared charset, decoded as :meth:`_decode_bytes_name` says.
+        no declared charset, decoded as :meth:`_decode_name_and_codec` says.
 
         Decoding never raises: a name that is not valid in its namespace's encoding is
         rendered (surrogateescape for the byte namespaces; for Joliet's UTF-16, a lone
@@ -1210,29 +1211,19 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         and the UTF-8 of the decoded name for Joliet, a lone surrogate as its three
         bytes.
         """
-        if self._namespace == "rock_ridge":
-            nm = _nm_name(entry)
-            if nm is not None:
-                # The same steps as ``_decode_bytes_name``, each giving its own
-                # provenance.
-                known = self._decode_known(nm)
-                if known is not None:
-                    return known, nm, self._fallback_codec(nm)
-                borrowed = self._joliet_name(entry, nm)
-                if borrowed is not None:
-                    return borrowed, nm, ""
-                escaped = nm.decode("utf-8", errors="surrogateescape")
-                return escaped, nm, "surrogateescape"
-            ident = _iso_ident_name(entry)
-            return self._decode_bytes_name(ident), ident, self._fallback_codec(ident)
         if self._namespace == "joliet":
             name = _decode_joliet(entry.ident)
             return name, name.encode("utf-8", errors="surrogatepass"), None
-        return (
-            self._decode_bytes_name(entry.ident),
-            entry.ident,
-            self._fallback_codec(entry.ident),
-        )
+        rr_entry = None
+        raw = entry.ident
+        if self._namespace == "rock_ridge":
+            nm = _nm_name(entry)
+            if nm is not None:
+                raw, rr_entry = nm, entry
+            else:
+                raw = _iso_ident_name(entry)
+        name, codec = self._decode_name_and_codec(raw, rr_entry=rr_entry)
+        return name, raw, codec
 
     def _children(
         self, directory: IsoEntry, use_rr: bool
