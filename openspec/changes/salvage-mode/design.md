@@ -370,16 +370,18 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     pass 1's search position stepped over without examining it, and pass 2 searches
     it under `SalvageState.revisiting`. A held member counts against the listing
     limits from when it is held (`ListingLimitTracker.hold`, at least the metadata its
-    member keeps). Where a limit refuses a member, or any charge pass 1 makes while it
-    holds members (a found header's offset, below), the members first in archive order
-    win, as in a one-pass walk: pass 1 stops there, and pass 2 still lists what it finds
-    in the gaps before it, dropping the held member furthest in the archive to make room
-    for each; the listing then ends in the limit's error (review C4, K5 on #1889). Where
-    `max_search_bytes` stops a search, nothing past that offset is listed, a member pass
-    1 held there included, as the `search_limit` record says (review C1 on #1889). Pass
-    2 starts each gap with the state a search from its start has in a one-pass walk (the
-    PAX global records), kept with the gap: a global header pass 1 read later applies
-    only to what follows it.
+    member keeps). Where a `ResourceLimitError` stops pass 1 while it holds members (a
+    listing limit on a held member or on a found header's offset, below, or a decoder's
+    archive-wide ratio refusal, after which pass 2 decodes only offsets the guard
+    already judged and a read past the refused one raises again), the members first in
+    archive order win, as in a one-pass walk: pass 1 stops there, and pass 2 still lists
+    what it finds in the gaps before it, dropping the held member furthest in the
+    archive to make room for each; the listing then ends in the limit's error (review
+    C4, K5, K7 on #1889). Where `max_search_bytes` stops a search, nothing past that offset
+    is listed, a member pass 1 held there included, as the `search_limit` record says
+    (review C1 on #1889). Pass 2 starts each gap with the state a search from its start
+    has in a one-pass walk (the PAX global records), kept with the gap: a global header
+    pass 1 read later applies only to what follows it.
   - **The re-walk after a gap** (maintainer ruling, review round 4 of PR 1774, K10;
     round 5, K12). Pass 2 learns two things pass 1 could not know, and both change how
     the one pass reads the held members. A global header inside a gap reaches only pass

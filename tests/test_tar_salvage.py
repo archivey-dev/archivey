@@ -2095,19 +2095,52 @@ def test_a_metadata_limit_on_found_headers_keeps_the_members_before_them(
         data = gzip.compress(data, 1)
     lifted = DecoderLimits(max_ratio=None)
 
-    def names(limits: ListingLimits) -> list[str]:
+    def names(limits: ListingLimits) -> tuple[list[str], ArchiveyError | None]:
         config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
         out: list[str] = []
         with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
             try:
                 out.extend(member.name for member, _ in reader.stream_members())
-            except ArchiveyError:
-                pass
-        return out
+            except ArchiveyError as exc:
+                return out, exc
+        return out, None
 
-    limited = names(ListingLimits(max_metadata_bytes=cap))
-    assert limited == names(ListingLimits())[: len(limited)]
+    limited, error = names(ListingLimits(max_metadata_bytes=cap))
+    assert limited == names(ListingLimits())[0][: len(limited)]
     assert "m20" in limited
+    # The listing ends in the limit's refusal, after the prefix (review K8).
+    assert isinstance(error, ResourceLimitError)
+
+
+def test_a_decoder_ratio_refusal_in_the_first_pass_keeps_the_held_members() -> None:
+    """The archive-wide decompression ratio refuses a gzip tar's decode inside 64
+    MiB of zeros, after the first pass holds 30 members past its gap. As for a
+    listing limit, the members before the refusal are listed in archive order and
+    the listing then ends in the ratio's error: the second pass decodes only
+    offsets the guard already judged (review K7 on #1889)."""
+    rng = random.Random(17)
+    data = _member("a", b"a") + b"\x01" * BLOCKSIZE + _header("liar", 6300 << 10)
+    data += rng.randbytes(6 << 20)
+    for i in range(30):
+        data += _member(f"m{i}", b"x" * 100) + rng.randbytes(BLOCKSIZE)
+    data += bytes(64 << 20)
+    source = gzip.compress(data, 1)
+    config = ArchiveyConfig(
+        decoder_limits=DecoderLimits(max_ratio=3, ratio_activation_threshold=1 << 20)
+    )
+    names: list[str] = []
+    with (
+        open_archive(io.BytesIO(source), salvage=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="ratio"),
+    ):
+        names.extend(member.name for member, _ in reader.stream_members())
+    unlimited = _list(
+        source,
+        salvage=True,
+        config=ArchiveyConfig(decoder_limits=DecoderLimits(max_ratio=None)),
+    ).names
+    assert names == unlimited[: len(names)]
+    assert "m29" in names
 
 
 def _member(name: str, content: bytes) -> bytes:

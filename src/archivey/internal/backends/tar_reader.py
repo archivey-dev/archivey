@@ -1345,9 +1345,10 @@ class TarReader(BaseArchiveReader):
         if salvage.default_end is not None and isinstance(first, TarEnd):
             entry = None
         while entry is not None:
-            # A listing-limit refusal in the first pass, from a held member or a
-            # charge such as a found header's offset (_note_found), keeps the
-            # members before it in archive order (review C4, K5 on #1889).
+            # A ResourceLimitError in the first pass while it holds members (a
+            # listing limit on a held member or a found header's offset, or a
+            # decoder's archive-wide ratio refusal) keeps the members before it in
+            # archive order (review C4, K5, K7 on #1889).
             try:
                 if isinstance(entry, TarEntry):
                     if salvage.trusted is not None:
@@ -1794,10 +1795,14 @@ class TarReader(BaseArchiveReader):
     def _first_pass_refused(
         self, exc: ResourceLimitError, salvage: _SalvageWalk, held: list[_Held]
     ) -> None:
-        """End the first pass at a listing-limit refusal while it holds members:
-        the second pass still searches the gaps before it, and the listing lists
-        what it can hold up to where the first pass's search had reached, then
-        raises ``exc`` (:meth:`_hold_found`)."""
+        """End the first pass at a ``ResourceLimitError`` while it holds members:
+        a listing limit (a held member, a found header's offset), or a decoder's
+        archive-wide ratio refusal. The second pass still searches the gaps before
+        it, and the listing lists what it can hold up to where the first pass's
+        search had reached, then raises ``exc`` (:meth:`_hold_found`). After a
+        decoder refusal the second pass stays bounded: it decodes only offsets the
+        ratio guard already judged, and a read past the refused offset raises
+        again (review K7 on #1889)."""
         if salvage.refused is None:
             salvage.refused = exc
         reached = max(
