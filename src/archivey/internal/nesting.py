@@ -114,11 +114,14 @@ def _stricter_ratio(a: float | None, b: float | None) -> float | None:
 
 def _nest_error(message: str) -> Exception:
     """The error a nest total raises: a ``ResourceLimitError`` that stops an
-    extraction, as the archive-wide ratio does, rather than failing one member."""
+    extraction, as the archive-wide ratio does, rather than failing one member. It
+    is one of archivey's shared limits (``callback_scope.own_refusal``), which a
+    salvage walk recovers from like the listing limits (review K14 on #1889)."""
     # Imported here: ``bomb_tracker`` imports the config's limits.
     from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
+    from archivey.internal.callback_scope import own_refusal
 
-    return AlwaysStopResourceLimitError(message)
+    return own_refusal(AlwaysStopResourceLimitError(message))
 
 
 class NestAccount:

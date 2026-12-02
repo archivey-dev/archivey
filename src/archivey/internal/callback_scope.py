@@ -50,19 +50,21 @@ def _marks(exc: BaseException) -> dict[str, object]:
 
 def has_mark(exc: BaseException, mark: str) -> bool:
     """Whether :func:`set_mark` marked ``exc`` with ``mark``."""
-    return _marks(exc).get(mark) is True
+    # The unbound ``dict`` method: no method of a ``dict`` subclass the exception's
+    # ``__dict__`` may be runs either (review K15 on #1889).
+    return dict.get(_marks(exc), mark) is True
 
 
 def set_mark(exc: BaseException, mark: str) -> None:
     """Mark ``exc`` with ``mark``, an attribute name, in its ``__dict__``, without
     calling any attribute hook of its type."""
-    _marks(exc)[mark] = True
+    dict.__setitem__(_marks(exc), mark, True)
 
 
 def own_refusal(exc: _E) -> _E:
     """Mark ``exc``, a ``ResourceLimitError`` that one of archivey's shared limits
-    raises (the listing limits, the decoder bomb guard, a TAR member's header
-    budget), as archivey's own, and return it (:func:`is_own_refusal`)."""
+    raises (the listing limits, the decoder bomb guard, the nest totals, a TAR
+    member's header budget), as archivey's own, and return it (:func:`is_own_refusal`)."""
     set_mark(exc, _OWN_REFUSAL)
     return exc
 

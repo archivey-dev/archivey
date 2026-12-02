@@ -1874,6 +1874,8 @@ class TarReader(BaseArchiveReader):
             try:
                 self._hold_entry(entry)
             except ResourceLimitError as exc:
+                if not is_own_refusal(exc):
+                    raise
                 if salvage.refused is None:
                     salvage.refused = exc
                 if self._drop_furthest(salvage, held, offset) is None:

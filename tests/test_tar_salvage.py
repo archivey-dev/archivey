@@ -2259,6 +2259,86 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
     assert unlimited[len(limited)] == state["refused"]
 
 
+def _gap_member_past_the_gap() -> bytes:
+    """``a``, a damaged block, ``liar1`` claiming 8 MiB, ``s0`` of 5 MiB and five
+    600 kB members: pass 1 leaves a gap inside the liar's claim, and ``s0``, which
+    pass 2 finds in it, ends past the gap more than the walk's hold away, where
+    only the offset pass 1's search found (``t0``) confirms it."""
+    rng = random.Random(11)
+
+    def header(name: str, size: int) -> bytes:
+        info = tarfile.TarInfo(name)
+        info.size = size
+        return info.tobuf(format=tarfile.USTAR_FORMAT)
+
+    def member(name: str, size: int) -> bytes:
+        return header(name, size) + rng.randbytes(size) + bytes(-size % BLOCKSIZE)
+
+    out = member("a", 3) + b"\x01" * BLOCKSIZE + header("liar1", 8 << 20)
+    out += member("s0", 5 << 20)
+    out += b"".join(member(f"t{i}", 600_000) for i in range(5))
+    return out + bytes(2 * BLOCKSIZE)
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_dropped_found_offset_ends_the_listing_before_the_member_it_confirmed(
+    codec: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where making room drops the offset of a header the first pass's search found
+    (``_drop_furthest``), a gap member whose data ends there is not confirmed as it
+    is without the limit, so the listing ends before it, in the limit's error, a
+    start of the listing without a limit (review K12 on #1889). No archive built
+    for the review drops such an offset before a member's check, so the test
+    injects the drop just before the second pass checks that member."""
+    from archivey.internal.backends.tar_parser import TarWalker
+    from archivey.internal.backends.tar_reader import TarReader
+
+    data = _gap_member_past_the_gap()
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    limits = ListingLimits(max_metadata_bytes=64 * 2**20)
+    unlimited = _limited_listing(data, limits)[0]
+
+    original_second = TarReader._second_pass
+    original_check = TarReader._check_found
+    original_confirms = TarWalker.salvage_confirms
+    state: dict[str, Any] = {"walk": None, "checking": None, "dropped_for": None}
+
+    def second_pass(self: Any, walker: Any, salvage: Any, held: Any) -> Any:
+        state["walk"] = (self, salvage, held)
+        try:
+            return original_second(self, walker, salvage, held)
+        finally:
+            state["walk"] = None
+
+    def check_found(self: Any, walker: Any, entry: Any, salvage: Any) -> Any:
+        state["checking"] = entry.name.decode()
+        return original_check(self, walker, entry, salvage)
+
+    def salvage_confirms(walker: Any, *args: Any, **kwargs: Any) -> Any:
+        looked = original_confirms(walker, *args, **kwargs)
+        walk = state["walk"]
+        if looked is None and walk is not None and state["dropped_for"] is None:
+            reader, salvage, held = walk
+            pos = walker.position
+            if pos in salvage.noted:
+                # Past its gap, the member's data ends at an offset the first
+                # pass's search found: drop it as making room would.
+                state["dropped_for"] = state["checking"]
+                while pos in salvage.known:
+                    assert reader._drop_furthest(salvage, held, pos - 1) is not None
+        return looked
+
+    monkeypatch.setattr(TarReader, "_second_pass", second_pass)
+    monkeypatch.setattr(TarReader, "_check_found", check_found)
+    monkeypatch.setattr(TarWalker, "salvage_confirms", salvage_confirms)
+    limited, error = _limited_listing(data, limits)
+    assert state["dropped_for"] is not None
+    assert isinstance(error, ResourceLimitError)
+    assert limited == unlimited[: len(limited)]
+    assert unlimited[len(limited)] == state["dropped_for"]
+
+
 def _limited_listing(
     data: bytes, limits: ListingLimits
 ) -> tuple[list[str], ArchiveyError | None]:
@@ -2409,6 +2489,59 @@ def test_a_first_pass_refusal_before_any_held_member_still_searches_the_gap(
     assert isinstance(error, ResourceLimitError)
     assert limited == unlimited[: len(limited)]
     assert "s0" in limited
+
+
+def _nested_listing(
+    data: bytes, limits: ListingLimits
+) -> tuple[list[str], ArchiveyError | None]:
+    """The names a salvage listing of ``data``, read as the one member of an outer
+    tar opened under ``limits`` (``open_archive(parent=)``), yields, and the error
+    that ends it, if any."""
+    outer_tar = io.BytesIO()
+    with tarfile.open(fileobj=outer_tar, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        info = tarfile.TarInfo("inner.tar")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    outer_tar.seek(0)
+    config = ArchiveyConfig(
+        listing_limits=limits, decoder_limits=DecoderLimits(max_ratio=None)
+    )
+    out: list[str] = []
+    with (
+        open_archive(outer_tar, seekable_members=True, config=config) as outer,
+        outer.open("inner.tar") as member,
+        open_archive(member, parent=outer, salvage=True) as nested,
+    ):
+        try:
+            out.extend(m.name for m, _ in nested.stream_members())
+        except ArchiveyError as exc:
+            return out, exc
+    return out, None
+
+
+@pytest.mark.parametrize("count", [3, 6, 12, 20])
+def test_a_nest_member_limit_in_salvage_lists_what_the_archive_alone_lists(
+    count: int,
+) -> None:
+    """A nest's ``max_members`` refusing a salvage listing is one of archivey's
+    shared limits: the first pass keeps its prefix and the second pass searches its
+    gaps, so the nested listing is the one the archive alone lists under the same
+    count (review K14 on #1889: the nest limits were not marked as archivey's own)."""
+    data = _two_gaps()
+    alone, alone_error = _limited_listing(data, ListingLimits(max_members=count))
+    nested, nested_error = _nested_listing(data, ListingLimits(max_members=count + 1))
+    assert isinstance(alone_error, ResourceLimitError)
+    assert isinstance(nested_error, ResourceLimitError)
+    assert nested == alone
+
+
+def test_a_nest_limit_is_one_of_archiveys_own_refusals() -> None:
+    """Every nest total refuses with an error marked as archivey's own, which the
+    salvage walk recovers from like the listing limits (review K14 on #1889)."""
+    from archivey.internal.callback_scope import is_own_refusal
+    from archivey.internal.nesting import _nest_error
+
+    assert is_own_refusal(_nest_error("the nest's total"))
 
 
 def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> None:
@@ -2585,6 +2718,41 @@ def test_reading_and_setting_archiveys_marks_calls_no_attribute_hook() -> None:
     mark_source_callback(exc)
     assert from_source_callback(exc) is True
     assert from_callers_source(exc) is True
+
+
+class _HookedDict(dict):
+    """A ``__dict__`` whose own methods raise: archivey's marks must not call them."""
+
+    def get(self, *args: object) -> object:
+        raise TypeError("the dict's get hook ran")
+
+    def __getitem__(self, key: object) -> object:
+        raise TypeError("the dict's getitem hook ran")
+
+    def __setitem__(self, key: object, value: object) -> None:
+        raise TypeError("the dict's setitem hook ran")
+
+
+def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
+    """An exception whose ``__dict__`` is a ``dict`` subclass still propagates as
+    itself out of a callback, and its marks are read without that subclass's
+    methods (review K15 on #1889)."""
+    from archivey.internal.callback_scope import (
+        has_mark,
+        raised_by_callback,
+        set_mark,
+        user_callback,
+    )
+
+    exc = ValueError("the caller's")
+    exc.__dict__ = _HookedDict()
+    assert has_mark(exc, "_some_mark") is False
+    set_mark(exc, "_some_mark")
+    assert has_mark(exc, "_some_mark") is True
+    with pytest.raises(ValueError, match="the caller's") as info, user_callback():
+        raise exc
+    assert info.value is exc
+    assert raised_by_callback(exc) is True
 
 
 def _member(name: str, content: bytes) -> bytes:
