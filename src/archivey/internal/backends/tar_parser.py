@@ -70,6 +70,7 @@ from archivey.internal.overrides import override
 from archivey.internal.salvage import (
     WINDOW_SIZE,
     HeaderSearch,
+    PaidRange,
     SalvageState,
     SearchResult,
     search_forward,
@@ -1558,6 +1559,9 @@ class TarWalker:
         # Whether the last salvage_confirms moved forward past the hold to look (a
         # random-access walk): its window then keeps the last hold before the block.
         self.looked_far = False
+        # The bytes the second pass's look counted up to and through the header
+        # it found, free to the search that goes on from it (review C8 on #1889).
+        self._look_paid: PaidRange | None = None
         # A forward-only walk: the furthest offset of the bytes the data of members
         # nothing confirms has handed out (open_held_data), which each count once.
         self._held_drawn_to = 0
@@ -1757,6 +1761,7 @@ class TarWalker:
             # Nothing is left to search: a size that points past the archive's end.
             return SearchResult(found=None)
         self._window().keep_behind(_FORWARD_HOLD)
+        paid, self._look_paid = self._look_paid, None
         result = search_forward(
             state,
             self._salvage_read,
@@ -1764,6 +1769,7 @@ class TarWalker:
             start=start,
             end=end,
             layer=layer,
+            paid=paid,
             # A walk through its window reads each search with one full window
             # from the start: the confirmation after a found member skips the
             # window forward and keeps only what that skip reads (_Window.skip_to),
@@ -1942,6 +1948,7 @@ class TarWalker:
         confirmed.
         """
         self.looked_far = False
+        self._look_paid = None
         if self.end is not None:
             return False
         pos = self._pos
@@ -2032,6 +2039,8 @@ class TarWalker:
                     seen = stop - at if found is None else found + BLOCKSIZE
                     budget.spend(min(seen, len(data)))
                 if found is not None:
+                    if budget is not None:
+                        self._look_paid = PaidRange(first, at + found + BLOCKSIZE)
                     hit = True
                     break
                 if limited and len(data) >= stop - at:

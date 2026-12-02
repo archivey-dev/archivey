@@ -532,6 +532,31 @@ class PaidBytes(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class PaidRange:
+    """One range of a layer, from ``low`` to ``high``, whose bytes a check counted
+    already: the :class:`PaidBytes` of the search that goes on from a header the
+    check found there (TAR's second-pass look, review C8 on #1889)."""
+
+    low: int
+    high: int
+
+    def unpaid(self, low: int, high: int) -> int:
+        overlap = max(0, min(high, self.high) - max(low, self.low))
+        return high - low - overlap
+
+    def reach(self, low: int, budget: int) -> int:
+        at = low
+        if at < self.low:
+            step = min(budget, self.low - at)
+            at += step
+            budget -= step
+            if at < self.low:
+                return at
+        at = max(at, self.high)
+        return at + budget
+
+
 def search_forward(
     state: SalvageState,
     read_at: Callable[[int, int], bytes],
