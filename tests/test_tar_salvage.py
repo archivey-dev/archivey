@@ -56,6 +56,7 @@ from archivey.internal.backends.tar_parser import (
     passes_header_search,
     tar_header_search,
 )
+from archivey.internal.callback_scope import own_refusal
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.salvage import WINDOW_SIZE, SalvageState
 from tests.conftest import requires_zstd
@@ -2246,7 +2247,7 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
             state["decided"] += 1
             if state["decided"] == refused_at:
                 state["refused"] = entry.name.decode()
-                raise ResourceLimitError("injected listing limit")
+                raise own_refusal(ResourceLimitError("injected listing limit"))
         return original_check(self, walker, entry, salvage)
 
     monkeypatch.setattr(TarReader, "_rewalk", rewalk)
@@ -2338,6 +2339,57 @@ def test_found_offsets_held_after_a_gap_give_way_to_a_header_in_it(
     assert limited[:7] == ["a", "liar1", "s0", "s1", "s2", "s3", "s4"]
 
 
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_rewalk_whose_reached_chain_drops_the_held_tail_lists_a_prefix(
+    codec: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chain the re-walk reaches can make room for its headers by dropping the
+    held entries past it, and then make no member: the re-walk goes on from the
+    held entries left, and the listing is a start of the one without a limit, then
+    the limit's error (review C16 on #1889: the re-walk kept its old count of held
+    entries and indexed past the list, an ``IndexError``). The drop is made here as
+    ``_make_room`` makes it, since no archive built for the review reaches it."""
+    from archivey.internal.backends.tar_reader import TarReader
+
+    data = _generated_tar(35, kind="mixed")
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    unlimited = _limited_listing(data, ListingLimits())[0]
+
+    original_rewalk = TarReader._rewalk
+    original_reread = TarReader._reread_reached_chain
+    walks: list[tuple[Any, Any]] = []
+    dropped: list[int] = []
+
+    def rewalk(self: Any, walker: Any, salvage: Any, held: Any, *args: Any) -> Any:
+        walks.append((salvage, held))
+        try:
+            return original_rewalk(self, walker, salvage, held, *args)
+        finally:
+            walks.pop()
+
+    def reread(self: Any, walker: Any, offset: int) -> bool:
+        salvage, held = walks[-1]
+        while self._drop_furthest(salvage, held, offset) is not None:
+            dropped.append(offset)
+        return original_reread(self, walker, offset)
+
+    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
+    monkeypatch.setattr(TarReader, "_reread_reached_chain", reread)
+    config = ArchiveyConfig(
+        listing_limits=ListingLimits(max_metadata_bytes=1 << 20),
+        decoder_limits=DecoderLimits(max_ratio=None),
+    )
+    limited: list[str] = []
+    with (
+        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        limited.extend(member.name for member, _ in reader.stream_members())
+    assert dropped
+    assert limited == unlimited[: len(limited)]
+
+
 def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> None:
     """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
     the caller's, not a listing limit: it leaves the read where it is raised,
@@ -2412,9 +2464,48 @@ def test_a_logging_handlers_limit_error_leaves_the_read_at_once() -> None:
     assert yielded_after == []
 
 
+def test_a_callers_sources_limit_error_leaves_the_read_at_once() -> None:
+    """A ``ResourceLimitError`` raised by the caller's own seekable stream, outside
+    any callback, is the caller's: it leaves the read where it is raised, while the
+    first pass holds members, with no more members after it (review C18 on #1889:
+    eight more members came first). Only a refusal of archivey's own listing or
+    decoder limits is recovered from."""
+
+    class Stop(ResourceLimitError):
+        pass
+
+    data = _two_gaps()
+    raised = False
+
+    class Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            nonlocal raised
+            if not raised and self.tell() > 15_000_000:
+                raised = True
+                raise Stop("the caller's source stops here")
+            return super().read(size)
+
+        def readinto(self, buffer: Any, /) -> int:
+            data = self.read(len(buffer))
+            buffer[: len(data)] = data
+            return len(data)
+
+    yielded_after: list[str] = []
+    with (
+        open_archive(Source(data), salvage=True) as reader,
+        pytest.raises(Stop),
+    ):
+        for member, _ in reader.stream_members():
+            if raised:
+                yielded_after.append(member.name)
+    assert raised
+    assert yielded_after == []
+
+
 class _Unwritable(RuntimeError):
-    """A caller's exception that refuses new attributes with a ``TypeError`` and
-    raises on reading one it lacks."""
+    """A caller's exception that refuses new attributes with a ``TypeError``,
+    raises on reading one it lacks, and hides its ``__dict__`` behind a property
+    that raises (review C17 on #1889)."""
 
     def __setattr__(self, name: str, value: object) -> None:
         raise TypeError("no new attributes")
@@ -2423,6 +2514,10 @@ class _Unwritable(RuntimeError):
         if name.startswith("_archivey"):
             raise TypeError("no such attribute")
         return super().__getattribute__(name)
+
+    @property
+    def __dict__(self) -> dict[str, object]:  # type: ignore[override]
+        raise TypeError("no __dict__")
 
 
 def test_a_callbacks_exception_that_refuses_attributes_propagates_as_itself() -> None:
