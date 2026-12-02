@@ -37,11 +37,15 @@ class _BlockDecompressor:
     """The toy format's decompressor. ``state`` is the block's number; the stream's
     first block is number 0, and a restart goes on from the number it is given."""
 
-    def __init__(self, restart: BlockStart | None, *, reports: bool = True) -> None:
+    def __init__(
+        self, restart: BlockStart | None, *, reports: bool = True, numbered: bool = True
+    ) -> None:
         self._input = bytearray()
         self._consumed = 0
         self._decoded = 0
-        self._number = 0 if restart is None else restart.state
+        # Unnumbered blocks report ``None`` as their state.
+        self._numbered = numbered
+        self._number = 0 if restart is None or not numbered else restart.state
         assert isinstance(self._number, int)
         self._starts: list[BlockStart] = []
         self.eof = False
@@ -62,7 +66,8 @@ class _BlockDecompressor:
                 break
             if len(self._input) < 1 + size:
                 break
-            self._starts.append(BlockStart(self._consumed, self._decoded, self._number))
+            state = self._number if self._numbered else None
+            self._starts.append(BlockStart(self._consumed, self._decoded, state))
             out += self._input[1 : 1 + size]
             del self._input[: 1 + size]
             self._consumed += 1 + size
@@ -83,12 +88,15 @@ class _ToyCodec(StreamCodec):
     restart_points = True
     made: ClassVar[list[BlockStart | None]] = []
     reports = True
+    numbered = True
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Any:
         del config
         type(self).made.append(params.restart)
-        return _BlockDecompressor(params.restart, reports=self.reports)
+        return _BlockDecompressor(
+            params.restart, reports=self.reports, numbered=self.numbered
+        )
 
 
 def _open(codec: StreamCodec, raw: bytes, **config: Any) -> DecompressorStream:
@@ -162,7 +170,7 @@ def test_blocks_reported_in_separate_calls_keep_the_later_too() -> None:
 
 def test_a_seek_starts_a_decompressor_at_the_block() -> None:
     """The new decompressor is built at the block, with its offsets from the start
-    of the data and the state it was reported with, ``None`` included."""
+    of the data and the state it was reported with."""
     raw = _blocks(b"abc", b"defg", b"hi")
     _ToyCodec.made.clear()
     with _open(_ToyCodec(), raw) as stream:
@@ -173,13 +181,45 @@ def test_a_seek_starts_a_decompressor_at_the_block() -> None:
     assert _ToyCodec.made[-1] == BlockStart(9, 7, 2)
 
 
+class _UnnumberedCodec(_ToyCodec):
+    made: ClassVar[list[BlockStart | None]] = []
+    numbered = False
+
+
+def test_a_block_whose_state_is_none_still_restarts_inside_the_stream() -> None:
+    """A block reported with ``None`` as its state is a block, not the start of a
+    further stream: the new decompressor is told where it starts."""
+    raw = _blocks(b"abc", b"defg", b"hi")
+    _UnnumberedCodec.made.clear()
+    with _open(_UnnumberedCodec(), raw) as stream:
+        assert stream.read() == b"abcdefghi"
+        assert _points(stream)[-1] == (7, 9, BlockState(None))
+        stream.seek(8)
+        assert stream.read() == b"i"
+    assert _UnnumberedCodec.made[-1] == BlockStart(9, 7, None)
+
+
 def test_a_restart_counts_the_blocks_it_reports_from_its_own_start() -> None:
+    """A decompressor built at a block reports offsets from that block; the points
+    it adds are offsets in the whole data."""
     raw = _blocks(b"abc", b"defg", b"hi", b"jk")
-    with _open(_ToyCodec(), raw) as stream:
-        assert stream.read(4) == b"abcd"
-        stream.seek(5)
-        assert stream.read() == b"fghijk"
-        assert _points(stream)[-1] == (9, 12, BlockState(3))
+    _ToyCodec.made.clear()
+    stream = _ToyCodec().open_framed(
+        _OneByteReads(raw), CodecParams(), StreamConfig(seekable=True)
+    )
+    assert isinstance(stream, DecompressorStream)
+    with stream:
+        assert stream.read(7) == b"abcdefg"
+        assert [p[0] for p in _points(stream)] == [0, 3]
+        stream.seek(4)
+        assert stream.read() == b"efghijk"
+        assert _ToyCodec.made[-1] == BlockStart(4, 3, 1)
+        assert _points(stream) == [
+            (0, 0, None),
+            (3, 4, BlockState(1)),
+            (7, 9, BlockState(2)),
+            (9, 12, BlockState(3)),
+        ]
 
 
 class _SilentCodec(_ToyCodec):

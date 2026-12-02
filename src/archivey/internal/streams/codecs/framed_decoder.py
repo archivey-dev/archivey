@@ -490,6 +490,7 @@ class FramedDecoder(BaseDecoder):
         report = getattr(self._decomp, "block_starts", None)
         if not self._restart_points or report is None:
             return []
+        # Drained even without an index, so a read that keeps no points holds none.
         starts: list[BlockStart] = report()
         if self._index is None:
             return []
