@@ -1546,8 +1546,8 @@ class TarWalker:
         # trusted starts (salvage_confirms): that block confirms the member only if
         # it passes the search's checks.
         self._confirm_at: int | None = None
-        # The stream as a window (_Window), once a look ahead on a forward-only walk
-        # or a salvage search on a stream that is costly to seek back needs one.
+        # The stream as a window (_Window, or _FileWindow on a plain file), once a
+        # look ahead on a forward-only walk or any salvage search needs one.
         self._win: _Window | None = None
         # Where the stream ends, once a read short of a limit has shown it.
         self._eof_at: int | None = None
@@ -1736,11 +1736,11 @@ class TarWalker:
         :func:`passes_header_search`, and put the walk there when one does.
 
         The reader calls this where the walk ended on damage, or after a found
-        member that nothing confirms (from the block after its header). A seekable
-        walk seeks. A forward-only walk, and one whose stream is costly to seek back
-        (a codec stream), read through their window (:class:`_Window`), which from
-        the first search on keeps the last :data:`_FORWARD_HOLD` bytes the walk
-        read: the search reads them again, and the walk goes back to the found
+        member that nothing confirms (from the block after its header). Every walk reads
+        through its window from the first search on: a codec or forward-only one by
+        reading (:class:`_Window`), a plain file's by :class:`_FileWindow`, which reads
+        only what it is asked for. The window keeps the last :data:`_FORWARD_HOLD` bytes
+        the walk read: the search reads them again, and the walk goes back to the found
         header within them. Bytes a forward-only walk has read past and no longer
         keeps are not searched: they read as zeros, which never pass. With a header
         found, the walk's next :meth:`next_entry` parses it as it parses any header.
@@ -2391,11 +2391,11 @@ class TarWalker:
     def _look_ahead(self, pos: int, count: int) -> bytes | _HoldExceeded:
         """Up to ``count`` bytes from ``pos`` on, without moving the walk.
 
-        A seekable walk seeks; the next read seeks back anyway. A forward-only walk,
-        and a salvage walk whose stream is costly to seek back, read through their
-        window (:class:`_Window`), which keeps the bytes for the walk's later reads,
-        so the member's data stays readable through :meth:`open_data`, and copies out
-        only the ``count`` bytes asked for. Such a walk looks no further than
+        A seekable walk with no window seeks; the next read seeks back anyway. A
+        forward-only walk, and a random-access salvage walk once it has a window, read
+        through their window (:class:`_Window`), which keeps the bytes for the walk's
+        later reads, so the member's data stays readable through :meth:`open_data`, and
+        copies out only the ``count`` bytes asked for. Such a walk looks no further than
         :data:`_FORWARD_HOLD` bytes past where it stands, the span a RAR pipe holds
         (the maintainer's ruling, 2026-11-21); past that it returns
         :data:`_HOLD_EXCEEDED`.
@@ -3346,14 +3346,27 @@ class _Window:
             self._start += drop
 
 
+# How many slices a plain file's window keeps (_FileSpan).
+_FILE_SLICES = 4
+
+
 class _FileSpan:
     """The bytes a :class:`_FileWindow` holds, as the offsets they span in a plain
-    file: nothing is read until a slice of them is asked for."""
+    file: nothing is read until a slice of them is asked for.
+
+    The last :data:`_FILE_SLICES` slices read stay in memory, and a slice that
+    starts inside one reads only what lies past it: a search that starts again just
+    after a found header reads again the window the search before read, and a codec
+    window serves that from its buffer (review K1 on #1889: a flood of found
+    headers read the file once per header). More than one, because the look at the
+    block after each found member's data reads elsewhere between two searches. Each
+    slice is one asked for: a search's window, a look's step or a header."""
 
     def __init__(self, inner: BinaryIO, start: int, length: int = 0) -> None:
         self._inner = inner
         self.start = start
         self.length = length
+        self._slices: list[tuple[int, bytes]] = []
 
     def __len__(self) -> int:
         return self.length
@@ -3362,8 +3375,36 @@ class _FileSpan:
         lo, hi, _ = span.indices(self.length)
         if hi <= lo:
             return b""
-        self._inner.seek(self.start + lo)
-        return self._inner.read(hi - lo)
+        first, stop = self.start + lo, self.start + hi
+        slices = self._slices
+        for i, (at, held) in enumerate(slices):
+            if at <= first < at + len(held):
+                head = held[first - at : stop - at]
+                if first + len(head) == stop:
+                    if i:
+                        slices.insert(0, slices.pop(i))
+                    return head
+                del slices[i]
+                out = head + self._read(at + len(held), stop)
+                break
+        else:
+            out = self._read(first, stop)
+        slices.insert(0, (first, out))
+        del slices[_FILE_SLICES:]
+        return out
+
+    def _read(self, first: int, stop: int) -> bytes:
+        """The file's bytes from ``first`` to ``stop``, fewer only where it ends: a
+        read that comes back short is read on (review K2 on #1889)."""
+        inner = self._inner
+        inner.seek(first)
+        out = bytearray()
+        while len(out) < stop - first:
+            data = inner.read(stop - first - len(out))
+            if not data:
+                break
+            out += data
+        return bytes(out)
 
     def __iadd__(self, data: bytes) -> Self:
         # The codec window's read-through appends what it read; a file window

@@ -535,8 +535,11 @@ Choices made while building PR 3, and where it departs from the decisions above:
   probe of a data end or of the next header reads forward only past what earlier
   probes read, and stops at the end once one reached it; each `search_forward` call
   starts with a 4 KiB window and doubles it up to 1 MiB, so a search started again
-  just after an unconfirmed member reads what it needs; and the skip past that
-  member's data waits for the walk's next read (`ForwardStream._skip_later`), which
+  just after an unconfirmed member reads what it needs (a TAR walk's search starts with
+  the full 1 MiB window, served again from the window's memory: a codec window's buffer,
+  or on a plain file the last slice `_FileSpan` read, so a flood of found headers reads
+  the file a few times, not once per header, review K1 on PR 1889); and the skip past
+  that member's data waits for the walk's next read (`ForwardStream._skip_later`), which
   the move back to search on drops.
 - **CPIO damage at the first header**: its magic still names the variant (detection
   needed it), so the search runs for that variant. Binary CPIO has no search.
