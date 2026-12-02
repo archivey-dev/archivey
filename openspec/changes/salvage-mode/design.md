@@ -375,15 +375,18 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     archive-wide ratio refusal, after which pass 2 decodes only offsets the guard
     already judged and a read past the refused one raises again), the members first in
     archive order win, as in a one-pass walk: pass 1 stops there, and pass 2 still lists
-    what it finds in the gaps before it, dropping the held member furthest in the
-    archive to make room for each; the listing then ends in the limit's error (review
-    C4, K5, K7 on #1889). The headers pass 2 parses do not count the held members
-    against `max_metadata_bytes`, which give way to them; the hold after the parse
-    enforces the cap, so a header being parsed and the held members can together reach
-    twice the cap until that hold evicts or refuses (review K10). A refusal in pass 2
-    that no hold makes room for ends it as in pass 1, and nothing past where pass 2
-    stood is listed (review C9, K9). An exception out of a caller's callback is not a
-    limit: it leaves the read at once (review C11). The search after a header the look
+    what it finds in the gaps before it, dropping what pass 1 keeps furthest in the
+    archive to make room for each (a held member, or the offset of a header its search
+    found, `_drop_furthest`); the listing then ends in the limit's error (review C4,
+    K5, K7, C15 on #1889). A header pass 2 parses is held to what is left of
+    `max_metadata_bytes`, everything pass 1 keeps counted: where its extended header or
+    sparse map does not fit, what pass 1 keeps past the header is dropped, furthest
+    first, before those bytes are read, so the total never passes the cap (review C12).
+    A member whose data ends where a dropped offset was is not listed: that offset may
+    have confirmed it. A refusal in pass 2 that dropping cannot make room for ends it as
+    in pass 1, and nothing past where pass 2 stood is listed (review C9, K9). An
+    exception out of a caller's callback or logging handler is not a limit: it leaves
+    the read at once (review C11, C13). The search after a header the look
     found does not count the bytes the look counted (review C8). Where
     `max_search_bytes` stops a search, nothing past that offset is listed, a member pass
     1 held there included, as the `search_limit` record says (review C1 on #1889). Pass

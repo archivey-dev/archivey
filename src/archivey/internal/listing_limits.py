@@ -252,6 +252,14 @@ class ListingLimitTracker:
         self.metadata_bytes = next_bytes
         self._walk_bytes += nbytes
 
+    def release_walk(self, nbytes: int) -> None:
+        """Take off ``nbytes`` of what :meth:`charge_walk` charged, which the walk
+        no longer keeps."""
+        assert 0 <= nbytes <= self._walk_bytes, (nbytes, self._walk_bytes)
+        self.metadata_bytes -= nbytes
+        self._walk_bytes -= nbytes
+        self._uncharge_outward(nbytes)
+
     def keep(self, nbytes: int, what: str) -> None:
         """Charge ``nbytes`` a reader keeps for as long as it is open (tables its
         member reads need) to ``max_metadata_bytes``, with the members and what the

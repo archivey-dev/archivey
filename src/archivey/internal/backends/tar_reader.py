@@ -123,7 +123,7 @@ from archivey.internal.base_reader import (
 from archivey.internal.callback_scope import raised_by_callback
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
-from archivey.internal.listing_limits import TEXT_ENTRY_BYTES
+from archivey.internal.listing_limits import TEXT_ENTRY_BYTES, metadata_limit_error
 from archivey.internal.logs import (
     backends as backends_logger,
     integrity as integrity_logger,
@@ -808,6 +808,11 @@ class _SalvageWalk:
     # raised once the members before ``cutoff``, in archive order, are listed.
     refused: ResourceLimitError | None = None
     cutoff: int | None = None
+    # The offsets ``_note_found`` charged, in order: what ``_drop_furthest`` can drop.
+    noted: list[int] = field(default_factory=list)
+    # The first offset it dropped from ``known``: a member whose data ends there or
+    # past it can no longer be confirmed as in a listing without the limit.
+    forgot_from: int | None = None
 
     def search_starts(self, walker: TarWalker) -> None:
         """Before a search: the found chain before it, if not confirmed, changed
@@ -971,9 +976,6 @@ class TarReader(BaseArchiveReader):
         # (``_SalvageWalk.trusted``): their data ends quietly where the stream ends
         # (TarWalker.open_data, ``quiet_end``).
         self._trusted_spans: set[int] = set()
-        # While the second salvage pass runs: the members held for the listing give
-        # way to the headers it parses (_header_budget).
-        self._held_give_way = False
         try:
             self._stream = self._open_byte_stream(
                 source, format, streaming, member_streams=member_streams
@@ -1185,21 +1187,15 @@ class TarReader(BaseArchiveReader):
         listing has not yet retained. Every TAR accounting path enforces the cap, so
         the total never exceeds it (only a link target read on request is weighed
         without enforcing, and a TAR link's target is in its header). During the
-        second salvage pass the held members are left out, so a header being parsed
-        and the held members can together reach twice the cap, until the hold after
-        the parse evicts or refuses (review K10 on #1889).
+        second salvage pass what the first pass keeps past the header being parsed
+        is dropped to make room for it before its bytes are read (``_make_room``),
+        so the total stays within the cap there too (review C12 on #1889).
         """
         cap = self._config.listing_limits.max_metadata_bytes
         if cap is None:
             return None
         counted = self._listing_tracker.metadata_bytes
         assert counted <= cap, (counted, cap)
-        if self._held_give_way:
-            # The second salvage pass parses headers before the members the first
-            # pass held after them: those give way to it (_hold_found), so they do
-            # not count here. The hold after the parse still enforces the cap
-            # (review C9 on #1889).
-            counted -= self._listing_tracker.held_bytes
         return (cap - counted, cap)
 
     @override
@@ -1416,8 +1412,8 @@ class TarReader(BaseArchiveReader):
                 salvage.begin(entry, last_member, index)
                 entry = self._salvage_next(walker, start, salvage)
             except ResourceLimitError as exc:
-                # A caller's callback raised it: it leaves the read here (review
-                # C11 on #1889).
+                # A caller's callback or logging handler raised it: it leaves the
+                # read here (review C11, C13 on #1889).
                 if not held or raised_by_callback(exc) or from_source_callback(exc):
                     raise
                 self._first_pass_refused(exc, salvage, held)
@@ -1426,11 +1422,16 @@ class TarReader(BaseArchiveReader):
             # Where the first pass's read reached the stream's end inside a search,
             # no step saw the clean end: the zeros it read there say where it is.
             salvage.clean_span = walker.clean_end_span()
-            self._held_give_way = True
+            # What the first pass keeps past a header the second pass parses gives
+            # way to it, furthest first, before the header's bytes are read: the
+            # members first in archive order win (review C12, C15 on #1889).
+            walker.make_room = lambda nbytes, at: self._make_room(
+                salvage, held, nbytes, at
+            )
             try:
                 held += self._second_pass(walker, salvage, held)
             finally:
-                self._held_give_way = False
+                walker.make_room = None
             held.sort(key=lambda item: item.found.offset)
         limit_at = self._salvage_mode.limit_at if self._salvage_mode.enabled else None
         if salvage.cutoff is not None:
@@ -1600,6 +1601,7 @@ class TarReader(BaseArchiveReader):
             _FOUND_OFFSET_BYTES, "offsets of headers the salvage search found"
         )
         salvage.known.add(found)
+        bisect.insort(salvage.noted, found)
 
     def _check_found(
         self, walker: TarWalker, entry: TarEntry, salvage: _SalvageWalk
@@ -1659,6 +1661,13 @@ class TarReader(BaseArchiveReader):
                 or pos == salvage.clean_end
                 or (span is not None and span[0] <= pos <= span[1])
             )
+            forgot = salvage.forgot_from
+            if not looked and forgot is not None and pos >= forgot:
+                # A found offset there was dropped to make room (_drop_furthest):
+                # without the limit it may have confirmed this member, so the listing
+                # ends before it, in the limit's error.
+                assert salvage.refused is not None
+                raise salvage.refused
         # ``None``: a forward-only walk cannot see the block after the data within
         # the span it holds. The member's size is then trusted: the walk reads
         # on through its data. When the block there does not confirm the member, or
@@ -1863,17 +1872,67 @@ class TarReader(BaseArchiveReader):
             except ResourceLimitError as exc:
                 if salvage.refused is None:
                     salvage.refused = exc
-                if not held or held[-1].found.offset <= offset:
+                if self._drop_furthest(salvage, held, offset) is None:
                     break
-                last = held.pop()
-                self._listing_tracker.release(last.entry)
-                salvage.cutoff = last.found.offset
                 continue
             return True
         salvage.cutoff = (
             offset if salvage.cutoff is None else min(salvage.cutoff, offset)
         )
         return False
+
+    def _drop_furthest(
+        self, salvage: _SalvageWalk, held: list[_Held], past: int
+    ) -> int | None:
+        """Drop what the first pass keeps for the listing furthest in the archive
+        past offset ``past``, to make room for what lies before it: the members
+        first in archive order win, as in a one-pass listing (review C4, C15 on
+        #1889). That is the last held entry, or the last offset of a header its
+        search found (``_note_found``), whichever lies further. Nothing from its
+        offset on is listed (``_SalvageWalk.cutoff``), and the listing ends in the
+        limit's error. Returns the bytes freed, or ``None`` when nothing lies past
+        ``past``."""
+        held_at = held[-1].found.offset if held else -1
+        noted_at = salvage.noted[-1] if salvage.noted else -1
+        at = max(held_at, noted_at)
+        if at <= past:
+            return None
+        tracker = self._listing_tracker
+        before = tracker.metadata_bytes
+        if held_at == at:
+            tracker.release(held.pop().entry)
+        else:
+            salvage.noted.pop()
+            tracker.release_walk(_FOUND_OFFSET_BYTES)
+            salvage.known.discard(at)
+            salvage.sorted_known = None
+            salvage.forgot_from = (
+                at if salvage.forgot_from is None else min(salvage.forgot_from, at)
+            )
+        salvage.cutoff = at if salvage.cutoff is None else min(salvage.cutoff, at)
+        if salvage.refused is None:
+            cap = self._config.listing_limits.max_metadata_bytes
+            assert cap is not None
+            salvage.refused = metadata_limit_error(
+                cap, f"what salvage held from offset {at} on gave way to earlier data"
+            )
+        return before - tracker.metadata_bytes
+
+    def _make_room(
+        self, salvage: _SalvageWalk, held: list[_Held], nbytes: int, at: int
+    ) -> int:
+        """Free at least ``nbytes`` of what the listing retains for a header the
+        second pass parses at offset ``at`` (:data:`MakeRoom`), dropping what the
+        first pass keeps past it, furthest first (:meth:`_drop_furthest`). Returns
+        the bytes freed, fewer when nothing more lies past ``at``: the header's
+        parse is then refused, and nothing from it on is listed."""
+        freed = 0
+        while freed < nbytes:
+            dropped = self._drop_furthest(salvage, held, at)
+            if dropped is None:
+                break
+            freed += dropped
+        return freed
 
     def _second_pass(
         self, walker: TarWalker, salvage: _SalvageWalk, held: list[_Held]

@@ -1324,6 +1324,11 @@ Budget = tuple[int, int] | None
 """``(bytes left, cap)`` of ``max_metadata_bytes`` for one member's headers, or
 ``None`` for no limit."""
 
+MakeRoom = Callable[[int, int], int]
+"""``make_room(nbytes, offset)``: free at least ``nbytes`` of what the listing
+retains, dropping only what lies past ``offset``, where the chain being parsed
+starts; returns the bytes freed, fewer when nothing more lies past it."""
+
 
 class _Charger:
     """The :data:`Charge` of one member: its extended headers and sparse map draw on
@@ -1332,17 +1337,24 @@ class _Charger:
 
     ``lacks`` is set for a chain a salvage search found
     (:meth:`TarWalker._ends_before`):
-    see :meth:`claim`."""
+    see :meth:`claim`. ``make_room`` (:data:`MakeRoom`), with ``at`` where the
+    chain starts, is asked to free what a charge lacks before it is refused."""
 
-    __slots__ = ("_lacks", "_name", "_raw_name", "cap", "left")
+    __slots__ = ("_at", "_lacks", "_make_room", "_name", "_raw_name", "cap", "left")
 
     def __init__(
-        self, budget: Budget, lacks: Callable[[int], bool] | None = None
+        self,
+        budget: Budget,
+        lacks: Callable[[int], bool] | None = None,
+        make_room: MakeRoom | None = None,
+        at: int = 0,
     ) -> None:
         self.left, self.cap = budget if budget is not None else (-1, -1)
         self._name: str | None = "a TAR member"
         self._raw_name = b""
         self._lacks = lacks
+        self._make_room = make_room
+        self._at = at
 
     @property
     def name(self) -> str:
@@ -1359,6 +1371,8 @@ class _Charger:
     def __call__(self, nbytes: int, what: str) -> None:
         if self.cap < 0:
             return
+        if nbytes > self.left and self._make_room is not None:
+            self.left += self._make_room(nbytes - self.left, self._at)
         if nbytes > self.left:
             raise ResourceLimitError(
                 f"Listing limit reached: max_metadata_bytes={self.cap} ({what} of "
@@ -1378,21 +1392,22 @@ class _Charger:
         or past where the walk knows the stream ends), the chain names no member:
         :class:`TruncatedError`, which the search passes over as any found chain
         that does not parse. Anywhere else, and when the walk cannot tell without
-        reading, the limit stays a limit, as in the default walk.
+        reading, the limit stays a limit, as in the default walk. That is decided
+        before anything is dropped to make room for the claim.
         """
-        try:
-            self(nbytes, what)
-        except ResourceLimitError:
-            lacks = self._lacks
-            if lacks is None or not (
-                (within is not None and needs > within) or lacks(needs)
-            ):
-                raise
+        lacks = self._lacks
+        if (
+            0 <= self.cap
+            and self.left < nbytes
+            and lacks is not None
+            and ((within is not None and needs > within) or lacks(needs))
+        ):
             raise TruncatedError(
                 f"TAR archive: {what} of {self.name}, found by salvage's header "
                 f"search, needs data up to offset {needs}, more than the archive "
                 "holds there"
-            ) from None
+            )
+        self(nbytes, what)
 
 
 class _Chain:
@@ -1540,6 +1555,9 @@ class TarWalker:
         # 100-byte name field (no NUL in it).
         self._found_at = -1
         self.found_name_full = False
+        # Salvage mode's second pass: what the reader drops, past the chain being
+        # parsed, to make room for its headers (_Charger, MakeRoom).
+        self.make_room: MakeRoom | None = None
         # The PAX global records in force where the last chain read starts: what a
         # salvage re-walk compares (TarReader._rewalk).
         self.chain_records = GlobalRecords(self._global, self._global_view, False)
@@ -2171,7 +2189,10 @@ class TarWalker:
         # A chain a salvage search found: a limit its numbers hit is checked against
         # what the archive holds (_Charger.claim).
         charge = _Charger(
-            budget, self._ends_before if offset == self._found_at else None
+            budget,
+            self._ends_before if offset == self._found_at else None,
+            self.make_room,
+            offset,
         )
         # Two facts the last call left for this one's first block.
         unchecked = self._unchecked_data_end
