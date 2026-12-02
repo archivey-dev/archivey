@@ -2143,6 +2143,36 @@ def test_a_decoder_ratio_refusal_in_the_first_pass_keeps_the_held_members() -> N
     assert "m29" in names
 
 
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_the_second_pass_parses_a_pax_header_in_the_room_later_members_hold(
+    codec: str | None,
+) -> None:
+    """A PAX global header in the first gap is parsed within what the listing has
+    not retained, the members the first pass held after the gap not counted: they
+    give way to the earlier members, so the listing is the start of the one
+    without a limit, then the limit's error (review C9 on #1889: the header's
+    parse failed first, and only ``a`` and ``liar1`` were listed)."""
+    data = _two_gaps({"uname": "local-owner"})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    lifted = DecoderLimits(max_ratio=None)
+
+    def names(limits: ListingLimits) -> tuple[list[str], ArchiveyError | None]:
+        config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError as exc:
+                return out, exc
+        return out, None
+
+    limited, error = names(ListingLimits(max_metadata_bytes=512))
+    assert isinstance(error, ResourceLimitError)
+    assert limited == names(ListingLimits())[0][: len(limited)]
+    assert limited[:5] == ["a", "liar1", "s0", "s1", "s2"]
+
+
 def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> None:
     """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
     the caller's, not a listing limit: it leaves the read where it is raised,
