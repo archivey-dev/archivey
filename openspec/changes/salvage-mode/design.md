@@ -382,6 +382,14 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     `max_metadata_bytes`, everything pass 1 keeps counted: where its extended header or
     sparse map does not fit, what pass 1 keeps past the header is dropped, furthest
     first, before those bytes are read, so the total never passes the cap (review C12).
+    The two passes' own bookkeeping takes room under the cap too: each found offset
+    counts 64 bytes and each held member its estimate at hold time. Under a tight
+    `max_metadata_bytes` (about 1 KiB or less), a listing can therefore end in the
+    limit's error a few members sooner than one pass would: in a sweep of 1,200 capped
+    listings (300 generated archives, caps 16 to 1,200 bytes), 46 listed fewer members
+    than the one-pass walk on `main`. The listing is still a prefix of the uncapped one
+    and ends in the limit's error. The maintainer accepted this trade-off on 2026-12-02
+    (#1889) over making the bookkeeping give way to members entirely.
     A member whose data ends where a dropped offset was is not listed: that offset may
     have confirmed it. A refusal in pass 2 that dropping cannot make room for ends it as
     in pass 1, and nothing past where pass 2 stood is listed (review C9, K9). Only a
