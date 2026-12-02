@@ -971,6 +971,9 @@ class TarReader(BaseArchiveReader):
         # (``_SalvageWalk.trusted``): their data ends quietly where the stream ends
         # (TarWalker.open_data, ``quiet_end``).
         self._trusted_spans: set[int] = set()
+        # While the second salvage pass runs: the members held for the listing give
+        # way to the headers it parses (_header_budget).
+        self._held_give_way = False
         try:
             self._stream = self._open_byte_stream(
                 source, format, streaming, member_streams=member_streams
@@ -1188,6 +1191,12 @@ class TarReader(BaseArchiveReader):
             return None
         counted = self._listing_tracker.metadata_bytes
         assert counted <= cap, (counted, cap)
+        if self._held_give_way:
+            # The second salvage pass parses headers before the members the first
+            # pass held after them: those give way to it (_hold_found), so they do
+            # not count here. The hold after the parse still enforces the cap
+            # (review C9 on #1889).
+            counted -= self._listing_tracker.held_bytes
         return (cap - counted, cap)
 
     @override
@@ -1414,7 +1423,11 @@ class TarReader(BaseArchiveReader):
             # Where the first pass's read reached the stream's end inside a search,
             # no step saw the clean end: the zeros it read there say where it is.
             salvage.clean_span = walker.clean_end_span()
-            held += self._second_pass(walker, salvage, held)
+            self._held_give_way = True
+            try:
+                held += self._second_pass(walker, salvage, held)
+            finally:
+                self._held_give_way = False
             held.sort(key=lambda item: item.found.offset)
         limit_at = self._salvage_mode.limit_at if self._salvage_mode.enabled else None
         if salvage.cutoff is not None:
@@ -1876,65 +1889,84 @@ class TarReader(BaseArchiveReader):
         rewalked: GlobalRecords | None = None
         gaps = salvage.gaps
         for number, gap in enumerate(gaps):
-            at_start, rewalked = rewalked, None
-            gap_stop = gap.stop
-            if salvage.cutoff is not None and gap.start >= salvage.cutoff:
-                # The listing limit lists nothing from here (_hold_found).
-                break
-            if gap_stop <= reached:
-                continue
-            if gap.start >= reached:
-                # A global header the first pass read after this gap does not
-                # apply to what the search finds in it. A walk that ran on into the
-                # gap from the one before has the state in force already.
-                salvage.enter_gap(walker, gap.state, at_start)
-            start = max(gap.start, reached)
-            salvage.gap = (start, gap_stop)
-            confirmed_end: int | None = None
+            # A ResourceLimitError here that the holds did not make room for (a
+            # charge of the re-walk's parse, say) ends the pass as in the first
+            # one: what it listed before it stays (review C9 on #1889).
             try:
-                with self._salvage_mode.revisiting(layer, start, gap_stop):
-                    entry = self._salvage_next(walker, start, salvage, end=gap_stop)
-                    while entry is not None:
-                        found = self._check_found(walker, entry, salvage)
-                        if not self._hold_found(entry, found, salvage, held):
-                            break
-                        out.append(_Held(entry, found, None))
-                        confirmed_end = None
-                        if found.search_from is None:
-                            confirmed_end = walker.position
-                        if found.search_from is not None:
+                at_start, rewalked = rewalked, None
+                gap_stop = gap.stop
+                if salvage.cutoff is not None and gap.start >= salvage.cutoff:
+                    # The listing limit lists nothing from here (_hold_found).
+                    break
+                if gap_stop <= reached:
+                    continue
+                if gap.start >= reached:
+                    # A global header the first pass read after this gap does not
+                    # apply to what the search finds in it. A walk that ran on into the
+                    # gap from the one before has the state in force already.
+                    salvage.enter_gap(walker, gap.state, at_start)
+                start = max(gap.start, reached)
+                salvage.gap = (start, gap_stop)
+                confirmed_end: int | None = None
+                try:
+                    with self._salvage_mode.revisiting(layer, start, gap_stop):
+                        entry = self._salvage_next(walker, start, salvage, end=gap_stop)
+                        while entry is not None:
+                            found = self._check_found(walker, entry, salvage)
+                            if not self._hold_found(entry, found, salvage, held):
+                                break
+                            out.append(_Held(entry, found, None))
+                            confirmed_end = None
+                            if found.search_from is None:
+                                confirmed_end = walker.position
+                            if found.search_from is not None:
+                                entry = self._salvage_next(
+                                    walker, found.search_from, salvage, end=gap_stop
+                                )
+                                continue
+                            reached = max(reached, walker.position)
+                            if walker.position >= gap_stop:
+                                break
+                            step = self._salvage_step(walker, salvage)
+                            if isinstance(step, TarEntry):
+                                entry = step
+                                continue
+                            after = self._salvage_start(walker, step, salvage)
+                            if after is None:
+                                break
                             entry = self._salvage_next(
-                                walker, found.search_from, salvage, end=gap_stop
+                                walker, after, salvage, end=gap_stop
                             )
-                            continue
-                        reached = max(reached, walker.position)
-                        if walker.position >= gap_stop:
-                            break
-                        step = self._salvage_step(walker, salvage)
-                        if isinstance(step, TarEntry):
-                            entry = step
-                            continue
-                        after = self._salvage_start(walker, step, salvage)
-                        if after is None:
-                            break
-                        entry = self._salvage_next(walker, after, salvage, end=gap_stop)
-            finally:
-                salvage.gap = None
-            if salvage.limit_reached:
+                finally:
+                    salvage.gap = None
+                if salvage.limit_reached:
+                    break
+                in_force = walker.global_records()
+                following = gaps[number + 1].start if number + 1 < len(gaps) else None
+                # A member the second pass confirmed whose data ends past the gap: the
+                # one-pass walk goes on there.
+                reached_at = (
+                    confirmed_end
+                    if confirmed_end is not None and confirmed_end >= gap_stop
+                    else None
+                )
+                rewalked = self._rewalk(
+                    walker, salvage, held, gap_stop, following, reached_at
+                )
+                walker.restore_global_records(in_force)
+            except ResourceLimitError as exc:
+                if raised_by_callback(exc) or from_source_callback(exc):
+                    raise
+                if salvage.refused is None:
+                    salvage.refused = exc
+                reached = max(
+                    self._salvage_mode.position(layer),
+                    out[-1].found.offset + 1 if out else gap.start,
+                )
+                salvage.cutoff = (
+                    reached if salvage.cutoff is None else min(salvage.cutoff, reached)
+                )
                 break
-            in_force = walker.global_records()
-            following = gaps[number + 1].start if number + 1 < len(gaps) else None
-            # A member the second pass confirmed whose data ends past the gap: the
-            # one-pass walk goes on there.
-            reached_at = (
-                confirmed_end
-                if confirmed_end is not None and confirmed_end >= gap_stop
-                else None
-            )
-            rewalked = self._rewalk(
-                walker, salvage, held, gap_stop, following, reached_at
-            )
-            walker.restore_global_records(in_force)
         walker.restore_global_records(final)
         return out
 

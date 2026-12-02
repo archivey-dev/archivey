@@ -363,6 +363,12 @@ class ListingLimitTracker:
         self.member_count = next_count
         self.metadata_bytes = next_bytes
 
+    @property
+    def held_bytes(self) -> int:
+        """What the members held now (:meth:`hold`) count against
+        ``max_metadata_bytes``."""
+        return self._held_bytes
+
     def release_member(self, member: ArchiveMember) -> None:
         """Take off what :meth:`hold_member` charged for ``member``, if it is held."""
         self.release(member)
