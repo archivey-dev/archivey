@@ -91,6 +91,7 @@ from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     ReadError,
+    ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
@@ -802,6 +803,10 @@ class _SalvageWalk:
     # first pass (``_note_found`` returns inside a gap, and the re-walk does not
     # search), so every re-walk shares it (review K18).
     sorted_known: list[int] | None = None
+    # The listing limit's refusal of a held entry (``_TarReader._hold_found``),
+    # raised once the members before ``cutoff``, in archive order, are listed.
+    refused: ResourceLimitError | None = None
+    cutoff: int | None = None
 
     def search_starts(self, walker: TarWalker) -> None:
         """Before a search: the found chain before it, if not confirmed, changed
@@ -1350,7 +1355,11 @@ class TarReader(BaseArchiveReader):
                     found = self._check_found(walker, entry, salvage)
                     search_from = found.search_from
                     if defer:
-                        self._hold_entry(entry)
+                        if not self._hold_found(entry, found, salvage, held):
+                            # The listing limit: the second pass may still list
+                            # members before this one, in the gaps.
+                            entry = None
+                            break
                         held.append(_Held(entry, found, walker.chain_records))
                     else:
                         last_member = self._to_member(entry, index)
@@ -1391,10 +1400,12 @@ class TarReader(BaseArchiveReader):
             held += self._second_pass(walker, salvage, held)
             held.sort(key=lambda item: item.found.offset)
         limit_at = self._salvage_mode.limit_at if self._salvage_mode.enabled else None
+        if salvage.cutoff is not None:
+            limit_at = min(salvage.cutoff, limit_at or salvage.cutoff)
         if limit_at is not None:
             # The search stopped there for max_search_bytes, which lists nothing
-            # after it: a member the first pass found past it is dropped (review
-            # C1 on #1889).
+            # after it, or the listing limit holds nothing more from there: a
+            # member the first pass found past it is dropped (review C1 on #1889).
             for item in held:
                 if item.found.offset >= limit_at:
                     self._listing_tracker.release(item.entry)
@@ -1405,6 +1416,8 @@ class TarReader(BaseArchiveReader):
             self._emit_found(member, index, item.found)
             yield member
             index += 1
+        if salvage.refused is not None:
+            raise salvage.refused
         self._refresh_member_levels()
         if self._salvage_mode.enabled:
             self._salvage_mode.finish()
@@ -1765,6 +1778,41 @@ class TarReader(BaseArchiveReader):
             name=entry.name.decode("utf-8", "replace"),
         )
 
+    def _hold_found(
+        self,
+        entry: TarEntry,
+        found: _Found,
+        salvage: _SalvageWalk,
+        held: list[_Held],
+    ) -> bool:
+        """Hold ``entry`` (:meth:`_hold_entry`), found at ``found.offset``, for the
+        listing after the second pass. Where the listing limits refuse it, the
+        members first in archive order win, as in a one-pass listing (review C4 on
+        #1889): the entry of ``held``, the first pass's, furthest in the archive
+        past this one is dropped to make room, and nothing from its offset on is
+        listed (``_SalvageWalk.cutoff``). ``False`` when nothing held lies past
+        this entry, or it lies past the cutoff: it is not listed, and the walk
+        searches no further. The listing raises the first refusal once the
+        members before the cutoff are listed (``_SalvageWalk.refused``)."""
+        offset = found.offset
+        while salvage.cutoff is None or offset < salvage.cutoff:
+            try:
+                self._hold_entry(entry)
+            except ResourceLimitError as exc:
+                if salvage.refused is None:
+                    salvage.refused = exc
+                if not held or held[-1].found.offset <= offset:
+                    break
+                last = held.pop()
+                self._listing_tracker.release(last.entry)
+                salvage.cutoff = last.found.offset
+                continue
+            return True
+        salvage.cutoff = (
+            offset if salvage.cutoff is None else min(salvage.cutoff, offset)
+        )
+        return False
+
     def _second_pass(
         self, walker: TarWalker, salvage: _SalvageWalk, held: list[_Held]
     ) -> list[_Held]:
@@ -1807,7 +1855,8 @@ class TarReader(BaseArchiveReader):
                     entry = self._salvage_next(walker, start, salvage, end=gap_stop)
                     while entry is not None:
                         found = self._check_found(walker, entry, salvage)
-                        self._hold_entry(entry)
+                        if not self._hold_found(entry, found, salvage, held):
+                            break
                         out.append(_Held(entry, found, None))
                         confirmed_end = None
                         if found.search_from is None:
@@ -1830,7 +1879,7 @@ class TarReader(BaseArchiveReader):
                         entry = self._salvage_next(walker, after, salvage, end=gap_stop)
             finally:
                 salvage.gap = None
-            if salvage.limit_reached:
+            if salvage.limit_reached or salvage.refused is not None:
                 break
             in_force = walker.global_records()
             following = gaps[number + 1].start if number + 1 < len(gaps) else None
@@ -1968,8 +2017,11 @@ class TarReader(BaseArchiveReader):
                 salvage.stops = None
             changed = True
             self._listing_tracker.release(old.entry)
-            self._hold_entry(entry)
-            held[index] = _Held(entry, found, records)
+            del held[index]
+            if not self._hold_found(entry, found, salvage, held):
+                return None
+            held.insert(index, _Held(entry, found, records))
+            end = min(end, len(held))
             index += 1
             if found.search_from is None:
                 salvage.confirm()
