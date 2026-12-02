@@ -2652,6 +2652,47 @@ def test_a_logging_handlers_limit_error_leaves_the_read_at_once(kind: str) -> No
 
 
 @pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_log_record_factorys_limit_error_leaves_the_read_at_once(kind: str) -> None:
+    """A ``ResourceLimitError`` out of an application's log record factory is the
+    caller's, as one out of a logging handler is: the factory runs before any
+    handler, and archivey's call to its logger is the boundary (review C24 on
+    #1889: 20 more members and 20 more factory calls came first)."""
+    stop = _stop(kind)
+    made = logging.getLogRecordFactory()
+    calls_after: list[str] = []
+    raised = False
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        nonlocal raised
+        record = made(*args, **kwargs)
+        if not record.name.startswith("archivey"):
+            return record
+        if raised:
+            calls_after.append(record.getMessage())
+        elif "15817728" in record.getMessage():
+            raised = True
+            raise stop
+        return record
+
+    logging.setLogRecordFactory(factory)
+    yielded_after: list[str] = []
+    try:
+        with (
+            open_archive(io.BytesIO(_two_gaps()), salvage=True) as reader,
+            pytest.raises(ResourceLimitError) as info,
+        ):
+            for member, _ in reader.stream_members():
+                if raised:
+                    yielded_after.append(member.name)
+    finally:
+        logging.setLogRecordFactory(made)
+    assert raised
+    assert info.value is stop
+    assert calls_after == []
+    assert yielded_after == []
+
+
+@pytest.mark.parametrize("kind", ["own", "relayed"])
 def test_a_callers_sources_limit_error_leaves_the_read_at_once(kind: str) -> None:
     """A ``ResourceLimitError`` raised by the caller's own seekable stream, outside
     any callback, is the caller's: it leaves the read where it is raised, while the

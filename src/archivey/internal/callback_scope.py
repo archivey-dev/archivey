@@ -84,7 +84,8 @@ def is_own_refusal(exc: BaseException) -> bool:
 
 def from_callers_code(exc: BaseException) -> bool:
     """Whether ``exc`` left the caller's code: a callback run in
-    :class:`user_callback`, an application's logging handler (``logs``), or the
+    :class:`user_callback`, a logging call into the application's record factory,
+    filters or handlers (``logs``), or the
     source a reader reads (``ArchiveSource``: the caller's stream, a volume list's
     streams or an fsspec file system). It is the caller's, even when its
     type is one archivey raises itself (a ``ResourceLimitError``), and even when it
