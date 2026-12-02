@@ -717,14 +717,12 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         self._encoding = encoding
         # The Joliet tree's files by extent, and by extent and the ASCII runs of their
         # name, built the first time a Rock Ridge name is not UTF-8 and ``fallback_encoding``
-        # does not decode it; and the entries whose name was taken from their Joliet
-        # counterpart, by ``id()``, to report on the member. The keys are entries of
-        # ``self._volume``, which the reader holds for its whole life.
+        # does not decode it. The keys are entries of ``self._volume``, which the
+        # reader holds for its whole life.
         self._joliet_files: dict[int, list[IsoEntry]] | None = None
         self._joliet_files_by_runs: dict[
             tuple[int, tuple[str, ...]], list[IsoEntry]
         ] = {}
-        self._joliet_named: dict[int, IsoEntry] = {}
         # Each Rock Ridge directory's children by stored name, by ``id()`` of the
         # directory, built the first time a link target is followed through it, so
         # following many targets through one wide directory stays linear.
@@ -1022,14 +1020,16 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         stem, version = _strip_version(base, listed=True)
         return parent + sep + stem, version
 
-    def _version_order(self, item: tuple[str, bytes, object]) -> tuple[str, int]:
+    def _version_order(
+        self, item: tuple[str, bytes, IsoEntry, str | None]
+    ) -> tuple[str, int]:
         """Sort key putting each plain-ISO name's versions in ascending order."""
         presented, version = self._split_version(item[0])
         return presented, version or 0
 
     def _group_versions(
-        self, files: list[tuple[str, bytes, IsoEntry]]
-    ) -> list[tuple[str, bytes, IsoEntry]]:
+        self, files: list[tuple[str, bytes, IsoEntry, str | None]]
+    ) -> list[tuple[str, bytes, IsoEntry, str | None]]:
         """``files`` in record order, each name's versions together in ascending order.
 
         For Joliet. The versions of one name move to where its first record is, so the
@@ -1038,7 +1038,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         """
         first_at: dict[str, int] = {}
         keys: list[tuple[int, int]] = []
-        for index, (path, _, _) in enumerate(files):
+        for index, (path, _, _, _) in enumerate(files):
             presented, version = self._split_version(path)
             keys.append((first_at.setdefault(presented, index), version or 0))
         order = sorted(range(len(files)), key=keys.__getitem__)
@@ -1131,7 +1131,6 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         name, _ = _strip_version(_decode_joliet(ident), listed=False)
         if not _ascii_runs_match(raw, name):
             return None
-        self._joliet_named[id(entry)] = counterpart
         return name
 
     def _index_joliet_files(self, root: IsoEntry) -> None:
@@ -1214,10 +1213,16 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         if self._namespace == "rock_ridge":
             nm = _nm_name(entry)
             if nm is not None:
-                name = self._decode_bytes_name(nm, rr_entry=entry)
-                if id(entry) in self._joliet_named:
-                    return name, nm, ""
-                return name, nm, self._fallback_codec(nm)
+                # The same steps as ``_decode_bytes_name``, each giving its own
+                # provenance.
+                known = self._decode_known(nm)
+                if known is not None:
+                    return known, nm, self._fallback_codec(nm)
+                borrowed = self._joliet_name(entry, nm)
+                if borrowed is not None:
+                    return borrowed, nm, ""
+                escaped = nm.decode("utf-8", errors="surrogateescape")
+                return escaped, nm, "surrogateescape"
             ident = _iso_ident_name(entry)
             return self._decode_bytes_name(ident), ident, self._fallback_codec(ident)
         if self._namespace == "joliet":
@@ -1401,9 +1406,10 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         stack: list[tuple[str, bytes, IsoEntry, str | None]] = [("/", b"", root, None)]
         while stack:
             dirpath, raw_dirpath, directory, dir_fallback = stack.pop()
-            dirs: list[tuple[str, bytes, IsoEntry]] = []
-            files: list[tuple[str, bytes, IsoEntry]] = []
-            fallbacks: dict[int, str | None] = {}
+            # Each listing keeps its own name's provenance beside its path: two
+            # ``CL`` placeholders can resolve to one entry under different names.
+            dirs: list[tuple[str, bytes, IsoEntry, str | None]] = []
+            files: list[tuple[str, bytes, IsoEntry, str | None]] = []
             for child, named in self._children(directory, use_rr):
                 if (
                     use_rr
@@ -1417,32 +1423,31 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
                 raw_path = raw_name if dirpath == "/" else raw_dirpath + b"/" + raw_name
                 # A borrowed Joliet name ("") does not hide a codec a shallower
                 # component used: no codec decoded it, but one decoded the path.
-                fallbacks[id(child)] = (
-                    dir_fallback
-                    if fallback is None or (fallback == "" and dir_fallback)
-                    else fallback
+                if fallback is None or (fallback == "" and dir_fallback):
+                    fallback = dir_fallback
+                (dirs if child.is_dir else files).append(
+                    (path, raw_path, child, fallback)
                 )
-                (dirs if child.is_dir else files).append((path, raw_path, child))
             if self._namespace == "iso9660":
                 files.sort(key=self._version_order)
             elif self._namespace == "joliet":
                 files = self._group_versions(files)
             newest: dict[str, int] = {}
-            for path, _, _ in files:
+            for path, _, _, _ in files:
                 presented, version = self._split_version(path)
                 if version is not None:
                     newest[presented] = max(newest.get(presented, version), version)
-            for path, raw_path, entry in dirs:
-                yield path, raw_path, entry, False, fallbacks[id(entry)]
-            for path, raw_path, entry in files:
+            for path, raw_path, entry, fallback in dirs:
+                yield path, raw_path, entry, False, fallback
+            for path, raw_path, entry, fallback in files:
                 presented, version = self._split_version(path)
                 superseded = version is not None and version < newest[presented]
-                yield path, raw_path, entry, superseded, fallbacks[id(entry)]
-            for path, raw_path, entry in reversed(dirs):
+                yield path, raw_path, entry, superseded, fallback
+            for path, raw_path, entry, fallback in reversed(dirs):
                 if entry.children is None or entry.extent in seen_extents:
                     continue
                 seen_extents.add(entry.extent)
-                stack.append((path, raw_path, entry, fallbacks[id(entry)]))
+                stack.append((path, raw_path, entry, fallback))
 
     @override
     def iter_members(self) -> Iterator[MemberRecord[IsoEntry | UdfEntry]]:
@@ -2079,9 +2084,6 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         parts: list[str] = []
         for component in target.split(b"/"):
             here = self._rock_ridge_child(directory, component)
-            # ``_joliet_name`` registers ``here`` for the member's diagnostic, as the
-            # walk's own ``_entry_name`` does with the same entry and bytes, so which
-            # of the two runs first changes nothing.
             parts.append(self._decode_bytes_name(component, rr_entry=here))
             directory = here if here is not None and here.is_dir else None
         return "/".join(parts)

@@ -640,3 +640,32 @@ def test_an_iso_file_taking_joliet_under_an_escaped_dir_keeps_its_codec() -> Non
     names = _iso_names(data)
     assert names["only\udce9/"] == ("surrogateescape", ["surrogateescape"])
     assert names["only\udce9/naïve.txt"] == ("surrogateescape", ["surrogateescape"])
+
+
+def test_two_iso_placeholders_of_one_directory_keep_their_own_codecs() -> None:
+    """Two sibling Rock Ridge ``CL`` placeholders that point at one relocated
+    directory list it twice, once under each placeholder's name. Each listing keeps
+    the codec of its own name: the escaped one carries ``surrogateescape``, the
+    UTF-8 one none, whichever of the two the walk reaches last."""
+    pycdlib = pytest.importorskip("pycdlib")
+
+    iso = pycdlib.PyCdlib()
+    iso.new(interchange_level=3, rock_ridge="1.09")
+    path = ""
+    for depth in range(1, 8):
+        path += f"/L{depth}"
+        iso.add_directory(path, rr_name=f"l{depth}")
+    iso.add_directory(path + "/X", rr_name="x#")
+    iso.add_directory(path + "/Y", rr_name="yy")
+    out = io.BytesIO()
+    iso.write_fp(out)
+    iso.close()
+    data = bytearray(out.getvalue().replace(b"x#", b"x\xe9"))
+    # Point the second placeholder's CL at the first one's relocated directory.
+    first = data.index(b"CL\x0c\x01")
+    second = data.index(b"CL\x0c\x01", first + 1)
+    data[second + 4 : second + 12] = data[first + 4 : first + 12]
+    names = _iso_names(bytes(data))
+    prefix = "/".join(f"l{depth}" for depth in range(1, 8))
+    assert names[f"{prefix}/x\udce9/"] == ("surrogateescape", ["surrogateescape"])
+    assert names[f"{prefix}/yy/"] == (None, [])
