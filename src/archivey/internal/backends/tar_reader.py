@@ -1414,8 +1414,10 @@ class TarReader(BaseArchiveReader):
             except ResourceLimitError as exc:
                 # Only a refusal of archivey's own limits is recovered from: one
                 # out of a callback, a logging handler or the caller's source leaves
-                # the read here (review C11, C13, C18 on #1889).
-                if not held or not is_own_refusal(exc):
+                # the read here (review C11, C13, C18 on #1889). It is recovered
+                # from while a gap before it is still to search, whether or not a
+                # member is held yet (review C20).
+                if not (held or salvage.gaps) or not is_own_refusal(exc):
                     raise
                 self._first_pass_refused(exc, salvage, held)
                 break
@@ -1835,8 +1837,10 @@ class TarReader(BaseArchiveReader):
     def _first_pass_refused(
         self, exc: ResourceLimitError, salvage: _SalvageWalk, held: list[_Held]
     ) -> None:
-        """End the first pass at a ``ResourceLimitError`` while it holds members:
-        a listing limit (a held member, a found header's offset), or a decoder's
+        """End the first pass at a ``ResourceLimitError`` while it holds members
+        or has left a gap: a listing limit (a held member, a found header's
+        offset, which can come before any member is held; review C20 on #1889),
+        or a decoder's
         archive-wide ratio refusal. The second pass still searches the gaps before
         it, and the listing lists what it can hold up to where the first pass's
         search had reached, then raises ``exc`` (:meth:`_hold_found`). After a
@@ -1844,10 +1848,9 @@ class TarReader(BaseArchiveReader):
         ratio guard already judged, and a read past the refused offset raises
         again (review K7 on #1889). No ``revisiting`` block is open, so the
         position is the first pass's own."""
-        stood = max(
-            self._salvage_mode.position(self._salvage_layer),
-            held[-1].found.offset + 1,
-        )
+        stood = self._salvage_mode.position(self._salvage_layer)
+        if held:
+            stood = max(stood, held[-1].found.offset + 1)
         self._pass_refused(exc, salvage, stood)
 
     def _hold_found(
