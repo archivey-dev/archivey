@@ -1250,6 +1250,10 @@ class _PluginAdapter(BaseArchiveReader):
         finally:
             with collector.member_ids_from(first), quiet():
                 reader.close()
+            # The reader does not own its source: the view of the outer file it
+            # read is closed here (review A2 on #1774).
+            if seekable:
+                data.close()
 
     def _nested_config(self) -> ArchiveyConfig:
         """The configuration of a reader inside this one: this one's, with

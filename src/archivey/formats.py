@@ -611,6 +611,10 @@ class ForwardStream:
         self._taken = None
         left = taken.end - self._offset
         taken.ended = True
+        if isinstance(taken, _TakenView):
+            # Nothing reads a view once the walk is past its bytes (review A2 on
+            # #1774), also when the inner reader stopped before its own close.
+            taken.close()
         if left:
             self._skip_fn(self._offset, left)
             self._offset += left
