@@ -304,10 +304,13 @@ What is ISO-specific in turning a record into a member:
   record's name does, so a link keeps naming its target's member; an absolute target
   points outside the image and stays escaped. For a borrowed Joliet name the
   `MEMBER_NAME_FALLBACK_ENCODING` context leaves `fallback_encoding` empty, because no
-  decode of the stored bytes made the name. Joliet decodes as UTF-16BE with
-  `surrogatepass` (`_decode_joliet`), as 7z names do: a lone surrogate stays in the
-  name, for the Joliet namespace and for a Rock
-  Ridge name that borrows it, and extraction writes it by the cross-format rule in
+  decode of the stored bytes made the name. The walk carries each component's provenance
+  (`_entry_name`): a path's report and `name_encoding` come from its deepest component
+  that was not UTF-8, so a UTF-8 file under a borrowed Joliet directory name reports an
+  empty codec too, and a fallback codec is the one that component decoded with alone.
+  Joliet decodes as UTF-16BE with `surrogatepass` (`_decode_joliet`), as 7z names do: a
+  lone surrogate stays in the name, for the Joliet namespace and for a Rock Ridge name
+  that borrows it, and extraction writes it by the cross-format rule in
   `safe-extraction` ("Lone surrogates in a member name"); 7-Zip 23.01 writes it as it
   does a 7z name. Only an odd trailing byte becomes U+FFFD. Joliet ignores
   `fallback_encoding`.

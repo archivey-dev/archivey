@@ -675,6 +675,15 @@ class LhaReader(_Headers, IndexedReader[_Location]):
                 # A 0x7C can be a cp932 second byte, so the bytes are cut only when
                 # every 0x7C in them decoded as a bar.
                 raw = raw[: raw.index(b"|")]
+                # The codec covers name and target together. A name whose own bytes
+                # are valid UTF-8 and read the same alone owes it nothing: only the
+                # target needed the fallback.
+                try:
+                    alone = raw.decode("utf-8").replace("\\", "/")
+                except UnicodeDecodeError:
+                    alone = None
+                if alone == name:
+                    name_encoding = None
         elif method == _DIRECTORY:
             member_type = MemberType.DIRECTORY
         else:

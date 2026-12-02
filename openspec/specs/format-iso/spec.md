@@ -284,8 +284,11 @@ symlink's directory, and each component that names a record there SHALL decode a
 record's name does. The diagnostic's `fallback_encoding` SHALL be empty, since no decode
 of the stored bytes produced the name. Failing all of that, the bytes SHALL decode as
 UTF-8 with `errors="surrogateescape"`. A member whose Rock Ridge or plain stored path is
-not valid UTF-8 and that did not take a Joliet name SHALL carry
-`MEMBER_NAME_FALLBACK_ENCODING` naming the codec used (`"surrogateescape"` for escapes).
+not valid UTF-8 SHALL carry `MEMBER_NAME_FALLBACK_ENCODING`, whose `fallback_encoding`, and
+the member's `name_encoding`, come from the deepest path component that was not UTF-8: the
+codec that decoded that component (`"surrogateescape"` for escapes), or for a component
+that took a Joliet name an empty `fallback_encoding` and no `name_encoding`. The codec is
+the one the component decoded with alone, not one the joined path's bytes would take.
 Decoding MUST NOT raise. Joliet names SHALL decode as UTF-16BE whatever
 `fallback_encoding` says, with `surrogatepass`: a
 surrogate without its partner stays in the name as that code unit, a valid pair decodes

@@ -315,9 +315,9 @@ class Header:
 def _payload_name(context: ReaderContext, raw: bytes) -> tuple[str, str | None]:
     """The name the payload gives the file whose header name is ``raw`` (``./`` in
     front of an absolute name, as rpm2cpio and cpio extract it), and the codec that
-    decoded it. The stored bytes are decoded and the ``.`` added to the text."""
-    name, encoding = context.decode_name_and_encoding(raw)
-    return ("." + name if raw.startswith(b"/") else name), encoding
+    decoded it. The payload's spelling is what gets decoded, so the name and codec
+    are the ones a CPIO reader gives the payload under the same config."""
+    return context.decode_name_and_encoding(b"." + raw if raw.startswith(b"/") else raw)
 
 
 def _read_header(

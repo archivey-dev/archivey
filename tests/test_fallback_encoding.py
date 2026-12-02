@@ -384,28 +384,58 @@ def test_an_lha_symlink_reports_the_codec_of_its_name_and_target() -> None:
     assert _fallbacks(data, config=config) == ["surrogateescape"]
 
 
-@pytest.mark.parametrize("raw", [b"\xe9a", b"\xe9\xe9a"])
-def test_an_rpm_name_is_its_stored_bytes_decoded(raw: bytes) -> None:
-    """The payload's ``.`` goes in front of the decoded text, so the codec that
-    decodes the stored bytes is the one the report names. UTF-16 reads ``./opt/`` +
-    ``\xe9a`` and not ``/opt/`` + it, and the other way round for ``\xe9\xe9a``."""
-    stored = b"/opt/" + raw
-    config = ArchiveyConfig(fallback_encoding="utf-16-le")
-    with archivey.open_archive(io.BytesIO(_rpm_with_name(raw)), config=config) as r:
-        (member,) = [m for m in r.members() if m.raw_name == stored]
-    try:
-        stored.decode("utf-16-le", errors="surrogateescape")
-    except UnicodeError:
-        codec, text = "surrogateescape", stored.decode("utf-8", "surrogateescape")
-    else:
-        codec, text = "utf-16-le", stored.decode("utf-16-le", "surrogateescape")
-    # Normalization drops a leading ``./``, which only a name with a ``/`` keeps.
-    expected = "." + text
-    assert member.name == expected.removeprefix("./")
+def _cpio_with_name(name: bytes) -> bytes:
+    """A newc archive holding one file named ``name``, then the trailer."""
+
+    def entry(entry_name: bytes, data: bytes, mode: int, ino: int) -> bytes:
+        fields = [ino, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(entry_name) + 1, 0]
+        head = b"070701" + b"".join(b"%08X" % v for v in fields) + entry_name + b"\0"
+        head += b"\0" * (-len(head) % 4)
+        return head + data + b"\0" * (-len(data) % 4)
+
+    return entry(name, b"data", 0o100644, 1) + entry(b"TRAILER!!!", b"", 0, 0)
+
+
+def _name_and_codec(data: bytes, raw_name: bytes, config: ArchiveyConfig):
+    with archivey.open_archive(io.BytesIO(data), config=config) as r:
+        (member,) = [m for m in r.members() if m.raw_name == raw_name]
     reported = [
         d.context.fallback_encoding for d in member.diagnostics if d.code is _FALLBACK
     ]
-    assert reported == [codec]
+    return member.name, member.name_encoding, reported
+
+
+def test_an_lha_symlink_whose_target_alone_needs_the_fallback() -> None:
+    """``link|caf\xe9``: the name ``link`` is valid UTF-8 and reads the same alone, so
+    it carries no codec and no name report, though the target went through cp1252."""
+    from tests.lha_util import Member, archive
+
+    data = archive([Member(b"link|caf\xe9", method="-lhd-", level=1, mode=0o120777)])
+    config = ArchiveyConfig(fallback_encoding="cp1252")
+    with archivey.open_archive(io.BytesIO(data), config=config) as r:
+        (member,) = r.members()
+    assert (member.name, member.raw_name, member.link_target) == (
+        "link",
+        b"link",
+        "caf\u00e9",
+    )
+    assert member.name_encoding is None
+    assert [d for d in member.diagnostics if d.code is _FALLBACK] == []
+
+
+@pytest.mark.parametrize("raw", [b"\xe9a", b"\xe9\xe9a"])
+def test_an_rpm_name_matches_its_own_payload(raw: bytes) -> None:
+    """The RPM presents the name its payload stores (``./`` in front of the header's
+    absolute name), decoded as a CPIO archive decodes it: the same text and the same
+    codec under the same config. ``raw_name`` stays the header's bytes. UTF-16 reads
+    ``./opt/`` + ``\xe9a`` and not ``/opt/`` + it, and the other way round for
+    ``\xe9\xe9a``, so the codec comes from decoding the payload's spelling."""
+    stored = b"/opt/" + raw
+    config = ArchiveyConfig(fallback_encoding="utf-16-le")
+    rpm = _name_and_codec(_rpm_with_name(raw), stored, config)
+    cpio = _name_and_codec(_cpio_with_name(b"." + stored), b"." + stored, config)
+    assert rpm == cpio
+    assert rpm[1] == rpm[2][0]
 
 
 @pytest.mark.parametrize(
@@ -482,3 +512,82 @@ def test_a_utf8_name_is_not_a_wrong_flag(build) -> None:
 
 def test_a_legacy_name_without_the_flag_is_not_a_wrong_flag() -> None:
     assert _MISMATCH not in _codes(_zip_with_name(_RAW))
+
+
+@pytest.mark.parametrize("damage_directory", [False, True], ids=["healthy", "no-cd"])
+def test_a_zip_member_read_from_a_pipe_carries_its_codec_on_first_yield(
+    damage_directory: bool,
+) -> None:
+    """A pipe yields each ZIP member from its local header, before the central
+    directory: its name was decoded there, so ``name_encoding`` names that codec at
+    once, and still does after the directory reconciles the member. Without a
+    directory the local-header member is the only one there is."""
+    data = _zip_with_name(_RAW)
+    if damage_directory:
+        data = data[: data.rfind(b"PK\x01\x02")]
+    first: list[str | None] = []
+    with archivey.open_archive(io.BytesIO(data), streaming=True, pipe=True) as r:
+        try:
+            for member, _stream in r.stream_members():
+                first.append(member.name_encoding)
+        except archivey.ArchiveyError:
+            assert damage_directory
+        if not damage_directory:
+            report = r.members_report()
+            assert report.error is None
+            assert [m.name_encoding for m in report.members] == ["cp437"]
+    assert first == ["cp437"]
+
+
+def _rock_ridge_image_with_nested_name(raw: bytes) -> bytes:
+    """A Rock Ridge image (no Joliet tree) holding ``dd/`` + ``raw``. ``#`` stands in
+    for ``raw`` while pycdlib writes the image, then the bytes are swapped in."""
+    pycdlib = pytest.importorskip("pycdlib")
+
+    placeholder = b"#" * len(raw)
+    iso = pycdlib.PyCdlib()
+    iso.new(interchange_level=3, rock_ridge="1.09")
+    iso.add_directory("/DD", rr_name="dd")
+    iso.add_fp(io.BytesIO(b"x"), 1, "/DD/F.TXT;1", rr_name=placeholder.decode())
+    out = io.BytesIO()
+    iso.write_fp(out)
+    iso.close()
+    return out.getvalue().replace(placeholder, raw)
+
+
+def _iso_names(data: bytes, config: ArchiveyConfig | None = None):
+    """Each member's name, ``name_encoding`` and reported fallback codecs."""
+    with archivey.open_archive(io.BytesIO(data), config=config) as r:
+        return {
+            m.name: (
+                m.name_encoding,
+                [
+                    d.context.fallback_encoding
+                    for d in m.diagnostics
+                    if d.code is _FALLBACK
+                ],
+            )
+            for m in r.members()
+        }
+
+
+def test_an_iso_name_in_a_directory_carries_its_own_components_codec() -> None:
+    """The codec is the one that decoded the component, not one that the joined path's
+    bytes take: UTF-16 reads ``\\xe9a`` alone, and not ``dd/\\xe9a``."""
+    data = _rock_ridge_image_with_nested_name(b"\xe9a")
+    config = ArchiveyConfig(fallback_encoding="utf-16-le")
+    names = _iso_names(data, config)
+    assert names["dd/懩"] == ("utf-16-le", ["utf-16-le"])
+    assert names["dd/"] == (None, [])
+
+
+def test_an_iso_name_under_a_directory_taken_from_joliet_claims_no_codec() -> None:
+    """A Rock Ridge directory name that is not UTF-8 takes its Joliet name, which no
+    fallback decoded. Its UTF-8 descendants keep that provenance: reported, since a
+    ``fallback_encoding`` would change the directory's name, but with no codec."""
+    from tests.test_iso import _latin1_names_with_joliet_image
+
+    names = _iso_names(_latin1_names_with_joliet_image())
+    for name in ("onlyé/", "onlyé/inner/", "onlyé/inner/f.txt"):
+        assert names[name] == (None, [""]), name
+    assert names["long\udce9name.txt"] == ("surrogateescape", ["surrogateescape"])
