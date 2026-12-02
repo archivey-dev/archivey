@@ -332,7 +332,8 @@ from Joliet). A format that decodes a path one component at a time SHALL give th
 of the deepest component a fallback decoded. A member with `name_encoding` set SHALL get a
 `MEMBER_NAME_FALLBACK_ENCODING` report naming the same codec, kept on the member as the
 diagnostic policy and `max_retained_diagnostic_references` allow; the field does not
-depend on that.
+depend on that. A ZIP member listed from its local header alone, with no central
+directory entry, carries the field without the report.
 
 `is_anti` SHALL be derived (`type == MemberType.ANTI`); there is no `is_anti` field.
 `is_current` SHALL mean “live for default extract / path identity”: last-entry-wins

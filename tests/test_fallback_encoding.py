@@ -526,17 +526,25 @@ def test_a_zip_member_read_from_a_pipe_carries_its_codec_on_first_yield(
     if damage_directory:
         data = data[: data.rfind(b"PK\x01\x02")]
     first: list[str | None] = []
+    reported: list[archivey.DiagnosticCode] = []
     with archivey.open_archive(io.BytesIO(data), streaming=True, pipe=True) as r:
         try:
             for member, _stream in r.stream_members():
                 first.append(member.name_encoding)
+                reported += [d.code for d in member.diagnostics if d.code is _FALLBACK]
         except archivey.ArchiveyError:
             assert damage_directory
         if not damage_directory:
             report = r.members_report()
             assert report.error is None
             assert [m.name_encoding for m in report.members] == ["cp437"]
+            codes = [d.code for m in report.members for d in m.diagnostics]
+            assert codes.count(_FALLBACK) == 1
     assert first == ["cp437"]
+    if damage_directory:
+        # The report comes with the directory entry; a member with none carries the
+        # field alone (dev-docs/formats/zip.md §5).
+        assert reported == []
 
 
 def _rock_ridge_image_with_nested_name(raw: bytes) -> bytes:
@@ -605,3 +613,29 @@ def test_name_encoding_does_not_depend_on_keeping_the_report() -> None:
 def test_a_name_breaking_its_declared_utf8_carries_the_fallback_codec() -> None:
     """A ZIP name whose UTF-8 flag its bytes refute goes through the fallback too."""
     assert _name_encodings(_flagged_zip_with_name(_RAW)) == ["cp437"]
+
+
+def test_an_iso_file_taking_joliet_under_an_escaped_dir_keeps_its_codec() -> None:
+    """A Rock Ridge directory with no Joliet match keeps its escapes; a file under it
+    that borrows its own Joliet name still has that escaped component in its path, so
+    the path carries ``surrogateescape``: a borrowed name does not hide a codec."""
+    pycdlib = pytest.importorskip("pycdlib")
+
+    iso = pycdlib.PyCdlib()
+    iso.new(interchange_level=3, rock_ridge="1.09", joliet=3)
+    iso.add_directory("/ONLY", rr_name="only#", joliet_path="/zzzz")
+    iso.add_fp(
+        io.BytesIO(b"x"),
+        1,
+        "/ONLY/NAIVE.TXT;1",
+        rr_name="na#ve.txt",
+        joliet_path="/zzzz/naïve.txt",
+    )
+    out = io.BytesIO()
+    iso.write_fp(out)
+    iso.close()
+    data = out.getvalue().replace(b"only#", b"only\xe9")
+    data = data.replace(b"na#ve.txt", b"na\xefve.txt")
+    names = _iso_names(data)
+    assert names["only\udce9/"] == ("surrogateescape", ["surrogateescape"])
+    assert names["only\udce9/naïve.txt"] == ("surrogateescape", ["surrogateescape"])

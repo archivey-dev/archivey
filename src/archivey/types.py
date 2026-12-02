@@ -1656,7 +1656,9 @@ class ArchiveMember:
     The member also gets a ``MEMBER_NAME_FALLBACK_ENCODING`` report naming the same
     codec, subject to the diagnostic policy and
     ``ArchiveyConfig.max_retained_diagnostic_references`` like every report: the field
-    is set whether or not the report is kept on the member."""
+    is set whether or not the report is kept on the member. A ZIP member listed from its
+    local header alone (no central directory, damage before it, or a pipe cut before
+    it) carries the field without the report."""
 
     # Private internal fields (not part of the public contract)
     _member_id: int | None = field(default=None, repr=False, compare=False)

@@ -1379,10 +1379,11 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
     ) -> Iterator[tuple[str, bytes, IsoEntry, bool, str | None]]:
         """Yield ``(namespace path, its bytes, entry, superseded, fallback)`` per entry.
 
-        ``fallback`` is the deepest component of the path a fallback decoded, as
-        :meth:`_entry_name` gives it for that component, or ``None``: each component
-        keeps the provenance of its own decode, since the joined bytes may decode
-        differently from the parts.
+        ``fallback`` is the codec of the deepest component of the path a fallback
+        codec decoded, as :meth:`_entry_name` gives it for that component; ``""`` when
+        every component that is not UTF-8 took its Joliet name; ``None`` when every
+        component is UTF-8. Each component keeps the provenance of its own decode,
+        since the joined bytes may decode differently from the parts.
 
         The path is only a rendering of the entry: a Rock Ridge name holding ``/``,
         or two entries sharing one name, lists each entry. Each directory extent is
@@ -1414,7 +1415,13 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
                 name, raw_name, fallback = self._entry_name(named)
                 path = self._join(dirpath, name)
                 raw_path = raw_name if dirpath == "/" else raw_dirpath + b"/" + raw_name
-                fallbacks[id(child)] = dir_fallback if fallback is None else fallback
+                # A borrowed Joliet name ("") does not hide a codec a shallower
+                # component used: no codec decoded it, but one decoded the path.
+                fallbacks[id(child)] = (
+                    dir_fallback
+                    if fallback is None or (fallback == "" and dir_fallback)
+                    else fallback
+                )
                 (dirs if child.is_dir else files).append((path, raw_path, child))
             if self._namespace == "iso9660":
                 files.sort(key=self._version_order)
