@@ -3034,3 +3034,50 @@ def test_a_deb_closes_the_views_of_its_tars(monkeypatch: pytest.MonkeyPatch) -> 
         reader.members()
     assert len(views) == 2
     assert all(view.closed for view in views)
+
+
+class _ShortReads(_ReadCounting):
+    """A seekable stream whose reads return at most 777 bytes, as
+    ``RawIOBase.read`` allows before the end."""
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if size is None or size < 0 or size > 777:
+            size = 777
+        return super().read(size)
+
+    def read1(self, size: int | None = -1, /) -> bytes:
+        return self.read(size)
+
+    def readinto(self, buffer: Any, /) -> int:
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+def test_a_plain_tar_from_a_short_reading_source_lists_the_same() -> None:
+    """A plain file's window reads a slice again until it has the bytes or the
+    file ends: a source whose reads come back short lists what a full-count one
+    lists (review K2 on #1889: one short read lost ``inside``)."""
+    data = _header_inside_a_member()
+    with open_archive(_ShortReads(data), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    assert names == [name for name, *_ in _salvage_snapshot(data)[0]]
+    assert "inside" in names
+
+
+def test_a_flood_of_found_headers_reads_a_plain_file_about_once() -> None:
+    """2000 back-to-back headers after a damaged block, each claiming a size that
+    ends in random data: each starts a search just after itself. A plain file's
+    window serves what the search before read again from memory, as a codec
+    window does, so the walk reads the file a few times, not once per header
+    (review K1 on #1889: 227 times the file)."""
+    rng = random.Random(9)
+    data = _member("a", b"a") + b"\x01" * BLOCKSIZE
+    for i in range(2000):
+        # Past the last header, into the random data.
+        data += _header(f"h{i}", (2000 - i + rng.randrange(1, 50)) * BLOCKSIZE)
+    data += rng.randbytes(8 << 20)
+    source = _ReadCounting(data)
+    with open_archive(source, salvage=True) as reader:
+        reader.members_report()
+    assert source.read_bytes < 6 * len(data), source.read_bytes / len(data)
