@@ -2143,6 +2143,38 @@ def test_a_decoder_ratio_refusal_in_the_first_pass_keeps_the_held_members() -> N
     assert "m29" in names
 
 
+def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> None:
+    """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
+    the caller's, not a listing limit: it leaves the read where it is raised,
+    while the first pass holds members, without a second pass or more callbacks
+    (review C11 on #1889)."""
+
+    class Stop(ResourceLimitError):
+        pass
+
+    calls_after: list[object] = []
+    raised = False
+
+    def callback(diagnostic: object) -> None:
+        nonlocal raised
+        if raised:
+            calls_after.append(diagnostic)
+            return
+        offset = getattr(getattr(diagnostic, "context", None), "offset", None)
+        if isinstance(offset, int) and offset > 15_000_000:
+            raised = True
+            raise Stop("the caller stops here")
+
+    config = ArchiveyConfig(on_diagnostic=callback)
+    with (
+        open_archive(io.BytesIO(_two_gaps()), salvage=True, config=config) as reader,
+        pytest.raises(Stop),
+    ):
+        reader.members_report()
+    assert raised
+    assert calls_after == []
+
+
 def _member(name: str, content: bytes) -> bytes:
     info = tarfile.TarInfo(name)
     info.size = len(content)
