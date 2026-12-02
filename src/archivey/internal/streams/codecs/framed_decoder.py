@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.exceptions import TruncatedError
+from archivey.exceptions import ArchiveyUsageError, TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
 from archivey.internal.streams.decompressor_stream import (
@@ -231,8 +231,10 @@ class FramedDecoder(BaseDecoder):
         frame_check: FrameCheck | None = None,
         restart_points: bool = False,
         holds_back_errors: bool = False,
+        codec_name: str = "codec",
     ) -> None:
         self._new = new_decompressor
+        self._codec_name = codec_name
         self._restart_points = restart_points
         self._holds_back_errors = holds_back_errors
         # The codec's per-frame check test and what it found (``frame_checks``): the
@@ -306,6 +308,7 @@ class FramedDecoder(BaseDecoder):
             frame_check=self._frame_check,
             restart_points=self._restart_points,
             holds_back_errors=self._holds_back_errors,
+            codec_name=self._codec_name,
         )
 
     def _take_head(self, data: bytes) -> None:
@@ -493,7 +496,9 @@ class FramedDecoder(BaseDecoder):
         block at the same output offset replaces it. Every pass then offers the same
         point at an output offset, the later block, whichever call reported each
         (``DecodeOut``). A block at or before the point this decoder started from is
-        not offered again.
+        not offered again. A block whose offsets are not ``int`` offsets within what
+        this decompressor was fed and has decoded is the codec's bug, and raises
+        ``ArchiveyUsageError`` here rather than a confusing error at a later seek.
         """
         # A detection probe's decompressor may report none
         # (``restartable_decompressor``).
@@ -507,6 +512,7 @@ class FramedDecoder(BaseDecoder):
         points: list[SeekPoint] = []
         held = self._held_block
         for block in starts:
+            self._check_block(block, output_end)
             point = SeekPoint(
                 self._stream_dec + block.output_offset,
                 self._stream_comp + block.input_offset,
@@ -525,6 +531,21 @@ class FramedDecoder(BaseDecoder):
             held = None
         self._held_block = held
         return points
+
+    def _check_block(self, block: BlockStart, output_end: int) -> None:
+        """Refuse a reported block whose offsets are not in the data so far."""
+        limits = (
+            ("input_offset", block.input_offset, self._fed_end - self._stream_comp),
+            ("output_offset", block.output_offset, output_end - self._stream_dec),
+        )
+        for name, value, most in limits:
+            if type(value) is not int or not 0 <= value <= most:
+                raise ArchiveyUsageError(
+                    f"{self._codec_name}: block_starts() reported {block!r}: "
+                    f"{name} must be an int from 0 to {most}, the bytes this "
+                    "decompressor has "
+                    + ("been fed" if name == "input_offset" else "decoded")
+                )
 
     def _end_input(self) -> None:
         """Tell the decompressor, when it has an ``end_input()``, that the input ended.
@@ -629,6 +650,7 @@ def FramedDecompressorStream(
             frame_check=frame_check,
             restart_points=restart_points,
             holds_back_errors=holds_back_errors,
+            codec_name=codec_name,
         ),
         collector=collector,
         codec_name=codec_name,

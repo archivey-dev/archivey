@@ -530,15 +530,16 @@ codec off, and `FormatInfo.from_plugin` SHALL be true for a format that uses it.
 A `CodecHandler` with `restart_points = True` SHALL return a decompressor with
 `block_starts()` (`archivey.formats.RestartableDecompressor`), which reports each block
 it begins as a `BlockStart` with offsets from its own first input and output byte and a
-hashable `state`. When the caller asked for seeking, archivey SHALL keep those blocks as
+hashable `state`. When the stream keeps seek points, archivey SHALL keep those blocks as
 seek points, and a seek SHALL build a decompressor with `CodecCall.restart` set to the
 block, its offsets counted from the start of the data, and feed it the input from the
 block's first byte. Of two blocks at one output offset, archivey SHALL keep the later. A
 decompressor that does not match its handler's `restart_points` SHALL raise
-`ArchiveyUsageError`, except during a detection probe. `holds_back_errors = True` SHALL
-tell archivey that the decompressor returns every good byte before damage before it
-raises, so archivey does not decode that part again. The built-in bzip2, bzip3, lzop,
-LZ4 and Snappy codecs SHALL use the same declarations.
+`ArchiveyUsageError`, except during a detection probe, and so SHALL a `BlockStart` whose
+offsets are not `int`s within the input fed and the output decoded so far.
+`holds_back_errors = True` SHALL tell archivey that the decompressor returns every good
+byte before damage before it raises, so archivey does not decode that part again. The
+built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declarations.
 
 #### Scenario: seeking in a block codec
 
@@ -550,6 +551,9 @@ LZ4 and Snappy codecs SHALL use the same declarations.
 | `restart_points = False`, the decompressor has `block_starts()` | `ArchiveyUsageError` |
 | `restart_points = 1` | `ArchiveyUsageError` at registration |
 | an empty block, then a block at the same output offset | the later block is the seek point, on every read |
+| `block_starts()` reports a negative, non-`int` or not-yet-reached offset | `ArchiveyUsageError` |
+| `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
+| the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
 
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 

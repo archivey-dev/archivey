@@ -184,3 +184,112 @@ def test_a_flag_that_is_not_a_bool_is_refused_at_registration() -> None:
         pytest.raises(ArchiveyUsageError, match="restart_points must be True or False"),
     ):
         register_codec(_NotBool)
+
+
+class _HoldsBackDecompressor(BlockDecompressor):
+    """Returns the blocks before a block that starts with ``!``, then raises on the
+    next call, as a decoder that holds back its error does."""
+
+    def __init__(self, restart: BlockStart | None) -> None:
+        super().__init__(restart)
+        self._damaged = False
+
+    @property
+    def needs_input(self) -> bool:
+        # Past the good blocks it has more to say: the error.
+        return not self.eof and not self._damaged
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        if self._damaged:
+            raise ValueError("damaged block")
+        self._in += data
+        bang = self._in.find(b"!")
+        if bang >= 0:
+            # Decode the blocks before the damaged one (whose length byte is just
+            # before its ``!``), and keep that block back.
+            del self._in[bang - 1 :]
+            out = super().decompress(b"")
+            self._damaged = True
+            if not out:
+                raise ValueError("damaged block")
+            return out
+        return super().decompress(b"")
+
+
+class _HoldsBackHandler(BlockHandler):
+    holds_back_errors = True
+
+    def decompressor(self, call: CodecCall) -> RestartableDecompressor:
+        BlockHandler.calls.append(call)
+        return _HoldsBackDecompressor(call.restart)
+
+
+class _DoesNotHoldBackHandler(_HoldsBackHandler):
+    holds_back_errors = False
+
+
+@pytest.mark.parametrize(
+    ("handler", "decoders"), [(_HoldsBackHandler, 1), (_DoesNotHoldBackHandler, 2)]
+)
+def test_a_codec_that_holds_back_its_errors_is_not_decoded_again(
+    handler: type[CodecHandler], decoders: int
+) -> None:
+    """With ``holds_back_errors``, the bytes before the damage come from the one
+    decode; without it, archivey decodes up to the damage again to find them."""
+    BlockHandler.calls.clear()
+    raw = blk_compress(b"good", b"more", b"!bad", b"tail")
+    with registration_scope():
+        register_codec(handler)
+        with (
+            open_stream(io.BytesIO(raw), format="blk", seekable=True) as stream,
+            pytest.raises(ValueError, match="damaged block"),
+        ):
+            stream.read()
+    assert len(BlockHandler.calls) == decoders
+
+
+class _BadReportDecompressor(BlockDecompressor):
+    """Reports its second block as ``bad`` says."""
+
+    bad: ClassVar[dict[str, object]] = {}
+
+    def block_starts(self) -> list[BlockStart]:
+        starts = super().block_starts()
+        return [
+            BlockStart(**{**vars(s), **self.bad}) if s.state == 1 else s  # type: ignore[arg-type]
+            for s in starts
+        ]
+
+
+class _BadReportHandler(BlockHandler):
+    def decompressor(self, call: CodecCall) -> RestartableDecompressor:
+        return _BadReportDecompressor(call.restart)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"input_offset": -50},
+        {"output_offset": -1},
+        {"input_offset": "a"},
+        {"output_offset": 1.5},
+        {"input_offset": True},
+        {"input_offset": 10_000},
+        {"output_offset": 10_000},
+    ],
+    ids=repr,
+)
+def test_a_block_start_that_is_not_in_the_data_is_refused(
+    bad: dict[str, object],
+) -> None:
+    """A ``BlockStart`` must name offsets of the data fed and decoded so far."""
+    _BadReportDecompressor.bad = bad
+    with registration_scope():
+        register_codec(_BadReportHandler)
+        with (
+            pytest.raises(ArchiveyUsageError, match=r"blk: block_starts\(\) reported"),
+            open_stream(
+                io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=True
+            ) as stream,
+        ):
+            stream.read()

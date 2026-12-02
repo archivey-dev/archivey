@@ -1770,7 +1770,8 @@ class RestartableDecompressor(Decompressor, Protocol):
         """The blocks begun since the last call, in input order, each with its offsets
         from this decompressor's first input and output byte. A block with no output
         may be reported or left out, and a block may be reported before its output
-        comes."""
+        comes. Each offset is an ``int`` no larger than the input fed or the output
+        returned so far; archivey raises ``ArchiveyUsageError`` for any other."""
         ...
 
 
@@ -1911,9 +1912,8 @@ class CodecHandler(ABC):
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before
     the damage and raises only on a later call. Otherwise, on a source that can seek,
-    archivey decodes that part again to find those bytes before it raises, unless the
-    caller turned recovery off. A detection probe's decompressor need not
-    hold back its errors."""
+    archivey decodes that part again to find those bytes before it raises. A
+    detection probe's decompressor need not hold back its errors."""
 
     @abstractmethod
     def decompressor(self, call: CodecCall) -> Decompressor:

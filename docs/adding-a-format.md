@@ -1246,12 +1246,14 @@ do. A seek in such a stream can start at the block it lands in, instead of decod
 everything before it. To get that, set `restart_points = True` on the handler and give
 the decoder a `block_starts()` method (the `RestartableDecompressor` protocol):
 
-- After each call that decodes, archivey calls `block_starts()`. It returns the blocks
-  the decoder began since the last call, as `BlockStart(input_offset, output_offset,
-  state)`. The offsets count from the decoder's own first input byte and first output
-  byte. `state` is what a decoder needs to start at the block that the block's bytes do
-  not hold, such as a block size from the file's header, or `None`. It must be hashable.
-- When the caller asked for seeking, archivey keeps those blocks. A seek backward builds
+- After each call that decodes, archivey calls `block_starts()`. It returns the blocks the decoder
+  began since the last call, as `BlockStart(input_offset, output_offset, state)`. The offsets count
+  from the decoder's own first input byte and first output byte, and must be `int`s within the input
+  it was fed and the output it gave: archivey refuses any other with `ArchiveyUsageError`. `state`
+  is what a decoder needs to start at the block that the block's bytes do not hold, such as a block
+  size from the file's header, or `None`. It must be hashable.
+- When the caller asked for seeking, or an archive reads its members out of order,
+  archivey keeps those blocks. A seek backward builds
   a new decoder with `call.restart` set to the block, its offsets counted from the start
   of the data, and feeds it the input from the block's first byte. `decompressor()`
   builds it there.
