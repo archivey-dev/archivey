@@ -2075,6 +2075,41 @@ def test_a_listing_limit_hit_in_the_first_pass_still_rewalks_the_gaps(
     assert limited == names(ListingLimits())[:max_members]
 
 
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize("cap", [2046, 2054])
+def test_a_metadata_limit_on_found_headers_keeps_the_members_before_them(
+    codec: str | None, cap: int
+) -> None:
+    """The first pass charges each header a search finds past its first gap to
+    ``max_metadata_bytes``. When that charge, not a held member, crosses the cap,
+    the members held before it are still listed in archive order, as a one-pass
+    walk lists them (review K5 on #1889: the walk ended there and listed only
+    ``a`` and ``liar``, so a larger cap listed fewer members)."""
+    rng = random.Random(13)
+    data = _member("a", b"a") + b"\x01" * BLOCKSIZE + _header("liar", 50 << 20)
+    data += rng.randbytes(6 << 20)
+    for i in range(30):
+        data += _member(f"m{i}", b"x" * 100) + rng.randbytes(BLOCKSIZE)
+    data += bytes(2 * BLOCKSIZE)
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    lifted = DecoderLimits(max_ratio=None)
+
+    def names(limits: ListingLimits) -> list[str]:
+        config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError:
+                pass
+        return out
+
+    limited = names(ListingLimits(max_metadata_bytes=cap))
+    assert limited == names(ListingLimits())[: len(limited)]
+    assert "m20" in limited
+
+
 def _member(name: str, content: bytes) -> bytes:
     info = tarfile.TarInfo(name)
     info.size = len(content)
