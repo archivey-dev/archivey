@@ -58,6 +58,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 from archivey.internal.streams.codecs import deps
+from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.decoder_worker import compress_utils_has
 from archivey.internal.streams.codecs.isolated import (
     IN_PROCESS,
@@ -542,7 +543,9 @@ class SnappyFramedDecompressor:
     one, after an identifier.
     """
 
-    def __init__(self, chunks: ChunkDecoder) -> None:
+    def __init__(
+        self, chunks: ChunkDecoder, *, restart: BlockStart | None = None
+    ) -> None:
         # Decodes a data chunk and computes its CRC (``LocalChunks``, ``ChildChunks``).
         self._chunks = chunks
         self._input = bytearray()
@@ -557,25 +560,26 @@ class SnappyFramedDecompressor:
         self._output = memoryview(b"")
         # Offset in the stream of the start of ``_input``, for error messages and seek
         # points; where this decompressor started in the stream (not 0 after
-        # :meth:`resume`); and the output decoded since then.
+        # a restart); and the output decoded since then.
         self._offset = 0
         self._base = 0
         self._decoded = 0
-        # The data chunks begun since ``take_block_starts`` last asked
-        # (``BlockResumable``).
-        self._block_starts: list[tuple[int, int, object]] = []
+        # The data chunks begun since :meth:`block_starts` last asked.
+        self._block_starts: list[BlockStart] = []
         self.unused_data = b""
+        if restart is not None:
+            self._restart_at(restart.state)
 
-    def take_block_starts(self) -> list[tuple[int, int, object]]:
+    def block_starts(self) -> list[BlockStart]:
         """The data chunks decoded and checked since the last call: their input and
         output offsets from this decompressor's start, and the chunk's offset in the
-        stream, what :meth:`resume` takes. Every chunk is a raw block of its own with
-        its own CRC-32C, and nothing in the stream covers more than one chunk, so a
+        stream, what :meth:`_restart_at` takes. Every chunk is a raw block of its own
+        with its own CRC-32C, and nothing in the stream covers more than one chunk, so a
         decode can start at any data chunk."""
         starts, self._block_starts = self._block_starts, []
         return starts
 
-    def resume(self, state: object) -> None:
+    def _restart_at(self, state: object) -> None:
         """Start inside a stream: the input begins at the data chunk at offset
         ``state`` in the stream, after the stream identifier. Error messages go on
         naming offsets in the stream."""
@@ -672,7 +676,9 @@ class SnappyFramedDecompressor:
                 # next chunk, and two points with different states at one offset are
                 # refused as a misleading index.
                 if data:
-                    self._block_starts.append((at - self._base, self._decoded, at))
+                    self._block_starts.append(
+                        BlockStart(at - self._base, self._decoded, at)
+                    )
                     self._decoded += len(data)
                 return True
             if kind < _FIRST_SKIPPABLE:

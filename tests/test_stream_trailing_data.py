@@ -1203,7 +1203,9 @@ def test_a_zero_run_is_judged_the_same_however_the_input_is_cut(chunk: int) -> N
     second = bz2.compress(_SMALL)
 
     def feed_all(data: bytes) -> bytes:
-        decoder = FramedDecoder(bz2.BZ2Decompressor, magic=_BZIP2_STREAMS)
+        decoder = FramedDecoder(
+            lambda _restart: bz2.BZ2Decompressor(), magic=_BZIP2_STREAMS
+        )
         out = bytearray()
         for at in range(0, len(data), chunk):
             out += decoder.feed(data[at : at + chunk]).data

@@ -11,11 +11,16 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
+from typing import TYPE_CHECKING, BinaryIO, cast
 
 from archivey.exceptions import TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
+from archivey.internal.streams.codecs.block_start import (
+    BlockStart,
+    BlockState,
+    RestartableDecompressor,
+)
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
     DecodeOut,
@@ -87,23 +92,6 @@ class FrameCheck:
     judge: Callable[[bytes], bool | None]
 
 
-class BlockResumable(Protocol):
-    """A decompressor whose stream is a run of blocks it can resume at (bzip3, bzip2,
-    lzop, legacy LZ4, Snappy).
-
-    Internal: plugin codecs do not implement it. :class:`FramedDecoder` asks it, after
-    each ``decompress``, for the blocks it began: each as the block's compressed and
-    output offsets from the start of the stream, and the state a decompressor needs to
-    resume there. Only blocks with output are listed. ``resume`` is called on a new
-    decompressor before any input, with such a state, and the input then starts at that
-    block.
-    """
-
-    def take_block_starts(self) -> list[tuple[int, int, object]]: ...
-
-    def resume(self, state: object) -> None: ...
-
-
 @dataclass(frozen=True)
 class StreamIndex:
     """How a codec's further streams become seek points (zstd frames).
@@ -129,7 +117,7 @@ def no_file_index(
 
 
 # The :class:`StreamIndex` of a codec whose seek points are the blocks its
-# :class:`BlockResumable` decompressor reports as a decode passes them (bzip2, lzop,
+# :class:`RestartableDecompressor` reports as a decode passes them (bzip2, lzop,
 # legacy LZ4, Snappy): no stream start is kept, since a further stream's first block is
 # a point, and nothing indexes the blocks without decoding them.
 BLOCKS_ONLY = StreamIndex(resumes_at=lambda data: False, build=no_file_index)
@@ -198,17 +186,21 @@ class FramedDecoder(BaseDecoder):
     One exception: a run of zeros shorter than the magic is judged with the bytes after
     it as the start of a damaged stream, since the damaged byte can be a zero.
     With an ``index`` (:class:`StreamIndex`), each further stream's start is a seek
-    point, and ``start`` is the point this decoder resumes from. A decompressor whose
-    stream is a run of independent blocks (bzip3) can add a point at each block, through
-    :class:`BlockResumable`; a ``start`` with a ``state`` resumes it inside its stream.
-    Each codec's own tool stops at zeros between streams too: ``bzip2``, ``zstd``,
-    ``lz4`` and ``xz --format=lzma``, and 7-Zip for bzip2 and LZMA Alone. ``zstd``,
-    ``lz4`` and ``xz --format=lzma`` also refuse zeros at the end of the file, which
-    archivey accepts on purpose, as for every codec (``dev-docs/formats/single-file.md``
-    §6). A codec with no magic (LZMA Alone) passes a :data:`StreamStart` check of the
-    header instead, which may raise to refuse the next stream. ``zero_padding=False``
-    hands zeros to that check too (raw LZMA, where 7-Zip refuses any byte after the end
-    marker).
+    point, and ``start`` is the point this decoder resumes from. A codec whose stream is
+    a run of independent blocks (bzip3) adds a point at each block its decompressor
+    reports (``restart_points``, :class:`RestartableDecompressor`). Its offsets count
+    from that decompressor's start, which this adds. Of two blocks at one output offset
+    the later is kept, and a block is a point only once output follows it. A ``start``
+    at such a block (a :class:`BlockState`) builds the decompressor there:
+    ``new_decompressor`` gets the block as a :class:`BlockStart`, and ``None`` at a
+    stream's start. Each codec's own tool stops at zeros between streams too: ``bzip2``,
+    ``zstd``, ``lz4`` and ``xz --format=lzma``, and 7-Zip for bzip2 and LZMA Alone.
+    ``zstd``, ``lz4`` and ``xz --format=lzma`` also refuse zeros at the end of the file,
+    which archivey accepts on purpose, as for every codec
+    (``dev-docs/formats/single-file.md`` §6). A codec with no magic (LZMA Alone) passes
+    a :data:`StreamStart` check of the header instead, which may raise to refuse the
+    next stream. ``zero_padding=False`` hands zeros to that check too (raw LZMA, where
+    7-Zip refuses any byte after the end marker).
 
     The first stream is handed to the library as it comes, so a file that is not this
     codec at all fails with the library's own error. An empty source, or one that ends
@@ -221,15 +213,19 @@ class FramedDecoder(BaseDecoder):
 
     def __init__(
         self,
-        new_decompressor: Callable[[], Decompressor],
+        new_decompressor: Callable[[BlockStart | None], Decompressor],
         *,
         magic: StreamStart,
         zero_padding: bool = True,
         index: StreamIndex | None = None,
         start: SeekPoint | None = None,
         frame_check: FrameCheck | None = None,
+        restart_points: bool = False,
+        holds_back_errors: bool = False,
     ) -> None:
         self._new = new_decompressor
+        self._restart_points = restart_points
+        self._holds_back_errors = holds_back_errors
         # The codec's per-frame check test and what it found (``frame_checks``): the
         # first ``frame_check.head`` bytes of each stream, collected as they are fed.
         self._frame_check = frame_check
@@ -248,7 +244,7 @@ class FramedDecoder(BaseDecoder):
         self._fed_end = start.compressed_offset if start is not None else 0
         self._produced = start.decompressed_offset if start is not None else 0
         # Where the current stream's decompressor started, in the source and in the
-        # output: a :class:`BlockResumable` counts its blocks from there.
+        # output: a :class:`RestartableDecompressor` counts its blocks from there.
         self._stream_comp = self._fed_end
         self._stream_dec = self._produced
         # A block that starts here or before is the point this decoder started from.
@@ -257,14 +253,19 @@ class FramedDecoder(BaseDecoder):
         # with none shares its offset with the next one, and the point is the next's,
         # as in an index that lists both.
         self._pending_point: SeekPoint | None = None
+        # The last block reported, until output follows it: a later block at the same
+        # output offset replaces it (``_block_points``).
+        self._held_block: SeekPoint | None = None
         # The magic-based codecs only (not LZMA Alone): they also judge a short run of
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
         self._zero_padding = zero_padding
-        self._decomp = new_decompressor()
-        if start is not None and start.state is not None:
-            # Only a BlockResumable's points carry a state here.
-            cast("BlockResumable", self._decomp).resume(start.state)
+        restart = None
+        if start is not None and isinstance(start.state, BlockState):
+            restart = BlockStart(
+                start.compressed_offset, start.decompressed_offset, start.state.state
+            )
+        self._decomp = new_decompressor(restart)
         self._fed = False
         # Past a stream's end, looking for the next one.
         self._between = False
@@ -294,6 +295,8 @@ class FramedDecoder(BaseDecoder):
             index=self._index,
             start=point,
             frame_check=self._frame_check,
+            restart_points=self._restart_points,
+            holds_back_errors=self._holds_back_errors,
         )
 
     def _take_head(self, data: bytes) -> None:
@@ -351,7 +354,7 @@ class FramedDecoder(BaseDecoder):
             return b""
         if state:
             release_decoder(self._decomp)
-            self._decomp = self._new()
+            self._decomp = self._new(None)
             self._between = False
             if self._frame_check is not None:
                 self._head = b""
@@ -417,8 +420,8 @@ class FramedDecoder(BaseDecoder):
             if produced and self._pending_point is not None:
                 points.append(self._pending_point)
                 self._pending_point = None
-            points += self._block_points()
             output.extend(produced)
+            points += self._block_points(self._produced + len(output))
             data = b""
             if self._decomp.eof:
                 # lz4 reports no leftover as None rather than b"".
@@ -455,7 +458,7 @@ class FramedDecoder(BaseDecoder):
         if not self._told_end:
             self._end_input()
         output = self._drain() if self._told_end else b""
-        points = self._block_points()
+        points = self._block_points(self._produced + len(output))
         self._draining = False
         if self._decomp.eof:
             # A stream with no end mark ended with its input, so no stream follows
@@ -472,20 +475,46 @@ class FramedDecoder(BaseDecoder):
         self._produced += len(output)
         return DecodeOut(output, points)
 
-    def _block_points(self) -> list[SeekPoint]:
-        """Seek points at the blocks a :class:`BlockResumable` decompressor began since
-        the last call, when the stream keeps seek points (an ``index``)."""
-        take = getattr(self._decomp, "take_block_starts", None)
-        if take is None:
+    def _block_points(self, output_end: int) -> list[SeekPoint]:
+        """Seek points at the blocks the decompressor reported since the last call, for
+        a codec with ``restart_points`` when the stream keeps seek points (an
+        ``index``). ``output_end`` is the output offset just past every byte decoded.
+
+        A block is a point once output follows it: until then it is held, and a later
+        block at the same output offset replaces it. Every pass then offers the same
+        point at an output offset, the later block, whichever call reported each
+        (``DecodeOut``). A block at or before the point this decoder started from is
+        not offered again.
+        """
+        # A detection probe's decompressor may report none
+        # (``restartable_decompressor``).
+        report = getattr(self._decomp, "block_starts", None)
+        if not self._restart_points or report is None:
             return []
-        starts = take()
+        starts = cast("RestartableDecompressor", self._decomp).block_starts()
         if self._index is None:
             return []
-        return [
-            SeekPoint(self._stream_dec + decoded, self._stream_comp + compressed, state)
-            for compressed, decoded, state in starts
-            if self._stream_dec + decoded > self._start_dec
-        ]
+        points: list[SeekPoint] = []
+        held = self._held_block
+        for block in starts:
+            point = SeekPoint(
+                self._stream_dec + block.output_offset,
+                self._stream_comp + block.input_offset,
+                BlockState(block.state),
+            )
+            if point.decompressed_offset <= self._start_dec:
+                continue
+            if (
+                held is not None
+                and held.decompressed_offset < point.decompressed_offset
+            ):
+                points.append(held)
+            held = point
+        if held is not None and held.decompressed_offset < output_end:
+            points.append(held)
+            held = None
+        self._held_block = held
+        return points
 
     def _end_input(self) -> None:
         """Tell the decompressor, when it has an ``end_input()``, that the input ended.
@@ -530,8 +559,8 @@ class FramedDecoder(BaseDecoder):
     def holds_back_errors(self) -> bool:
         # A raise here comes only after the bytes earlier calls gave (``_raise_next``),
         # a damaged next stream's start included, so the decoder holds back errors
-        # when its decompressor does.
-        return bool(getattr(self._decomp, "holds_back_errors", False))
+        # when its codec declares that its decompressors do.
+        return self._holds_back_errors
 
     @property
     def finished(self) -> bool:
@@ -559,7 +588,7 @@ class FramedDecoder(BaseDecoder):
 
 def FramedDecompressorStream(
     path: str | os.PathLike[str] | BinaryIO,
-    new_decompressor: Callable[[], Decompressor],
+    new_decompressor: Callable[[BlockStart | None], Decompressor],
     *,
     codec_name: str,
     magic: StreamStart,
@@ -569,6 +598,8 @@ def FramedDecompressorStream(
     report_trailing_data: bool = False,
     refuse_input_after_end: bool = False,
     frame_check: FrameCheck | None = None,
+    restart_points: bool = False,
+    holds_back_errors: bool = False,
     file_index: bool = True,
     source_origin: int = 0,
 ) -> DecompressorStream:
@@ -586,6 +617,8 @@ def FramedDecompressorStream(
             index=index,
             start=point,
             frame_check=frame_check,
+            restart_points=restart_points,
+            holds_back_errors=holds_back_errors,
         ),
         collector=collector,
         codec_name=codec_name,

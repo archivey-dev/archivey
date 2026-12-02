@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, BinaryIO, ClassVar
 from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     PackageNotInstalledError,
     ResourceLimitError,
     TruncatedError,
@@ -46,7 +47,9 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
 )
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
+from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.framed_decoder import (
+    BLOCKS_ONLY,
     FrameCheck,
     FramedDecompressorStream,
     StreamIndex,
@@ -55,7 +58,10 @@ from archivey.internal.streams.codecs.framed_decoder import (
     offset0_start,
 )
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
-from archivey.internal.streams.decompressor_stream import truncated_message
+from archivey.internal.streams.decompressor_stream import (
+    release_decoder,
+    truncated_message,
+)
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
@@ -192,6 +198,9 @@ class CodecParams:
       the source's end before decoding. Only PPMd8 reads it (it otherwise holds its
       input until the whole pack is in); the other codecs ZIP uses decode as input
       arrives, and a ``refuse_input_after_end`` stream stops at their end.
+    - ``restart`` — the block a codec with ``restart_points`` starts this decompressor
+      at, inside its stream (:class:`BlockStart`); ``None`` at a stream's start. Set
+      only by :class:`FramedDecoder`, for a seek.
     """
 
     filters: list[dict] | None = None
@@ -206,6 +215,7 @@ class CodecParams:
     pack_size: int | None = None
     single_stream: bool = False
     input_runs_on: bool = False
+    restart: BlockStart | None = None
 
 
 _DEFAULT_PARAMS = CodecParams()
@@ -444,6 +454,15 @@ class StreamCodec:
     # ``None`` keeps the codec out of that scan (a two-byte magic such as Unix
     # compress, or a format no installer writes). Wrap it in ``staticmethod``.
     script_payload_check: ClassVar[HitValidator | None] = None
+    # Whether the codec's stream is a run of blocks a decompressor can start at: its
+    # :meth:`decompressor` returns a :class:`RestartableDecompressor`, built at
+    # ``params.restart`` when that is set, and every block it reports is a seek point
+    # once the stream keeps them (default :meth:`stream_index`).
+    restart_points: ClassVar[bool] = False
+    # Whether a decompressor that meets bad data first returns every byte decoded
+    # before it and raises only on a later call (``Decoder.holds_back_errors``): the
+    # stream then does not decode again to find those bytes.
+    holds_back_errors: ClassVar[bool] = False
 
     @property
     def stream_name(self) -> str:
@@ -500,7 +519,7 @@ class StreamCodec:
             )
         return FramedDecompressorStream(
             source,
-            lambda: self.decompressor(params, config),
+            lambda restart: self.restartable_decompressor(params, config, restart),
             codec_name=self.stream_name,
             magic=self.stream_start(params),
             index=self.stream_index(params, config),
@@ -508,6 +527,8 @@ class StreamCodec:
             report_trailing_data=config.report_trailing_data,
             refuse_input_after_end=config.refuse_input_after_end,
             frame_check=self.frame_check(),
+            restart_points=self.restart_points,
+            holds_back_errors=self.holds_back_errors,
             # The file's own index (a zstd seek table, a bzip3 header walk) only on
             # declared seek demand; restart points alone keep the points a decode finds.
             file_index=config.seekable,
@@ -525,6 +546,33 @@ class StreamCodec:
         lazily, rather than importing it here."""
         raise NotImplementedError
 
+    def restartable_decompressor(
+        self, params: CodecParams, config: StreamConfig, restart: BlockStart | None
+    ) -> Decompressor:
+        """:meth:`decompressor` for :class:`FramedDecoder`, built at ``restart`` when
+        that is set, and checked against :attr:`restart_points`.
+
+        A codec with ``restart_points`` must return a decompressor that reports its
+        blocks, and one without must not, or its blocks would never be seek points:
+        either raises ``ArchiveyUsageError``. A detection probe is exempt, since it
+        keeps no seek points (bzip2 probes with the standard library's decompressor).
+        """
+        if restart is not None:
+            params = replace(params, restart=restart)
+        decompressor = self.decompressor(params, config)
+        if config.probe_read_bound is None:
+            reports = callable(getattr(decompressor, "block_starts", None))
+            if reports != self.restart_points:
+                release_decoder(decompressor)
+                raise ArchiveyUsageError(
+                    f"{self.stream_name}: a codec "
+                    + ("with" if self.restart_points else "without")
+                    + " restart_points returned a decompressor "
+                    + ("without" if self.restart_points else "with")
+                    + " block_starts()"
+                )
+        return decompressor
+
     def stream_start(self, params: CodecParams) -> StreamStart:
         """How a further stream starts, for the default :meth:`open`: one of ``magic``
         at offset 0, or nothing for a coder that is one stream
@@ -540,8 +588,11 @@ class StreamCodec:
         self, params: CodecParams, config: StreamConfig
     ) -> StreamIndex | None:
         """Further streams as seek points, for the default :meth:`open`. Default:
-        none."""
-        del params, config
+        for a codec with :attr:`restart_points`, the blocks its decompressor reports
+        (:data:`BLOCKS_ONLY`), once the stream keeps seek points; else none."""
+        del params
+        if self.restart_points and config.records_restart_points:
+            return BLOCKS_ONLY
         return None
 
     def check_accelerator(self, source: CodecSource, config: StreamConfig) -> None:

@@ -1,0 +1,209 @@
+"""The rules core keeps for a codec whose decompressors start again at blocks
+(``restart_points``): what it does with the blocks a decompressor reports, and what it
+refuses.
+
+The codec here is a toy: each block is a length byte and that many bytes, stored, and
+a ``0xFF`` byte ends the stream. A block may be empty, so two blocks can start at one
+output offset, as two CLEAR codes in a row do in a ``.Z`` file. Each block's state is
+its number, so the test can tell which of two such blocks a seek point keeps.
+"""
+
+from __future__ import annotations
+
+import io
+from typing import Any, ClassVar
+
+import pytest
+
+from archivey.exceptions import ArchiveyUsageError
+from archivey.internal.config import StreamConfig
+from archivey.internal.overrides import override
+from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
+from archivey.internal.streams.codecs.block_start import BlockStart, BlockState
+from archivey.internal.streams.decompressor_stream import DecompressorStream
+
+_END = 0xFF
+
+
+def _blocks(*parts: bytes) -> bytes:
+    out = bytearray()
+    for part in parts:
+        assert len(part) < _END
+        out += bytes([len(part)]) + part
+    return bytes(out + bytes([_END]))
+
+
+class _BlockDecompressor:
+    """The toy format's decompressor. ``state`` is the block's number; the stream's
+    first block is number 0, and a restart goes on from the number it is given."""
+
+    def __init__(self, restart: BlockStart | None, *, reports: bool = True) -> None:
+        self._input = bytearray()
+        self._consumed = 0
+        self._decoded = 0
+        self._number = 0 if restart is None else restart.state
+        assert isinstance(self._number, int)
+        self._starts: list[BlockStart] = []
+        self.eof = False
+        self.unused_data = b""
+        self.needs_input = True
+        if not reports:
+            self.block_starts = None  # type: ignore[assignment]
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        del max_length
+        self._input += data
+        out = bytearray()
+        while self._input and not self.eof:
+            size = self._input[0]
+            if size == _END:
+                self.eof = True
+                self.unused_data = bytes(self._input[1:])
+                break
+            if len(self._input) < 1 + size:
+                break
+            self._starts.append(BlockStart(self._consumed, self._decoded, self._number))
+            out += self._input[1 : 1 + size]
+            del self._input[: 1 + size]
+            self._consumed += 1 + size
+            self._decoded += size
+            self._number += 1
+        self.needs_input = not self.eof
+        return bytes(out)
+
+    def block_starts(self) -> list[BlockStart]:
+        starts, self._starts = self._starts, []
+        return starts
+
+
+class _ToyCodec(StreamCodec):
+    codec = Codec.LZOP
+    codec_name = "toy blocks"
+    concatenated = False
+    restart_points = True
+    made: ClassVar[list[BlockStart | None]] = []
+    reports = True
+
+    @override
+    def decompressor(self, params: CodecParams, config: StreamConfig) -> Any:
+        del config
+        type(self).made.append(params.restart)
+        return _BlockDecompressor(params.restart, reports=self.reports)
+
+
+def _open(codec: StreamCodec, raw: bytes, **config: Any) -> DecompressorStream:
+    stream = codec.open_framed(
+        io.BytesIO(raw), CodecParams(), StreamConfig(seekable=True, **config)
+    )
+    assert isinstance(stream, DecompressorStream)
+    return stream
+
+
+def _points(stream: DecompressorStream) -> list[tuple[int, int, object]]:
+    return [
+        (p.decompressed_offset, p.compressed_offset, p.state)
+        for p in stream._seek_points
+    ]
+
+
+def test_every_block_with_output_after_it_is_a_seek_point() -> None:
+    raw = _blocks(b"abc", b"defg", b"hi")
+    with _open(_ToyCodec(), raw) as stream:
+        assert stream.read() == b"abcdefghi"
+        assert _points(stream) == [
+            (0, 0, None),
+            (3, 4, BlockState(1)),
+            (7, 9, BlockState(2)),
+        ]
+
+
+def test_of_two_blocks_at_one_output_offset_the_later_is_kept() -> None:
+    """An empty block shares its output offset with the block after it. The seek
+    point there is the later block, on every pass, so a read after a seek back to the
+    start does not find a second point that disagrees with the first."""
+    raw = _blocks(b"abc", b"", b"", b"def", b"")
+    with _open(_ToyCodec(), raw) as stream:
+        assert stream.read() == b"abcdef"
+        assert _points(stream) == [(0, 0, None), (3, 6, BlockState(3))]
+        stream.seek(0)
+        assert stream.read() == b"abcdef"
+        stream.seek(4)
+        assert stream.read() == b"ef"
+        assert _points(stream) == [(0, 0, None), (3, 6, BlockState(3))]
+
+
+class _OneByteReads(io.BytesIO):
+    """A source that gives one byte per read, so each block arrives in its own
+    calls."""
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        return super().read(1 if size is None or size < 0 else min(size, 1))
+
+    @override
+    def readinto(self, buffer: Any, /) -> int:
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+def test_blocks_reported_in_separate_calls_keep_the_later_too() -> None:
+    """An empty block reported in a call that has no output, and the block after it
+    in a later call: the point is still the later one."""
+    raw = _blocks(b"abc", b"", b"def")
+    stream = _ToyCodec().open_framed(
+        _OneByteReads(raw), CodecParams(), StreamConfig(seekable=True)
+    )
+    assert isinstance(stream, DecompressorStream)
+    with stream:
+        assert stream.read() == b"abcdef"
+        assert _points(stream) == [(0, 0, None), (3, 5, BlockState(2))]
+
+
+def test_a_seek_starts_a_decompressor_at_the_block() -> None:
+    """The new decompressor is built at the block, with its offsets from the start
+    of the data and the state it was reported with, ``None`` included."""
+    raw = _blocks(b"abc", b"defg", b"hi")
+    _ToyCodec.made.clear()
+    with _open(_ToyCodec(), raw) as stream:
+        assert stream.read() == b"abcdefghi"
+        stream.seek(8)
+        assert stream.read() == b"i"
+    assert _ToyCodec.made[0] is None
+    assert _ToyCodec.made[-1] == BlockStart(9, 7, 2)
+
+
+def test_a_restart_counts_the_blocks_it_reports_from_its_own_start() -> None:
+    raw = _blocks(b"abc", b"defg", b"hi", b"jk")
+    with _open(_ToyCodec(), raw) as stream:
+        assert stream.read(4) == b"abcd"
+        stream.seek(5)
+        assert stream.read() == b"fghijk"
+        assert _points(stream)[-1] == (9, 12, BlockState(3))
+
+
+class _SilentCodec(_ToyCodec):
+    reports = False
+
+
+class _UndeclaredCodec(_ToyCodec):
+    restart_points = False
+
+
+@pytest.mark.parametrize(
+    "codec", [_SilentCodec(), _UndeclaredCodec()], ids=["silent", "undeclared"]
+)
+def test_a_decompressor_that_does_not_match_restart_points_is_refused(
+    codec: StreamCodec,
+) -> None:
+    """A codec with ``restart_points`` whose decompressor reports no blocks, or one
+    without it whose decompressor does, is a programming error: its blocks would
+    never be seek points."""
+    with pytest.raises(ArchiveyUsageError, match="restart_points"):
+        _open(codec, _blocks(b"abc")).read()
+
+
+def test_a_detection_probe_may_use_a_decompressor_that_reports_nothing() -> None:
+    raw = _blocks(b"abc", b"def")
+    with _open(_SilentCodec(), raw, probe_read_bound=4) as stream:
+        assert stream.read(4) == b"abcd"

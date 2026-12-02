@@ -613,7 +613,7 @@ def test_framed_stream_refuses_a_second_stream_after_the_end(
     def read(magic: StreamStart, refuse: bool) -> bytes:
         stream = FramedDecompressorStream(
             io.BytesIO(data),
-            bz2.BZ2Decompressor,
+            lambda _restart: bz2.BZ2Decompressor(),
             codec_name="bzip2",
             magic=magic,
             refuse_input_after_end=refuse,
