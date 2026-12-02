@@ -881,6 +881,10 @@ class _Held:
     records: GlobalRecords | None
 
 
+def _held_offset(item: _Held) -> int:
+    return item.found.offset
+
+
 class TarReader(BaseArchiveReader):
     """Reads a TAR archive (plain or compressed) with :class:`TarWalker`.
 
@@ -1935,15 +1939,13 @@ class TarReader(BaseArchiveReader):
         member that is now confirmed, are not looked at again, and no new gap is
         recorded.
         """
-        index = next(
-            (i for i, item in enumerate(held) if item.found.offset >= start),
-            len(held),
-        )
+        # ``held`` is in archive order: a bisection finds where the gap's held
+        # entries start and end, so the re-walks look at each entry a bounded
+        # number of times, not once per gap (review C6 on #1889).
+        index = bisect.bisect_left(held, start, key=_held_offset)
         end = len(held)
         if stop is not None:
-            end = next(
-                (i for i in range(index, end) if held[i].found.offset >= stop), end
-            )
+            end = bisect.bisect_left(held, stop, lo=index, key=_held_offset)
         # Where the last confirmed member's data ends, while the walk goes on there.
         confirmed_end = reached_at
         changed = False
