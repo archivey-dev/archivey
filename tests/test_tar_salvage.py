@@ -2390,6 +2390,27 @@ def test_a_rewalk_whose_reached_chain_drops_the_held_tail_lists_a_prefix(
     assert limited == unlimited[: len(limited)]
 
 
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize("cap", [40, 64, 100, 200])
+def test_a_first_pass_refusal_before_any_held_member_still_searches_the_gap(
+    codec: str | None, cap: int
+) -> None:
+    """A listing limit that refuses in the first pass after its first gap, before
+    any member is held (the charge for the first found offset past the gap), still
+    lets the second pass search that gap: the members first in archive order win,
+    and the listing ends in the limit's error (review C20 on #1889: only ``a`` and
+    ``liar1`` were listed at a 40-byte cap, where a one-pass walk lists ``s0`` to
+    ``s4``)."""
+    data = _two_gaps()
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    unlimited = _limited_listing(data, ListingLimits())[0]
+    limited, error = _limited_listing(data, ListingLimits(max_metadata_bytes=cap))
+    assert isinstance(error, ResourceLimitError)
+    assert limited == unlimited[: len(limited)]
+    assert "s0" in limited
+
+
 def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> None:
     """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
     the caller's, not a listing limit: it leaves the read where it is raised,
