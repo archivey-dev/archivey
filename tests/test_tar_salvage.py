@@ -2652,6 +2652,47 @@ def test_a_logging_handlers_limit_error_leaves_the_read_at_once(kind: str) -> No
 
 
 @pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_log_record_factorys_limit_error_leaves_the_read_at_once(kind: str) -> None:
+    """A ``ResourceLimitError`` out of an application's log record factory is the
+    caller's, as one out of a logging handler is: the factory runs before any
+    handler, and archivey's call to its logger is the boundary (review C24 on
+    #1889: 20 more members and 20 more factory calls came first)."""
+    stop = _stop(kind)
+    made = logging.getLogRecordFactory()
+    calls_after: list[str] = []
+    raised = False
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        nonlocal raised
+        record = made(*args, **kwargs)
+        if not record.name.startswith("archivey"):
+            return record
+        if raised:
+            calls_after.append(record.getMessage())
+        elif "15817728" in record.getMessage():
+            raised = True
+            raise stop
+        return record
+
+    logging.setLogRecordFactory(factory)
+    yielded_after: list[str] = []
+    try:
+        with (
+            open_archive(io.BytesIO(_two_gaps()), salvage=True) as reader,
+            pytest.raises(ResourceLimitError) as info,
+        ):
+            for member, _ in reader.stream_members():
+                if raised:
+                    yielded_after.append(member.name)
+    finally:
+        logging.setLogRecordFactory(made)
+    assert raised
+    assert info.value is stop
+    assert calls_after == []
+    assert yielded_after == []
+
+
+@pytest.mark.parametrize("kind", ["own", "relayed"])
 def test_a_callers_sources_limit_error_leaves_the_read_at_once(kind: str) -> None:
     """A ``ResourceLimitError`` raised by the caller's own seekable stream, outside
     any callback, is the caller's: it leaves the read where it is raised, while the
@@ -2687,6 +2728,71 @@ def test_a_callers_sources_limit_error_leaves_the_read_at_once(kind: str) -> Non
     assert raised
     assert info.value is stop
     assert yielded_after == []
+
+
+def test_an_fsspec_file_systems_relayed_refusal_leaves_the_read_at_once() -> None:
+    """Another reader's real refusal that an fsspec file system's range read
+    passes on is the caller's code, as one out of the caller's own stream is: it
+    leaves the salvage read at once, with no more members after it (review C23 on
+    #1889: 24 more members came first)."""
+    fsspec = pytest.importorskip("fsspec")
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    stop = _genuine_refusal()
+    raised = False
+
+    class Relaying(MemoryFileSystem):
+        def cat_file(
+            self, path: str, start: Any = None, end: Any = None, **kw: Any
+        ) -> Any:
+            nonlocal raised
+            if not raised and start is not None and start > 15_000_000:
+                raised = True
+                raise stop
+            return super().cat_file(path, start=start, end=end, **kw)
+
+    fs = Relaying(skip_instance_cache=True)
+    fs.store = {}
+    fs.pipe("/c23/a.tar", _two_gaps())
+    of = fsspec.core.OpenFile(fs, "/c23/a.tar")
+    yielded_after: list[str] = []
+    with (
+        open_archive(of, salvage=True) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        for member, _ in reader.stream_members():
+            if raised:
+                yielded_after.append(member.name)
+    assert raised
+    assert info.value is stop
+    assert yielded_after == []
+
+
+def test_a_volume_streams_relayed_refusal_is_the_callers_code() -> None:
+    """Another reader's real refusal that one of the caller's volume streams
+    passes on leaves the joined source marked as the caller's code, as one out of
+    a single stream is (review C23 on #1889). No salvage format reads a volume
+    list, so the source is checked directly."""
+    from archivey.internal.callback_scope import from_callers_code, is_own_refusal
+    from archivey.internal.volumes import resolve_source
+
+    stop = _genuine_refusal()
+
+    class Volume(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            raise stop
+
+        def readinto(self, buffer: Any, /) -> int:
+            raise stop
+
+    resolved = resolve_source([io.BytesIO(b"a" * 1000), Volume(b"b" * 1000)])
+    with resolved.source as source:
+        source.seek(1500)
+        with pytest.raises(ResourceLimitError) as info:
+            source.read(10)
+    assert info.value is stop
+    assert from_callers_code(stop)
+    assert not is_own_refusal(stop)
 
 
 class _Unwritable(RuntimeError):
@@ -2782,7 +2888,9 @@ def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
     assert has_mark(exc, "_some_mark") is False
     set_mark(exc, "_some_mark")
     assert has_mark(exc, "_some_mark") is True
-    with pytest.raises(ValueError, match="the caller's") as info, user_callback():
+    # No ``match=``: pytest reads ``__notes__`` off the exception to match, and on
+    # PyPy every attribute read goes through the ``__dict__``'s own ``__getitem__``.
+    with pytest.raises(ValueError) as info, user_callback():
         raise exc
     assert info.value is exc
     assert from_callers_code(exc) is True

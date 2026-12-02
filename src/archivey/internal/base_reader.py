@@ -59,7 +59,6 @@ Map of this file, in order:
 from __future__ import annotations
 
 import contextlib
-import logging
 import sys
 import threading
 import uuid
@@ -176,7 +175,11 @@ from archivey.internal.listing_limits import (
     ListingLimitTracker,
     StageDraws,
 )
-from archivey.internal.logs import backends as logger, integrity as integrity_logger
+from archivey.internal.logs import (
+    LoggerLike,
+    backends as logger,
+    integrity as integrity_logger,
+)
 from archivey.internal.measurement import (
     ByteCounter,
     IoStats,
@@ -3500,7 +3503,7 @@ class BaseArchiveReader(ArchiveReader):
         member_id: int,
         issue: TimestampIssue,
         *,
-        log: logging.Logger | None = logger,
+        log: LoggerLike | None = logger,
     ) -> None:
         """Report one ``MEMBER_TIMESTAMP_INVALID`` finding, attached to ``member``.
 

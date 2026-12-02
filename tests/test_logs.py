@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -67,3 +69,60 @@ def test_the_fallback_collector_logs_its_call_site(
     assert "library default policy" in record.getMessage()
     # stacklevel=2: the record names the site that dropped the collector.
     assert record.pathname == __file__
+
+
+_LOGGER_NAMES = [
+    "archivey.detection",
+    "archivey.normalization",
+    "archivey.extraction",
+    "archivey.backends",
+    "archivey.streams",
+    "archivey.integrity",
+    "archivey.diagnostics",
+]
+
+
+@pytest.mark.parametrize("name", _LOGGER_NAMES)
+def test_archivey_leaves_the_applications_logger_objects_as_they_are(
+    name: str,
+) -> None:
+    """The scope around a logging call is archivey's, at its call; nothing is
+    set on the logger object every ``getLogger(name)`` shares (review C24 on
+    #1889)."""
+    logger = logging.getLogger(name)
+    assert "handle" not in vars(logger)
+    assert type(logger).handle is logging.Logger.handle
+
+
+def test_archivey_imports_under_an_applications_logger_class() -> None:
+    """An application may install its own ``Logger`` class before it imports
+    archivey, one whose ``handle`` cannot be set included (review C24 on #1889)."""
+    code = """
+import logging
+
+class AppLogger(logging.Logger):
+    @property
+    def handle(self):
+        return super().handle
+
+logging.setLoggerClass(AppLogger)
+from archivey import open_archive
+print("ok")
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
+def test_a_scoped_logger_record_names_archiveys_call_site(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The scope adds no frame to what a record names: ``funcName`` and
+    ``pathname`` are the site that logged."""
+    with caplog.at_level(logging.WARNING, logger="archivey.backends"):
+        logs.backends.warning("here")
+    (record,) = caplog.records
+    assert record.pathname == __file__
+    assert record.funcName == "test_a_scoped_logger_record_names_archiveys_call_site"

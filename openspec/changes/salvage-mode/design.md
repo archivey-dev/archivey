@@ -394,11 +394,13 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     caller's own source stream, and a limit a codec raises itself, whether archivey's
     codec or a plugin's (review C11, C13, C18). Each boundary where archivey runs the
     caller's code marks what leaves it (`callback_scope.from_callers_code`): a
-    callback (`user_callback`), a logging handler (the loggers in `logs`), and a read
-    or seek of the caller's stream (`ArchiveSource`; a member stream a format opens
+    callback (`user_callback`), a logging call, with the application's record factory,
+    filters and handlers (the loggers in `logs`; review C24), and every
+    read or seek of an `ArchiveSource`, which reads the caller's stream, a volume
+    list's streams or an fsspec file system (only a member stream a format opens
     nested is archivey's, `for_stream(internal=True)`). So a real refusal of another
     reader's limits that the caller passes on there leaves the read at once too
-    (review C21).
+    (review C21, C23).
     The two passes' own bookkeeping takes room under the cap too: each found offset
     counts 64 bytes and each held member its estimate at hold time. Under a tight
     `max_metadata_bytes` (about 1 KiB or less), a listing can therefore end in the
