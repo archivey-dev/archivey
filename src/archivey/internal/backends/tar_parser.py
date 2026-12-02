@@ -1341,7 +1341,16 @@ class _Charger:
     see :meth:`claim`. ``make_room`` (:data:`MakeRoom`), with ``at`` where the
     chain starts, is asked to free what a charge lacks before it is refused."""
 
-    __slots__ = ("_at", "_lacks", "_make_room", "_name", "_raw_name", "cap", "left")
+    __slots__ = (
+        "_at",
+        "_lacks",
+        "_make_room",
+        "_name",
+        "_owner",
+        "_raw_name",
+        "cap",
+        "left",
+    )
 
     def __init__(
         self,
@@ -1349,7 +1358,9 @@ class _Charger:
         lacks: Callable[[int], bool] | None = None,
         make_room: MakeRoom | None = None,
         at: int = 0,
+        owner: object | None = None,
     ) -> None:
+        self._owner = owner
         self.left, self.cap = budget if budget is not None else (-1, -1)
         self._name: str | None = "a TAR member"
         self._raw_name = b""
@@ -1379,7 +1390,8 @@ class _Charger:
                 ResourceLimitError(
                     f"Listing limit reached: max_metadata_bytes={self.cap} ({what} of "
                     f"{self.name} weighs {nbytes} bytes, {max(self.left, 0)} left)"
-                )
+                ),
+                self._owner,
             )
         self.left -= nbytes
 
@@ -1501,9 +1513,13 @@ class TarWalker:
         end: int | None = None,
         source_seekable: bool = False,
         restarts: RestartPoints | None = None,
+        owner: object | None = None,
     ) -> None:
         self._stream = stream
         self._seekable = seekable
+        # What a member's header budget stamps its refusal with: the reader's nest's
+        # account (``callback_scope.own_refusal``).
+        self._owner = owner
         # Why a forward-only walk could not check the header after a damaged member:
         # a source that can seek is read past the damage without streaming=True, any
         # other once it is saved to a file.
@@ -2196,6 +2212,7 @@ class TarWalker:
             self._ends_before if offset == self._found_at else None,
             self.make_room,
             offset,
+            self._owner,
         )
         # Two facts the last call left for this one's first block.
         unchecked = self._unchecked_data_end

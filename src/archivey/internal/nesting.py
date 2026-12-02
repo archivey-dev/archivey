@@ -112,16 +112,17 @@ def _stricter_ratio(a: float | None, b: float | None) -> float | None:
     return min(a, b)
 
 
-def _nest_error(message: str) -> Exception:
+def _nest_error(message: str, account: NestAccount) -> Exception:
     """The error a nest total raises: a ``ResourceLimitError`` that stops an
     extraction, as the archive-wide ratio does, rather than failing one member. It
-    is one of archivey's shared limits (``callback_scope.own_refusal``), which a
-    salvage walk recovers from like the listing limits (review K14 on #1889)."""
+    is one of archivey's shared limits, stamped with the nest's ``account``
+    (``callback_scope.own_refusal``), which a salvage walk of that nest recovers
+    from like the listing limits (review K14 on #1889)."""
     # Imported here: ``bomb_tracker`` imports the config's limits.
     from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
     from archivey.internal.callback_scope import own_refusal
 
-    return own_refusal(AlwaysStopResourceLimitError(message))
+    return own_refusal(AlwaysStopResourceLimitError(message), account)
 
 
 class NestAccount:
@@ -291,7 +292,8 @@ class NestDraws:
         if cap is not None and total > cap:
             raise _nest_error(
                 f"Nest limit reached: max_nest_decoded_bytes={cap} (the archives of "
-                f"this nest have decoded {total} bytes)"
+                f"this nest have decoded {total} bytes)",
+                self._account,
             )
 
     def _refuse_bytes(self, n: int, what: str) -> None:
@@ -300,7 +302,8 @@ class NestDraws:
         raise _nest_error(
             f"Nest limit reached: max_nest_decoded_bytes={self._max_decoded_bytes} "
             f"(the archives of this nest have decoded {self._account._decoded_bytes} "
-            f"bytes; {what} would decode {n} more)"
+            f"bytes; {what} would decode {n} more)",
+            self._account,
         )
 
     def _draw_whole(self, n: int, what: str) -> None:
@@ -323,7 +326,8 @@ class NestDraws:
             if cap is not None and total > cap:
                 raise _nest_error(
                     f"Nest limit reached: max_members={cap} (the archives of this "
-                    f"nest would list {total} members)"
+                    f"nest would list {total} members)",
+                    self._account,
                 )
             account._members = total
 
@@ -356,5 +360,6 @@ class NestDraws:
                 f"Nest decompression ratio {total / size:.0f}:1 exceeds limit "
                 f"max_ratio={cap:.0f}:1 (the archives of this nest have decoded "
                 f"{total} bytes in one pass each, from an outermost archive of "
-                f"{size} bytes)"
+                f"{size} bytes)",
+                self._account,
             )
