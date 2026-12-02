@@ -1246,13 +1246,13 @@ do. A seek in such a stream can start at the block it lands in, instead of decod
 everything before it. To get that, set `restart_points = True` on the handler and give
 the decoder a `block_starts()` method (the `RestartableDecompressor` protocol):
 
-- After each call that decodes, archivey calls `block_starts()`. It returns the blocks
-  the decoder began since the last call, as `BlockStart(input_offset, output_offset,
-  state)`. The offsets count from the decoder's own first input byte and first output
-  byte. They are non-negative `int`s, and `input_offset` is within the input fed so
-  far. `state` is what a decoder needs to start at the block that the block's bytes do
-  not hold, such as a block size from the file's header, or `None`. It is `None`, a
-  `bool`, `int`, `float`, `str` or `bytes`, or a tuple of those, of at most 256 bytes.
+- After each call that decodes, archivey calls `block_starts()`. It returns the blocks the decoder
+  began since the last call, as `BlockStart(input_offset, output_offset, state)`. The offsets count
+  from the decoder's own first input byte and first output byte. They are non-negative `int`s, and
+  `input_offset` is within the input fed so far. `state` is what a decoder needs to start at the
+  block that the block's bytes do not hold, such as a block size from the file's header, or `None`.
+  It is `None`, a `bool`, `int`, `float`, `str` or `bytes`, or a tuple of those, taking at most 256
+  bytes of memory as CPython counts it (a `bytes` of up to 223, or a tuple of a few numbers).
   archivey refuses any other report with `ArchiveyUsageError`.
 - When the caller asked for seeking, or an archive reads its members out of order,
   archivey keeps those blocks. A seek backward builds

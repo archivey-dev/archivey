@@ -166,20 +166,30 @@ def _magic_state(data: bytes, magic: StreamMagic) -> bool | None:
     return None if undecided else False
 
 
-# The most a plugin codec's block state may weigh (``plugin_block_state_problem``).
-# The seek table keeps at most ``MAX_SEEK_POINTS`` points, so a state's size bounds
-# what the table can hold for a codec's states, whatever the data.
+# The most memory a plugin codec's block state may take
+# (``plugin_block_state_problem``). The seek table keeps at most ``MAX_SEEK_POINTS``
+# points, so a state's size bounds what the table can hold for a codec's states,
+# whatever the data.
 MAX_PLUGIN_BLOCK_STATE_BYTES = 256
-_PLAIN_SCALARS = (type(None), bool, int, float)
+# What CPython (64-bit) spends on each kind of value, before its contents; ``None``
+# and the bools are shared objects and cost only the slot that holds them. Constants,
+# not ``sys.getsizeof``, which PyPy does not support.
+_TUPLE_BYTES = 40
+_SLOT_BYTES = 8
+_STR_BYTES = 49
+_BYTES_BYTES = 33
+_INT_BYTES = 28
+_FLOAT_BYTES = 24
 
 
 def plugin_block_state_problem(state: object) -> str | None:
     """Why a plugin codec's ``BlockStart.state`` is refused, or ``None``.
 
     The state must be ``None``, a ``bool``, ``int``, ``float``, ``str`` or ``bytes``,
-    or a tuple of those (nested tuples too), weighing at most
-    :data:`MAX_PLUGIN_BLOCK_STATE_BYTES`: a ``str`` or ``bytes`` its length, an
-    ``int`` its bytes, any other value 8. Plain values pickle and copy, as
+    or a tuple of those (nested tuples too), taking at most
+    :data:`MAX_PLUGIN_BLOCK_STATE_BYTES` of memory as CPython counts it: a tuple 40
+    bytes and 8 a slot, a ``str`` 49 and a ``bytes`` 33 plus their length, an ``int``
+    28 plus 4 per 30 bits, a ``float`` 24. Plain values pickle and copy, as
     ``CodecCall`` must, and the bound keeps what core retains for a plugin's blocks
     small, since the seek table cannot see inside a state.
     """
@@ -191,20 +201,27 @@ def plugin_block_state_problem(state: object) -> str | None:
         kind = type(value)
         if isinstance(value, tuple) and kind is tuple:
             pending.extend(value)
-            weight += 8
-        elif isinstance(value, (str, bytes)) and kind in (str, bytes):
-            weight += len(value)
+            weight += _TUPLE_BYTES + _SLOT_BYTES * len(value)
+        elif isinstance(value, str) and kind is str:
+            weight += _STR_BYTES + len(value)
+        elif isinstance(value, bytes) and kind is bytes:
+            weight += _BYTES_BYTES + len(value)
+        elif isinstance(value, bool) or value is None:
+            pass
         elif isinstance(value, int) and kind is int:
-            weight += max(8, (value.bit_length() + 7) // 8)
-        elif kind in _PLAIN_SCALARS:
-            weight += 8
+            weight += _INT_BYTES + 4 * -(-value.bit_length() // 30)
+        elif isinstance(value, float) and kind is float:
+            weight += _FLOAT_BYTES
         else:
             return (
                 "state must be None, a bool, int, float, str or bytes, or a tuple "
                 f"of those, not {kind.__name__}"
             )
         if weight > MAX_PLUGIN_BLOCK_STATE_BYTES:
-            return f"state must weigh at most {MAX_PLUGIN_BLOCK_STATE_BYTES} bytes"
+            return (
+                f"state must take at most {MAX_PLUGIN_BLOCK_STATE_BYTES} bytes of "
+                "memory"
+            )
     return None
 
 
@@ -532,7 +549,7 @@ class FramedDecoder(BaseDecoder):
         not offered again. Every report is checked, kept or not: a block whose
         offsets are not ``int`` offsets in what this decompressor was fed, or, for a
         plugin codec, whose state is not a small plain value
-        (:func:`check_plugin_block_state`), is the codec's bug, and raises
+        (:func:`plugin_block_state_problem`), is the codec's bug, and raises
         ``ArchiveyUsageError`` here rather than a confusing error at a later seek.
         """
         # A detection probe's decompressor may report none

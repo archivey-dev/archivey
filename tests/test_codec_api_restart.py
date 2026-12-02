@@ -296,7 +296,8 @@ class _BadReportHandler(BlockHandler):
         {"input_offset": 10_000},
         {"state": _Opaque()},
         {"state": frozenset({1})},
-        {"state": b"x" * 257},
+        {"state": b"x" * 224},
+        {"state": (1.5,) * 31},
         {"state": (1, ("x" * 300,))},
     ],
     ids=[
@@ -309,6 +310,7 @@ class _BadReportHandler(BlockHandler):
         "object state",
         "frozenset state",
         "long bytes state",
+        "many floats state",
         "long nested state",
     ],
 )
@@ -331,7 +333,8 @@ def test_a_block_start_that_is_not_in_the_data_is_refused(
 
 
 @pytest.mark.parametrize(
-    "state", [None, True, -(2**64), 1.5, "a" * 100, b"b" * 100, (1, (b"c", None))]
+    "state",
+    [None, True, -(2**64), 1.5, "a" * 100, b"b" * 223, (1, (b"c", None), 2.5)],
 )
 def test_a_state_of_plain_values_restarts_and_its_call_pickles(
     state: object,

@@ -2621,8 +2621,9 @@ class BlockStart:
     block's own bytes do not hold (lzop: the file's header; ``None`` when nothing is
     needed). Two reports of one block, from any two decodes, carry equal states. A
     plugin codec's state is ``None``, a ``bool``, ``int``, ``float``, ``str`` or
-    ``bytes``, or a tuple of those, of at most 256 bytes, so that it pickles with its
-    :class:`~archivey.formats.CodecCall` and archivey can keep one per block.
+    ``bytes``, or a tuple of those, taking at most 256 bytes of memory (a ``bytes`` of
+    up to 223), so that it pickles with its :class:`~archivey.formats.CodecCall` and
+    archivey can keep one per block.
     """
 
     input_offset: int
