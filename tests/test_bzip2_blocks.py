@@ -12,7 +12,7 @@ import bz2
 import functools
 import io
 import random
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -20,6 +20,7 @@ from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, ResourceLimitError, TruncatedError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams.codecs import Codec, bzip2_blocks, open_codec_stream
+from archivey.internal.streams.codecs.block_start import BlockStart, BlockState
 from archivey.internal.streams.codecs.bzip2_blocks import (
     BLOCK_MAGIC,
     EOS_MAGIC,
@@ -78,7 +79,10 @@ def _decode(
 
 def _block_starts(blob: bytes) -> list[tuple[int, int, Bzip2BlockStart]]:
     _out, decomp = _decode(blob)
-    return [(c, d, s) for c, d, s in decomp.take_block_starts()]  # type: ignore[misc]
+    return [
+        (b.input_offset, b.output_offset, cast(Bzip2BlockStart, b.state))
+        for b in decomp.block_starts()
+    ]
 
 
 def _config(**kwargs: Any) -> StreamConfig:
@@ -131,8 +135,7 @@ def test_every_block_resumes_to_the_end_with_its_combined_crc(level: int) -> Non
     carries: it ends cleanly, with no decode from the start."""
     blob = _bz2(level)
     for comp, decoded, state in _block_starts(blob):
-        decomp = Bzip2BlockDecompressor()
-        decomp.resume(state)
+        decomp = Bzip2BlockDecompressor(restart=BlockStart(comp, decoded, state))
         out, _ = _decode(blob[comp:], decomp)
         assert out == DATA[decoded:], decoded
         assert decomp.eof
@@ -141,8 +144,9 @@ def test_every_block_resumes_to_the_end_with_its_combined_crc(level: int) -> Non
 def test_a_point_without_its_combined_crc_hands_the_end_back() -> None:
     blob = _bz2()
     comp, decoded, state = _block_starts(blob)[3]
-    decomp = Bzip2BlockDecompressor()
-    decomp.resume(Bzip2BlockStart(state.bit, 9, None))
+    decomp = Bzip2BlockDecompressor(
+        restart=BlockStart(comp, decoded, Bzip2BlockStart(state.bit, 9, None))
+    )
     got = bytearray()
     with pytest.raises(ResumeReachedStreamEnd):
         pos = comp
@@ -186,7 +190,7 @@ def test_a_match_inside_a_block_is_not_taken_for_a_block_start(
     monkeypatch.setattr(bzip2_blocks, "find_markers", with_false_matches)
     out, decomp = _decode(_bz2())
     assert out == DATA
-    assert len(decomp.take_block_starts()) == len(_block_starts(_bz2()))
+    assert len(decomp.block_starts()) == len(_block_starts(_bz2()))
 
 
 def _damaged(level: int = 1, block: int = 3, offset: int = 5000) -> tuple[bytes, int]:
@@ -264,8 +268,7 @@ def test_a_resumed_decode_keeps_the_last_block_before_a_damaged_end_marker(
     at = eos + bit
     blob[at // 8] ^= 0x80 >> (at % 8)
     comp, decoded, state = _block_starts(_bz2())[block]
-    decomp = Bzip2BlockDecompressor()
-    decomp.resume(state)
+    decomp = Bzip2BlockDecompressor(restart=BlockStart(comp, decoded, state))
     rest = bytes(blob[comp:])
     got = bytearray()
     pos = 0
@@ -382,12 +385,16 @@ def test_takeover_points_carry_their_stream_level_and_combined_crc(
     )
     assert len(points) == len(_block_starts(first)) + len(_block_starts(_bz2())) - 1
     for point in points:
-        state = point.state
+        assert isinstance(point.state, BlockState)
+        state = point.state.state
         assert isinstance(state, Bzip2BlockStart)
         in_first = point.compressed_offset < len(first)
         assert state.level == (3 if in_first else 1)
-        decomp = Bzip2BlockDecompressor()
-        decomp.resume(state)
+        decomp = Bzip2BlockDecompressor(
+            restart=BlockStart(
+                point.compressed_offset, point.decompressed_offset, state
+            )
+        )
         out, _ = _decode(
             two[point.compressed_offset : len(first) if in_first else len(two)],
             decomp,

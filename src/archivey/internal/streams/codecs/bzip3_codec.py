@@ -29,7 +29,7 @@ CVEs in 2023.
 
 **Seeking.** Every block decodes on its own, and its header gives both its compressed
 and decoded size. Under declared seek demand each block a read reaches is a seek point
-(:class:`~archivey.internal.streams.codecs.framed_decoder.BlockResumable`), and on a
+(``restart_points``: the decompressor's ``block_starts``), and on a
 source that can seek :func:`build_bzip3_index` walks the block headers from the start
 of the file without decoding, one 8-byte read per block, for every point and the size.
 A seek then decodes at most one block. The walk trusts the block sizes, as the xz and
@@ -69,6 +69,7 @@ from archivey.internal.streams.codecs.base import (
     CodecParams,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.block_start import BlockStart, BlockState
 from archivey.internal.streams.codecs.framed_decoder import StreamIndex
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.internal.streams.decompressor_stream import (
@@ -131,8 +132,7 @@ class Bzip3Decompressor:
     """
 
     # A failed block raises only once the blocks before it are handed out
-    # (``_raise_after``): see ``Decoder.holds_back_errors``.
-    holds_back_errors = True
+    # (``_raise_after``), which the codec declares (``holds_back_errors``).
     # libbzip3 checks a block's CRC-32 before it returns the block, so every byte
     # handed out passed it (``checked_spans``).
     checks_output = True
@@ -143,6 +143,7 @@ class Bzip3Decompressor:
         open_native: Callable[[], Any],
         *,
         probe_block_max: int | None = None,
+        restart: BlockStart | None = None,
     ) -> None:
         self._check_block_size = check_block_size
         # Set for a detection probe: the longest compressed block it waits for.
@@ -165,19 +166,21 @@ class Bzip3Decompressor:
         self.unused_data = b""
         # Input bytes framed so far (the header and whole blocks) and output bytes
         # decoded, from where this decompressor started, and the blocks begun since
-        # ``take_block_starts`` last asked (``BlockResumable``).
+        # :meth:`block_starts` last asked.
         self._consumed = 0
         self._decoded = 0
-        self._block_starts: list[tuple[int, int, object]] = []
+        self._block_starts: list[BlockStart] = []
+        if restart is not None:
+            self._restart_at(restart.state)
 
-    def take_block_starts(self) -> list[tuple[int, int, object]]:
+    def block_starts(self) -> list[BlockStart]:
         """The blocks with output decoded since the last call: their compressed and
         output offsets from this decompressor's start, and the block size, which is
-        what :meth:`resume` needs."""
+        what :meth:`_restart_at` needs."""
         starts, self._block_starts = self._block_starts, []
         return starts
 
-    def resume(self, state: object) -> None:
+    def _restart_at(self, state: object) -> None:
         """Start inside a file whose header declared ``state`` as its block size: the
         input begins at a block header."""
         assert isinstance(state, int)
@@ -316,7 +319,9 @@ class Bzip3Decompressor:
             )
         self._output = memoryview(out)
         if decoded:
-            self._block_starts.append((self._consumed, self._decoded, self._block_size))
+            self._block_starts.append(
+                BlockStart(self._consumed, self._decoded, self._block_size)
+            )
         self._consumed += end
         self._decoded += decoded
 
@@ -399,6 +404,9 @@ class Bzip3Codec(StreamCodec):
     checks_content = True
     # No end mark: the blocks run to the end of the input.
     concatenated = False
+    # Every block decodes on its own: a decode can start at any block.
+    restart_points = True
+    holds_back_errors = True
 
     @override
     def _backend_present(self) -> bool:
@@ -406,7 +414,6 @@ class Bzip3Codec(StreamCodec):
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        del params
         isolation = config.process_isolation
         # In a child unless NONE, as PPMd: this process imports bz3 only under NONE.
         natives = ISOLATED if isolation is not ProcessIsolation.NONE else IN_PROCESS
@@ -416,6 +423,7 @@ class Bzip3Codec(StreamCodec):
             _block_size_check(config),
             lambda: natives.bzip3_decompressor(setting),
             probe_block_max=_PROBE_COMPRESSED_MAX if probe else None,
+            restart=params.restart,
         )
 
     @override
@@ -487,7 +495,7 @@ def build_bzip3_index(
     if kept.thinned:
         emit_index_thinned(collector, "bzip3", "bzip3_blocks", units="blocks")
     points = [
-        SeekPoint(start, comp, block_size)
+        SeekPoint(start, comp, BlockState(block_size))
         for comp, start in kept.items
         if start > last_known.decompressed_offset
     ]

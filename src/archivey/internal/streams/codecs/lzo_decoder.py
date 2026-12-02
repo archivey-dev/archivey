@@ -42,6 +42,7 @@ from archivey.exceptions import (
 )
 from archivey.internal import kernels
 from archivey.internal.streams.codecs import deps
+from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.decoder_child import DecoderChildImportError
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.decompressor_stream import (
@@ -508,13 +509,14 @@ class LzopDecompressor:
     """
 
     # A damaged block raises only once the blocks before it are handed out
-    # (``_raise_after``): see ``Decoder.holds_back_errors``.
-    holds_back_errors = True
+    # (``_raise_after``), which the codec declares (``holds_back_errors``).
 
     def __init__(
         self,
         decode_block: Callable[[bytes, int], bytes],
         check_block: Callable[[int], None] | None = None,
+        *,
+        restart: BlockStart | None = None,
     ) -> None:
         self._decode_block = decode_block
         self._check_block = check_block
@@ -528,21 +530,22 @@ class LzopDecompressor:
         self._ended = False
         self.unused_data = b""
         # Input bytes parsed and output bytes decoded since this decompressor started,
-        # and the blocks begun since ``take_block_starts`` last asked
-        # (``BlockResumable``).
+        # and the blocks begun since :meth:`block_starts` last asked.
         self._consumed = 0
         self._decoded = 0
-        self._block_starts: list[tuple[int, int, object]] = []
+        self._block_starts: list[BlockStart] = []
+        if restart is not None:
+            self._restart_at(restart.state)
 
-    def take_block_starts(self) -> list[tuple[int, int, object]]:
+    def block_starts(self) -> list[BlockStart]:
         """The blocks decoded and checked since the last call: their input and output
         offsets from this decompressor's start, and the file's header, which is what
-        :meth:`resume` needs. lzop compresses every block on its own, and its
+        :meth:`_restart_at` needs. lzop compresses every block on its own, and its
         checksums cover one block, so a decode can start at any block."""
         starts, self._block_starts = self._block_starts, []
         return starts
 
-    def resume(self, state: object) -> None:
+    def _restart_at(self, state: object) -> None:
         """Start inside a file whose header is ``state``: the input begins at a block
         header."""
         assert isinstance(state, LzopHeader)
@@ -656,7 +659,9 @@ class LzopDecompressor:
         check(d_crc, zlib.crc32(block), "data")
         del buf[: pos + src_len]
         self._out += block
-        self._block_starts.append((self._consumed, self._decoded, self._header))
+        self._block_starts.append(
+            BlockStart(self._consumed, self._decoded, self._header)
+        )
         self._consumed += pos + src_len
         self._decoded += dst_len
         return True

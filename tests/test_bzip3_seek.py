@@ -20,6 +20,7 @@ from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import Codec, bzip3_codec, open_codec_stream
+from archivey.internal.streams.codecs.block_start import BlockState
 from archivey.internal.streams.decompressor_stream import DecompressorStream, SeekPoint
 from tests.conftest import requires
 
@@ -251,7 +252,7 @@ def test_the_walk_lists_only_points_after_the_last_known_one() -> None:
     )
     assert [p.decompressed_offset for p in points] == STARTS[4:]
     assert [p.compressed_offset for p in points] == _block_offsets(_raw())[4:]
-    assert all(p.state == BLOCK for p in points)
+    assert all(p.state == BlockState(BLOCK) for p in points)
     assert size == len(DATA)
 
 
@@ -319,7 +320,7 @@ def test_the_walk_steps_over_blocks_the_decoder_accepts_at_their_bounds() -> Non
 def test_the_walk_reads_the_largest_block_size() -> None:
     raw = _headers(bzip3_codec.MAX_BLOCK_SIZE, (30, 5), (30, 5))
     points, size = bzip3_codec.build_bzip3_index(io.BytesIO(raw), SeekPoint(0, 0), None)
-    assert [p.state for p in points] == [bzip3_codec.MAX_BLOCK_SIZE]
+    assert [p.state for p in points] == [BlockState(bzip3_codec.MAX_BLOCK_SIZE)]
     assert size == 10
 
 
