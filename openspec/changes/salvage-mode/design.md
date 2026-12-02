@@ -1,8 +1,10 @@
 # Design — salvage mode (step 3)
 
-The salvage design is the design-draft PR #1399 (not merged; its §0 holds the
-maintainer's rulings of 2026-11-20, Q1–Q18). This page carries the rulings this step
-needs and decides what they left open. "Q*n*" below is a ruling of that design.
+The salvage design is
+[`dev-docs/investigations/salvage-design.md`](../../../dev-docs/investigations/salvage-design.md)
+(its §0 holds the maintainer's rulings of 2026-11-20, Q1–Q18). This page carries the
+rulings this step needs and decides what they left open. "Q*n*" below is a ruling of
+that design.
 
 ## Rulings this step implements
 
