@@ -537,8 +537,9 @@ class BaseDecoder:
     @property
     def holds_back_errors(self) -> bool:
         """See :attr:`Decoder.holds_back_errors`: False here. Subclasses that hold
-        back their errors (such as ``.Z``) override it, and ``FramedDecoder`` asks its
-        decompressor (bzip3, lzop, legacy ZIP methods).
+        back their errors (such as ``.Z``) override it, and ``FramedDecoder`` takes it
+        from its codec (``StreamCodec.holds_back_errors``: bzip2, bzip3, lzop, the
+        legacy ZIP methods).
         """
         return False
 
