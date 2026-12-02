@@ -2951,3 +2951,112 @@ def test_the_rewalk_confirms_a_member_holding_a_tar_as_the_one_pass_does() -> No
     plain = _salvage_snapshot(out)
     assert ("B.tar", "G", len(inner), (True, False)) in plain[0]
     assert _salvage_snapshot(gzip.compress(out, 1)) == plain
+
+
+# ---------------------------------------------------------------------------
+# Two passes on every random-access walk: a plain tar walks as a codec stream does
+# ---------------------------------------------------------------------------
+
+
+def _header_inside_a_member() -> bytes:
+    """``a``, a damaged block, ``liar`` claiming 20 MiB, then ``m1`` (10 MB) whose
+    data holds a tar header 1 MB in, ``m2``, ``m3`` (12 MB) and the end marker.
+    ``liar``'s claim ends inside ``m3``'s data, so the first pass leaves the
+    range before the last 4 MiB of that claim to the second pass: ``m1`` lies
+    wholly inside it, and the header inside ``m1``'s data lies more than 4 MiB
+    before ``m1``'s end."""
+    rng = random.Random(3)
+    liar = tarfile.TarInfo("liar")
+    liar.size = 20 << 20
+    inner = _member("inside", b"inner data")
+    body = rng.randbytes(1_000_448) + inner
+    body += rng.randbytes(10_000_000 - len(body))
+    return (
+        _member("a", b"a")
+        + b"\x01" * BLOCKSIZE
+        + liar.tobuf(tarfile.USTAR_FORMAT)
+        + _member("m1", body)
+        + _member("m2", rng.randbytes(1_000))
+        + _member("m3", rng.randbytes(12_000_000))
+        + bytes(2 * BLOCKSIZE)
+    )
+
+
+def test_a_plain_tar_lists_a_header_inside_a_member_as_the_gzip_tar_does() -> None:
+    """Every random-access salvage walk follows the two-pass rule, a plain file's
+    too (davi, 2026-11-26): a header inside a member's data, in the range the
+    second pass searches and more than 4 MiB before that member's end, is listed
+    from the plain tar as from the gzip one (recall first). Before, the plain
+    walk sought back to the member, confirmed it and skipped the header."""
+    data = _header_inside_a_member()
+    plain = _salvage_snapshot(data)
+    assert "inside" in [name for name, *_ in plain[0]]
+    assert _salvage_snapshot(gzip.compress(data, 1)) == plain
+
+
+def test_a_plain_tar_walk_seeks_past_a_found_members_data() -> None:
+    """A plain file's first pass looks at the block after a found member's data
+    with a seek, keeping only the hold before it: it does not read the data it
+    passes. ``liar`` claims 200 MiB of a file that holds 64 MiB of members, so a
+    read through would read the whole file twice."""
+    rng = random.Random(5)
+    liar = tarfile.TarInfo("liar")
+    liar.size = 200 << 20
+    data = (
+        _member("a", b"a")
+        + b"\x01" * BLOCKSIZE
+        + liar.tobuf(tarfile.USTAR_FORMAT)
+        + b"".join(_member(f"m{i}", rng.randbytes(1 << 20)) for i in range(64))
+        + bytes(2 * BLOCKSIZE)
+    )
+    source = _SeekCounting(data)
+    with open_archive(source, salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    assert names[:2] == ["a", "liar"] and names[-1] == "m63"
+    assert source.read_bytes < 1.6 * len(data), source.read_bytes / len(data)
+
+
+@pytest.mark.parametrize(("held", "ahead"), [(4096, 500), (1 << 20, 8 << 20)])
+def test_a_window_skip_keeps_the_held_bytes_its_hold_covers(
+    held: int, ahead: int
+) -> None:
+    """``_Window.skip_to`` keeps the last ``keep`` bytes before where it stops,
+    held ones included: a skip a little past the held bytes, or past the stream's
+    end, gives back none of what it already held (review A1 on #1774: it dropped
+    them, so the second pass lost members inside the hold and the first pass
+    searched again over bytes it had)."""
+    data = bytes(range(256)) * 4096  # 1 MiB
+    inner = _SeekCounting(data)
+    window = tar_parser._Window(
+        inner,  # type: ignore[arg-type]
+        0,
+        head=b"",
+        seekable=False,
+    )
+    window.peek(0, held)
+    end = window.end
+    window.skip_to(end + ahead, keep=4096)
+    stop = min(end + ahead, len(data))
+    assert (window.start, window.end) == (stop - 4096, stop)
+    assert window.peek(stop - 4096, 4096) == data[stop - 4096 : stop]
+
+
+def test_a_deb_closes_the_views_of_its_tars(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deb on a plain file reads its control and data tars through seekable
+    views of the file (``_TakenView``); closing the reader closes them, rather
+    than leaving them to the garbage collector (review A2 on #1774)."""
+    from archivey import formats
+
+    views: list[io.RawIOBase] = []
+    original = formats._TakenView.__init__
+
+    def record(self: io.RawIOBase, *args: object) -> None:
+        original(self, *args)  # type: ignore[arg-type]
+        views.append(self)
+
+    monkeypatch.setattr(formats._TakenView, "__init__", record)
+    data = _as_deb(_member("a", b"a") + bytes(2 * BLOCKSIZE))
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        reader.members()
+    assert len(views) == 2
+    assert all(view.closed for view in views)
