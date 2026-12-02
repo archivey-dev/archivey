@@ -92,6 +92,9 @@ class Lz4Codec(StreamCodec):
     )
     script_payload_check = staticmethod(check_lz4)
     requirement = LZ4_REQUIREMENT
+    # A legacy stream's blocks: every block is compressed on its own, so a decode can
+    # start at any block. A frame reports none.
+    restart_points = True
 
     @override
     def _backend_present(self) -> bool:
@@ -100,7 +103,7 @@ class Lz4Codec(StreamCodec):
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
         # A frame or a legacy stream, whichever the data starts with.
-        return Lz4Decompressor(config.natives)
+        return Lz4Decompressor(config.natives, restart=params.restart)
 
     @override
     def stream_index(
@@ -109,7 +112,7 @@ class Lz4Codec(StreamCodec):
         del params
         # Declared seek demand or restart points only, as bzip2 and zstd: every block
         # of a legacy stream that a decode passes is a seek point
-        # (``Lz4LegacyDecompressor.take_block_starts``), and so is the start of every
+        # (``Lz4LegacyDecompressor.block_starts``), and so is the start of every
         # further frame. A frame's blocks are not: a decode that starts inside a frame
         # could not check its xxHash32 checksums.
         if not config.records_restart_points:

@@ -66,7 +66,11 @@ _IMPLODE_VARIANTS = [
 
 def _shrink_decoder(size: int | None) -> FramedDecoder:
     """A Shrink decompressor behind the decoder the stream drives."""
-    return FramedDecoder(lambda: ShrinkDecompressor(size), magic=lambda _data: False)
+    return FramedDecoder(
+        lambda _restart: ShrinkDecompressor(size),
+        magic=lambda _data: False,
+        holds_back_errors=True,
+    )
 
 
 def _entries() -> list[LegacyEntry]:

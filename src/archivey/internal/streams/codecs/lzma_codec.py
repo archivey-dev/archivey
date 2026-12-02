@@ -757,7 +757,7 @@ class _RawLzmaCodec(_LzmaErrorCodec):
         if params.unpack_size is None:
             return FramedDecompressorStream(
                 source,
-                lambda: natives.lzma_decompressor(
+                lambda _restart: natives.lzma_decompressor(
                     format=lzma.FORMAT_RAW, filters=filters
                 ),
                 codec_name="lzma",

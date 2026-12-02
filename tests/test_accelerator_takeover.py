@@ -265,7 +265,7 @@ def test_after_a_bzip2_takeover_seeks_back_and_forward_read_the_data(
         resumes = [
             p
             for p in stdlib._seek_points
-            if type(p.state).__name__ == "Bzip2BlockStart"
+            if type(getattr(p.state, "state", None)).__name__ == "Bzip2BlockStart"
         ]
         assert resumes, "the takeover started from the origin"
 

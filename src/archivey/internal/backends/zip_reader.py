@@ -3435,6 +3435,7 @@ class ZipReader(BaseArchiveReader):
             type=member_type,
             name=name,
             raw_name=decoded_name.raw_name,
+            name_encoding=decoded_name.fallback_encoding,
             size=None if deferred else header.file_size,
             compressed_size=None if deferred else header.compressed_size,
             compression=compression,

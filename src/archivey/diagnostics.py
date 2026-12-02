@@ -533,12 +533,21 @@ class NameEncodingContext(_JsonSafeContext):
     """A member name decoded by the fallback (``MEMBER_NAME_FALLBACK_ENCODING``), or a
     name whose bytes break its declared encoding (``MEMBER_NAME_ENCODING_MISMATCH``).
 
-    ``fallback_encoding`` decoded ``raw_name_base64`` to ``member_name``: the
-    caller's ``ArchiveyConfig.fallback_encoding`` or the format's own fallback, such
-    as ``"cp437"`` for ZIP, or ``"surrogateescape"`` when each byte that is not UTF-8
-    was kept as a lone surrogate. It is empty when no decode of the stored bytes
-    produced the name: ISO takes a Rock Ridge name that is not UTF-8 from the file's
-    Joliet record instead, unless a ``fallback_encoding`` is set.
+    ``fallback_encoding`` is the codec of the decode that gave ``member_name``, and
+    the member's ``name_encoding``: the caller's
+    ``ArchiveyConfig.fallback_encoding`` or the format's own fallback, such as
+    ``"cp437"`` for ZIP, or ``"surrogateescape"`` when each byte that is not UTF-8 was
+    kept as a lone surrogate. Where a format decodes a path one component at a time
+    (ISO, XAR), it is the codec of the deepest component a fallback decoded, which
+    the joined bytes need not decode with. It is empty when no decode of the stored
+    bytes produced the name: ISO takes a Rock Ridge name that is not UTF-8 from the
+    file's Joliet record instead, unless a ``fallback_encoding`` is set.
+
+    ``raw_name_base64`` is the member's ``raw_name``, the name as stored, kept as
+    evidence. A format may decode other bytes than these: RPM decodes its payload's
+    spelling (``./`` in front of the header's absolute name), and LHA a symlink's
+    name and target together. So the stored bytes need not decode with
+    ``fallback_encoding`` alone.
 
     ``declared_encoding`` is the encoding the archive declared for the name and the
     bytes break (``"utf-8"`` for a ZIP name with its UTF-8 flag set), and tells the two

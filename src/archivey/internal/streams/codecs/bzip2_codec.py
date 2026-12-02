@@ -39,14 +39,13 @@ from archivey.internal.streams.codecs.base import (
     CodecSource,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.block_start import BlockState
 from archivey.internal.streams.codecs.bzip2_blocks import (
     Bzip2BlockDecompressor,
     Bzip2BlockStart,
     rotate_combined,
 )
 from archivey.internal.streams.codecs.framed_decoder import (
-    BLOCKS_ONLY,
-    StreamIndex,
     StreamStart,
     stream_magic,
 )
@@ -817,7 +816,7 @@ def _bzip2_resume_points(
                 state = Bzip2BlockStart(
                     bit % 8, level=level or 9, combined=combined, from_index=True
                 )
-                points.append(SeekPoint(decoded, bit // 8, state))
+                points.append(SeekPoint(decoded, bit // 8, BlockState(state)))
             if combined is not None:
                 combined = rotate_combined(combined, crc)
     # Points share an output offset where a block's stream ends at it; the later one
@@ -884,6 +883,13 @@ def _starts_empty_bzip2_stream(data: bytes) -> bool:
 class Bzip2Codec(StreamCodec):
     codec = Codec.BZIP2
     checks_content = True
+    # A block carries no state from the blocks before it: a decode can start at any
+    # block, and with declared seek demand or restart points every block it checks is
+    # a seek point (the default ``stream_index``). Nothing in the file indexes the
+    # blocks without decoding them. A failed block raises only once every byte before
+    # it is handed out.
+    restart_points = True
+    holds_back_errors = True
     stream_format = StreamFormat.BZIP2
     magic = (MagicSignature(0, b"BZh", ArchiveFormat.BZ2),)
     script_payload_check = staticmethod(check_bzip2)
@@ -938,19 +944,8 @@ class Bzip2Codec(StreamCodec):
         return Bzip2BlockDecompressor(
             config.natives.bz2_decompressor,
             memory_cap=config.decoder_limits.max_decoder_memory,
+            restart=params.restart,
         )
-
-    @override
-    def stream_index(
-        self, params: CodecParams, config: StreamConfig
-    ) -> StreamIndex | None:
-        del params
-        if not config.records_restart_points:
-            return None
-        # Declared seek demand or restart points only, as bzip3: every block a decode
-        # checks is a seek point (``Bzip2BlockDecompressor.take_block_starts``). Nothing
-        # in the file indexes the blocks without decoding them.
-        return BLOCKS_ONLY
 
     @override
     def stream_start(self, params: CodecParams) -> StreamStart:

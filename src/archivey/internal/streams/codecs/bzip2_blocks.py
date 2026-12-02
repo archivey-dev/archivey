@@ -28,8 +28,8 @@ block is then decoded again, fed up to its end only, so its checked bytes still 
 out before the error (:meth:`~Bzip2BlockDecompressor._recover_block`).
 
 **Seek points.** A block carries no state from the blocks before it, so a decode can
-start at any block start: :meth:`~Bzip2BlockDecompressor.take_block_starts` lists the
-blocks checked so far, and :meth:`~Bzip2BlockDecompressor.resume` starts at one.
+start at any block start: :meth:`~Bzip2BlockDecompressor.block_starts` lists the
+blocks checked so far, and a decompressor built with ``restart=`` starts at one.
 ``bz2`` reads a stream, not a block, and whole bytes, so a resumed decode gives it a
 made-up stream header with the stream's level digit, then the input shifted left by
 the block's bit offset into its first byte.
@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from archivey.exceptions import CorruptionError, ResourceLimitError
 from archivey.internal.config import decoder_cap_error
+from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.resume import ResumeReachedStreamEnd
 
 if TYPE_CHECKING:
@@ -180,9 +181,8 @@ class Bzip2BlockDecompressor:
     from the last one fed on, plus what is not fed yet.
     """
 
-    # A failed block raises only once every byte before it is handed out: see
-    # ``Decoder.holds_back_errors``.
-    holds_back_errors = True
+    # A failed block raises only once every byte before it is handed out, which the
+    # codec declares (``StreamCodec.holds_back_errors``).
     # Every byte handed out passed its block's CRC (``checked_spans``).
     checks_output = True
 
@@ -191,6 +191,7 @@ class Bzip2BlockDecompressor:
         new_bz2: Callable[[], Decompressor] = bz2.BZ2Decompressor,
         *,
         memory_cap: int | None = None,
+        restart: BlockStart | None = None,
     ) -> None:
         self._new_bz2 = new_bz2
         self._memory_cap = memory_cap
@@ -223,7 +224,7 @@ class Bzip2BlockDecompressor:
         self._ready = memoryview(b"")
         # Output bytes checked so far, from where this decompressor started.
         self._decoded = 0
-        self._block_starts: list[tuple[int, int, object]] = []
+        self._block_starts: list[BlockStart] = []
         # The input ended (``end_input``): everything left may be fed.
         self._input_ended = False
         self._ended = False
@@ -232,10 +233,12 @@ class Bzip2BlockDecompressor:
         self._raise_after: BaseException | None = None
         # A call stopped at its output budget with input it can still decode.
         self._has_work = False
+        if restart is not None:
+            self._restart_at(restart.state)
 
     # -- the decompressor interface ---------------------------------------------------
 
-    def resume(self, state: object) -> None:
+    def _restart_at(self, state: object) -> None:
         """Start at the block ``state`` (a :class:`Bzip2BlockStart`) names: the input
         begins at the byte that holds its first bit."""
         assert isinstance(state, Bzip2BlockStart)
@@ -250,10 +253,10 @@ class Bzip2BlockDecompressor:
         self._from_index = state.from_index
         self._prefix = STREAM_HEADER + str(state.level).encode()
 
-    def take_block_starts(self) -> list[tuple[int, int, object]]:
+    def block_starts(self) -> list[BlockStart]:
         """The blocks checked since the last call: each block's compressed and output
-        offsets from this decompressor's start, and the state :meth:`resume` takes
-        (``BlockResumable``)."""
+        offsets from this decompressor's start, and the state :meth:`_restart_at`
+        takes."""
         starts, self._block_starts = self._block_starts, []
         return starts
 
@@ -578,7 +581,7 @@ class Bzip2BlockDecompressor:
             start, crc = block
             assert self._level is not None
             self._block_starts.append(
-                (
+                BlockStart(
                     start // 8,
                     self._decoded,
                     Bzip2BlockStart(start % 8, self._level, self._combined),

@@ -15,7 +15,6 @@ from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import speedups
 from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
-from archivey.internal.streams.codecs.framed_decoder import BLOCKS_ONLY, StreamIndex
 from archivey.internal.streams.codecs.snappy_framed import (
     STREAM_IDENTIFIER,
     SnappyFormatError,
@@ -46,6 +45,10 @@ class SnappyCodec(StreamCodec):
     # A repeated stream identifier is a chunk of the same stream, so the decompressor
     # reads concatenated streams itself, to the end of the input.
     concatenated = False
+    # Every data chunk is a raw block of its own: a decode can start at any data
+    # chunk, and with declared seek demand or restart points every chunk it checks is
+    # a seek point (the default ``stream_index``).
+    restart_points = True
 
     @override
     def missing_speedups(
@@ -58,23 +61,14 @@ class SnappyCodec(StreamCodec):
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
         # A chunk is at most 64 KiB decoded and about 76 KiB compressed, whatever the
         # input declares, so there is no declared size to check against the limits.
-        del params
         excluded, natives, usage = (
             config.excluded_libraries,
             config.natives,
             config.usage,
         )
-        return SnappyFramedDecompressor(chunk_decoder(excluded, natives, usage))
-
-    @override
-    def stream_index(
-        self, params: CodecParams, config: StreamConfig
-    ) -> StreamIndex | None:
-        del params
-        # Declared seek demand or restart points only, as bzip2 and bzip3: every data
-        # chunk a decode checks is a seek point
-        # (``SnappyFramedDecompressor.take_block_starts``).
-        return BLOCKS_ONLY if config.records_restart_points else None
+        return SnappyFramedDecompressor(
+            chunk_decoder(excluded, natives, usage), restart=params.restart
+        )
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:

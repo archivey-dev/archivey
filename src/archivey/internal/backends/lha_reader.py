@@ -649,7 +649,8 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             directory = header.directory.replace(b"\xff", b"/").rstrip(b"/")
             raw = directory + b"/" + raw if raw else directory
         raw = raw.replace(b"\xff", b"/")
-        name = context.decode_name(raw).replace("\\", "/")
+        name, name_encoding = context.decode_name_and_encoding(raw)
+        name = name.replace("\\", "/")
         method = header.method
         mode = header.mode
         if header.os_id == _OS_OS9_68K and mode is not None:
@@ -669,11 +670,21 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             name, bar, link_target = name.partition("|")
             if not bar:
                 link_target = None
-            elif raw.count(b"|") == bars:
-                # The stored name is name|target; raw_name keeps the name's bytes.
-                # A 0x7C can be a cp932 second byte, so the bytes are cut only when
-                # every 0x7C in them decoded as a bar.
-                raw = raw[: raw.index(b"|")]
+            else:
+                # The codec covers name and target together. A name whose bytes up
+                # to the first 0x7C are valid UTF-8 and read the same alone owes it
+                # nothing: only the target needed the fallback.
+                try:
+                    alone = raw.split(b"|", 1)[0].decode("utf-8").replace("\\", "/")
+                except UnicodeDecodeError:
+                    alone = None
+                if alone == name:
+                    name_encoding = None
+                if raw.count(b"|") == bars:
+                    # The stored name is name|target; raw_name keeps the name's
+                    # bytes. A 0x7C can be a cp932 second byte, so the bytes are cut
+                    # only when every 0x7C in them decoded as a bar.
+                    raw = raw[: raw.index(b"|")]
         elif method == _DIRECTORY:
             member_type = MemberType.DIRECTORY
         else:
@@ -694,6 +705,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             type=member_type,
             name=name,
             raw_name=raw,
+            name_encoding=name_encoding,
             size=header.size if member_type is MemberType.FILE else None,
             compressed_size=header.stored if member_type is MemberType.FILE else None,
             mode=mode & 0o7777 if mode is not None else None,

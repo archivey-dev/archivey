@@ -501,10 +501,12 @@ class ArReader(SequentialReader):
         context = self._context
         mtime = _field(raw[16:28], 10, "mtime", offset)
         mode = _field(raw[40:48], 8, "mode", offset)
+        text, name_encoding = context.decode_name_and_encoding(name)
         member = ArchiveMember(
             type=MemberType.FILE,
-            name=context.decode_name(name),
+            name=text,
             raw_name=name,
+            name_encoding=name_encoding,
             size=size,
             mode=None if mode is None else mode & 0o7777,
             uid=_field(raw[28:34], 10, "uid", offset),

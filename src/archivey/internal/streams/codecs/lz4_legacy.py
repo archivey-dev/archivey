@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from archivey.internal.streams.codecs import deps
+from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 
 if TYPE_CHECKING:
@@ -36,7 +37,7 @@ LEGACY_BLOCK_SIZE = 8 * 2**20
 # LZ4_COMPRESSBOUND(8 MiB) in lz4.h: the largest compressed block a writer can emit.
 LEGACY_BLOCK_BOUND = LEGACY_BLOCK_SIZE + LEGACY_BLOCK_SIZE // 255 + 16
 
-# The state of a seek point at a legacy block (``Lz4LegacyDecompressor.resume``).
+# The state of a block a decode can start at in a legacy stream (``BlockStart.state``).
 LEGACY_BLOCK = "lz4-legacy-block"
 
 _SIZE_FIELD = 4
@@ -53,7 +54,9 @@ class Lz4LegacyDecompressor:
     stream may. Corrupt blocks raise ``lz4.block.LZ4BlockError``.
     """
 
-    def __init__(self, natives: Natives = IN_PROCESS) -> None:
+    def __init__(
+        self, natives: Natives = IN_PROCESS, *, restart: BlockStart | None = None
+    ) -> None:
         self._natives = natives
         # Starts with the magic until it has been checked.
         self._input = bytearray()
@@ -62,21 +65,22 @@ class Lz4LegacyDecompressor:
         self.eof = False
         self.unused_data = b""
         # Input bytes parsed and output bytes decoded since this decompressor started,
-        # and the blocks begun since ``take_block_starts`` last asked
-        # (``BlockResumable``).
+        # and the blocks begun since :meth:`block_starts` last asked.
         self._consumed = 0
         self._decoded = 0
-        self._block_starts: list[tuple[int, int, object]] = []
+        self._block_starts: list[BlockStart] = []
+        if restart is not None:
+            self._restart_at(restart.state)
 
-    def take_block_starts(self) -> list[tuple[int, int, object]]:
+    def block_starts(self) -> list[BlockStart]:
         """The blocks decoded since the last call: their input and output offsets from
-        this decompressor's start, and :data:`LEGACY_BLOCK`, what :meth:`resume`
+        this decompressor's start, and :data:`LEGACY_BLOCK`, what :meth:`_restart_at`
         takes. Every block is compressed on its own and nothing carries over, so a
         decode can start at any block."""
         starts, self._block_starts = self._block_starts, []
         return starts
 
-    def resume(self, state: object) -> None:
+    def _restart_at(self, state: object) -> None:
         """Start inside a stream: the input begins at a block's size field."""
         assert state is LEGACY_BLOCK
         assert not self._magic_checked and not self._input
@@ -145,7 +149,9 @@ class Lz4LegacyDecompressor:
             )
         )
         if self._output:
-            self._block_starts.append((self._consumed, self._decoded, LEGACY_BLOCK))
+            self._block_starts.append(
+                BlockStart(self._consumed, self._decoded, LEGACY_BLOCK)
+            )
         self._consumed += end
         self._decoded += len(self._output)
         return True
@@ -182,10 +188,15 @@ class Lz4Decompressor:
     ``lz4.frame``, so a file that is not LZ4 fails with that library's own error.
     """
 
-    def __init__(self, natives: Natives = IN_PROCESS) -> None:
+    def __init__(
+        self, natives: Natives = IN_PROCESS, *, restart: BlockStart | None = None
+    ) -> None:
         self._natives = natives
         self._head = b""
         self._inner: Decompressor | None = None
+        if restart is not None:
+            # Only a legacy stream's blocks are reported, so a restart is inside one.
+            self._inner = Lz4LegacyDecompressor(natives, restart=restart)
 
     def _pick(self, data: bytes) -> bytes:
         """Choose the decompressor once ``data`` tells; return what it should be fed."""
@@ -229,15 +240,8 @@ class Lz4Decompressor:
         if isinstance(self._inner, Lz4LegacyDecompressor):
             self._inner.end_input()
 
-    def take_block_starts(self) -> list[tuple[int, int, object]]:
-        """A legacy stream's blocks (``BlockResumable``); a frame reports none."""
+    def block_starts(self) -> list[BlockStart]:
+        """A legacy stream's blocks; a frame reports none."""
         if isinstance(self._inner, Lz4LegacyDecompressor):
-            return self._inner.take_block_starts()
+            return self._inner.block_starts()
         return []
-
-    def resume(self, state: object) -> None:
-        """Start inside a legacy stream, at a block (``BlockResumable``)."""
-        assert self._inner is None and not self._head
-        inner = Lz4LegacyDecompressor(self._natives)
-        inner.resume(state)
-        self._inner = inner
