@@ -739,9 +739,14 @@ class _TakenBytes(io.RawIOBase):
         return got
 
 
-class _TakenView(io.RawIOBase):
+class _TakenView(io.BufferedIOBase):
     """A seekable view of the bytes a :meth:`ForwardStream.take` stream holds, up to
-    ``end``, read at its own position (``_view_of_taken``). Internal."""
+    ``end``, read at its own position (``_view_of_taken``). Internal.
+
+    Its reads are full-count, as the shared view under it is over the archive's
+    source, so the inner reader's source takes it as it is: a ``BufferedReader``
+    in front would read a whole buffer (128 KiB from Python 3.15) at each of a
+    salvage walk's seeks (``_FileWindow``)."""
 
     # What close() reads, set before __init__ runs.
     _view: BinaryIO | None = None
@@ -785,6 +790,10 @@ class _TakenView(io.RawIOBase):
         self._check()
         assert self._view is not None
         return self._view.read(-1 if size is None else size)
+
+    @override
+    def read1(self, size: int = -1, /) -> bytes:
+        return self.read(size)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
