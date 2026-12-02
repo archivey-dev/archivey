@@ -321,9 +321,13 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
   there makes two passes, not one restart per found member. A plain file could seek
   back for each found member, but walks the same two passes, so a plain tar and the
   same tar compressed list the same members by construction, and one path is tested
-  instead of two. On a plain file the look past the hold seeks forward to the hold
-  before the block and reads only the hold (`_Window` given the file's `size`), so
-  pass 1 does not read the data it passes, and pass 2 seeks back to the first gap. "The
+  instead of two. On a plain file the window (`_FileWindow`) holds the same offsets a
+  codec's window holds, so the walk makes the same moves, but it reads only the bytes
+  a look or a search asks for, with a seek: pass 1 does not read the data it passes,
+  and pass 2 seeks back to the first gap. Measured on three test shapes, a plain
+  salvage listing reads 0.04, 0.48 and 1.1 times the file (the last one's second pass
+  checks the 10 MB of a member it looks through, which the one pass skipped), where
+  the one pass read 0.00 to 0.06 times it. "The
   one pass" below is the walk that seeks back to each found member at once, which the
   two passes reproduce except for the limit named below:
   - **Pass 1** reads the layer forward once. It trusts each found member's size and

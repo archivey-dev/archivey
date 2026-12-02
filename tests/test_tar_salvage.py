@@ -21,6 +21,7 @@ import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -2961,11 +2962,32 @@ def test_a_plain_tar_walk_seeks_past_a_found_members_data() -> None:
         + b"".join(_member(f"m{i}", rng.randbytes(1 << 20)) for i in range(64))
         + bytes(2 * BLOCKSIZE)
     )
-    source = _SeekCounting(data)
+    source = _ReadCounting(data)
     with open_archive(source, salvage=True) as reader:
         names = [m.name for m in reader.members_report().members]
     assert names[:2] == ["a", "liar"] and names[-1] == "m63"
-    assert source.read_bytes < 1.6 * len(data), source.read_bytes / len(data)
+    assert source.read_bytes < 0.2 * len(data), source.read_bytes / len(data)
+
+
+class _ReadCounting(io.BytesIO):
+    """A stream that counts the bytes read from it, by every read method."""
+
+    read_bytes = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        out = super().read(size)
+        self.read_bytes += len(out)
+        return out
+
+    def read1(self, size: int | None = -1, /) -> bytes:
+        out = super().read1(size)
+        self.read_bytes += len(out)
+        return out
+
+    def readinto(self, buffer: Any, /) -> int:
+        got = super().readinto(buffer)
+        self.read_bytes += got
+        return got
 
 
 @pytest.mark.parametrize(("held", "ahead"), [(4096, 500), (1 << 20, 8 << 20)])

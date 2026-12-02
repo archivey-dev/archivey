@@ -56,7 +56,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
-from typing import BinaryIO, Literal, Protocol, cast
+from typing import BinaryIO, Literal, Protocol, Self, cast
 
 from archivey.exceptions import (
     ArchiveyError,
@@ -1808,15 +1808,17 @@ class TarWalker:
         self._held_block = None
         if window is None:
             offset, head = held if held is not None else (self._stream_pos, b"")
-            window = _Window(
-                self._stream,
-                offset,
-                head=head,
-                seekable=self._seekable,
-                restarts=self._restarts,
-                # A plain file: the window seeks past bytes rather than read them.
-                size=self._end if self._seekable else None,
-            )
+            if self._seekable and self._end is not None:
+                # A plain file: the window reads only what it is asked for.
+                window = _FileWindow(self._stream, offset, head=head, size=self._end)
+            else:
+                window = _Window(
+                    self._stream,
+                    offset,
+                    head=head,
+                    seekable=self._seekable,
+                    restarts=self._restarts,
+                )
             self._stream = cast(BinaryIO, window)
             self._win = window
         elif held is not None:
@@ -3153,18 +3155,15 @@ class _Window:
     copies out only what it returns, so a look ahead or a search that reads the
     same bytes again reads none of the inner stream again.
 
-    A forward-only inner is only read forward. A seekable inner is seeked back to
-    an offset before the held bytes. Past them, a plain file (``size``, its length)
-    is seeked to the hold before the offset, and the hold is read: the window then
-    holds what a read through would hold, without reading what it passes. A codec
-    stream is seeked only when a restart point lies between the held bytes and the
-    offset (:class:`RestartPoints`: bgzip, Seekable Zstandard): the seek then skips
-    decoding the bytes in between, and keeps none of them. Otherwise the codec
-    would decode those bytes on a seek anyway, so the window reads through to the
-    offset and keeps the hold it is asked for. Every move stops at the stream's
-    end, where a seek past it would count bytes no decoder produced (a size that
-    lies past the end, which the ratio guard then refuses); a read through also
-    learns where the stream ends.
+    A forward-only inner is only read forward. A seekable inner (a codec stream)
+    is seeked back to an offset before the held bytes. Past them, it is seeked only
+    when a restart point lies between the held bytes and the offset
+    (:class:`RestartPoints`: bgzip, Seekable Zstandard): the seek then skips decoding
+    the bytes in between, and keeps none of them. Otherwise the codec would decode those
+    bytes on a seek anyway, so the window reads through to the offset and keeps the hold
+    it is asked for. Every move stops at the stream's end, where a seek past it would
+    count bytes no decoder produced (a size that lies past the end, which the ratio
+    guard then refuses); a read through also learns where the stream ends.
     """
 
     def __init__(
@@ -3175,14 +3174,11 @@ class _Window:
         head: bytes,
         seekable: bool,
         restarts: RestartPoints | None = None,
-        size: int | None = None,
     ) -> None:
         self._inner = inner
         self._seekable = seekable
         self._restarts = restarts if seekable else None
-        # A plain file's length: a seek forward costs nothing, and none goes past it.
-        self._size = size if seekable else None
-        self._buf = bytearray(head)
+        self._buf: bytearray | _FileSpan = bytearray(head)
         self._start = offset
         self._pos = offset
         # Bytes before the read position kept for a seek back: enough to give back
@@ -3198,10 +3194,7 @@ class _Window:
         self._max_end = offset
 
     def _jumps(self, offset: int) -> bool:
-        """Whether a seek of the inner to ``offset`` skips reading to it: always on
-        a plain file, at a restart point on a codec stream."""
-        if self._size is not None:
-            return offset > self.end
+        """Whether a seek of the inner to ``offset`` skips decoding to it."""
         return self._restarts is not None and self._restarts.jumps(offset)
 
     @property
@@ -3256,21 +3249,10 @@ class _Window:
     def skip_to(self, offset: int, keep: int = 0) -> None:
         """Move the held bytes forward to end at ``offset``, or at the stream's end
         if that comes first, keeping the last ``keep`` bytes before it, held ones
-        included, and put the read position at their start. A plain file is seeked
-        to the hold and reads it; a codec with a restart point ahead is seeked
-        there, keeping nothing; any other inner is read through (see the class
-        docstring)."""
+        included, and put the read position at their start. A codec with a restart
+        point ahead is seeked there, keeping nothing; any other inner is read
+        through (see the class docstring)."""
         if offset <= self.end:
-            return
-        size = self._size
-        if size is not None:
-            stop = min(offset, size)
-            if stop - keep > self.end:
-                self._inner.seek(stop - keep)
-                self._restart(stop - keep)
-            self._fill(stop)
-            self._drop_before(keep)
-            self._pos = self._start
             return
         if self._jumps(offset):
             self._inner.seek(offset)
@@ -3330,13 +3312,6 @@ class _Window:
                 return
             self._blind = False
             self._buf += data
-        self._note_size()
-
-    def _note_size(self) -> None:
-        """A plain file's held bytes that reach its length reach its end, as a
-        codec read that came back empty there would say."""
-        if self._size is not None and self.end >= self._size:
-            self.eof_at = self._size
 
     def read(self, size: int = -1, /) -> bytes:
         if size < 0:
@@ -3357,7 +3332,6 @@ class _Window:
                 self._blind = False
             self._buf += data
             out += data
-            self._note_size()
         self._pos += len(out)
         self._trim()
         return out
@@ -3370,6 +3344,104 @@ class _Window:
         if drop > 0 and drop >= max(len(self._buf) // 4, 1 << 16):
             del self._buf[:drop]
             self._start += drop
+
+
+class _FileSpan:
+    """The bytes a :class:`_FileWindow` holds, as the offsets they span in a plain
+    file: nothing is read until a slice of them is asked for."""
+
+    def __init__(self, inner: BinaryIO, start: int, length: int = 0) -> None:
+        self._inner = inner
+        self.start = start
+        self.length = length
+
+    def __len__(self) -> int:
+        return self.length
+
+    def __getitem__(self, span: slice) -> bytes:
+        lo, hi, _ = span.indices(self.length)
+        if hi <= lo:
+            return b""
+        self._inner.seek(self.start + lo)
+        return self._inner.read(hi - lo)
+
+    def __iadd__(self, data: bytes) -> Self:
+        # The codec window's read-through appends what it read; a file window
+        # overrides every move that reads (_FileWindow), so none appends here.
+        raise AssertionError("a file window never holds bytes it read")
+
+    def __delitem__(self, span: slice) -> None:
+        assert span.start is None and span.step is None, "only a prefix is dropped"
+        drop = min(span.stop, self.length)
+        self.start += drop
+        self.length -= drop
+
+
+class _FileWindow(_Window):
+    """A plain file's window: it holds the same offsets a codec stream's window
+    would (:class:`_Window`), so a salvage walk of a plain tar makes the same
+    moves and the same two passes as one of the same tar compressed, but it reads
+    only the bytes it is asked for, with a seek (:class:`_FileSpan`). A move
+    forward reads nothing it passes, and the held bytes are read again from the
+    file when asked for. ``size`` is the file's length: the held bytes stop there,
+    and reaching it is the stream's end."""
+
+    def __init__(self, inner: BinaryIO, offset: int, *, head: bytes, size: int) -> None:
+        super().__init__(inner, offset, head=b"", seekable=True)
+        self._size = size
+        self._buf = _FileSpan(inner, offset, min(len(head), max(0, size - offset)))
+        self._note_size()
+
+    @override
+    def _jumps(self, offset: int) -> bool:
+        return offset > self.end
+
+    @override
+    def _restart(self, offset: int) -> None:
+        super()._restart(offset)
+        self._buf = _FileSpan(self._inner, offset)
+
+    @override
+    def skip_to(self, offset: int, keep: int = 0) -> None:
+        if offset <= self.end:
+            return
+        stop = min(offset, self._size)
+        if stop - keep > self.end:
+            self._restart(stop - keep)
+        self._fill(stop)
+        self._drop_before(keep)
+        self._pos = self._start
+
+    @override
+    def _fill(self, offset: int) -> None:
+        stop = min(offset, self._size)
+        if stop > self.end:
+            buf = self._buf
+            assert isinstance(buf, _FileSpan)
+            buf.length += stop - self.end
+            self._blind = False
+        self._note_size()
+
+    def _note_size(self) -> None:
+        """Held bytes that reach the file's length reach its end, as a codec read
+        that came back empty there would say."""
+        if self.end >= self._size:
+            self.eof_at = self._size
+
+    @override
+    def read(self, size: int = -1, /) -> bytes:
+        if size < 0:
+            raise ValueError("a TAR walk's window is read in sized steps")
+        if self._pos > self.end:
+            self._reach(self._pos)
+            if self._pos > self.end:
+                return b""
+        self._fill(self._pos + size)
+        at = self._pos - self._start
+        out = bytes(self._buf[at : at + size])
+        self._pos += len(out)
+        self._trim()
+        return out
 
 
 # Damaged headers (TarWalker._follow_damaged) ---------------------------------------
