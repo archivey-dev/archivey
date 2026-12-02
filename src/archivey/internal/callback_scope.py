@@ -14,11 +14,12 @@ window that the callback's own calls open (a reader the callback opens) still wo
 
 The module also says where an exception came from, for code that recovers from
 archivey's own limits (:func:`is_own_refusal`): :func:`own_refusal` marks a refusal of
-archivey's shared listing and decoder limits, and :class:`user_callback` marks an
-exception that left a caller's callback (:func:`raised_by_callback`). Marks on an
-exception (:func:`set_mark`) are kept in its own ``__dict__``, read and written without
-any attribute hook of its type, so a caller's exception propagates as itself (review
-C14, C17 on #1889).
+archivey's shared listing and decoder limits, and each boundary where archivey runs
+the caller's code (:class:`user_callback`, the loggers in ``logs``, the caller's
+source stream in ``ArchiveSource``) marks an exception that leaves it
+(:func:`from_callers_code`). Marks on an exception (:func:`set_mark`) are kept in its
+own ``__dict__``, read and written without any attribute hook of its type, so a
+caller's exception propagates as itself (review C14, C17 on #1889).
 """
 
 from __future__ import annotations
@@ -31,8 +32,8 @@ _local = threading.local()
 
 _E = TypeVar("_E", bound=BaseException)
 
-# Set on an exception that left a caller's callback (:func:`raised_by_callback`).
-_FROM_USER_CALLBACK = "_archivey_raised_by_user_callback"
+# Set on an exception that left the caller's code (:func:`from_callers_code`).
+_FROM_CALLERS_CODE = "_archivey_raised_by_callers_code"
 # Set on a refusal of archivey's shared limits (:func:`own_refusal`).
 _OWN_REFUSAL = "_archivey_own_refusal"
 
@@ -71,20 +72,31 @@ def own_refusal(exc: _E) -> _E:
 
 def is_own_refusal(exc: BaseException) -> bool:
     """Whether ``exc`` is a refusal of archivey's shared limits (:func:`own_refusal`)
-    that no caller's callback passed on: the only exception that code recovering
-    from archivey's limits recovers from. Anything else is not, whatever its type:
-    an exception from a callback, a logging handler or the caller's own source
-    stream leaves the read at once (review C11, C13, C18 on #1889), and so does a
-    limit a codec raises itself, whether the codec is archivey's or a plugin's."""
-    return has_mark(exc, _OWN_REFUSAL) and not raised_by_callback(exc)
+    that did not pass through the caller's code (:func:`from_callers_code`): the
+    only exception that code recovering from archivey's limits recovers from.
+    Anything else is not, whatever its type: an exception from a callback, a logging
+    handler or the caller's own source stream leaves the read at once, another
+    reader's real refusal they pass on included (review C11, C13, C18, C21 on
+    #1889), and so does a limit a codec raises itself, whether the codec is
+    archivey's or a plugin's."""
+    return has_mark(exc, _OWN_REFUSAL) and not from_callers_code(exc)
 
 
-def raised_by_callback(exc: BaseException) -> bool:
-    """Whether ``exc`` left a caller's callback run in :class:`user_callback`: it is
-    the caller's, even when its type is one archivey raises itself (a
-    ``ResourceLimitError``), so code that recovers from archivey's own refusals
-    lets it through."""
-    return has_mark(exc, _FROM_USER_CALLBACK)
+def from_callers_code(exc: BaseException) -> bool:
+    """Whether ``exc`` left the caller's code: a callback run in
+    :class:`user_callback`, an application's logging handler (``logs``), or the
+    caller's own source stream (``ArchiveSource``). It is the caller's, even when its
+    type is one archivey raises itself (a ``ResourceLimitError``), and even when it
+    is a real refusal of another reader's limits that the caller passes on: code
+    that recovers from archivey's own refusals lets it through (review C21 on
+    #1889). Each boundary where archivey calls the caller's code marks what leaves
+    it (:func:`mark_callers_code`), whatever made the exception and when."""
+    return has_mark(exc, _FROM_CALLERS_CODE)
+
+
+def mark_callers_code(exc: BaseException) -> None:
+    """Mark ``exc`` as having left the caller's code (:func:`from_callers_code`)."""
+    set_mark(exc, _FROM_CALLERS_CODE)
 
 
 def callback_depth() -> int:
@@ -108,4 +120,4 @@ class user_callback:
     ) -> None:
         _local.depth -= 1
         if exc is not None:
-            set_mark(exc, _FROM_USER_CALLBACK)
+            mark_callers_code(exc)

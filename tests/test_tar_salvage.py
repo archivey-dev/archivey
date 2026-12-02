@@ -2544,15 +2544,47 @@ def test_a_nest_limit_is_one_of_archiveys_own_refusals() -> None:
     assert is_own_refusal(_nest_error("the nest's total"))
 
 
-def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> None:
-    """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
-    the caller's, not a listing limit: it leaves the read where it is raised,
-    while the first pass holds members, without a second pass or more callbacks
-    (review C11 on #1889)."""
+def _genuine_refusal() -> ResourceLimitError:
+    """A real refusal of another reader's listing limits, marked as archivey's own
+    where it was raised: what an application may hold and pass on (review C21 on
+    #1889)."""
+    from archivey.internal.callback_scope import is_own_refusal
+
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("x", "y"):
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    out.seek(0)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    with (
+        open_archive(out, config=config) as other,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        other.members_report()
+    assert is_own_refusal(info.value)
+    return info.value
+
+
+def _stop(kind: str) -> ResourceLimitError:
+    """The ``ResourceLimitError`` a caller's code raises: one it made itself, or
+    another reader's real refusal it passes on."""
 
     class Stop(ResourceLimitError):
         pass
 
+    return Stop("the caller stops here") if kind == "own" else _genuine_refusal()
+
+
+@pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once(
+    kind: str,
+) -> None:
+    """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
+    the caller's, not a listing limit: it leaves the read where it is raised,
+    while the first pass holds members, without a second pass or more callbacks
+    (review C11 on #1889). So is another reader's real refusal the callback passes
+    on (review C21)."""
+    stop = _stop(kind)
     calls_after: list[object] = []
     raised = False
 
@@ -2564,28 +2596,28 @@ def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> 
         offset = getattr(getattr(diagnostic, "context", None), "offset", None)
         if isinstance(offset, int) and offset > 15_000_000:
             raised = True
-            raise Stop("the caller stops here")
+            raise stop
 
     with (
         open_archive(
             io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
         ) as reader,
-        pytest.raises(Stop),
+        pytest.raises(ResourceLimitError) as info,
     ):
         reader.members_report()
     assert raised
+    assert info.value is stop
     assert calls_after == []
 
 
-def test_a_logging_handlers_limit_error_leaves_the_read_at_once() -> None:
+@pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_logging_handlers_limit_error_leaves_the_read_at_once(kind: str) -> None:
     """A ``ResourceLimitError`` out of an application's logging handler is the
     caller's, as one out of a callback is: it leaves the read where it is raised,
     with no more members or log records (review C13 on #1889: 20 more members and
-    20 more records came first)."""
-
-    class Stop(ResourceLimitError):
-        pass
-
+    20 more records came first). So is another reader's real refusal the handler
+    passes on (review C21: 20 more members came first)."""
+    stop = _stop(kind)
     records_after: list[logging.LogRecord] = []
     raised = False
 
@@ -2597,7 +2629,7 @@ def test_a_logging_handlers_limit_error_leaves_the_read_at_once() -> None:
                 return
             if "15817728" in record.getMessage():
                 raised = True
-                raise Stop("the handler stops here")
+                raise stop
 
     handler = Handler(logging.INFO)
     logger = logging.getLogger("archivey")
@@ -2606,7 +2638,7 @@ def test_a_logging_handlers_limit_error_leaves_the_read_at_once() -> None:
     try:
         with (
             open_archive(io.BytesIO(_two_gaps()), salvage=True) as reader,
-            pytest.raises(Stop),
+            pytest.raises(ResourceLimitError) as info,
         ):
             for member, _ in reader.stream_members():
                 if raised:
@@ -2614,20 +2646,20 @@ def test_a_logging_handlers_limit_error_leaves_the_read_at_once() -> None:
     finally:
         logger.removeHandler(handler)
     assert raised
+    assert info.value is stop
     assert records_after == []
     assert yielded_after == []
 
 
-def test_a_callers_sources_limit_error_leaves_the_read_at_once() -> None:
+@pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_callers_sources_limit_error_leaves_the_read_at_once(kind: str) -> None:
     """A ``ResourceLimitError`` raised by the caller's own seekable stream, outside
     any callback, is the caller's: it leaves the read where it is raised, while the
     first pass holds members, with no more members after it (review C18 on #1889:
-    eight more members came first). Only a refusal of archivey's own listing or
-    decoder limits is recovered from."""
-
-    class Stop(ResourceLimitError):
-        pass
-
+    eight more members came first). So is another reader's real refusal the stream
+    passes on (review C21: 18 more members came first). Only a refusal of this
+    reader's own listing or decoder limits is recovered from."""
+    stop = _stop(kind)
     data = _two_gaps()
     raised = False
 
@@ -2636,7 +2668,7 @@ def test_a_callers_sources_limit_error_leaves_the_read_at_once() -> None:
             nonlocal raised
             if not raised and self.tell() > 15_000_000:
                 raised = True
-                raise Stop("the caller's source stops here")
+                raise stop
             return super().read(size)
 
         def readinto(self, buffer: Any, /) -> int:
@@ -2647,12 +2679,13 @@ def test_a_callers_sources_limit_error_leaves_the_read_at_once() -> None:
     yielded_after: list[str] = []
     with (
         open_archive(Source(data), salvage=True) as reader,
-        pytest.raises(Stop),
+        pytest.raises(ResourceLimitError) as info,
     ):
         for member, _ in reader.stream_members():
             if raised:
                 yielded_after.append(member.name)
     assert raised
+    assert info.value is stop
     assert yielded_after == []
 
 
@@ -2699,7 +2732,7 @@ def test_a_callbacks_exception_that_refuses_attributes_propagates_as_itself() ->
 def test_reading_and_setting_archiveys_marks_calls_no_attribute_hook() -> None:
     """Every mark archivey keeps on an exception, which may be a caller's, is read
     and set without the exception type's attribute hooks (review C14 on #1889)."""
-    from archivey.internal.callback_scope import raised_by_callback
+    from archivey.internal.callback_scope import from_callers_code
     from archivey.internal.reader_state import is_closed_reader_error
     from archivey.internal.streams.callers_source import (
         from_callers_source,
@@ -2709,7 +2742,7 @@ def test_reading_and_setting_archiveys_marks_calls_no_attribute_hook() -> None:
 
     exc = _Unwritable("the caller's")
     for read in (
-        raised_by_callback,
+        from_callers_code,
         is_closed_reader_error,
         from_callers_source,
         from_source_callback,
@@ -2738,8 +2771,8 @@ def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
     itself out of a callback, and its marks are read without that subclass's
     methods (review K15 on #1889)."""
     from archivey.internal.callback_scope import (
+        from_callers_code,
         has_mark,
-        raised_by_callback,
         set_mark,
         user_callback,
     )
@@ -2752,7 +2785,7 @@ def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
     with pytest.raises(ValueError, match="the caller's") as info, user_callback():
         raise exc
     assert info.value is exc
-    assert raised_by_callback(exc) is True
+    assert from_callers_code(exc) is True
 
 
 def _member(name: str, content: bytes) -> bytes:
