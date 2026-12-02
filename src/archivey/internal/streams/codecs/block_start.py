@@ -39,8 +39,9 @@ class RestartableDecompressor(Protocol):
     ``restart_points`` returns."""
 
     def block_starts(self) -> list[BlockStart]:
-        """The blocks begun since the last call, in input order. Report every block,
-        one with no output too: of two at one output offset, the later is kept."""
+        """The blocks begun since the last call, in input order. A block with no
+        output may be reported or left out, and a block may be reported before its
+        output comes: of two at one output offset, core keeps the later."""
         ...
 
 

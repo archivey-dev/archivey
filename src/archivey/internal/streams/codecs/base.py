@@ -457,11 +457,15 @@ class StreamCodec:
     # Whether the codec's stream is a run of blocks a decompressor can start at: its
     # :meth:`decompressor` returns a :class:`RestartableDecompressor`, built at
     # ``params.restart`` when that is set, and every block it reports is a seek point
-    # once the stream keeps them (default :meth:`stream_index`).
+    # once the stream keeps them (default :meth:`stream_index`). Not
+    # ``StreamConfig.restart_points``, which asks the stream to keep its points: this
+    # says the codec has them.
     restart_points: ClassVar[bool] = False
     # Whether a decompressor that meets bad data first returns every byte decoded
     # before it and raises only on a later call (``Decoder.holds_back_errors``): the
-    # stream then does not decode again to find those bytes.
+    # stream then does not decode again to find those bytes. A detection probe's
+    # decompressor may not hold back errors (bzip2's): a probe stream never decodes
+    # again to find the bytes before an error.
     holds_back_errors: ClassVar[bool] = False
 
     @property

@@ -672,9 +672,8 @@ class SnappyFramedDecompressor:
                 if masked_crc(crc) != stored:
                     raise SnappyFormatError(f"CRC-32C mismatch in chunk at offset {at}")
                 self._output = memoryview(data)
-                # An empty chunk is no point: it shares its output offset with the
-                # next chunk, and two points with different states at one offset are
-                # refused as a misleading index.
+                # An empty chunk is not reported: the next chunk starts at the same
+                # output offset, and that is the point core keeps.
                 if data:
                     self._block_starts.append(
                         BlockStart(at - self._base, self._decoded, at)

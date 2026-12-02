@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.exceptions import TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -19,7 +19,6 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.block_start import (
     BlockStart,
     BlockState,
-    RestartableDecompressor,
 )
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
@@ -491,7 +490,7 @@ class FramedDecoder(BaseDecoder):
         report = getattr(self._decomp, "block_starts", None)
         if not self._restart_points or report is None:
             return []
-        starts = cast("RestartableDecompressor", self._decomp).block_starts()
+        starts: list[BlockStart] = report()
         if self._index is None:
             return []
         points: list[SeekPoint] = []
