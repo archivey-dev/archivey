@@ -477,7 +477,7 @@ class ListingLimitTracker:
 
 
 def check_metadata_budget(
-    limits: ListingLimits, nbytes: int, *, detail: str, owner: object | None = None
+    limits: ListingLimits, nbytes: int, *, detail: str, owner: object | None
 ) -> None:
     """Raise :class:`ResourceLimitError` if ``nbytes`` exceeds ``max_metadata_bytes``.
 
@@ -489,7 +489,7 @@ def check_metadata_budget(
 
 
 def check_metadata_bytes(
-    max_meta: int | None, nbytes: int, *, detail: str, owner: object | None = None
+    max_meta: int | None, nbytes: int, *, detail: str, owner: object | None
 ) -> None:
     """Same check, for a caller that holds the ``max_metadata_bytes`` value rather
     than a ``ListingLimits``."""
@@ -498,12 +498,13 @@ def check_metadata_bytes(
 
 
 def metadata_limit_error(
-    max_meta: int, detail: str, *, owner: object | None = None
+    max_meta: int, detail: str, *, owner: object | None
 ) -> ResourceLimitError:
     """The refusal of ``max_metadata_bytes``, for a caller on a hot path that compares
     itself and builds ``detail`` only once the limit is crossed. It is stamped with
-    ``owner``, the account of the nest whose budget refused
-    (``callback_scope.own_refusal``), when there is one."""
+    ``owner``, the refusal stamp of the nest whose budget refused
+    (``NestAccount.refusal_stamp``, ``callback_scope.own_refusal``). Every caller
+    names it, ``None`` only outside any reader's nest (review K17 on #1889)."""
     return own_refusal(
         ResourceLimitError(
             f"Listing limit reached: max_metadata_bytes={max_meta} ({detail})"

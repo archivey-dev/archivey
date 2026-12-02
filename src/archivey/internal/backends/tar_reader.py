@@ -1104,7 +1104,7 @@ class TarReader(BaseArchiveReader):
                 seekable=False,
                 end=end,
                 source_seekable=self._source.seekable(),
-                owner=self._nest.account,
+                owner=self._nest.refusal_stamp,
             )
         # Plain file: a read larger than the buffer rewinds the prefetched tail and
         # returns the file's own buffer. Joining the tail on would copy the member.
@@ -1131,7 +1131,7 @@ class TarReader(BaseArchiveReader):
             seekable=True,
             end=end,
             restarts=restarts,
-            owner=self._nest.account,
+            owner=self._nest.refusal_stamp,
         )
 
     def _io_guard(self) -> AbstractContextManager[object]:
@@ -1420,7 +1420,7 @@ class TarReader(BaseArchiveReader):
                 # from while a gap before it is still to search, whether or not a
                 # member is held yet (review C20).
                 if not (held or salvage.gaps) or not is_own_refusal(
-                    exc, self._nest.account
+                    exc, self._nest.refusal_stamp
                 ):
                     raise
                 self._first_pass_refused(exc, salvage, held)
@@ -1878,7 +1878,7 @@ class TarReader(BaseArchiveReader):
             try:
                 self._hold_entry(entry)
             except ResourceLimitError as exc:
-                if not is_own_refusal(exc, self._nest.account):
+                if not is_own_refusal(exc, self._nest.refusal_stamp):
                     raise
                 if salvage.refused is None:
                     salvage.refused = exc
@@ -1926,7 +1926,7 @@ class TarReader(BaseArchiveReader):
             salvage.refused = metadata_limit_error(
                 cap,
                 f"what salvage held from offset {at} on gave way to earlier data",
-                owner=self._nest.account,
+                owner=self._nest.refusal_stamp,
             )
         return before - tracker.metadata_bytes
 
@@ -2021,7 +2021,7 @@ class TarReader(BaseArchiveReader):
                                 walker, after, salvage, end=gap_stop
                             )
                     except ResourceLimitError as exc:
-                        if not is_own_refusal(exc, self._nest.account):
+                        if not is_own_refusal(exc, self._nest.refusal_stamp):
                             raise
                         stood = max(
                             self._salvage_mode.position(layer),
@@ -2198,7 +2198,7 @@ class TarReader(BaseArchiveReader):
         except ResourceLimitError as exc:
             # A refusal no hold made room for, while the entry at ``index`` is
             # parsed again: nothing from it on is listed (review K9 on #1889).
-            if not is_own_refusal(exc, self._nest.account):
+            if not is_own_refusal(exc, self._nest.refusal_stamp):
                 raise
             stood = held[index].found.offset if index < len(held) else start
             if confirmed_end is not None:

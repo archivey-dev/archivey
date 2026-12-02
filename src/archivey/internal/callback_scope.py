@@ -62,17 +62,20 @@ def set_mark(exc: BaseException, mark: str) -> None:
 def own_refusal(exc: _E, owner: object | None) -> _E:
     """Stamp ``exc``, a ``ResourceLimitError`` that one of archivey's shared limits
     raises (the listing limits, the decoder bomb guard, the nest totals, a TAR
-    member's header budget), with ``owner``, the account of the nest of readers
-    whose limits refused (``NestAccount``), and return it (:func:`is_own_refusal`).
-    With no ``owner`` (a limit checked outside any reader's nest) nothing is
-    stamped, so no recovery takes it for its own."""
+    member's header budget), with ``owner``, the refusal stamp of the nest of
+    readers whose limits refused (``NestAccount.refusal_stamp``), and return it
+    (:func:`is_own_refusal`). The stamp is a bare token, so the exception still
+    pickles and copies, and a copy is no longer the nest's own (review K16 on
+    #1889). With no ``owner`` (a limit checked outside any reader's nest) nothing
+    is stamped, so no recovery takes it for its own."""
     if owner is not None:
         dict.__setitem__(_marks(exc), _OWN_REFUSAL, owner)
     return exc
 
 
 def is_own_refusal(exc: BaseException, owner: object) -> bool:
-    """Whether ``exc`` is a refusal that the limits of ``owner``'s nest made
+    """Whether ``exc`` is a refusal that the limits of the nest whose refusal stamp
+    is ``owner`` made
     (:func:`own_refusal`): the only exception that code recovering from its nest's
     limits recovers from. Anything else is not, whatever its type and whatever path
     it took: a ``ResourceLimitError`` a caller's code made, a limit a codec raises

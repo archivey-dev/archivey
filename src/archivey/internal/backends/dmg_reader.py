@@ -70,6 +70,7 @@ from archivey.internal.backends.udif import (
     crc32_value,
 )
 from archivey.internal.listing_limits import str_retained_bytes
+from archivey.internal.nesting import refusal_stamp_of
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.terminal import quoted
@@ -805,6 +806,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
 
         config = self._context.config
         size = self._image.file_size
+        stamp = refusal_stamp_of(self._context)
         total = 0
 
         def draw(n: int) -> None:
@@ -816,6 +818,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
                 static_size=size,
                 consumed=None,
                 counted="runs the DMG checksum pass read",
+                owner=stamp,
             )
 
         return draw
