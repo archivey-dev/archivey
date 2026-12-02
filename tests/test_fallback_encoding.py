@@ -593,6 +593,7 @@ def test_an_iso_name_under_a_directory_taken_from_joliet_claims_no_codec() -> No
     """A Rock Ridge directory name that is not UTF-8 takes its Joliet name, which no
     fallback decoded. Its UTF-8 descendants keep that provenance: reported, since a
     ``fallback_encoding`` would change the directory's name, but with no codec."""
+    pytest.importorskip("pycdlib")
     from tests.test_iso import _latin1_names_with_joliet_image
 
     names = _iso_names(_latin1_names_with_joliet_image())
