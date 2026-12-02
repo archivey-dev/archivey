@@ -2202,6 +2202,61 @@ def test_a_pax_header_too_big_for_the_cap_in_a_gap_ends_the_listing_there(
     assert limited == names(ListingLimits())[0][: len(limited)]
 
 
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize("refused_at", [1, 3, 8])
+def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
+    codec: str | None, refused_at: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing limit that refuses a member the re-walk after a gap decides ends
+    the listing just before that member, as a start of the listing without a limit,
+    then raises (review K9, K11 on #1889). No archive built for the review reaches
+    this refusal before pass 1 or the gap search refuses, so the test injects it."""
+    from archivey.internal.backends.tar_reader import TarReader
+
+    data = _two_gaps({"uname": "zz"})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    lifted = ArchiveyConfig(decoder_limits=DecoderLimits(max_ratio=None))
+
+    def names() -> tuple[list[str], ArchiveyError | None]:
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=lifted) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError as exc:
+                return out, exc
+        return out, None
+
+    unlimited = names()[0]
+
+    original_rewalk = TarReader._rewalk
+    original_check = TarReader._check_found
+    state = {"depth": 0, "decided": 0, "refused": None}
+
+    def rewalk(self: Any, *args: Any, **kwargs: Any) -> Any:
+        state["depth"] += 1
+        try:
+            return original_rewalk(self, *args, **kwargs)
+        finally:
+            state["depth"] -= 1
+
+    def check_found(self: Any, walker: Any, entry: Any, salvage: Any) -> Any:
+        if state["depth"]:
+            state["decided"] += 1
+            if state["decided"] == refused_at:
+                state["refused"] = entry.name.decode()
+                raise ResourceLimitError("injected listing limit")
+        return original_check(self, walker, entry, salvage)
+
+    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
+    monkeypatch.setattr(TarReader, "_check_found", check_found)
+    limited, error = names()
+    assert isinstance(error, ResourceLimitError)
+    assert state["refused"] is not None
+    assert limited == unlimited[: len(limited)]
+    assert unlimited[len(limited)] == state["refused"]
+
+
 def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once() -> None:
     """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
     the caller's, not a listing limit: it leaves the read where it is raised,
