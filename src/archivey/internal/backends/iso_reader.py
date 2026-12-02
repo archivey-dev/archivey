@@ -63,6 +63,7 @@ from typing import (
     cast,
 )
 
+from archivey.internal.nesting import refusal_stamp_of
 from archivey.internal.overrides import override
 
 if TYPE_CHECKING:
@@ -201,8 +202,11 @@ class _ParseBudget:
     of its own held to ``max_metadata_bytes`` (:meth:`add_udf_path`).
     """
 
-    def __init__(self, limits: ListingLimits) -> None:
+    def __init__(self, limits: ListingLimits, stamp: object | None) -> None:
         self._limits = limits
+        # What its refusals are stamped with: the reader's nest's refusal stamp
+        # (``callback_scope.own_refusal``).
+        self._stamp = stamp
         # Members per tree: ``iso9660.PRIMARY_TREE``, ``JOLIET_TREE`` or ``_UDF_TREE``.
         self._members: dict[int, int] = {}
         # Bytes of every tree together: one image-wide budget (see above).
@@ -243,6 +247,7 @@ class _ParseBudget:
                 max_meta,
                 f"its {_UDF_TREE_NAME} holds at least {self._udf_path_bytes} bytes "
                 f"of paths before the members are made, at {quoted(path[:200])}",
+                owner=self._stamp,
             )
 
     def _add_member(self, tree: int) -> None:
@@ -266,6 +271,7 @@ class _ParseBudget:
                 f"ISO image has {self._bytes} bytes of parsed directory metadata; "
                 f"the last came from {source}"
             ),
+            owner=self._stamp,
         )
 
 
@@ -753,7 +759,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             budget = (
                 None
                 if limits.max_members is None and limits.max_metadata_bytes is None
-                else _ParseBudget(limits)
+                else _ParseBudget(limits, refusal_stamp_of(context))
             )
             self._image_length = self._iso_fp.seek(0, 2)
             udf_present = has_volume_recognition(source.read_at)

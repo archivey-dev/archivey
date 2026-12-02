@@ -99,7 +99,7 @@ def refuse_past_archive_ratio(
     consumed: Callable[[], int | None] | None,
     counted: str,
     member_name: str | None = None,
-    owner: object | None = None,
+    owner: object | None,
 ) -> None:
     """Raise :class:`AlwaysStopResourceLimitError` when ``total`` decoded bytes break
     the archive-wide ratio (:func:`archive_ratio_refusal`, with ``limits``' fields),
@@ -172,7 +172,7 @@ class BombTracker:
         # The reader's draws on its nest, which counts this extraction as one pass.
         self._nest = getattr(source, "_nest", None)
         # What its refusals are stamped with: the nest's account (``own_refusal``).
-        self._owner = None if self._nest is None else self._nest.account
+        self._owner = None if self._nest is None else self._nest.refusal_stamp
         self._max_entries = max_entries
         self._entry_count = 0
         self._total_bytes = 0  # decoded output, cumulative across all members
@@ -647,7 +647,7 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
             static_size=self._static_size,
             consumed=self._consumed,
             counted=self._counted,
-            owner=None if self._nest is None else self._nest.account,
+            owner=None if self._nest is None else self._nest.refusal_stamp,
         )
         if self._nest is not None:
             self._nest.report_pass(position)
@@ -861,7 +861,7 @@ class MemberRatioCheck(_RatioCheck):
                         f"max_ratio={max_ratio:.0f}:1",
                         member_name=self._member_name,
                     ),
-                    None if self._nest is None else self._nest.account,
+                    None if self._nest is None else self._nest.refusal_stamp,
                 )
         # Raised above before the tally counts this call's output. That leaves at most
         # one step uncounted per refused member: every step before it was counted, and
@@ -874,7 +874,7 @@ class MemberRatioCheck(_RatioCheck):
             consumed=self._consumed,
             counted="member data read",
             member_name=self._member_name,
-            owner=None if self._nest is None else self._nest.account,
+            owner=None if self._nest is None else self._nest.refusal_stamp,
         )
         if self._nest is not None:
             self._nest.report_pass(total)

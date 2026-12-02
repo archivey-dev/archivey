@@ -53,6 +53,7 @@ from archivey.exceptions import (
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.internal import kernels
 from archivey.internal.listing_limits import str_retained_bytes
+from archivey.internal.nesting import refusal_stamp_of
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.adc_decoder import adc_decompress
 from archivey.internal.streams.codecs.lzfse_decoder import (
@@ -849,6 +850,7 @@ class UdifImage:
             static_size=self.file_size,
             consumed=None,
             counted="UDIF runs that member reads decoded again",
+            owner=refusal_stamp_of(self._context),
         )
 
     def decodes_twice(self, reads: Iterable[Iterable[tuple[int, int]]]) -> bool:

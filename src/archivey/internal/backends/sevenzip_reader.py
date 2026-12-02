@@ -545,10 +545,13 @@ def _check_header_metadata(header: PlainHeader, max_metadata_bytes: int | None) 
     total = text_bytes(header.comment)
     for record in header.files:
         total += text_bytes(record.filename) + 2 * len(record.filename)
+    # Unstamped: the header parses at open, where nothing that recovers from a
+    # nest's own refusal runs (review K17 on #1889).
     check_metadata_bytes(
         max_metadata_bytes,
         total,
         detail=f"7z header names and comment hold {total} bytes",
+        owner=None,
     )
 
 

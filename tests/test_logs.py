@@ -86,9 +86,8 @@ _LOGGER_NAMES = [
 def test_archivey_leaves_the_applications_logger_objects_as_they_are(
     name: str,
 ) -> None:
-    """The scope around a logging call is archivey's, at its call; nothing is
-    set on the logger object every ``getLogger(name)`` shares (review C24 on
-    #1889)."""
+    """archivey sets nothing on the logger objects every ``getLogger(name)``
+    shares (review C24 on #1889)."""
     logger = logging.getLogger(name)
     assert "handle" not in vars(logger)
     assert type(logger).handle is logging.Logger.handle
@@ -119,8 +118,7 @@ print("ok")
 def test_a_scoped_logger_record_names_archiveys_call_site(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The scope adds no frame to what a record names: ``funcName`` and
-    ``pathname`` are the site that logged."""
+    """A record names the site that logged: ``funcName`` and ``pathname``."""
     with caplog.at_level(logging.WARNING, logger="archivey.backends"):
         logs.backends.warning("here")
     (record,) = caplog.records

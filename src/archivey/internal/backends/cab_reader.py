@@ -57,6 +57,7 @@ from archivey.formats import (
 from archivey.internal import kernels
 from archivey.internal.config import check_decoder_memory
 from archivey.internal.listing_limits import metadata_limit_error
+from archivey.internal.nesting import refusal_stamp_of
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.lzx_decoder import (
     FRAME_SIZE,
@@ -558,6 +559,7 @@ class CabReader(IndexedReader[_Location]):
             f"the block tables kept weigh {self._table_bytes} bytes, and folder "
             f"{index}'s passes the limit at block {block} of "
             f"{self._folders[index].blocks}",
+            owner=refusal_stamp_of(self._context),
         )
 
     @override

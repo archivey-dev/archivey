@@ -2255,7 +2255,8 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
             if state["decided"] == refused_at:
                 state["refused"] = entry.name.decode()
                 raise own_refusal(
-                    ResourceLimitError("injected listing limit"), self._nest.account
+                    ResourceLimitError("injected listing limit"),
+                    self._nest.refusal_stamp,
                 )
         return original_check(self, walker, entry, salvage)
 
@@ -2544,14 +2545,44 @@ def test_a_nest_member_limit_in_salvage_lists_what_the_archive_alone_lists(
     assert nested == alone
 
 
+def test_a_stamped_refusal_pickles_and_copies() -> None:
+    """A refusal of a nest's limits is the caller's once it leaves: it pickles and
+    deep-copies like any exception, and a copy is no longer the nest's own (review
+    K16 on #1889: the stamp held the nest's account, with its lock and closure)."""
+    import copy
+    import pickle
+
+    from archivey.internal.callback_scope import is_own_refusal
+
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("x", "y"):
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    out.seek(0)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    with (
+        open_archive(out, config=config) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        reader.members_report()
+    refusal = info.value
+    stamp = reader._nest.refusal_stamp  # type: ignore[attr-defined]
+    assert is_own_refusal(refusal, stamp)
+    for copied in (pickle.loads(pickle.dumps(refusal)), copy.deepcopy(refusal)):
+        assert type(copied) is type(refusal)
+        assert str(copied) == str(refusal)
+        assert not is_own_refusal(copied, stamp)
+
+
 def test_a_nest_limit_is_one_of_archiveys_own_refusals() -> None:
-    """Every nest total refuses with an error stamped with its nest's account,
+    """Every nest total refuses with an error stamped with its nest's stamp,
     which a salvage walk of that nest recovers from like the listing limits
     (review K14 on #1889), and no other nest's walk does."""
     from archivey.internal.callback_scope import is_own_refusal
     from archivey.internal.nesting import NestAccount, _nest_error
 
-    ours, theirs = NestAccount(lambda: None), NestAccount(lambda: None)
+    ours = NestAccount(lambda: None).refusal_stamp
+    theirs = NestAccount(lambda: None).refusal_stamp
     refusal = _nest_error("the nest's total", ours)
     assert is_own_refusal(refusal, ours)
     assert not is_own_refusal(refusal, theirs)
@@ -2575,7 +2606,7 @@ def _genuine_refusal() -> ResourceLimitError:
         pytest.raises(ResourceLimitError) as info,
     ):
         other.members_report()
-    assert is_own_refusal(info.value, other._nest.account)  # type: ignore[attr-defined]
+    assert is_own_refusal(info.value, other._nest.refusal_stamp)  # type: ignore[attr-defined]
     return info.value
 
 
@@ -2667,10 +2698,11 @@ def test_a_logging_handlers_limit_error_leaves_the_read_at_once(kind: str) -> No
 
 @pytest.mark.parametrize("kind", ["own", "relayed"])
 def test_a_log_record_factorys_limit_error_leaves_the_read_at_once(kind: str) -> None:
-    """A ``ResourceLimitError`` out of an application's log record factory is the
-    caller's, as one out of a logging handler is: the factory runs before any
-    handler, and archivey's call to its logger is the boundary (review C24 on
-    #1889: 20 more members and 20 more factory calls came first)."""
+    """A ``ResourceLimitError`` out of an application's log record factory, which
+    runs before any handler, leaves the read at once: one the factory made carries
+    no stamp, and another reader's real refusal carries that reader's nest's stamp,
+    not this one's (review C24 on #1889: 20 more members and 20 more factory calls
+    came first)."""
     stop = _stop(kind)
     made = logging.getLogRecordFactory()
     calls_after: list[str] = []
@@ -2746,9 +2778,9 @@ def test_a_callers_sources_limit_error_leaves_the_read_at_once(kind: str) -> Non
 
 def test_an_fsspec_file_systems_relayed_refusal_leaves_the_read_at_once() -> None:
     """Another reader's real refusal that an fsspec file system's range read
-    passes on is the caller's code, as one out of the caller's own stream is: it
-    leaves the salvage read at once, with no more members after it (review C23 on
-    #1889: 24 more members came first)."""
+    passes on carries that reader's nest's stamp, not this one's: it leaves the
+    salvage read at once, with no more members after it (review C23 on #1889: 24
+    more members came first)."""
     fsspec = pytest.importorskip("fsspec")
     from fsspec.implementations.memory import MemoryFileSystem
 
