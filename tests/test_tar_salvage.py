@@ -3128,6 +3128,26 @@ def test_a_deb_closes_the_views_of_its_tars(monkeypatch: pytest.MonkeyPatch) -> 
     assert all(view.closed for view in views)
 
 
+def test_a_plain_files_window_keeps_only_bounded_slices_it_still_holds() -> None:
+    """The slices a plain file's window keeps (``_FileSpan``) are the search
+    windows and look steps it reads again: a larger read, such as a long PAX
+    header's, is not kept, and a slice the window has moved past is dropped (review
+    C5 on #1889). Each kept slice holds only what it read."""
+    data = random.Random(1).randbytes(16 << 20)
+    span = tar_parser._FileSpan(io.BytesIO(data), 0, len(data))
+    assert span[0 : 8 << 20] == data[: 8 << 20]
+    assert span[100 : WINDOW_SIZE + 100] == data[100 : WINDOW_SIZE + 100]
+    assert span[3 << 20 : (3 << 20) + 4096] == data[3 << 20 : (3 << 20) + 4096]
+
+    def kept() -> int:
+        return sum(len(held) for _, held in span._slices)
+
+    assert kept() <= WINDOW_SIZE + 4096
+    del span[: 2 << 20]
+    assert kept() == 4096
+    assert span[(1 << 20) : (1 << 20) + 10] == data[(3 << 20) : (3 << 20) + 10]
+
+
 class _ShortReads(_ReadCounting):
     """A seekable stream whose reads return at most 777 bytes, as
     ``RawIOBase.read`` allows before the end."""
