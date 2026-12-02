@@ -2056,10 +2056,13 @@ class TarReader(BaseArchiveReader):
                 salvage.stops = None
             changed = True
             self._listing_tracker.release(old.entry)
-            del held[index]
+            # The old entry keeps its slot while the new one is charged, so a
+            # replacement moves no entry after it (review C10 on #1889); an
+            # eviction pops only entries past it.
             if not self._hold_found(entry, found, salvage, held):
+                del held[index]
                 return None
-            held.insert(index, _Held(entry, found, records))
+            held[index] = _Held(entry, found, records)
             end = min(end, len(held))
             index += 1
             if found.search_from is None:
