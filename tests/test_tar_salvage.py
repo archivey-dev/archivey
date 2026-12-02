@@ -3186,6 +3186,35 @@ def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_o
     assert looks < 8 * held, looks / held
 
 
+def test_a_deb_closes_the_view_of_a_tar_whose_first_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A view of a deb's tar (``_TakenView``) whose first read fails, before its
+    reader is built, is closed all the same (review C7 on #1889)."""
+    from archivey import formats
+
+    views: list[io.RawIOBase] = []
+    original = formats._TakenView.__init__
+
+    def record(self: io.RawIOBase, *args: object) -> None:
+        original(self, *args)  # type: ignore[arg-type]
+        views.append(self)
+
+    def fail(self: io.RawIOBase, size: int | None = -1, /) -> bytes:
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(formats._TakenView, "__init__", record)
+    monkeypatch.setattr(formats._TakenView, "read", fail)
+    data = _as_deb(_member("a", b"a") + bytes(2 * BLOCKSIZE))
+    with (
+        pytest.raises((ArchiveyError, OSError)),
+        open_archive(io.BytesIO(data), salvage=True) as reader,
+    ):
+        reader.members()
+    assert views
+    assert all(view.closed for view in views)
+
+
 class _ShortReads(_ReadCounting):
     """A seekable stream whose reads return at most 777 bytes, as
     ``RawIOBase.read`` allows before the end."""
