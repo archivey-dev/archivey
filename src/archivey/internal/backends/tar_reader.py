@@ -1345,58 +1345,67 @@ class TarReader(BaseArchiveReader):
         if salvage.default_end is not None and isinstance(first, TarEnd):
             entry = None
         while entry is not None:
-            if isinstance(entry, TarEntry):
-                if salvage.trusted is not None:
-                    # The block after a trusted member's data made this entry, and
-                    # passed the checks a confirmation makes
-                    # (TarWalker.salvage_confirms): the member is confirmed.
-                    salvage.confirm()
-                search_from = None
-                if salvage.default_end is not None:
-                    # Past the default walk's end every member is an added one.
-                    salvage.known.add(entry.header_offset)
-                    defer = bool(salvage.gaps)
-                    found = self._check_found(walker, entry, salvage)
-                    search_from = found.search_from
-                    if defer:
-                        if not self._hold_found(entry, found, salvage, held):
-                            # The listing limit: the second pass may still list
-                            # members before this one, in the gaps.
-                            entry = None
-                            break
-                        held.append(_Held(entry, found, walker.chain_records))
+            # A listing-limit refusal in the first pass, from a held member or a
+            # charge such as a found header's offset (_note_found), keeps the
+            # members before it in archive order (review C4, K5 on #1889).
+            try:
+                if isinstance(entry, TarEntry):
+                    if salvage.trusted is not None:
+                        # The block after a trusted member's data made this entry, and
+                        # passed the checks a confirmation makes
+                        # (TarWalker.salvage_confirms): the member is confirmed.
+                        salvage.confirm()
+                    search_from = None
+                    if salvage.default_end is not None:
+                        # Past the default walk's end every member is an added one.
+                        salvage.known.add(entry.header_offset)
+                        defer = bool(salvage.gaps)
+                        found = self._check_found(walker, entry, salvage)
+                        search_from = found.search_from
+                        if defer:
+                            if not self._hold_found(entry, found, salvage, held):
+                                # The listing limit: the second pass may still list
+                                # members before this one, in the gaps.
+                                entry = None
+                                break
+                            held.append(_Held(entry, found, walker.chain_records))
+                        else:
+                            last_member = self._to_member(entry, index)
+                            self._emit_found(last_member, index, found)
+                            yield last_member
+                            index += 1
                     else:
                         last_member = self._to_member(entry, index)
-                        self._emit_found(last_member, index, found)
                         yield last_member
                         index += 1
-                else:
-                    last_member = self._to_member(entry, index)
-                    yield last_member
-                    index += 1
-                if search_from is not None:
-                    entry = self._salvage_next(walker, search_from, salvage)
-                else:
-                    entry = self._salvage_step(walker, salvage)
-                # The step decoded through the member's data: its blocks may cover it.
-                self._refresh_member_levels()
-                continue
-            start = self._salvage_start(walker, entry, salvage)
-            trusted = salvage.trusted
-            if (
-                trusted is not None
-                and not salvage.limit_reached
-                and (start is not None or entry.kind is not TarEndKind.ZERO_BLOCK)
-            ):
-                # Nothing confirms the size a forward-only walk trusted (the block at
-                # its claimed end, or the stream's end before that): search back
-                # inside the member's data, as far as the walk's window still
-                # keeps it (design.md, "Notes from the TAR PR").
-                start = walker.search_floor(trusted + BLOCKSIZE)
-            if start is None:
+                    if search_from is not None:
+                        entry = self._salvage_next(walker, search_from, salvage)
+                    else:
+                        entry = self._salvage_step(walker, salvage)
+                    # The step decoded through the member's data: its blocks may cover it.
+                    self._refresh_member_levels()
+                    continue
+                start = self._salvage_start(walker, entry, salvage)
+                trusted = salvage.trusted
+                if (
+                    trusted is not None
+                    and not salvage.limit_reached
+                    and (start is not None or entry.kind is not TarEndKind.ZERO_BLOCK)
+                ):
+                    # Nothing confirms the size a forward-only walk trusted (the block at
+                    # its claimed end, or the stream's end before that): search back
+                    # inside the member's data, as far as the walk's window still
+                    # keeps it (design.md, "Notes from the TAR PR").
+                    start = walker.search_floor(trusted + BLOCKSIZE)
+                if start is None:
+                    break
+                salvage.begin(entry, last_member, index)
+                entry = self._salvage_next(walker, start, salvage)
+            except ResourceLimitError as exc:
+                if not held:
+                    raise
+                self._first_pass_refused(exc, salvage, held)
                 break
-            salvage.begin(entry, last_member, index)
-            entry = self._salvage_next(walker, start, salvage)
         if salvage.gaps and not salvage.limit_reached:
             # Where the first pass's read reached the stream's end inside a search,
             # no step saw the clean end: the zeros it read there say where it is.
@@ -1780,6 +1789,23 @@ class TarReader(BaseArchiveReader):
             _held_weight(entry),
             "held for the second salvage pass",
             name=entry.name.decode("utf-8", "replace"),
+        )
+
+    def _first_pass_refused(
+        self, exc: ResourceLimitError, salvage: _SalvageWalk, held: list[_Held]
+    ) -> None:
+        """End the first pass at a listing-limit refusal while it holds members:
+        the second pass still searches the gaps before it, and the listing lists
+        what it can hold up to where the first pass's search had reached, then
+        raises ``exc`` (:meth:`_hold_found`)."""
+        if salvage.refused is None:
+            salvage.refused = exc
+        reached = max(
+            self._salvage_mode.position(self._salvage_layer),
+            held[-1].found.offset + 1,
+        )
+        salvage.cutoff = (
+            reached if salvage.cutoff is None else min(salvage.cutoff, reached)
         )
 
     def _hold_found(
