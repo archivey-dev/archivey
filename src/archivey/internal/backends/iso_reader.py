@@ -1883,13 +1883,13 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
     ) -> None:
         """Report a member whose name did not come from where its namespace puts it.
 
-        Four cases: a path with a Rock Ridge name that is not UTF-8 and was taken from
-        the Joliet tree (``fallback`` is ``""``); a path with any other Rock Ridge or
-        plain name that is not UTF-8, which the fallback decoded (``fallback`` names
-        the codec, which the member carries as ``name_encoding``); a record in a Rock
-        Ridge image with no Rock Ridge entries at all; and a Rock Ridge ``NM`` entry
-        that spells an empty name. The last two leave the member under its ISO 9660
-        name. ``fallback`` is the deepest such component's (:meth:`_walk_entries`).
+        Four cases: every Rock Ridge component of the path that is not UTF-8 took
+        its Joliet name (``fallback`` is ``""``); a fallback codec decoded some
+        component (``fallback`` names the deepest such codec, which the member
+        carries as ``name_encoding``); a record in a Rock Ridge image with no Rock
+        Ridge entries at all; and a Rock Ridge ``NM`` entry that spells an empty name.
+        The last two leave the member under its ISO 9660 name. :meth:`_walk_entries`
+        gives the rule for ``fallback``.
         """
         if fallback == "":
             self._context.report(
