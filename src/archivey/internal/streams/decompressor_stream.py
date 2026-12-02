@@ -366,13 +366,14 @@ class DecodeOut:
     The rule every decoder keeps: for any output offset, every pass offers the same
     point, the latest compressed offset decoding can resume from there, whatever the
     feed sizes. The seek table keeps a later compressed offset offered at an output
-    offset it has recorded (forward refinement), but reads an earlier one with resume
-    state as damage, so a re-read that offers an earlier point than the first pass kept
-    raises on an honest file. Decoders keep the rule two ways. lzip, xz, zstd and the
-    framed decoders record a point only where a unit's output begins, never for a unit
-    with no output, whose output offset is the next unit's or the end of the output.
-    ``.Z`` records a point after each CLEAR and, of two at one output offset, keeps the
-    later.
+    offset it has recorded (forward refinement), except between two decoded block points
+    (``BlockState``), which must carry the same compressed offset and state or the
+    stream raises; it reads an earlier one with resume state as damage, so a re-read
+    that offers an earlier point than the first pass kept raises on an honest file.
+    Decoders keep the rule two ways. lzip, xz, zstd and the framed decoders record a
+    point only where a unit's output begins, never for a unit with no output, whose
+    output offset is the next unit's or the end of the output. ``.Z`` records a point
+    after each CLEAR and, of two at one output offset, keeps the later.
     """
 
     data: bytes
@@ -1504,7 +1505,9 @@ class DecompressorStream(ReadOnlyIOStream):
         self._recount_after_thinning()
 
     def _resolve_same_offset_collision(self, index: int, point: SeekPoint) -> None:
-        """Skip duplicates; allow forward refinement / richer-state merge; else error."""
+        """Skip duplicates; allow forward refinement / richer-state merge; else error.
+        Two decoded block points (``BlockState``) must agree exactly, with no
+        refinement."""
         existing = self._seek_points[index]
         if _held_bytes(existing.state) or _held_bytes(point.state):
             # A snapshot (SnapshotState) at an offset the table already has a point
