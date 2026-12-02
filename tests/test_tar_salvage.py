@@ -2888,7 +2888,9 @@ def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
     assert has_mark(exc, "_some_mark") is False
     set_mark(exc, "_some_mark")
     assert has_mark(exc, "_some_mark") is True
-    with pytest.raises(ValueError, match="the caller's") as info, user_callback():
+    # No ``match=``: pytest reads ``__notes__`` off the exception to match, and on
+    # PyPy every attribute read goes through the ``__dict__``'s own ``__getitem__``.
+    with pytest.raises(ValueError) as info, user_callback():
         raise exc
     assert info.value is exc
     assert from_callers_code(exc) is True
