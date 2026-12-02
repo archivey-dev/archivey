@@ -24,6 +24,7 @@ codecs is an idea in ``dev-docs/IDEAS.md`` ("Seekable zstd through a native fram
 from __future__ import annotations
 
 import io
+import logging
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -39,7 +40,6 @@ from archivey.cost import (
 from archivey.diagnostics import Diagnostic, DiagnosticCode, DiagnosticContext
 from archivey.exceptions import ArchiveyError, StreamNotSeekableError
 from archivey.format_policy import _STREAM_METHODS
-from archivey.internal import logs
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
@@ -151,7 +151,7 @@ class _IndexReportRecorder(DiagnosticCollector):
         context: DiagnosticContext,
         member: ArchiveMember | None = None,
         attach_to_member: bool = False,
-        logger: logs.LoggerLike | None = None,
+        logger: logging.Logger | None = None,
         escalate_as: type[BaseException] | None = None,
         escalate_message: str | None = None,
         escalate_kwargs: dict[str, object] | None = None,

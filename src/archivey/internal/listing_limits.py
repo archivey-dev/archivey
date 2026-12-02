@@ -161,8 +161,12 @@ class ListingLimitTracker:
         *,
         budget: NestDraws | None = None,
         outer: ListingLimitTracker | None = None,
+        owner: object | None = None,
     ) -> None:
         self._limits = limits
+        # What this tracker's refusals are stamped with: its nest's account
+        # (``callback_scope.own_refusal``).
+        self._owner = owner
         # The shared pool members are also drawn from, and how many this reader has
         # drawn: a listing walked again after ``reset`` draws only past that.
         self._budget = budget
@@ -224,6 +228,7 @@ class ListingLimitTracker:
                 f"retained {total} bytes across an archive and the archives inside "
                 f"it, {self._charged_outward + nbytes} of them by an inner archive "
                 f"for {what}",
+                owner=self._owner,
             )
         root._nested_bytes += nbytes
         self._charged_outward += nbytes
@@ -248,6 +253,7 @@ class ListingLimitTracker:
                 max_meta,
                 f"retained {next_bytes + self._nested_bytes} bytes, {nbytes} of them "
                 f"for {what}",
+                owner=self._owner,
             )
         self._charge_outward(nbytes, enforce=True, what=what)
         self.metadata_bytes = next_bytes
@@ -276,6 +282,7 @@ class ListingLimitTracker:
                 f"retained {next_bytes + self._nested_bytes} bytes, "
                 f"{self._kept_bytes + nbytes} of them kept for {what} and what was "
                 "kept before it",
+                owner=self._owner,
             )
         self._charge_outward(nbytes, enforce=True, what=what)
         self.metadata_bytes = next_bytes
@@ -349,7 +356,8 @@ class ListingLimitTracker:
                 ResourceLimitError(
                     f"Listing limit reached: max_members={max_members} (counted "
                     f"{next_count} members, {held} of them {reason})"
-                )
+                ),
+                self._owner,
             )
         max_meta = limits.max_metadata_bytes
         if max_meta is not None and next_bytes + self._nested_bytes > max_meta:
@@ -357,6 +365,7 @@ class ListingLimitTracker:
                 max_meta,
                 f"retained {next_bytes + self._nested_bytes} bytes, {held_bytes} of "
                 f"them for {held} {reason}",
+                owner=self._owner,
             )
         # The nest's check goes first: a refused charge leaves nothing behind, while a
         # budget draw cannot be taken back. A refused draw takes the charge off.
@@ -441,7 +450,8 @@ class ListingLimitTracker:
                 ResourceLimitError(
                     f"Listing limit reached: max_members={max_members} "
                     f"(registered {count} members)"
-                )
+                ),
+                self._owner,
             )
 
     def _check_metadata(self, nbytes: int) -> None:
@@ -455,36 +465,50 @@ class ListingLimitTracker:
                 total,
                 detail=f"retained {total} bytes, {nested} of them by the archives "
                 "inside it",
+                owner=self._owner,
             )
         else:
             check_metadata_budget(
-                self._limits, nbytes, detail=f"retained {nbytes} bytes"
+                self._limits,
+                nbytes,
+                detail=f"retained {nbytes} bytes",
+                owner=self._owner,
             )
 
 
-def check_metadata_budget(limits: ListingLimits, nbytes: int, *, detail: str) -> None:
+def check_metadata_budget(
+    limits: ListingLimits, nbytes: int, *, detail: str, owner: object | None = None
+) -> None:
     """Raise :class:`ResourceLimitError` if ``nbytes`` exceeds ``max_metadata_bytes``.
 
     ``None`` disables the check. ``detail`` names what was weighed; it goes in the
     parentheses after the limit, so every refusal of this limit reads the same way.
+    ``owner`` is the nest the refusal is stamped with (:func:`metadata_limit_error`).
     """
-    check_metadata_bytes(limits.max_metadata_bytes, nbytes, detail=detail)
+    check_metadata_bytes(limits.max_metadata_bytes, nbytes, detail=detail, owner=owner)
 
 
-def check_metadata_bytes(max_meta: int | None, nbytes: int, *, detail: str) -> None:
+def check_metadata_bytes(
+    max_meta: int | None, nbytes: int, *, detail: str, owner: object | None = None
+) -> None:
     """Same check, for a caller that holds the ``max_metadata_bytes`` value rather
     than a ``ListingLimits``."""
     if max_meta is not None and nbytes > max_meta:
-        raise metadata_limit_error(max_meta, detail)
+        raise metadata_limit_error(max_meta, detail, owner=owner)
 
 
-def metadata_limit_error(max_meta: int, detail: str) -> ResourceLimitError:
+def metadata_limit_error(
+    max_meta: int, detail: str, *, owner: object | None = None
+) -> ResourceLimitError:
     """The refusal of ``max_metadata_bytes``, for a caller on a hot path that compares
-    itself and builds ``detail`` only once the limit is crossed."""
+    itself and builds ``detail`` only once the limit is crossed. It is stamped with
+    ``owner``, the account of the nest whose budget refused
+    (``callback_scope.own_refusal``), when there is one."""
     return own_refusal(
         ResourceLimitError(
             f"Listing limit reached: max_metadata_bytes={max_meta} ({detail})"
-        )
+        ),
+        owner,
     )
 
 
@@ -512,10 +536,26 @@ class ListingDecodeCount:
     again, counts on the inner count alone.
     """
 
-    __slots__ = ("_cap", "_drawn", "_forwarded", "_parent", "_started", "_thread")
+    __slots__ = (
+        "_cap",
+        "_drawn",
+        "_forwarded",
+        "_owner",
+        "_parent",
+        "_started",
+        "_thread",
+    )
 
-    def __init__(self, cap: int, parent: ListingDecodeCount | None = None) -> None:
+    def __init__(
+        self,
+        cap: int,
+        parent: ListingDecodeCount | None = None,
+        *,
+        owner: object | None = None,
+    ) -> None:
         self._cap = cap
+        # What its refusals are stamped with: its nest's account (``own_refusal``).
+        self._owner = owner
         self._drawn = 0
         self._parent = parent
         # Every byte this count has passed to its parent, its own count active or
@@ -619,7 +659,8 @@ class ListingDecodeCount:
         return own_refusal(
             AlwaysStopResourceLimitError(
                 f"Listing limit reached: max_decoded_bytes={self._cap} ({detail})"
-            )
+            ),
+            self._owner,
         )
 
 

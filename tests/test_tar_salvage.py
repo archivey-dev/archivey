@@ -2254,7 +2254,9 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
             state["decided"] += 1
             if state["decided"] == refused_at:
                 state["refused"] = entry.name.decode()
-                raise own_refusal(ResourceLimitError("injected listing limit"))
+                raise own_refusal(
+                    ResourceLimitError("injected listing limit"), self._nest.account
+                )
         return original_check(self, walker, entry, salvage)
 
     monkeypatch.setattr(TarReader, "_rewalk", rewalk)
@@ -2543,18 +2545,23 @@ def test_a_nest_member_limit_in_salvage_lists_what_the_archive_alone_lists(
 
 
 def test_a_nest_limit_is_one_of_archiveys_own_refusals() -> None:
-    """Every nest total refuses with an error marked as archivey's own, which the
-    salvage walk recovers from like the listing limits (review K14 on #1889)."""
+    """Every nest total refuses with an error stamped with its nest's account,
+    which a salvage walk of that nest recovers from like the listing limits
+    (review K14 on #1889), and no other nest's walk does."""
     from archivey.internal.callback_scope import is_own_refusal
-    from archivey.internal.nesting import _nest_error
+    from archivey.internal.nesting import NestAccount, _nest_error
 
-    assert is_own_refusal(_nest_error("the nest's total"))
+    ours, theirs = NestAccount(lambda: None), NestAccount(lambda: None)
+    refusal = _nest_error("the nest's total", ours)
+    assert is_own_refusal(refusal, ours)
+    assert not is_own_refusal(refusal, theirs)
+    assert not is_own_refusal(ResourceLimitError("a caller's"), ours)
 
 
 def _genuine_refusal() -> ResourceLimitError:
-    """A real refusal of another reader's listing limits, marked as archivey's own
-    where it was raised: what an application may hold and pass on (review C21 on
-    #1889)."""
+    """A real refusal of another reader's listing limits, stamped as that reader's
+    nest's own where it was raised: what an application may hold and pass on
+    (review C21 on #1889)."""
     from archivey.internal.callback_scope import is_own_refusal
 
     out = io.BytesIO()
@@ -2568,7 +2575,7 @@ def _genuine_refusal() -> ResourceLimitError:
         pytest.raises(ResourceLimitError) as info,
     ):
         other.members_report()
-    assert is_own_refusal(info.value)
+    assert is_own_refusal(info.value, other._nest.account)  # type: ignore[attr-defined]
     return info.value
 
 
@@ -2775,33 +2782,6 @@ def test_an_fsspec_file_systems_relayed_refusal_leaves_the_read_at_once() -> Non
     assert yielded_after == []
 
 
-def test_a_volume_streams_relayed_refusal_is_the_callers_code() -> None:
-    """Another reader's real refusal that one of the caller's volume streams
-    passes on leaves the joined source marked as the caller's code, as one out of
-    a single stream is (review C23 on #1889). No salvage format reads a volume
-    list, so the source is checked directly."""
-    from archivey.internal.callback_scope import from_callers_code, is_own_refusal
-    from archivey.internal.volumes import resolve_source
-
-    stop = _genuine_refusal()
-
-    class Volume(io.BytesIO):
-        def read(self, size: int | None = -1, /) -> bytes:
-            raise stop
-
-        def readinto(self, buffer: Any, /) -> int:
-            raise stop
-
-    resolved = resolve_source([io.BytesIO(b"a" * 1000), Volume(b"b" * 1000)])
-    with resolved.source as source:
-        source.seek(1500)
-        with pytest.raises(ResourceLimitError) as info:
-            source.read(10)
-    assert info.value is stop
-    assert from_callers_code(stop)
-    assert not is_own_refusal(stop)
-
-
 class _Unwritable(RuntimeError):
     """A caller's exception that refuses new attributes with a ``TypeError``,
     raises on reading one it lacks, and hides its ``__dict__`` behind a property
@@ -2845,7 +2825,6 @@ def test_a_callbacks_exception_that_refuses_attributes_propagates_as_itself() ->
 def test_reading_and_setting_archiveys_marks_calls_no_attribute_hook() -> None:
     """Every mark archivey keeps on an exception, which may be a caller's, is read
     and set without the exception type's attribute hooks (review C14 on #1889)."""
-    from archivey.internal.callback_scope import from_callers_code
     from archivey.internal.reader_state import is_closed_reader_error
     from archivey.internal.streams.callers_source import (
         from_callers_source,
@@ -2855,7 +2834,6 @@ def test_reading_and_setting_archiveys_marks_calls_no_attribute_hook() -> None:
 
     exc = _Unwritable("the caller's")
     for read in (
-        from_callers_code,
         is_closed_reader_error,
         from_callers_source,
         from_source_callback,
@@ -2881,11 +2859,12 @@ class _HookedDict(dict):
 
 def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
     """An exception whose ``__dict__`` is a ``dict`` subclass still propagates as
-    itself out of a callback, and its marks are read without that subclass's
-    methods (review K15 on #1889)."""
+    itself out of a callback, and its marks and stamps are read and set without
+    that subclass's methods (review K15 on #1889)."""
     from archivey.internal.callback_scope import (
-        from_callers_code,
         has_mark,
+        is_own_refusal,
+        own_refusal,
         set_mark,
         user_callback,
     )
@@ -2900,7 +2879,10 @@ def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
     with pytest.raises(ValueError) as info, user_callback():
         raise exc
     assert info.value is exc
-    assert from_callers_code(exc) is True
+    owner = object()
+    assert is_own_refusal(exc, owner) is False
+    assert own_refusal(exc, owner) is exc
+    assert is_own_refusal(exc, owner) is True
 
 
 def _member(name: str, content: bytes) -> bytes:

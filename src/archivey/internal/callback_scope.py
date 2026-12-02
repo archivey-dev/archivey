@@ -12,14 +12,12 @@ runs it inside :func:`user_callback`. A window records the depth it was entered 
 is active only at that depth, so a callback does not pass the gate either, while a
 window that the callback's own calls open (a reader the callback opens) still works.
 
-The module also says where an exception came from, for code that recovers from
-archivey's own limits (:func:`is_own_refusal`): :func:`own_refusal` marks a refusal of
-archivey's shared listing and decoder limits, and each boundary where archivey runs
-the caller's code (:class:`user_callback`, the loggers in ``logs``, the caller's
-source stream in ``ArchiveSource``) marks an exception that leaves it
-(:func:`from_callers_code`). Marks on an exception (:func:`set_mark`) are kept in its
-own ``__dict__``, read and written without any attribute hook of its type, so a
-caller's exception propagates as itself (review C14, C17 on #1889).
+The module also says whose refusal an exception is, for code that recovers from
+archivey's own limits (:func:`is_own_refusal`): :func:`own_refusal` stamps a refusal of
+archivey's shared listing and decoder limits with the nest of readers whose limits
+made it. Marks on an exception (:func:`set_mark`) are kept in its own ``__dict__``, read
+and written without any attribute hook of its type, so a caller's exception
+propagates as itself (review C14, C17 on #1889).
 """
 
 from __future__ import annotations
@@ -32,9 +30,8 @@ _local = threading.local()
 
 _E = TypeVar("_E", bound=BaseException)
 
-# Set on an exception that left the caller's code (:func:`from_callers_code`).
-_FROM_CALLERS_CODE = "_archivey_raised_by_callers_code"
-# Set on a refusal of archivey's shared limits (:func:`own_refusal`).
+# Set on a refusal of archivey's shared limits, to the nest whose limits made it
+# (:func:`own_refusal`).
 _OWN_REFUSAL = "_archivey_own_refusal"
 
 
@@ -62,43 +59,27 @@ def set_mark(exc: BaseException, mark: str) -> None:
     dict.__setitem__(_marks(exc), mark, True)
 
 
-def own_refusal(exc: _E) -> _E:
-    """Mark ``exc``, a ``ResourceLimitError`` that one of archivey's shared limits
+def own_refusal(exc: _E, owner: object | None) -> _E:
+    """Stamp ``exc``, a ``ResourceLimitError`` that one of archivey's shared limits
     raises (the listing limits, the decoder bomb guard, the nest totals, a TAR
-    member's header budget), as archivey's own, and return it (:func:`is_own_refusal`)."""
-    set_mark(exc, _OWN_REFUSAL)
+    member's header budget), with ``owner``, the account of the nest of readers
+    whose limits refused (``NestAccount``), and return it (:func:`is_own_refusal`).
+    With no ``owner`` (a limit checked outside any reader's nest) nothing is
+    stamped, so no recovery takes it for its own."""
+    if owner is not None:
+        dict.__setitem__(_marks(exc), _OWN_REFUSAL, owner)
     return exc
 
 
-def is_own_refusal(exc: BaseException) -> bool:
-    """Whether ``exc`` is a refusal of archivey's shared limits (:func:`own_refusal`)
-    that did not pass through the caller's code (:func:`from_callers_code`): the
-    only exception that code recovering from archivey's limits recovers from.
-    Anything else is not, whatever its type: an exception from a callback, a logging
-    handler or the caller's own source stream leaves the read at once, another
-    reader's real refusal they pass on included (review C11, C13, C18, C21 on
-    #1889), and so does a limit a codec raises itself, whether the codec is
-    archivey's or a plugin's."""
-    return has_mark(exc, _OWN_REFUSAL) and not from_callers_code(exc)
-
-
-def from_callers_code(exc: BaseException) -> bool:
-    """Whether ``exc`` left the caller's code: a callback run in
-    :class:`user_callback`, a logging call into the application's record factory,
-    filters or handlers (``logs``), or the
-    source a reader reads (``ArchiveSource``: the caller's stream, a volume list's
-    streams or an fsspec file system). It is the caller's, even when its
-    type is one archivey raises itself (a ``ResourceLimitError``), and even when it
-    is a real refusal of another reader's limits that the caller passes on: code
-    that recovers from archivey's own refusals lets it through (review C21, C23
-    on #1889). Each boundary where archivey calls the caller's code marks what leaves
-    it (:func:`mark_callers_code`), whatever made the exception and when."""
-    return has_mark(exc, _FROM_CALLERS_CODE)
-
-
-def mark_callers_code(exc: BaseException) -> None:
-    """Mark ``exc`` as having left the caller's code (:func:`from_callers_code`)."""
-    set_mark(exc, _FROM_CALLERS_CODE)
+def is_own_refusal(exc: BaseException, owner: object) -> bool:
+    """Whether ``exc`` is a refusal that the limits of ``owner``'s nest made
+    (:func:`own_refusal`): the only exception that code recovering from its nest's
+    limits recovers from. Anything else is not, whatever its type and whatever path
+    it took: a ``ResourceLimitError`` a caller's code made, a limit a codec raises
+    itself (archivey's or a plugin's), and a real refusal of another nest's limits
+    that a callback, a logging handler, a stream or a file system passes on (review
+    C11, C13, C18, C21, C23, C24 on #1889)."""
+    return owner is not None and dict.get(_marks(exc), _OWN_REFUSAL) is owner
 
 
 def callback_depth() -> int:
@@ -121,5 +102,3 @@ class user_callback:
         tb: TracebackType | None,
     ) -> None:
         _local.depth -= 1
-        if exc is not None:
-            mark_callers_code(exc)

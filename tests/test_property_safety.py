@@ -48,7 +48,7 @@ from archivey.internal.filters import (
     _strip_trailing_dot_space,
     check_universal,
 )
-from archivey.internal.logs import normalization as _normalization
+from archivey.internal.logs import normalization as normalization_logger
 from archivey.internal.naming import (
     normalize_member_name,
     resolve_link_target_name,
@@ -87,7 +87,6 @@ def _silence_normalization_logger() -> Iterator[None]:
     Hypothesis's health check), and restored afterwards so other test modules keep the
     logger's normal level.
     """
-    normalization_logger = _normalization.logger
     old_level = normalization_logger.level
     normalization_logger.setLevel(logging.CRITICAL)
     yield

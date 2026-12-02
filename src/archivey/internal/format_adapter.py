@@ -1240,7 +1240,6 @@ class _PluginAdapter(BaseArchiveReader):
                     else data,
                     # The view's length is a fact: the outer source holds its bytes.
                     length=data.size if isinstance(data, _TakenView) else None,
-                    internal=True,
                 ),
                 format=fmt,
                 streaming=not seekable,

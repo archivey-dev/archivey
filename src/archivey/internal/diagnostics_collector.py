@@ -258,7 +258,7 @@ class DiagnosticCollector:
         policy: DiagnosticPolicy | None = None,
         max_retained: int = 256,
         on_diagnostic: OnDiagnostic | None = None,
-        logger: logs.LoggerLike | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         if max_retained < 0:
             raise ValueError("max_retained_diagnostic_references must be >= 0")
@@ -512,7 +512,7 @@ class DiagnosticCollector:
         context: DiagnosticContext,
         member: ArchiveMember | None = None,
         attach_to_member: bool = False,
-        logger: logs.LoggerLike | None = None,
+        logger: logging.Logger | None = None,
         escalate_as: type[BaseException] | None = None,
         escalate_message: str | None = None,
         escalate_kwargs: dict[str, object] | None = None,
@@ -775,7 +775,7 @@ class DiagnosticCollector:
         return diagnostic, True
 
     def _deliver(
-        self, diagnostic: Diagnostic, log: logs.LoggerLike, thread_id: int
+        self, diagnostic: Diagnostic, log: logging.Logger, thread_id: int
     ) -> None:
         """Log ``diagnostic`` and pass it to ``on_diagnostic``.
 
@@ -784,21 +784,17 @@ class DiagnosticCollector:
         """
         code = diagnostic.code
         level = logging.INFO if code in _INFO_LOG_CODES else logging.WARNING
-        # The application's record factory, filters and handlers run here: its code
-        # (``logs``), whatever logger the collector was given (review C24 on #1889).
-        with user_callback():
-            log.log(
-                level,
-                "%s",
-                diagnostic.message,
-                extra={
-                    "diagnostic_code": code,
-                    "diagnostic_occurrence_id": diagnostic.occurrence_id,
-                },
-                # The record names ``emit``, the collector's entry point, not this
-                # helper.
-                stacklevel=2,
-            )
+        log.log(
+            level,
+            "%s",
+            diagnostic.message,
+            extra={
+                "diagnostic_code": code,
+                "diagnostic_occurrence_id": diagnostic.occurrence_id,
+            },
+            # The record names ``emit``, the collector's entry point, not this helper.
+            stacklevel=2,
+        )
         if self._on_diagnostic is not None:
             try:
                 with user_callback():

@@ -386,21 +386,22 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     confirms, ends the listing before it, in the limit's error: a dropped offset may
     have confirmed it (review K13). A refusal in pass 2 that dropping cannot make room
     for ends it as in pass 1, and nothing past where pass 2 stood is listed (review C9,
-    K9). Only a refusal of archivey's shared limits (the listing limits, the decoder
-    bomb guard, the nest totals, a member's header budget;
-    `callback_scope.own_refusal`, review K14) is recovered from, and only when it
-    did not pass through the caller's code. Any other exception, whatever its type,
-    leaves the read at once: one out of a caller's callback, a logging handler or the
-    caller's own source stream, and a limit a codec raises itself, whether archivey's
-    codec or a plugin's (review C11, C13, C18). Each boundary where archivey runs the
-    caller's code marks what leaves it (`callback_scope.from_callers_code`): a
-    callback (`user_callback`), a logging call, with the application's record factory,
-    filters and handlers (the loggers in `logs`; review C24), and every
-    read or seek of an `ArchiveSource`, which reads the caller's stream, a volume
-    list's streams or an fsspec file system (only a member stream a format opens
-    nested is archivey's, `for_stream(internal=True)`). So a real refusal of another
-    reader's limits that the caller passes on there leaves the read at once too
-    (review C21, C23).
+    K9). Only a refusal of the reader's own nest's shared limits is recovered
+    from: the listing limits, the decoder bomb guard, the nest totals, a member's
+    header budget (review K14). Each of these is stamped where it is raised with the
+    account of the nest of readers whose limits refused (`callback_scope.own_refusal`;
+    one `NestAccount` per nest: the outermost reader, the readers archivey opens
+    inside it, and those the caller joins with `open_archive(parent=)`), and a
+    recovery point takes only a refusal stamped with its own nest's account
+    (`is_own_refusal`). Any other exception, whatever its type and whatever path it
+    took, leaves the read at once: a `ResourceLimitError` the caller's code or a
+    plugin made, a limit a codec raises itself, and a real refusal of another nest's
+    limits that a callback, a logging handler or record factory, the caller's stream,
+    a volume list or an fsspec file system passes on (review C11, C13, C18, C21, C23,
+    C24). Nothing depends on marking each place where archivey calls the caller's
+    code. One consequence: a refusal of the reader's own nest that leaves through a
+    callback and comes back in (a callback that reads the same nest) is recovered
+    from, as it is the nest's own limit.
     The two passes' own bookkeeping takes room under the cap too: each found offset
     counts 64 bytes and each held member its estimate at hold time. Under a tight
     `max_metadata_bytes` (about 1 KiB or less), a listing can therefore end in the

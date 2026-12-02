@@ -99,9 +99,12 @@ def refuse_past_archive_ratio(
     consumed: Callable[[], int | None] | None,
     counted: str,
     member_name: str | None = None,
+    owner: object | None = None,
 ) -> None:
     """Raise :class:`AlwaysStopResourceLimitError` when ``total`` decoded bytes break
-    the archive-wide ratio (:func:`archive_ratio_refusal`, with ``limits``' fields).
+    the archive-wide ratio (:func:`archive_ratio_refusal`, with ``limits``' fields),
+    stamped with ``owner``, the account of the reader's nest
+    (``callback_scope.own_refusal``).
 
     ``counted`` says what ``total`` counts, for the message. One place for the step the
     archive-wide guards share: a compressed container's decode, member reads, and a
@@ -119,7 +122,8 @@ def refuse_past_archive_ratio(
         raise own_refusal(
             AlwaysStopResourceLimitError(
                 f"{refusal} ({total} bytes of {counted})", member_name=member_name
-            )
+            ),
+            owner,
         )
 
 
@@ -167,6 +171,8 @@ class BombTracker:
         )
         # The reader's draws on its nest, which counts this extraction as one pass.
         self._nest = getattr(source, "_nest", None)
+        # What its refusals are stamped with: the nest's account (``own_refusal``).
+        self._owner = None if self._nest is None else self._nest.account
         self._max_entries = max_entries
         self._entry_count = 0
         self._total_bytes = 0  # decoded output, cumulative across all members
@@ -209,7 +215,8 @@ class BombTracker:
                 AlwaysStopResourceLimitError(
                     f"Entry-count limit reached: max_entries={self._max_entries} "
                     f"(would write entry {self._entry_count})"
-                )
+                ),
+                self._owner,
             )
 
     def refund(self, member_bytes: int, *, entry: bool = True) -> None:
@@ -266,7 +273,8 @@ class BombTracker:
                     f"max_ratio={self._max_ratio:.0f}:1 (from recorded sizes: "
                     f"{size} bytes from {compressed_size} compressed)",
                     member_name=member.name,
-                )
+                ),
+                self._owner,
             )
 
     def count(self, chunk_bytes: int) -> None:
@@ -293,7 +301,8 @@ class BombTracker:
                         f"Decompression ratio {ratio:.0f}:1 exceeds limit "
                         f"max_ratio={self._max_ratio:.0f}:1",
                         member_name=member.name,
-                    )
+                    ),
+                    self._owner,
                 )
         self._check_archive_ratio()
 
@@ -335,7 +344,8 @@ class BombTracker:
                     f"Extraction limit reached: max_extracted_bytes={self._max_bytes} "
                     f"(written {written} bytes; the next {chunk_bytes}-byte chunk would "
                     f"make {would_be})"
-                )
+                ),
+                self._owner,
             )
 
     def _check_archive_ratio(self) -> None:
@@ -371,7 +381,9 @@ class BombTracker:
             ),
         )
         if refusal is not None:
-            raise own_refusal(AlwaysStopResourceLimitError(refusal + detail))
+            raise own_refusal(
+                AlwaysStopResourceLimitError(refusal + detail), self._owner
+            )
         if self._nest is not None:
             # This extraction's output is one pass over the archive: the nest ratio
             # counts the most any one pass decoded.
@@ -635,6 +647,7 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
             static_size=self._static_size,
             consumed=self._consumed,
             counted=self._counted,
+            owner=None if self._nest is None else self._nest.account,
         )
         if self._nest is not None:
             self._nest.report_pass(position)
@@ -847,7 +860,8 @@ class MemberRatioCheck(_RatioCheck):
                         f"Decompression ratio {ratio:.0f}:1 exceeds limit "
                         f"max_ratio={max_ratio:.0f}:1",
                         member_name=self._member_name,
-                    )
+                    ),
+                    None if self._nest is None else self._nest.account,
                 )
         # Raised above before the tally counts this call's output. That leaves at most
         # one step uncounted per refused member: every step before it was counted, and
@@ -860,6 +874,7 @@ class MemberRatioCheck(_RatioCheck):
             consumed=self._consumed,
             counted="member data read",
             member_name=self._member_name,
+            owner=None if self._nest is None else self._nest.account,
         )
         if self._nest is not None:
             self._nest.report_pass(total)

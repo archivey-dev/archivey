@@ -59,6 +59,7 @@ Map of this file, in order:
 from __future__ import annotations
 
 import contextlib
+import logging
 import sys
 import threading
 import uuid
@@ -175,11 +176,7 @@ from archivey.internal.listing_limits import (
     ListingLimitTracker,
     StageDraws,
 )
-from archivey.internal.logs import (
-    LoggerLike,
-    backends as logger,
-    integrity as integrity_logger,
-)
+from archivey.internal.logs import backends as logger, integrity as integrity_logger
 from archivey.internal.measurement import (
     ByteCounter,
     IoStats,
@@ -1253,6 +1250,7 @@ class BaseArchiveReader(ArchiveReader):
             outer=None
             if self._nest_outer is None
             else self._nest_outer._listing_tracker,
+            owner=self._nest.account,
         )
         # What one listing pass decodes (``ListingLimits.max_decoded_bytes``), and what
         # a decode stage draws from: that and the reader's budget (``_budget_drawn``).
@@ -1265,6 +1263,7 @@ class BaseArchiveReader(ArchiveReader):
                 parent=None
                 if self._nest_outer is None
                 else self._nest_outer._listing_decode,
+                owner=self._nest.account,
             )
             if decode_cap is not None
             else None
@@ -2012,6 +2011,7 @@ class BaseArchiveReader(ArchiveReader):
                     consumed=self._live_consumed(),
                     counted="member data read",
                     member_name=counted_as.name,
+                    owner=self._nest.account,
                 )
             self._nest.report_pass(total)
             return
@@ -3503,7 +3503,7 @@ class BaseArchiveReader(ArchiveReader):
         member_id: int,
         issue: TimestampIssue,
         *,
-        log: LoggerLike | None = logger,
+        log: logging.Logger | None = logger,
     ) -> None:
         """Report one ``MEMBER_TIMESTAMP_INVALID`` finding, attached to ``member``.
 
