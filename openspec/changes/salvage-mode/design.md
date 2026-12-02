@@ -315,21 +315,23 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
   file) reads through the same window from the first search on, and follows the
   two-pass rule below.
 - **Confirmation on a random-access walk: the two-pass rule** (maintainer ruling,
-  2026-11-22, project thread, for codec streams; extended to every random-access walk
-  on 2026-11-26: "simpler and less expensive in general"). A codec stream (`.tar.gz`,
+  2026-11-22, project thread, for codec streams; extended to every random-access walk on
+  2026-11-26: "simpler and less expensive in general"). A codec stream (`.tar.gz`,
   `.tar.xz`, ...) seeks back by decoding again from a restart point, so a salvage walk
-  there makes two passes, not one restart per found member. A plain file could seek
-  back for each found member, but walks the same two passes, so a plain tar and the
-  same tar compressed list the same members by construction, and one path is tested
-  instead of two. On a plain file the window (`_FileWindow`) holds the same offsets a
-  codec's window holds, so the walk makes the same moves, but it reads only the bytes
-  a look or a search asks for, with a seek: pass 1 does not read the data it passes,
-  and pass 2 seeks back to the first gap. Measured on three test shapes, a plain
-  salvage listing reads 0.04, 0.48 and 1.1 times the file (the last one's second pass
-  checks the 10 MB of a member it looks through, which the one pass skipped), where
-  the one pass read 0.00 to 0.06 times it. "The
-  one pass" below is the walk that seeks back to each found member at once, which the
-  two passes reproduce except for the limit named below:
+  there makes two passes, not one restart per found member. A plain file could seek back
+  for each found member, but walks the same two passes, so a plain tar and the same tar
+  compressed list the same members by construction, and one path is tested instead of
+  two. On a plain file the window (`_FileWindow`) holds the same offsets a codec's
+  window holds, so the walk makes the same moves, but it reads only the bytes a look or
+  a search asks for, with a seek: pass 1 does not read the data it passes, and pass 2
+  seeks back to the first gap. Measured on three test shapes, a plain salvage listing
+  reads 0.04, 0.48 and 1.1 times the file (the last one's second pass checks the 10 MB
+  of a member it looks through, which the one pass skipped), where the one pass read
+  0.00 to 0.06 times it. A flood of found headers costs about one read of the file, not
+  one per header: 2000 of them read 1.0 times the file, 20000 read 6.3 times it (the one
+  pass 18 times, the same tar gzipped 1.4 times; review K1 on PR 1889). "The one pass"
+  below is the walk that seeks back to each found member at once, which the two passes
+  reproduce except for the limit named below:
   - **Pass 1** reads the layer forward once. It trusts each found member's size and
     looks for a header where the size points; reading forward always reaches that
     block, so the look costs nothing, and the walk reads it through its window,
@@ -537,10 +539,10 @@ Choices made while building PR 3, and where it departs from the decisions above:
   starts with a 4 KiB window and doubles it up to 1 MiB, so a search started again
   just after an unconfirmed member reads what it needs (a TAR walk's search starts with
   the full 1 MiB window, served again from the window's memory: a codec window's buffer,
-  or on a plain file the last slice `_FileSpan` read, so a flood of found headers reads
-  the file a few times, not once per header, review K1 on PR 1889); and the skip past
-  that member's data waits for the walk's next read (`ForwardStream._skip_later`), which
-  the move back to search on drops.
+  or on a plain file the last few slices `_FileSpan` read (`_FILE_SLICES`), so a flood
+  of found headers reads the file a few times, not once per header, review K1 on PR
+  1889); and the skip past that member's data waits for the walk's next read
+  (`ForwardStream._skip_later`), which the move back to search on drops.
 - **CPIO damage at the first header**: its magic still names the variant (detection
   needed it), so the search runs for that variant. Binary CPIO has no search.
 - **Lost start (reader side).** `SalvageRequest.lost_start` / `SalvageState.lost_start`
