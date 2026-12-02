@@ -746,9 +746,14 @@ class _TakenView(io.RawIOBase):
     # What close() reads, set before __init__ runs.
     _view: BinaryIO | None = None
 
-    def __init__(self, view: BinaryIO, end: int) -> None:
+    def __init__(self, view: BinaryIO, end: int, size: int) -> None:
         self._view = view
         self.end = end
+        # The view's length, which ``_view_fn`` checked the source holds: the
+        # inner reader's source takes it as a fact (``ArchiveSource.for_stream``),
+        # so a plain TAR's salvage walk seeks past data it does not need, as on a
+        # file of its own (review C3 on #1889).
+        self.size = size
         # Set once the walk moved past these bytes: a read then is a bug.
         self.ended = False
 
@@ -821,7 +826,7 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     if view is None:
         return data
     data.ended = True
-    taken = forward._taken = _TakenView(view, data.end)
+    taken = forward._taken = _TakenView(view, data.end, data.end - data.start)
     return cast(BinaryIO, taken)
 
 
