@@ -1896,6 +1896,8 @@ class TarWalker:
         far_to: int | None = None,
         keep: int | None = None,
         stops: Sequence[int] | None = None,
+        budget: SalvageState | None = None,
+        layer: str = "",
     ) -> bool | None:
         """Whether the block where the next header starts confirms the member listed
         past the default walk's end: a header that passes the search's own check, or
@@ -1929,11 +1931,15 @@ class TarWalker:
         where the first pass found a header, so a block the one pass skipped
         inside the member's data does not decide it (review K15).
 
-        The bytes the look checks are not counted against
-        ``SalvageLimits.max_search_bytes``, and the search after a hit examines
-        again at most the hold before it: the look examines each byte of the
-        member's data it decodes through once, and it decodes them anyway (review
-        K17).
+        The bytes the look checks count against ``SalvageLimits.max_search_bytes``
+        in ``budget``, the walk's search state, on every walk: a plain file seeks
+        past them otherwise, and a codec stream counts them the same so the two
+        list the same (review C2 on #1889). The look examines each byte of the
+        member's data it passes once, and the search after a hit examines again at
+        most the hold before it (review K17). When the budget runs out inside the
+        look, the search stops there as a search does (``layer`` names it in the
+        ``"search_limit"`` record), and the answer is that the member is not
+        confirmed.
         """
         self.looked_far = False
         if self.end is not None:
@@ -1951,7 +1957,7 @@ class TarWalker:
             if (
                 keep is not None
                 and pos - keep > _FORWARD_HOLD
-                and self._scan_toward(window, keep, pos, stops)
+                and self._scan_toward(window, keep, pos, stops, budget, layer)
             ):
                 self._stream_pos = window.tell()
                 return False
@@ -1985,13 +1991,19 @@ class TarWalker:
         start: int,
         pos: int,
         stops: Sequence[int] | None = None,
+        budget: SalvageState | None = None,
+        layer: str = "",
     ) -> bool:
         """Decode forward from ``start`` toward ``pos``, checking each block with
         salvage's header search; ``True`` at the first that passes, with the
         window still holding it. With ``stops`` (sorted), ``True`` at the first of
         these offsets instead, and no block is checked. The window keeps
         :data:`_FORWARD_HOLD` bytes behind each step, and is left with its read
-        position at its start."""
+        position at its start.
+
+        The blocks checked count against ``budget`` (:meth:`salvage_confirms`);
+        ``True`` too where it runs out first, with the search-limit record made and
+        ``budget.limit_reached`` set."""
         find = tar_header_search().find_header
         window.keep_behind(_FORWARD_HOLD)
         at = max(start, -(-window.start // BLOCKSIZE) * BLOCKSIZE)
@@ -2000,6 +2012,7 @@ class TarWalker:
             i = bisect.bisect_left(stops, at)
             target = stops[i] if i < len(stops) and stops[i] < pos else pos
         hit = False
+        first = at
         while at < pos:
             stop = min(pos, at + _SCAN_STEP)
             if stops is not None:
@@ -2009,8 +2022,27 @@ class TarWalker:
                     break
                 data = window.peek(at, stop - at)
             else:
+                left = None if budget is None else budget.remaining_bytes()
+                limited = left is not None and left < stop - at
+                if limited:
+                    stop = at + left // BLOCKSIZE * BLOCKSIZE
                 data = window.peek(at, stop - at + BLOCKSIZE - 1)
-                if find(data, 0, stop - at) is not None:
+                found = find(data, 0, stop - at)
+                if budget is not None:
+                    seen = stop - at if found is None else found + BLOCKSIZE
+                    budget.spend(min(seen, len(data)))
+                if found is not None:
+                    hit = True
+                    break
+                if limited and len(data) >= stop - at:
+                    assert budget is not None
+                    budget.limit_reached = True
+                    budget.record_search_limit(
+                        layer=layer,
+                        started_at=first,
+                        examined_from=first,
+                        stopped_at=stop,
+                    )
                     hit = True
                     break
             if len(data) < stop - at:

@@ -1390,6 +1390,15 @@ class TarReader(BaseArchiveReader):
             salvage.clean_span = walker.clean_end_span()
             held += self._second_pass(walker, salvage, held)
             held.sort(key=lambda item: item.found.offset)
+        limit_at = self._salvage_mode.limit_at if self._salvage_mode.enabled else None
+        if limit_at is not None:
+            # The search stopped there for max_search_bytes, which lists nothing
+            # after it: a member the first pass found past it is dropped (review
+            # C1 on #1889).
+            for item in held:
+                if item.found.offset >= limit_at:
+                    self._listing_tracker.release(item.entry)
+            held = [item for item in held if item.found.offset < limit_at]
         for item in held:
             self._listing_tracker.release(item.entry)
             member = self._to_member(item.entry, index)
@@ -1584,6 +1593,8 @@ class TarReader(BaseArchiveReader):
                     far_to=None if gap is None else gap[1],
                     keep=None if gap is None else entry.header.offset + BLOCKSIZE,
                     stops=salvage.stops,
+                    budget=self._salvage_mode,
+                    layer=self._salvage_layer,
                 )
         except CorruptionError as exc:
             if from_source_callback(exc):

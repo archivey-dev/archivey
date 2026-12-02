@@ -280,6 +280,8 @@ class SalvageState:
         self.searched_bytes = 0
         # Set once max_search_bytes stops a search; every later search stops at once.
         self.limit_reached = False
+        # Where that search stopped: nothing at or after it is listed.
+        self.limit_at: int | None = None
         # Per layer, and per volume of a set, the first candidate position no
         # search has examined yet.
         self._positions: dict[tuple[str, int | None], int] = {}
@@ -320,6 +322,17 @@ class SalvageState:
         """Bytes the searches may still examine, or ``None`` for no cap."""
         cap = self.limits.max_search_bytes
         return None if cap is None else max(0, cap - self.searched_bytes)
+
+    def spend(self, count: int) -> int:
+        """Count up to ``count`` bytes as examined, within the budget, without moving
+        any layer's position, and return how many: for a check that examines bytes as
+        the search would where no search will (TAR's second-pass look through a found
+        member's data, ``TarWalker.salvage_confirms``)."""
+        left = self.remaining_bytes()
+        if left is not None:
+            count = min(count, left)
+        self.searched_bytes += count
+        return count
 
     def _examined(
         self, layer: str, start: int, stop: int, volume_index: int | None = None
@@ -380,7 +393,9 @@ class SalvageState:
         search that started at ``started_at`` and that ``max_search_bytes`` stopped at
         ``stopped_at``, having examined the bytes from ``examined_from``. It is made
         whatever the count of records, as ``report_limit`` is: it says why the listing
-        stops."""
+        stops. ``limit_at`` keeps ``stopped_at``: a format that found members past it
+        before (TAR's first pass) lists none of them."""
+        self.limit_at = stopped_at
         if stopped_at > examined_from:
             stop = f"stopped at offset {stopped_at}, after the bytes it examined"
         else:
