@@ -3317,14 +3317,17 @@ class ExtractionCoordinator:
         rename_next = self._state.rename_next
         counter_key = self._collision_key(requested)
         n = rename_next.get(counter_key, 1)
+        dry = self._dry
         while True:
             candidate = parent / numbered_name(requested.name, n, is_dir=is_dir)
             candidate_key = self._collision_key(candidate)
-            if self._state.placements.at_key(
-                candidate_key
-            ) is None and not self._occupied(candidate):
-                rename_next[counter_key] = n + 1
-                return candidate
+            if self._state.placements.at_key(candidate_key) is None:
+                if dry is not None:
+                    # The probe meets what dest holds at this exact name.
+                    dry.bring_in_candidate(candidate)
+                if not self._occupied(candidate):
+                    rename_next[counter_key] = n + 1
+                    return candidate
             n += 1
 
     def _apply_anti_item(

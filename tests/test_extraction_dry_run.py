@@ -831,7 +831,6 @@ _NUMBERED_SUFFIX_CASES: dict[
 }
 
 
-@pytest.mark.xfail(strict=True, reason="S78-C8")
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
 @pytest.mark.parametrize("case", _existing_case_params(_NUMBERED_SUFFIX_CASES))
 def test_rename_past_a_numbered_suffix_is_met_alike(
@@ -1134,8 +1133,9 @@ def test_numbered_name_held_under_another_normalization_is_copied_in(
 ) -> None:
     # On a filesystem that compares names normalization-insensitively (APFS), a
     # RENAME of the composed name "á" finds the decomposed "á (1)" taken. The
-    # dry run copies it in, under the name dest holds it by. Such a filesystem is
-    # simulated: dest's lookups fold names as ``_fold`` does.
+    # dry run copies it in when RENAME tries "á (1)", under the name dest holds it
+    # by. Such a filesystem is simulated: dest's lookups fold names as ``_fold``
+    # does.
     composed = unicodedata.normalize("NFC", "á")
     decomposed = unicodedata.normalize("NFD", "á")
     dest = tmp_path / "out"
@@ -1153,7 +1153,7 @@ def test_numbered_name_held_under_another_normalization_is_copied_in(
 
     with dry_run_module.scratch_for(dest) as dry:
         monkeypatch.setattr(os.path, "lexists", lexists)
-        dry._bring(dry.scratch, composed)
+        dry.bring_in_candidate(dry.scratch_given / f"{composed} (1)")
         monkeypatch.undo()
         assert os.listdir(dry.scratch) == [f"{decomposed} (1)"]
 
