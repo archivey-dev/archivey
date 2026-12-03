@@ -1582,7 +1582,7 @@ class DecompressorStream(ReadOnlyIOStream):
         codec unit that failed starts, when the decoder knows it (bzip2 one block at a
         time, ``FramedDecoder.damaged_unit_bit``); ``None`` otherwise, and before any
         damage. Salvage searches for the next segment from there
-        (``streams.segments``)."""
+        (``codecs.segments``)."""
         return getattr(self._decoder, "damaged_unit_bit", None)
 
     def _frames_unchecked_now(self) -> bool:

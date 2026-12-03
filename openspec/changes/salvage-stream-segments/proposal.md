@@ -74,8 +74,8 @@ None.
 
 ## Impact
 
-- `src/archivey/internal/streams/segments.py` (new): `StreamSegment`, the driver, the
-  per-codec finder protocol, the accounting.
+- `src/archivey/internal/streams/codecs/segments.py` (new): `StreamSegment`, the driver,
+  the per-codec finder protocol, the accounting.
 - `src/archivey/internal/streams/codecs/bzip2_blocks.py`, `xz_decoder.py`,
   `gzip_codec.py`, `bgzf_index.py`, `lzip_decoder.py`, `zstd_codec.py`,
   `zstd_framing.py`, `lz4_codec.py`: each codec's finder, header check and structure

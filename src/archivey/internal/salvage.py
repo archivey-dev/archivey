@@ -381,7 +381,8 @@ class SalvageState:
         ``reason="no_header"`` for a range a header search stepped over, or, when
         ``undecodable`` names the codec's unit (``"bzip2 block"``), with
         ``reason="undecodable"`` for compressed bytes from a unit that failed to the
-        next one that passes (:mod:`~archivey.internal.streams.segments`). A range
+        next one that passes (:mod:`~archivey.internal.streams.codecs.segments`). A
+        range
         past the cap is counted for :meth:`finish` instead."""
         if self._reported_regions >= self.limits.max_reported_regions:
             if self._first_unreported is None:

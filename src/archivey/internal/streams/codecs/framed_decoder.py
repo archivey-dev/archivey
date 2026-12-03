@@ -558,7 +558,7 @@ class FramedDecoder(BaseDecoder):
         """Once a decode raised, the source bit where the unit that failed starts, for
         a decompressor that knows it (``unit_start``: bzip2 one block at a time);
         else ``None``, as once the stream ended cleanly. Salvage starts its search for
-        the next segment there (``streams.segments``)."""
+        the next segment there (``codecs.segments``)."""
         if self._done:
             return None
         if self._between:

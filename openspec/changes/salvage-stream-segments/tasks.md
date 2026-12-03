@@ -17,10 +17,10 @@ sizes, data), and its diagnostics a subset.
 
 ## 1. Segment driver and bzip2 (PR 1, the maintainer merges: public context fields)
 
-- [x] 1.1 `internal/streams/segments.py`: `StreamSegment`, the finder protocol (find,
-  header check, trial decode), the driver loop, claimed units, region records with
-  `reason="undecodable"`. The structure step and the lost decoded size come with the
-  first codec that has them (xz, PR 4; see 1.4a).
+- [x] 1.1 `internal/streams/codecs/segments.py`: `StreamSegment`, the finder protocol
+  (find, header check, trial decode), the driver loop, claimed units, region records
+  with `reason="undecodable"`. The structure step and the lost decoded size come with
+  the first codec that has them (xz, PR 4; see 1.4a).
 - [x] 1.2 Accounting: one forward cursor per gap, finder bytes and trial input counted
   against `max_search_bytes`, `search_limit` record. `SalvageState` cursors keyed by
   `(layer, volume_index, segment)`, and `revisiting` takes the volume and segment;

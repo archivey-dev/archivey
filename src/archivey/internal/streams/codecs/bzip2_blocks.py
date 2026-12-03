@@ -108,7 +108,7 @@ class Bzip2BlockStart:
     mismatch hands back to a decode from the start (``ResumeReachedStreamEnd``), which
     gives the verdict.
 
-    ``unchecked_end``: the point starts a salvage segment (``streams.segments``), after
+    ``unchecked_end``: the point starts a salvage segment (``codecs.segments``), after
     blocks that were lost. Its stream's combined CRC folds those blocks in, so it cannot
     be checked: the stream ends at its end-of-stream marker unchecked, and the decode
     goes on into a further stream, whose own combined CRC is checked."""
@@ -320,7 +320,7 @@ class Bzip2BlockDecompressor:
     @property
     def checked_bytes(self) -> int:
         """The output bytes whose blocks have passed their CRC so far, handed out or
-        not: a salvage trial decode's output (``streams.segments``)."""
+        not: a salvage trial decode's output (``codecs.segments``)."""
         return self._decoded
 
     @property

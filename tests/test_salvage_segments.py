@@ -1,4 +1,4 @@
-"""Salvage step 6, stream segments (``archivey.internal.streams.segments``): past a
+"""Salvage step 6, stream segments (``archivey.internal.streams.codecs.segments``): past a
 damaged bzip2 block, the next block that passes its CRC starts a new segment, read
 through its own stream, and the compressed bytes between are one
 ``ARCHIVE_REGION_SKIPPED`` with ``reason="undecodable"``.
@@ -35,13 +35,13 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
     Bzip2BlockStart,
     find_markers,
 )
-from archivey.internal.streams.decompressor_stream import DecompressorStream
-from archivey.internal.streams.segments import (
+from archivey.internal.streams.codecs.segments import (
     BZIP2_SEGMENTS,
     StreamSegment,
     find_next_segment,
     open_segment,
 )
+from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 
 def _text(size: int, seed: int) -> bytes:

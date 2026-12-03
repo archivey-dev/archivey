@@ -85,7 +85,7 @@ blocks it has.
 
 ```python
 @dataclass(frozen=True)
-class StreamSegment:                 # internal/streams/segments.py, internal
+class StreamSegment:                 # internal/streams/codecs/segments.py, internal
     number: int                      # 1 = the stream from its start; then 2, 3, ...
     compressed_start: int            # where its first unit starts in the codec's input
     start: object                    # the codec's resume token for that unit
@@ -114,8 +114,8 @@ class StreamSegment:                 # internal/streams/segments.py, internal
 
 ### 2. Finding the next segment
 
-The segment driver (`internal/streams/segments.py`) runs when a segment's decode raises
-a damage error (`CorruptionError` or `TruncatedError` from the codec, not a limit
+The segment driver (`internal/streams/codecs/segments.py`) runs when a segment's decode
+raises a damage error (`CorruptionError` or `TruncatedError` from the codec, not a limit
 error) at a unit whose compressed start `u` the decoder knows. It tries, in the order of
 the design's S2:
 
