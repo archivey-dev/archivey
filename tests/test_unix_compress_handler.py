@@ -17,8 +17,16 @@ import pytest
 from archivey import ArchiveyConfig, FormatPolicy, StreamFormat, open_stream
 from archivey.exceptions import CorruptionError
 from archivey.formats import BlockStart, CodecCall, CodecHandler, Decompressor
+from archivey.internal import kernels
+from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.registry import single_file_codec
-from archivey.internal.streams.codecs.unix_compress_codec import UnixCompressHandler
+from archivey.internal.streams.codecs.unix_compress_codec import (
+    UnixCompressDecompressor,
+    UnixCompressHandler,
+)
+from archivey.internal.streams.codecs.unix_compress_decoder import (
+    Decompressor as PythonLzw,
+)
 from tests.conftest import requires
 from tests.streams_util import make_unix_compress
 from tests.test_codecs import _lzw_compress
@@ -153,3 +161,50 @@ def test_a_bad_code_raises_after_the_bytes_before_it(config: ArchiveyConfig) -> 
             while chunk := stream.read(100):
                 got += chunk
     assert got and (b"abcabcabd" * 200).startswith(bytes(got))
+
+
+def _blocks(raw: bytes, chunk: int, make: object) -> tuple[bytes, list[BlockStart]]:
+    decoder = UnixCompressDecompressor(make, None)  # type: ignore[arg-type]
+    out = bytearray()
+    blocks: list[BlockStart] = []
+    for start in range(0, len(raw), chunk):
+        out += decoder.decompress(raw[start : start + chunk])
+        blocks += decoder.block_starts()
+        while not decoder.needs_input:
+            out += decoder.decompress(b"")
+            blocks += decoder.block_starts()
+    decoder.end_input()
+    while not decoder.eof:
+        out += decoder.decompress(b"")
+        blocks += decoder.block_starts()
+    return bytes(out), blocks
+
+
+@pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
+@pytest.mark.parametrize(
+    ("clear_every", "widens"),
+    # A CLEAR before the table ever fills (the layout is never known), a CLEAR soon
+    # after the first fill, and CLEARs well past it.
+    [(100, None), (300, True), (700, True)],
+)
+def test_a_nine_bit_stream_reports_every_clear_with_its_layout(
+    twin: bool, clear_every: int, widens: bool | None
+) -> None:
+    """A CLEAR passed before the layout is known is held and reported once it is,
+    so no CLEAR is lost whatever the input chunks, and each has the same state."""
+    if not twin and not deps.archivey_speedups.available():
+        pytest.skip("needs archivey-speedups")
+    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
+    rng = random.Random(9)
+    data = b"".join(
+        bytes(rng.choices(b"abcd", k=3000)) + rng.randbytes(600) for _ in range(8)
+    )
+    raw = _lzw_compress(
+        data, 9, block_mode=True, clear_every=clear_every, nine_bit_widens=True
+    )
+    results = [_blocks(raw, chunk, make) for chunk in (1, 997, len(raw))]
+    assert all(out == data for out, _ in results)
+    first = results[0][1]
+    assert len(first) >= 5
+    assert {b.state for b in first} == {(9, True, widens)}
+    assert all(blocks == first for _, blocks in results)

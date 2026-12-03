@@ -97,10 +97,10 @@ backward seek resumes at the nearest one, with a decompressor built at it
 point, not several at the same offset (core keeps the later). A block's state is the
 header's maximum width and block mode, and for a 9-bit stream the layout its table took
 when it filled (§3, "9-bit files come in two layouts"): a decoder restarted after that
-fill must keep it. Every decode must report an equal state for a block, so a 9-bit
-stream reports only the CLEAR codes of a call that began with the layout settled, and
-takes at most 512 bytes a call until it is; a CLEAR within about that many bytes of the
-first fill is not a seek point.
+fill must keep it. Every decode must report an equal state for a block, and a call can
+pass a CLEAR before the layout is known, so a 9-bit stream holds such CLEARs (64 at
+most) and reports them once the layout is settled, or at the end with `None` when the
+table never fills.
 
 The decoder raises archivey's errors itself; there is no library exception to translate. An
 impossible code (one past the next table entry) is `CorruptionError`. At the end of input,

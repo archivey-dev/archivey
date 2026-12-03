@@ -32,9 +32,10 @@ else:
     override = getattr(typing, "override", lambda method: method)
 
 _NINE_BITS = 9
-# The most input a call passes to the decoder while the header or a 9-bit stream's
-# layout is not known (UnixCompressDecompressor).
-_SETTLING_SLICE = 512
+# The most CLEARs a 9-bit stream holds while its layout is not known
+# (UnixCompressDecompressor). compress writes a CLEAR only once the table is full, so a
+# real stream holds none; past this many, a CLEAR is no seek point.
+_MAX_UNSETTLED_CLEARS = 64
 
 
 class UnixCompressHandler(CodecHandler):
@@ -65,16 +66,14 @@ class UnixCompressDecompressor:
     stream has two layouts (``unix_compress_decoder``, ``_NINE_BIT_PROBE_BYTES``); the
     decoder settles it from the bytes after the first fill and keeps it. A decoder
     restarted after that fill must be given it, as it would probe again at its own first
-    fill and could settle another way. Every decode must report an equal state for a
-    block, so a 9-bit stream reports a CLEAR only from a call that began with the layout
-    settled: such a CLEAR is surely past the fill, while one in the call that settled it
-    may lie before the fill or after. Those CLEARs are left out. To keep that call
-    short, the decoder takes at most ``_SETTLING_SLICE`` bytes a call until it knows the
-    header and the layout, so only a CLEAR within about that many bytes of the first
-    fill is lost; ``compress`` writes one only once the table is full.
+    fill and could settle another way; one restarted before the fill settles it the same
+    way either way. Every decode must report an equal state for a block, and a call can
+    pass a CLEAR before the layout is known. So a 9-bit stream holds each CLEAR until
+    the layout is settled, and reports it then, a call or more later, with the layout
+    as its state (``None`` for a stream whose table never fills).
     """
 
-    __slots__ = ("_d", "_ended", "_error", "_fed", "_held", "_pending", "_ready")
+    __slots__ = ("_d", "_ended", "_error", "_fed", "_pending", "_ready", "_unsettled")
 
     def __init__(self, make: LzwFactory, restart: BlockStart | None) -> None:
         if restart is None:
@@ -90,8 +89,9 @@ class UnixCompressDecompressor:
         self._ended = False
         self._error: TruncatedError | None = None
         self._fed = 0
-        # Input taken and not yet passed to the decoder (``_SETTLING_SLICE``).
-        self._held = bytearray()
+        # A 9-bit stream's CLEARs, as (input, output) offsets, while its layout is not
+        # known.
+        self._unsettled: list[tuple[int, int]] = []
         # CLEARs whose padding runs past the input fed so far, then those to report.
         self._pending: list[BlockStart] = []
         self._ready: list[BlockStart] = []
@@ -100,22 +100,12 @@ class UnixCompressDecompressor:
         if self._error is not None:
             raise self._error
         d = self._d
-        settled = d.nine_bit_widens
-        held = self._held
-        self._fed += len(data)
-        if self._ended and not held:
+        if self._ended:
             out = d.flush(max_length)
-        elif not held and not self._settling():
-            out = d.decompress(data, max_length)
         else:
-            held += data
-            n = len(held)
-            if self._settling():
-                n = min(n, _SETTLING_SLICE) if d.needs_input else 0
-            feed = bytes(held[:n])
-            del held[:n]
-            out = d.decompress(feed, max_length)
-        self._note_clears(settled)
+            self._fed += len(data)
+            out = d.decompress(data, max_length)
+        self._note_clears()
         if self._ended and d.eof and (cut := d.truncation) is not None:
             error = TruncatedError(f"unix-compress (.Z) stream is truncated ({cut})")
             if not out:
@@ -138,7 +128,7 @@ class UnixCompressDecompressor:
     @property
     def needs_input(self) -> bool:
         # After the input ends, output is owed until ``eof`` (or the error) comes.
-        return not self._ended and not self._held and self._d.needs_input
+        return not self._ended and self._d.needs_input
 
     @property
     def unused_data(self) -> bytes:
@@ -147,28 +137,30 @@ class UnixCompressDecompressor:
     def close(self) -> None:
         self._d.close()
 
-    def _settling(self) -> bool:
-        """Whether the decoder does not know the header yet, or the layout of a 9-bit
-        stream."""
-        params = self._d.header_params
-        return params is None or (
-            params[0] == _NINE_BITS and self._d.nine_bit_widens is None
-        )
-
-    def _note_clears(self, settled: bool | None) -> None:
+    def _note_clears(self) -> None:
         """Queue the CLEARs the last call passed as blocks; see the class docstring
         for the 9-bit rule. A CLEAR's realignment padding can run past the input fed
         so far, and a block may not start there yet: it waits for the input."""
-        clears = self._d.clear_offsets
-        params = self._d.header_params
-        if clears and params is not None:
+        d = self._d
+        clears = d.clear_offsets
+        params = d.header_params
+        if params is not None:
             max_width, block_mode = params
             if max_width != _NINE_BITS:
                 state = (max_width, block_mode, None)
                 self._pending += [BlockStart(i, o, state) for i, o in clears]
-            elif settled is not None:
-                state = (max_width, block_mode, settled)
-                self._pending += [BlockStart(i, o, state) for i, o in clears]
+            else:
+                unsettled = self._unsettled
+                widens = d.nine_bit_widens
+                if widens is None and not (self._ended and d.eof):
+                    room = _MAX_UNSETTLED_CLEARS - len(unsettled)
+                    unsettled += clears[: max(room, 0)]
+                else:
+                    state = (max_width, block_mode, widens)
+                    self._pending += [
+                        BlockStart(i, o, state) for i, o in unsettled + clears
+                    ]
+                    unsettled.clear()
         fed = self._fed
         pending = self._pending
         n = 0

@@ -1247,19 +1247,20 @@ everything before it. To get that, set `restart_points = True` on the handler an
 the decoder a `block_starts()` method (the `RestartableDecompressor` protocol):
 
 - After each call that decodes, archivey calls `block_starts()`. It returns the blocks the decoder
-  began since the last call, as `BlockStart(input_offset, output_offset, state)`. The offsets count
-  from the decoder's own first input byte and first output byte. They are non-negative `int`s, and
-  `input_offset` is within the input fed so far. Blocks come in order: each starts further in the
-  input than the one before, and not earlier in the output. A block may be reported before its
-  output, but not past the output its stream ends with. archivey holds at most 64 blocks that output
-  has not reached yet; a block reported while 64 are held is not kept on that pass. Past 262,144
-  blocks, or 16 MiB of states, archivey keeps a spaced subset and reports `SEEK_INDEX_DEGRADED`.
-  `state` is what a decoder needs to start at the block that the block's bytes do not hold, such as
-  a block size from the file's header, or `None`. It is `None`, a `bool`, `int`, `float`, `str` or
-  `bytes`, or a tuple of those, taking at most 256 bytes of memory, charged at least as CPython
-  spends it: a `bytes` of up to 223, an ASCII `str` of up to 207 or another `str` of up to 44
-  characters, or a tuple of a few numbers. It holds no NaN `float`, since a NaN is not equal to
-  itself. archivey refuses any other report with `ArchiveyUsageError`.
+  began since the last call, as `BlockStart(input_offset, output_offset, state)`. A decoder whose
+  block state depends on data after the block may hold the block and report it in a later call, once
+  the state is known. The offsets count from the decoder's own first input byte and first output
+  byte. They are non-negative `int`s, and `input_offset` is within the input fed so far. Blocks come
+  in order: each starts further in the input than the one before, and not earlier in the output. A
+  block may be reported before its output, but not past the output its stream ends with. archivey
+  holds at most 64 blocks that output has not reached yet; a block reported while 64 are held is not
+  kept on that pass. Past 262,144 blocks, or 16 MiB of states, archivey keeps a spaced subset and
+  reports `SEEK_INDEX_DEGRADED`. `state` is what a decoder needs to start at the block that the
+  block's bytes do not hold, such as a block size from the file's header, or `None`. It is `None`, a
+  `bool`, `int`, `float`, `str` or `bytes`, or a tuple of those, taking at most 256 bytes of memory,
+  charged at least as CPython spends it: a `bytes` of up to 223, an ASCII `str` of up to 207 or
+  another `str` of up to 44 characters, or a tuple of a few numbers. It holds no NaN `float`, since
+  a NaN is not equal to itself. archivey refuses any other report with `ArchiveyUsageError`.
 - When the caller asked for seeking, or an archive reads its members out of order,
   archivey keeps those blocks. A seek backward builds
   a new decoder with `call.restart` set to the block, its offsets counted from the start
