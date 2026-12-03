@@ -978,9 +978,9 @@ a wrong field (reported as a count mismatch, see above), and the walk charges th
 entries really there: past `max_members` it SHALL raise `ResourceLimitError`. The
 members listed before the limit SHALL read, also when they are opened before the
 listing reaches it. The listing holds the directory's entries until the walk ends (to
-list in data order, see below), and SHALL weigh the names, extra fields and comments
-it holds against `max_metadata_bytes` as they arrive, raising `ResourceLimitError`
-past it, as a forward pass does.
+list in data order, see "List ZIP members in data order"), and SHALL weigh the names,
+extra fields and comments it holds against `max_metadata_bytes` as they arrive, raising
+`ResourceLimitError` past it, as a forward pass does.
 
 A forward pass over a non-seekable source has no directory to read first: it SHALL
 charge `max_members` on the local headers as it yields members, and again on the

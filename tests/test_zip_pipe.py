@@ -8,6 +8,7 @@ the end of the pass.
 from __future__ import annotations
 
 import bz2
+import contextlib
 import dataclasses
 import io
 import random
@@ -1589,6 +1590,42 @@ def test_members_list_in_data_order_whatever_the_directory_order(read: str) -> N
     if read == "file":
         with archivey.open_archive(io.BytesIO(data)) as reader:
             assert [m.name for m in reader.members()] == ["a.txt", "b.txt", "c.txt"]
+
+
+@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize("field", ["name", "method"])
+def test_a_local_header_report_names_the_member_by_its_id(
+    read: str, field: str
+) -> None:
+    """A directory out of file order, and a local header that differs from its entry:
+    the report names the member by its id in the listing, never by the entry's
+    position in the directory."""
+    hand = _Hand()
+    hand.local(b"a.txt", b"one")
+    hand.local(b"b.txt", b"two")
+    hand.local(b"c.txt", b"three")
+    data = bytearray(hand.directory(2, 0, 1))
+    offset = hand.locals[2][1]
+    if field == "name":
+        # The local header's own name, not the directory's.
+        data[offset + 30 : offset + 35] = b"Z.txt"
+    else:
+        # A stored member said to be deflated by its local header alone: the read
+        # decodes by the local method and fails, after the report.
+        struct.pack_into("<H", data, offset + 8, 8)
+    with _open_as(bytes(data), read) as reader:
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                with contextlib.suppress(CorruptionError):
+                    stream.read()
+        # A pipe reports once the directory arrives, after the last member.
+        reports = [
+            (member.name, member._member_id, d.context.member_id)  # type: ignore[union-attr]
+            for member in reader.members_report().members
+            for d in member._diagnostics  # type: ignore[attr-defined]
+            if d.code is DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
+        ]
+    assert reports == [("c.txt", 2, 2)]
 
 
 @pytest.mark.parametrize("read", _READS)

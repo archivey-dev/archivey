@@ -2207,6 +2207,12 @@ class ZipReader(BaseArchiveReader):
         one; a lookup by name returns the current copy. ``MEMBER_NAME_DUPLICATE``
         names the copy the directory lists later, so it waits for the whole listing
         (``_emit_name_duplicates``), as from a pipe.
+
+        Every member is built before the first is listed, so an error while building
+        one (a strict policy refusing a report) lists none of them, where a directory
+        in data order lists the members before it. Marking ``is_current`` over the
+        members before the error could make a copy current that a later entry, never
+        built, supersedes.
         """
         in_directory_order = sorted(members, key=_directory_position)
         _apply_last_entry_wins_is_current(in_directory_order)
