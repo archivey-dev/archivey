@@ -139,7 +139,7 @@ from archivey.internal.streams.verification import (
     ask_verification_proofs,
     raise_member_level,
 )
-from archivey.internal.streams.verify import deferrable_failure, digest_mismatch_message
+from archivey.internal.streams.verify import deferrable_failure
 from archivey.internal.trailing_scan import first_nonzero_offset
 from archivey.internal.windows_reparse import (
     REPARSE_HEADER_BYTES,
@@ -1342,7 +1342,12 @@ class _PassData:
                     f"{file_size} bytes."
                 )
         elif error is None and crc != self._crc and self._crc_is_digest(crc, file_size):
-            error = CorruptionError(digest_mismatch_message(HashAlgorithm.CRC32))
+            # In the file read's verifier's words (``streams/verify.py``);
+            # ``test_sized_crc_failure_matches_file_read`` compares them.
+            error = CorruptionError(
+                "Digest mismatch for 'crc32': stored value does not match the "
+                "decompressed content."
+            )
         if error is None:
             self.verified = True
             # A pass that decoded the data raises its member as a read would (design
