@@ -599,6 +599,11 @@ class FramedDecoder(BaseDecoder):
             return []
         # Drained even without an index, so a read that keeps no points holds none.
         starts: list[BlockStart] = report()
+        if not isinstance(starts, (list, tuple)):
+            raise ArchiveyUsageError(
+                f"{self._codec_name}: block_starts() must return a list of "
+                f"BlockStart, not {type(starts).__name__}"
+            )
         charges = []
         for block in starts:
             charges.append(self._check_block(block))

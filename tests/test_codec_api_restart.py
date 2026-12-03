@@ -444,6 +444,36 @@ def test_a_report_that_is_not_a_block_start_is_refused() -> None:
             stream.read()
 
 
+class _NoneReportDecompressor(BlockDecompressor):
+    def block_starts(self) -> list[BlockStart]:
+        super().block_starts()
+        return None  # type: ignore[return-value]
+
+
+class _NoneReportHandler(BlockHandler):
+    def decompressor(self, call: CodecCall) -> RestartableDecompressor:
+        return _NoneReportDecompressor(call.restart)
+
+
+@pytest.mark.parametrize("seekable", [True, False], ids=["seekable", "forward"])
+def test_a_report_that_is_not_a_list_is_refused(seekable: bool) -> None:
+    """``block_starts()`` returns a list; anything else is the codec's bug, refused
+    with its name rather than a ``TypeError`` from core."""
+    with registration_scope():
+        register_codec(_NoneReportHandler)
+        with (
+            pytest.raises(
+                ArchiveyUsageError,
+                match=r"blk: block_starts\(\) must return a list of BlockStart, "
+                "not NoneType",
+            ),
+            open_stream(
+                io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=seekable
+            ) as stream,
+        ):
+            stream.read()
+
+
 class _FarAheadDecompressor(BlockDecompressor):
     """Reports every block's output offset 10**9 too far: past any output."""
 
