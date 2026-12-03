@@ -58,6 +58,14 @@ line. How to write the entry: see
 
 ### Changed
 
+- A ZIP file whose central directory lists its entries out of file order now lists
+  its members in the order of their data in the file, as a read from a pipe does, in
+  `members()`, `members_report()` and `stream_members()`; member ids follow that order.
+  Of two members with one name, the one the directory lists last stays current, and
+  `get()` and `open()` by name return it. To sort them, a file read now holds the whole
+  directory before it lists the first member, and weighs the names, extra fields and
+  comments it holds against `max_metadata_bytes`, as a pipe read does. Writers put the
+  directory in file order, so nearly every ZIP lists as before.
 - **Breaking:** seven diagnostic codes are now three, since the context already told
   their cases apart: `SCAN_DIRECTORY_VANISHED` is `SCAN_ENTRY_VANISHED` (context
   `entry_kind`), `MEMBER_LOCAL_NAME_DIFFERS`, `MEMBER_LOCAL_METHOD_DIFFERS` and

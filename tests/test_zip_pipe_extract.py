@@ -879,6 +879,16 @@ def test_a_reversed_same_name_pair_fails_the_current_copy(tmp_path: Path) -> Non
     assert sorted(p.name for p in (tmp_path / "pipe").iterdir()) == ["other.txt"]
     _extract(data, tmp_path / "file", piped=False)
     assert (tmp_path / "file" / "dup.txt").read_bytes() == b"first"
+    # A streaming pass over the file lists the copies in data order too, the current
+    # one first, and never takes it back for the copy the directory supersedes.
+    with archivey.open_archive(io.BytesIO(data), streaming=True) as reader:
+        streamed = reader.extract_all(tmp_path / "streamed")
+    assert [(r.member.name, r.status) for r in streamed.results] == [
+        ("dup.txt", ExtractionStatus.EXTRACTED),
+        ("dup.txt", ExtractionStatus.SUPERSEDED),
+        ("other.txt", ExtractionStatus.EXTRACTED),
+    ]
+    assert (tmp_path / "streamed" / "dup.txt").read_bytes() == b"first"
 
 
 def test_a_reversed_pair_under_stop_raises_when_placement_reaches_it(

@@ -4225,10 +4225,18 @@ class BaseArchiveReader(ArchiveReader):
         return (held,)
 
     def _last_by_exact_name(self, name: str) -> ArchiveMember | None:
-        """The member listed last under exactly ``name``, which a lookup by name
-        returns, or ``None``."""
+        """The current member listed last under exactly ``name``, which a lookup by
+        name returns, or ``None``; the member listed last when none is current.
+
+        The last one listed is current, except where the archive's index orders the
+        copies of a name in another order than the listing: a ZIP whose directory is
+        not in data order marks them as its directory says
+        (``ZipReader._reordered_members``)."""
         held = self._listed_by_name.get(name)
         if isinstance(held, list):
+            for member in reversed(held):
+                if member.is_current:
+                    return member
             return held[-1]
         return held
 
