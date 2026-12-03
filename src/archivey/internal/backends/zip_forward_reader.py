@@ -1274,7 +1274,8 @@ class _PassData:
         try:
             return self._check_end(raise_mismatch=raise_mismatch)
         finally:
-            # Once a bit-3 WinZip AES member's stage has checked its code there.
+            # Only after ``_check_end``: a bit-3 WinZip AES member's stage checks
+            # its code there (``authenticate_end``), so it must still be open.
             self._close_stage()
 
     def _check_end(self, *, raise_mismatch: bool) -> CorruptionError | None:

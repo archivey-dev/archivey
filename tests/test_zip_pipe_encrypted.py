@@ -1561,3 +1561,46 @@ def test_kept_ciphertext_decode_releases_its_decoder(
     assert len(kept) == 1
     assert kept[0].done
     assert kept[0]._decoded is None
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("bit3", [False, True], ids=["sized", "bit3"])
+@pytest.mark.parametrize(
+    "password", [_PASSWORD, [b"nope", _PASSWORD]], ids=["one", "candidates"]
+)
+def test_the_pass_closes_its_aes_stages(
+    monkeypatch: pytest.MonkeyPatch, bit3: bool, password: object
+) -> None:
+    """The WinZip AES stages the pass opens are closed by the time the archive is,
+    a bit-3 member's after its code check at the end."""
+    from archivey.internal.backends import zip_forward_reader
+
+    stages: list[BinaryIO] = []
+    for name in ("open_winzip_aes_member", "open_winzip_aes_forward"):
+        real = getattr(zip_forward_reader, name)
+
+        def remember(*args: object, _real: object = real, **kwargs: object) -> object:
+            stage = _real(*args, **kwargs)  # type: ignore[operator]
+            stages.append(stage)
+            return stage
+
+        monkeypatch.setattr(zip_forward_reader, name, remember)
+    raw = _aes_zip(vendor_version=2, method=8)
+    if bit3:
+        raw = _bit3(raw)
+    try:
+        with (
+            NonSeekableBytesIO(raw) as pipe,
+            archivey.open_archive(pipe, pipe=True, password=password) as reader,  # type: ignore[arg-type]
+            reader.stream_members() as members,
+        ):
+            _, stream = next(members)
+            assert stream is not None
+            assert stream.read() == _TEXT
+            assert list(members) == []
+        assert stages
+        assert all(stage.closed for stage in stages)
+    finally:
+        for stage in stages:
+            if not stage.closed:
+                stage.close()
