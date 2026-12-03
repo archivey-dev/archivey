@@ -1665,18 +1665,18 @@ class ExtractionCoordinator:
         self._report_progress(original, members_done + 1, entry.staged_bytes)
 
     def _verify_unstaged(self, entry: _Staging, stream: BinaryIO | None) -> None:
-        """Read one chunk of a FILE the pass does not stage (its local header gives
-        a size of 0, its local name was refused, or the selection waits for the
-        directory) when placement may place it as empty: a size of 0, or no size yet (a
-        streamed member, whose size the directory gives after the walk). A read that
-        returns nothing reached the end of the data, so the CRC and decoder checks there
-        have run, as a read from a file runs them; a failure waits on ``entry.error``
-        for placement, which fails the member with it if it selects the member. A read
-        that returns data stops there, so a member the walk leaves out is never decoded
+        """Read one chunk of a FILE the pass does not stage (its local header gives a
+        size of 0, its local name was refused, or the selection waits for the directory)
+        when placement may place it as empty: a size of 0, or no size yet (a streamed
+        member, whose size the directory gives after the walk). A read that returns
+        nothing reached the end of the data, so the CRC and decoder checks there have
+        run, as a read from a file runs them; a failure waits on ``entry.error`` for
+        placement, which fails the member with it if it selects the member. A read that
+        returns data stops there, so a member the walk leaves out is never decoded
         further, outside the limits: ``held_data`` records it, and placement fails the
         member if the directory makes it empty. A FILE with a known non-zero size is not
-        read: its
-        data is not kept, and placement fails it for that (``_placement_data``)."""
+        read: its data is not kept, and placement fails it for that
+        (``_placement_data``)."""
         member = entry.member
         if (
             stream is None
