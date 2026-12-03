@@ -204,8 +204,14 @@ class Bzip2BlockDecompressor:
         *,
         memory_cap: int | None = None,
         restart: BlockStart | None = None,
+        on_output: Callable[[int], None] | None = None,
     ) -> None:
         self._new_bz2 = new_bz2
+        # Told the size of each piece of output ``bz2`` gives, as it gives it: checked
+        # or not, a block's output that fails its CRC and a recovery pass's included.
+        # A salvage trial counts its decoding work so (``codecs.segments``); an error
+        # it raises propagates.
+        self._on_output = on_output
         self._memory_cap = memory_cap
         self._bz2: Decompressor | None = None
         self._input = bytearray()
@@ -282,9 +288,11 @@ class Bzip2BlockDecompressor:
         are: after a call raised, the unit that failed. That is the last block begun,
         or, for a damaged marker after a whole block, a bit before that marker: at most
         8 bits before it when ``_recover_block`` fed the block's end a byte at a time,
-        at most one ``_RECOVER_SLICE`` before it when a slice ended it. ``None`` before
-        the first block marker (a damaged stream header) and once the stream ended
-        cleanly. Salvage searches for the next segment after it
+        at most one ``_RECOVER_SLICE`` before it when a slice ended it; for a marker the
+        input's end cuts short after a whole block, ``MARKER_BITS`` before that end
+        (up to 10 bytes inside the block when the cut falls at its end).
+        ``None`` before the first block marker (a damaged stream header) and once the
+        stream ended cleanly. Salvage searches for the next segment after it
         (``FramedDecoder.damaged_unit_bit``)."""
         return self._unit_bit
 
@@ -325,12 +333,6 @@ class Bzip2BlockDecompressor:
             room = len(self._ready) if max_length < 0 else max_length - len(out)
             out += self._ready[:room]
             self._ready = self._ready[room:]
-
-    @property
-    def checked_bytes(self) -> int:
-        """The output bytes whose blocks have passed their CRC so far, handed out or
-        not: a salvage trial decode's output (``codecs.segments``)."""
-        return self._decoded
 
     @property
     def eof(self) -> bool:
@@ -465,6 +467,15 @@ class Bzip2BlockDecompressor:
             # Output with no marker after it: the input ended right after the block.
             # Its bytes passed their CRC; no point is kept.
             self._end_block(out)
+            if self._input_ended:
+                # What follows the block is at most a marker cut short (a whole one
+                # would be a candidate, and other bytes ``bz2`` refuses): it starts
+                # at most ``MARKER_BITS`` before the input's end, the unit that
+                # failed. When the cut falls at the block's end, no marker bit is
+                # left, and the range from there names up to 10 bytes of the block.
+                self._unit_bit = max(
+                    self._unit_bit or 0, self._input_end() - MARKER_BITS
+                )
         return True
 
     def _feed_block_to(self, bit: int) -> bytearray:
@@ -524,6 +535,8 @@ class Bzip2BlockDecompressor:
             for at in range(0, len(data), _RECOVER_SLICE):
                 try:
                     out = self._drain(decomp, data[at : at + _RECOVER_SLICE])
+                except ResourceLimitError:
+                    raise
                 except Exception:  # noqa: BLE001 - the slice the block ends in
                     break
                 if out:
@@ -567,11 +580,15 @@ class Bzip2BlockDecompressor:
     def _drain(self, decomp: Decompressor, data: bytes) -> bytearray:
         """Feed ``data`` to ``decomp`` and take all the output it gives for it."""
         out = bytearray(decomp.decompress(data, _DRAIN_CALL))
+        if out and self._on_output is not None:
+            self._on_output(len(out))
         while True:
             more = decomp.decompress(b"", _DRAIN_CALL)
             if not more:
                 break
             out += more
+            if self._on_output is not None:
+                self._on_output(len(more))
             self._check_held(len(out))
         return out
 

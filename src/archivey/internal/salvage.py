@@ -296,7 +296,11 @@ class SalvageState:
         # count and where the first of them starts.
         self._reported_regions = 0
         self._unreported_regions = 0
-        self._first_unreported: tuple[str, int, int | None] | None = None
+        # The first range past the cap: layer, offset, volume, segment, and whether
+        # the offset counts from the decoded stream's start.
+        self._first_unreported: tuple[str, int, int | None, int | None, bool] | None = (
+            None
+        )
         self._finished = False
 
     def position(
@@ -392,7 +396,13 @@ class SalvageState:
         range past the cap is counted for :meth:`finish` instead."""
         if self._reported_regions >= self.limits.max_reported_regions:
             if self._first_unreported is None:
-                self._first_unreported = (layer, offset, volume_index)
+                self._first_unreported = (
+                    layer,
+                    offset,
+                    volume_index,
+                    segment,
+                    decoded_offset_known,
+                )
             self._unreported_regions += 1
             return
         self._reported_regions += 1
@@ -474,7 +484,9 @@ class SalvageState:
         self._finished = True
         if self._first_unreported is None:
             return
-        layer, offset, volume_index = self._first_unreported
+        layer, offset, volume_index, segment, decoded_offset_known = (
+            self._first_unreported
+        )
         count = self._unreported_regions
         ranges = "range" if count == 1 else "ranges"
         self._record(
@@ -486,9 +498,12 @@ class SalvageState:
                 length=None,
                 reason="report_limit",
                 volume_index=volume_index,
+                segment=segment,
+                decoded_offset_known=decoded_offset_known,
             ),
             f"Salvage skipped {count} more {ranges} of the {self._format_name} "
-            f"archive, from offset {offset}{_in_layer(layer, volume_index)}, that are "
+            f"archive, from offset {offset}{_in_layer(layer, volume_index, segment)}, "
+            "that are "
             f"not reported one by one: SalvageLimits.max_reported_regions is "
             f"{self.limits.max_reported_regions}.",
         )
@@ -660,10 +675,10 @@ def search_forward(
     it; one that walks on from the member searches again only at the next damage.
 
     ``volume_index`` names the volume of a multi-volume set the layer is in, and
-    ``segment`` the segment of a decoded layer a damaged stream splits: each has its own
-    positions, and the records name it. ``decoded_offset_known=False`` says the layer's
-    offsets count from the segment's first byte, since the bytes lost before it have no
-    known size (``RegionSkippedContext.decoded_offset_known``). ``accept(offset)``, when
+    ``segment`` the segment of a decoded layer a damaged stream splits: each has its
+    own positions, and the records name it, with ``decoded_offset_known`` (whether
+    the segment's offsets count from the decoded stream's start, as in
+    ``RegionSkippedContext``). ``accept(offset)``, when
     given, is asked about each header found: ``False`` passes it over without ending
     the range, so one record covers the bytes on both sides of it, as for a copy of
     a header that is not a member (the search counts the position examined and goes
@@ -716,13 +731,7 @@ def search_forward(
         # No candidate position is left before the end: nothing to examine.
         state._examined(layer, end, end, volume_index, segment)
         _record_no_header(
-            state,
-            layer,
-            region_start,
-            end,
-            volume_index,
-            segment,
-            decoded_offset_known,
+            state, layer, region_start, end, volume_index, segment, decoded_offset_known
         )
         return SearchResult(found=None)
     examined_from = pos
