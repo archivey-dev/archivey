@@ -1108,14 +1108,27 @@ def _name_at(read_at: ReadAt, offset: int) -> bytes | None:
     return None if found is None else found[0]
 
 
-def test_a_zip64_locator_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("damaged", [False, True], ids=["intact", "damaged-record"])
+def test_a_zip64_locator_is_read_once(
+    damaged: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Finding the end record reads the ZIP64 locator in one 20-byte read; its fields
-    are passed on, not read again (a request each on a remote source)."""
+    are passed on, not read again (a request each on a remote source), also when a
+    damaged ZIP64 record sends the reader to the classic record's fallback."""
     sink = io.BytesIO()
-    monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 0)
-    with zipfile.ZipFile(sink, "w") as writer:
-        writer.writestr("entry.txt", b"hello")
-    data = sink.getvalue()
+    if damaged:
+        with zipfile.ZipFile(sink, "w") as writer:
+            writer.writestr("entry.txt", b"hello")
+        data = sink.getvalue()
+        eocd = data.rindex(b"PK\x05\x06")
+        record = struct.pack("<4sQ2H2L4Q", b"XXXX", 44, 45, 45, 0, 0, 1, 1, 0, 0)
+        locator_bytes = struct.pack("<4sIQI", b"PK\x06\x07", 0, eocd, 1)
+        data = data[:eocd] + record + locator_bytes + data[eocd:]
+    else:
+        monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 0)
+        with zipfile.ZipFile(sink, "w") as writer:
+            writer.writestr("entry.txt", b"hello")
+        data = sink.getvalue()
     locator = data.index(b"PK\x06\x07")
     reads: list[tuple[int, int]] = []
 
@@ -1124,5 +1137,9 @@ def test_a_zip64_locator_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
             reads.append((offset - locator, size))
         return data[offset : offset + size]
 
-    assert find_end_record(read_at, len(data)).zip64
+    end = find_end_record(read_at, len(data))
+    if damaged:
+        assert end.zip64_damage is not None
+    else:
+        assert end.zip64
     assert reads == [(0, 20)]

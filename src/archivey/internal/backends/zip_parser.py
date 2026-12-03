@@ -407,12 +407,9 @@ def spanned_disk_count(read_at: ReadAt, file_size: int) -> int:
             return 1
         eocd_offset, record, _comment = found
         this_disk = _EOCD.unpack(record)[1]
-        if eocd_offset >= ZIP64_LOCATOR_SIZE:
-            locator = read_at(eocd_offset - ZIP64_LOCATOR_SIZE, ZIP64_LOCATOR_SIZE)
-            if len(locator) == ZIP64_LOCATOR_SIZE:
-                sig, _disk_with_record, _offset, disks = _ZIP64_LOCATOR.unpack(locator)
-                if sig == ZIP64_LOCATOR_SIGNATURE:
-                    return max(disks, 1)
+        locator = _read_locator(read_at, eocd_offset)
+        if locator is not None:
+            return max(locator.disks, 1)
     except (CorruptionError, OSError):
         return 1
     if this_disk == _ZIP64_DISK_SENTINEL:
@@ -685,9 +682,9 @@ def _read_zip64_records(
     everything and that record is read instead (with no extensible data). The
     directory-span check is against the locator's offset in both cases, as stdlib's is:
     with unadjusted offsets behind a stub, the stored offsets all omit the stub. In a
-    spanned set the locator's offset is in the join (:func:`read_zip64_locator`), and
-    the directory offset returned is still the one stored, from the start of its own
-    part.
+    spanned set the record offset the locator stores is moved into the join
+    (:func:`_locate_zip64_record`), and the directory offset returned is still the one
+    stored, from the start of its own part.
     """
     locator_offset = locator.offset
     record_offset = _locate_zip64_record(locator, eocd_offset, disk_starts)
@@ -737,8 +734,11 @@ def _directory_end_before_zip64(
     after a central header, ``cd_size`` bytes back, is taken; a directory with no
     entries takes the first.
 
-    ``locator`` is the one :func:`_read_zip64_records` refused, as stored: a spanned
-    set's offsets are not moved into the join here.
+    ``locator`` is the one :func:`_read_zip64_records` refused, as stored. Its record
+    offset is not moved into the join here, because the move is one of the checks that
+    may have failed (a disk past the count). In a spanned set that first place is then
+    a position in its own part, which the central-header probe rejects unless a header
+    happens to sit there, so the place right before the locator is the one that fits.
     """
     locator_offset = locator.offset
     places = (
