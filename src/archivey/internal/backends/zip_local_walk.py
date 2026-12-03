@@ -1827,7 +1827,10 @@ class ForwardTail:
                 if error is not None:
                     raise error
         if found is not None:
-            self._refuse_unheld_end_record(found[0], found[1])
+            # Before anything reads the bytes around it. ``find_end_record`` finds
+            # the same record (``locate_end_record`` runs these two steps).
+            (comment_declared,) = struct.unpack_from("<H", found[1], 20)
+            self._refuse_unheld_end_record(found[0], comment_declared)
         unseen = None
         if found is not None:
             unseen = self._unseen_zip64_record(found[0])
@@ -1853,23 +1856,18 @@ class ForwardTail:
             # data, which a file read finds missing or not matching the locator
             # unless crafted member data holds one that matches.
             end = replace(end, zip64_damage=self._unseen_message(_ZIP64_RECORD, unseen))
-        self._refuse_unheld_end_record(end.eocd_offset, None, end.comment_declared)
         if end.cd_size and not self.holds(end.cd_start, end.cd_size):
             self._refuse_unseen("ZIP central directory", end.cd_start)
         return end
 
     def _refuse_unheld_end_record(
-        self, eocd_offset: int, record: bytes | None, comment_declared: int = 0
+        self, eocd_offset: int, comment_declared: int
     ) -> None:
         """Refuse the end record at ``eocd_offset`` when any byte the end-record
         parse reads around it is one the bound dropped: the ZIP64 locator's place
-        before it, the record, and its declared comment (from ``record`` when given).
-        :meth:`read_at` reads those as zeros, which would parse as a record with
-        other fields, an empty directory among them, or a comment of zeros."""
-        if record is not None:
-            if not self.holds(eocd_offset, EOCD_SIZE):
-                self._refuse_unseen(_END_RECORD, eocd_offset)
-            (comment_declared,) = struct.unpack_from("<H", record, 20)
+        before it, the record, and its declared comment. :meth:`read_at` reads those
+        as zeros, which would parse as a record with other fields, an empty directory
+        among them, or a comment of zeros."""
         start = max(self.members_end, eocd_offset - ZIP64_LOCATOR_SIZE)
         end = eocd_offset + EOCD_SIZE + comment_declared
         if eocd_offset >= self.members_end and not self.holds(start, end - start):

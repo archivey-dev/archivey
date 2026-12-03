@@ -2352,3 +2352,37 @@ def test_an_end_record_comment_running_into_the_dropped_bytes_is_a_limit() -> No
         for _member, stream in reader.stream_members():
             if stream is not None:
                 stream.read()
+
+
+def test_an_end_record_whose_locator_place_was_dropped_is_a_limit() -> None:
+    """The end record is in the kept data, but the 20 bytes before it, where a
+    ZIP64 locator would be, are in the bytes the bound dropped. A file read reads
+    them (they may hold a locator that changes the answer); the pass refuses the
+    record as past the limits instead of reading zeros there. Its directory fields
+    say an empty directory, so no other refusal fires."""
+    limits = ListingLimits(max_members=10, max_metadata_bytes=1024)
+    bound = zip_forward_reader._tail_bound(limits)
+    assert bound is not None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        remaining = bound + 1010 - 5 * (46 + len("f0.txt"))
+        for i in range(5):
+            comment_len = remaining // (5 - i)
+            remaining -= comment_len
+            info = zipfile.ZipInfo(f"f{i}.txt")
+            info.comment = b"x" * comment_len
+            zf.writestr(info, b"data")
+    raw = bytearray(buf.getvalue())
+    eocd = raw.index(b"PK\x05\x06")
+    assert eocd - raw.index(b"PK\x01\x02") == bound + 1010
+    # Entry counts, directory size and offset: an empty directory.
+    raw[eocd + 8 : eocd + 20] = bytes(12)
+    # The kept data starts 10 bytes before the record.
+    stream = bytes(raw) + b"\xab" * (bound - 10 - 22)
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with (
+        NonSeekableBytesIO(stream) as pipe,
+        archivey.open_archive(pipe, pipe=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="end of central directory record"),
+    ):
+        reader.members_report()
