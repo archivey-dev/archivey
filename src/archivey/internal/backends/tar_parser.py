@@ -3427,7 +3427,7 @@ class _Window:
 def _take(buf: bytearray | _FileSpan, at: int, count: int) -> bytes:
     """``count`` bytes of ``buf`` from index ``at``, fewer where it ends, copied
     once: a ``bytearray`` slice then ``bytes`` would copy them twice, and a
-    search's window is 1 MiB (C5 follow-up to #1889)."""
+    search's window is 1 MiB."""
     if isinstance(buf, _FileSpan):
         return buf[at : at + count]
     # Both views are released here, the slice too: a view still open when the
@@ -3771,7 +3771,7 @@ def tar_header_search() -> HeaderSearch:
         last -= (last - start) % BLOCKSIZE
         # Both scans run over one stretch of the window at a time, so a search
         # that finds a header near its start, as each of a run of headers does,
-        # scans that stretch and not the whole window (C5 follow-up to #1889).
+        # scans that stretch and not the whole window.
         lo = start
         while lo <= last:
             hi = min(last, lo + _FIND_STRETCH - BLOCKSIZE)

@@ -4433,6 +4433,35 @@ def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -
         assert find(window, start, stop) == reference(start, stop), (start, stop)
 
 
+@pytest.mark.parametrize("kind", ["ustar", "v7"])
+def test_a_header_near_the_search_start_scans_one_stretch(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A header a few blocks past where a search starts, in a full 1 MiB window, is
+    found by scanning one stretch of the window, not all of it: the two scans are
+    given at most 64 blocks of candidates each (review C1 on #1893: the result
+    and read-count tests passed with a whole-window stretch)."""
+    scanned: list[int] = []
+    for name in ("_ustar_at", "_checksum_text_at"):
+        scan = getattr(tar_parser, name)
+
+        def counted(window: bytes, start: int, last: int, scan: Any = scan) -> Any:
+            scanned.append(last - start + BLOCKSIZE)
+            return scan(window, start, last)
+
+        monkeypatch.setattr(tar_parser, name, counted)
+    header = _header("near", 7)[:BLOCKSIZE]
+    if kind == "v7":
+        header = _as_v7(header)
+    rng = random.Random(5)
+    window = rng.randbytes(3 * BLOCKSIZE) + header + rng.randbytes(WINDOW_SIZE)
+    find = tar_parser.tar_header_search().find_header
+    assert find(window, 0, len(window)) == 3 * BLOCKSIZE
+    # Both scans over one 64-block stretch at most, whatever the window holds past it.
+    assert scanned
+    assert sum(scanned) <= 2 * 64 * BLOCKSIZE
+
+
 def test_a_flood_of_found_headers_reads_a_plain_file_about_once() -> None:
     """2000 back-to-back headers after a damaged block, each claiming a size that
     ends in random data: each starts a search just after itself. A plain file's
