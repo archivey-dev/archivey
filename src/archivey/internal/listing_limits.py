@@ -164,7 +164,7 @@ class ListingLimitTracker:
         owner: object | None = None,
     ) -> None:
         self._limits = limits
-        # What this tracker's refusals are stamped with: its nest's account
+        # What this tracker's refusals are stamped with: its reader's refusal stamp
         # (``callback_scope.own_refusal``).
         self._owner = owner
         # The shared pool members are also drawn from, and how many this reader has
@@ -502,10 +502,10 @@ def metadata_limit_error(
 ) -> ResourceLimitError:
     """The refusal of ``max_metadata_bytes``, for a caller on a hot path that compares
     itself and builds ``detail`` only once the limit is crossed. It is stamped with
-    ``owner``, the refusal stamp of the nest whose budget refused
-    (``NestAccount.refusal_stamp``, ``callback_scope.own_refusal``). Every caller
+    ``owner``, the refusal stamp of the reader whose budget refused
+    (``NestDraws.refusal_stamp``, ``callback_scope.own_refusal``). Every caller
     names it: ``None`` only where no recovery point can see the refusal, outside
-    any reader's nest or in a format's own header walk, which no salvage walk runs
+    any reader or in a format's own header walk, which no salvage walk runs
     inside (RAR, 7z; review K17 on #1889)."""
     return own_refusal(
         ResourceLimitError(
@@ -557,7 +557,7 @@ class ListingDecodeCount:
         owner: object | None = None,
     ) -> None:
         self._cap = cap
-        # What its refusals are stamped with: its nest's account (``own_refusal``).
+        # What its refusals are stamped with: its reader's stamp (``own_refusal``).
         self._owner = owner
         self._drawn = 0
         self._parent = parent

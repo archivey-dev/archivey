@@ -2547,9 +2547,9 @@ def test_a_nest_member_limit_in_salvage_lists_what_the_archive_alone_lists(
 
 def test_a_stamped_refusal_pickles_and_copies() -> None:
     """A refusal of a nest's limits is the caller's once it leaves: it pickles and
-    deep-copies like any exception, and such a copy is no longer the nest's own
+    deep-copies like any exception, and such a copy is no longer the reader's own
     (review K16 on #1889: the stamp held the nest's account, with its lock and
-    closure). A shallow copy keeps the stamp and stays the nest's own (review C26)."""
+    closure). A shallow copy keeps the stamp and stays the reader's own (review C26)."""
     import copy
     import pickle
 
@@ -2573,30 +2573,35 @@ def test_a_stamped_refusal_pickles_and_copies() -> None:
         assert type(copied) is type(refusal)
         assert str(copied) == str(refusal)
         assert not is_own_refusal(copied, stamp)
-    # A shallow copy holds the same token, so it stays the nest's own (review C26).
+    # A shallow copy holds the same token, so it stays the reader's own (review C26).
     shallow = copy.copy(refusal)
     assert shallow is not refusal
     assert is_own_refusal(shallow, stamp)
 
 
 def test_a_nest_limit_is_one_of_archiveys_own_refusals() -> None:
-    """Every nest total refuses with an error stamped with its nest's stamp,
-    which a salvage walk of that nest recovers from like the listing limits
-    (review K14 on #1889), and no other nest's walk does."""
+    """Every nest total refuses with an error stamped with the stamp of the reader
+    whose draw refused, which a salvage walk of that reader recovers from like the
+    listing limits (review K14 on #1889), and no other reader's walk does, even one
+    of the same nest (review C27)."""
     from archivey.internal.callback_scope import is_own_refusal
-    from archivey.internal.nesting import NestAccount, _nest_error
+    from archivey.internal.nesting import NestAccount, NestDraws
 
-    ours = NestAccount(lambda: None).refusal_stamp
-    theirs = NestAccount(lambda: None).refusal_stamp
-    refusal = _nest_error("the nest's total", ours)
-    assert is_own_refusal(refusal, ours)
-    assert not is_own_refusal(refusal, theirs)
-    assert not is_own_refusal(ResourceLimitError("a caller's"), ours)
+    account = NestAccount(lambda: None)
+    tight = ArchiveyConfig(decoder_limits=DecoderLimits(max_nest_decoded_bytes=1))
+    ours, theirs = (
+        NestDraws(account, root=tight, own=tight, judges_ratio=False) for _ in "ab"
+    )
+    with pytest.raises(ResourceLimitError) as info:
+        ours._draw_bytes(2)
+    assert is_own_refusal(info.value, ours.refusal_stamp)
+    assert not is_own_refusal(info.value, theirs.refusal_stamp)
+    assert not is_own_refusal(ResourceLimitError("a caller's"), ours.refusal_stamp)
 
 
 def _genuine_refusal() -> ResourceLimitError:
     """A real refusal of another reader's listing limits, stamped as that reader's
-    nest's own where it was raised: what an application may hold and pass on
+    own where it was raised: what an application may hold and pass on
     (review C21 on #1889)."""
     from archivey.internal.callback_scope import is_own_refusal
 
@@ -2706,10 +2711,82 @@ def test_a_callbacks_refusal_of_the_same_nest_leaves_the_read_at_once() -> None:
     assert info.value is raised[0]
     assert yielded_after == []
     assert calls_after == []
-    # Stamped by this nest: the stamp alone would have recovered it.
-    stamp = reader._nest.refusal_stamp  # type: ignore[attr-defined]
-    assert dict.get(vars(raised[0]), "_archivey_own_refusal") is stamp
-    assert not is_own_refusal(raised[0], stamp)
+    # The child's refusal, of the same nest, is not the outer reader's own.
+    assert not is_own_refusal(raised[0], reader._nest.refusal_stamp)  # type: ignore[attr-defined]
+
+
+def _same_nest_refusal(outer: Any) -> ResourceLimitError:
+    """A real refusal of ``outer``'s own nest: a two-member TAR that a reader opened
+    with ``parent=outer`` and ``max_members=1`` refuses."""
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("x", "y"):
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    inner.seek(0)
+    tight = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    try:
+        with open_archive(inner, config=tight, parent=outer) as child:
+            child.members_report()
+    except ResourceLimitError as exc:
+        return exc
+    raise AssertionError("the child reader did not refuse")
+
+
+@pytest.mark.parametrize("door", ["handler", "source"])
+def test_a_same_nest_refusal_the_callers_code_relays_leaves_the_read_at_once(
+    door: str,
+) -> None:
+    """A real refusal of another reader of this same nest (one opened with
+    ``parent=``) that an application's logging handler or the caller's own stream
+    passes on leaves the read at once, as one out of a callback does: salvage
+    recovers only a refusal of its own reader's limits (review C27 on #1889: 20
+    and 18 more members came first)."""
+    from archivey.internal.callback_scope import is_own_refusal
+
+    outer_box: list[Any] = []
+    raised: list[BaseException] = []
+
+    def relay() -> None:
+        raised.append(_same_nest_refusal(outer_box[0]))
+        raise raised[0]
+
+    class Handler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if not raised and "15817728" in record.getMessage():
+                relay()
+
+    class Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            if door == "source" and not raised and self.tell() > 15_000_000:
+                relay()
+            return super().read(size)
+
+        def readinto(self, buffer: Any, /) -> int:
+            data = self.read(len(buffer))
+            buffer[: len(data)] = data
+            return len(data)
+
+    handler = Handler(logging.INFO)
+    logger = logging.getLogger("archivey")
+    if door == "handler":
+        logger.addHandler(handler)
+    yielded_after: list[str] = []
+    try:
+        with (
+            open_archive(Source(_two_gaps()), salvage=True) as reader,
+            pytest.raises(ResourceLimitError) as info,
+        ):
+            outer_box.append(reader)
+            for member, _ in reader.stream_members():
+                if raised:
+                    yielded_after.append(member.name)
+    finally:
+        logger.removeHandler(handler)
+    assert raised
+    assert info.value is raised[0]
+    assert yielded_after == []
+    # The child's own refusal, of the same nest: not the outer reader's own.
+    assert not is_own_refusal(raised[0], reader._nest.refusal_stamp)  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize("kind", ["own", "relayed"])
@@ -2971,7 +3048,7 @@ def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
     owner = object()
     assert is_own_refusal(exc, owner) is False
     assert own_refusal(exc, owner) is exc
-    # It left a callback, so it is not the nest's own even with the stamp (C25).
+    # It left a callback, so it is not the reader's own even with the stamp (C25).
     assert is_own_refusal(exc, owner) is False
     fresh = ValueError("archivey's")
     fresh.__dict__ = _HookedDict()

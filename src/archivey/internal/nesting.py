@@ -114,8 +114,8 @@ def _stricter_ratio(a: float | None, b: float | None) -> float | None:
 
 
 def refusal_stamp_of(context: ReaderContext) -> object | None:
-    """The refusal stamp of the nest a format reader's ``context`` belongs to
-    (:attr:`NestAccount.refusal_stamp`), for a limit the format checks itself:
+    """The refusal stamp of the reader a format reader's ``context`` belongs to
+    (:attr:`NestDraws.refusal_stamp`), for a limit the format checks itself:
     ``None`` for a context no reader built (review K17 on #1889)."""
     nest = context._nest
     return None if nest is None else nest.refusal_stamp
@@ -124,9 +124,10 @@ def refusal_stamp_of(context: ReaderContext) -> object | None:
 def _nest_error(message: str, stamp: object) -> Exception:
     """The error a nest total raises: a ``ResourceLimitError`` that stops an
     extraction, as the archive-wide ratio does, rather than failing one member. It
-    is one of archivey's shared limits, stamped with the nest's ``stamp``
-    (``NestAccount.refusal_stamp``, ``callback_scope.own_refusal``), which a salvage
-    walk of that nest recovers from like the listing limits (review K14 on #1889)."""
+    is one of archivey's shared limits, stamped with ``stamp``, that of the reader
+    whose draw refused (``NestDraws.refusal_stamp``, ``callback_scope.own_refusal``),
+    which a salvage walk of that reader recovers from like the listing limits
+    (review K14 on #1889)."""
     # Imported here: ``bomb_tracker`` imports the config's limits.
     from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
     from archivey.internal.callback_scope import own_refusal
@@ -150,14 +151,9 @@ class NestAccount:
         "_ratio_readers",
         "_ratio_sum",
         "_root_size",
-        "refusal_stamp",
     )
 
     def __init__(self, root_size: Callable[[], int | None]) -> None:
-        # What a refusal of this nest's limits is stamped with
-        # (``callback_scope.own_refusal``): a bare token, so a stamped refusal pickles
-        # and copies, and a copy is no longer the nest's own (review K16 on #1889).
-        self.refusal_stamp = object()
         self._lock = threading.Lock()
         self._decoded_bytes = 0
         self._members = 0
@@ -219,6 +215,7 @@ class NestDraws:
         "_max_decoded_bytes",
         "_max_members",
         "_max_ratio",
+        "_stamp",
     )
 
     def __init__(
@@ -250,12 +247,18 @@ class NestDraws:
             own.decoder_limits.ratio_activation_threshold,
         )
         self._mark = 0  # this reader's one-pass high-water mark
+        # What a refusal this reader's limits make is stamped with
+        # (``callback_scope.own_refusal``, which says which copies keep it): a bare
+        # token, so a stamped refusal pickles and copies (review K16 on #1889). One
+        # per reader, not per nest: a refusal of another reader of the same nest
+        # that the caller's code passes on is not this reader's (review C27).
+        self._stamp = object()
 
     @property
     def refusal_stamp(self) -> object:
-        """What a refusal of this nest's limits is stamped with
-        (:attr:`NestAccount.refusal_stamp`)."""
-        return self._account.refusal_stamp
+        """What a refusal of this reader's limits is stamped with
+        (``callback_scope.own_refusal``)."""
+        return self._stamp
 
     @property
     def account(self) -> NestAccount:
@@ -313,7 +316,7 @@ class NestDraws:
             raise _nest_error(
                 f"Nest limit reached: max_nest_decoded_bytes={cap} (the archives of "
                 f"this nest have decoded {total} bytes)",
-                self._account.refusal_stamp,
+                self._stamp,
             )
 
     def _refuse_bytes(self, n: int, what: str) -> None:
@@ -323,7 +326,7 @@ class NestDraws:
             f"Nest limit reached: max_nest_decoded_bytes={self._max_decoded_bytes} "
             f"(the archives of this nest have decoded {self._account._decoded_bytes} "
             f"bytes; {what} would decode {n} more)",
-            self._account.refusal_stamp,
+            self._stamp,
         )
 
     def _draw_whole(self, n: int, what: str) -> None:
@@ -347,7 +350,7 @@ class NestDraws:
                 raise _nest_error(
                     f"Nest limit reached: max_members={cap} (the archives of this "
                     f"nest would list {total} members)",
-                    self._account.refusal_stamp,
+                    self._stamp,
                 )
             account._members = total
 
@@ -381,5 +384,5 @@ class NestDraws:
                 f"max_ratio={cap:.0f}:1 (the archives of this nest have decoded "
                 f"{total} bytes in one pass each, from an outermost archive of "
                 f"{size} bytes)",
-                self._account.refusal_stamp,
+                self._stamp,
             )

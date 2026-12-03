@@ -32,7 +32,7 @@ _E = TypeVar("_E", bound=BaseException)
 
 # Set on an exception that left a caller's callback (:class:`user_callback`).
 _FROM_USER_CALLBACK = "_archivey_raised_by_user_callback"
-# Set on a refusal of archivey's shared limits, to the nest whose limits made it
+# Set on a refusal of archivey's shared limits, to the reader whose limits made it
 # (:func:`own_refusal`).
 _OWN_REFUSAL = "_archivey_own_refusal"
 
@@ -64,12 +64,12 @@ def set_mark(exc: BaseException, mark: str) -> None:
 def own_refusal(exc: _E, owner: object | None) -> _E:
     """Stamp ``exc``, a ``ResourceLimitError`` that one of archivey's shared limits
     raises (the listing limits, the decoder bomb guard, the nest totals, a TAR
-    member's header budget), with ``owner``, the refusal stamp of the nest of
-    readers whose limits refused (``NestAccount.refusal_stamp``), and return it
+    member's header budget), with ``owner``, the refusal stamp of the reader whose
+    limits refused (``NestDraws.refusal_stamp``), and return it
     (:func:`is_own_refusal`). The stamp is a bare token, so the exception still
     pickles and copies (review K16 on #1889). A pickled or deep-copied exception
-    holds a new token and is no longer the nest's own; a shallow ``copy.copy``
-    holds the same token and stays the nest's own (review C26). With no ``owner``
+    holds a new token and is no longer the reader's own; a shallow ``copy.copy``
+    holds the same token and stays the reader's own (review C26). With no ``owner``
     (a limit checked outside any reader's nest) nothing is stamped, so no recovery
     takes it for its own."""
     if owner is not None:
@@ -78,16 +78,16 @@ def own_refusal(exc: _E, owner: object | None) -> _E:
 
 
 def is_own_refusal(exc: BaseException, owner: object) -> bool:
-    """Whether ``exc`` is a refusal that the limits of the nest whose refusal stamp
-    is ``owner`` made
-    (:func:`own_refusal`): the only exception that code recovering from its nest's
-    limits recovers from. Anything else is not, whatever its type and whatever path
-    it took: a ``ResourceLimitError`` a caller's code made, a limit a codec raises
-    itself (archivey's or a plugin's), and a real refusal of another nest's limits
-    that a callback, a logging handler, a stream or a file system passes on (review
-    C11, C13, C18, C21, C23, C24 on #1889). An exception that left a caller's
-    callback (:class:`user_callback`) is never the nest's own, even a refusal of
-    this same nest: an exception out of a callback stops the operation (review C25)."""
+    """Whether ``exc`` is a refusal that the limits of the reader whose refusal
+    stamp is ``owner`` made (:func:`own_refusal`): the only exception that code
+    recovering from its reader's limits recovers from. Anything else is not,
+    whatever its type and whatever path it took: a ``ResourceLimitError`` a
+    caller's code made, a limit a codec raises itself (archivey's or a plugin's),
+    and a real refusal of another reader, of this nest or another, that a callback,
+    a logging handler, a stream or a file system passes on (review C11, C13, C18,
+    C21, C23, C24, C27 on #1889). An exception that left a caller's callback
+    (:class:`user_callback`) is never the reader's own either, even one stamped
+    with ``owner``: an exception out of a callback stops the operation (C25)."""
     marks = _marks(exc)
     return (
         owner is not None

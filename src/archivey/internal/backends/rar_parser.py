@@ -1553,7 +1553,7 @@ def _charge_metadata(
     total = members.metadata_bytes + nbytes
     if total > max_metadata_bytes:
         # Unstamped: the header walk refuses at open, where nothing that recovers
-        # from a nest's own refusal runs, as its ``max_members`` refusal is
+        # from a reader's own refusal runs, as its ``max_members`` refusal is
         # (review K17 on #1889).
         raise metadata_limit_error(
             max_metadata_bytes,
