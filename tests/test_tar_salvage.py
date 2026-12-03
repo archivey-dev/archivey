@@ -2547,8 +2547,9 @@ def test_a_nest_member_limit_in_salvage_lists_what_the_archive_alone_lists(
 
 def test_a_stamped_refusal_pickles_and_copies() -> None:
     """A refusal of a nest's limits is the caller's once it leaves: it pickles and
-    deep-copies like any exception, and a copy is no longer the nest's own (review
-    K16 on #1889: the stamp held the nest's account, with its lock and closure)."""
+    deep-copies like any exception, and such a copy is no longer the nest's own
+    (review K16 on #1889: the stamp held the nest's account, with its lock and
+    closure). A shallow copy keeps the stamp and stays the nest's own (review C26)."""
     import copy
     import pickle
 
@@ -2572,6 +2573,10 @@ def test_a_stamped_refusal_pickles_and_copies() -> None:
         assert type(copied) is type(refusal)
         assert str(copied) == str(refusal)
         assert not is_own_refusal(copied, stamp)
+    # A shallow copy holds the same token, so it stays the nest's own (review C26).
+    shallow = copy.copy(refusal)
+    assert shallow is not refusal
+    assert is_own_refusal(shallow, stamp)
 
 
 def test_a_nest_limit_is_one_of_archiveys_own_refusals() -> None:
@@ -2653,6 +2658,58 @@ def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once(
     assert raised
     assert info.value is stop
     assert calls_after == []
+
+
+def test_a_callbacks_refusal_of_the_same_nest_leaves_the_read_at_once() -> None:
+    """A real refusal of this reader's own nest that the caller's ``on_diagnostic``
+    passes on (a reader it opens with ``parent=`` hits its own tighter limit) still
+    leaves the read at once: an exception out of the callback stops the operation,
+    as the errors page promises (review C25 on #1889: 20 more members came
+    first)."""
+    from archivey.internal.callback_scope import is_own_refusal
+
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("x", "y"):
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    tight = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    outer_box: list[Any] = []
+    raised: list[BaseException] = []
+    calls_after: list[object] = []
+
+    def callback(diagnostic: object) -> None:
+        if raised:
+            calls_after.append(diagnostic)
+            return
+        offset = getattr(getattr(diagnostic, "context", None), "offset", None)
+        if isinstance(offset, int) and offset > 15_000_000:
+            inner.seek(0)
+            try:
+                with open_archive(inner, config=tight, parent=outer_box[0]) as child:
+                    child.members_report()
+            except ResourceLimitError as exc:
+                raised.append(exc)
+                raise
+
+    yielded_after: list[str] = []
+    with (
+        open_archive(
+            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+        ) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        outer_box.append(reader)
+        for member, _ in reader.stream_members():
+            if raised:
+                yielded_after.append(member.name)
+    assert raised
+    assert info.value is raised[0]
+    assert yielded_after == []
+    assert calls_after == []
+    # Stamped by this nest: the stamp alone would have recovered it.
+    stamp = reader._nest.refusal_stamp  # type: ignore[attr-defined]
+    assert dict.get(vars(raised[0]), "_archivey_own_refusal") is stamp
+    assert not is_own_refusal(raised[0], stamp)
 
 
 @pytest.mark.parametrize("kind", ["own", "relayed"])
@@ -2914,7 +2971,12 @@ def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
     owner = object()
     assert is_own_refusal(exc, owner) is False
     assert own_refusal(exc, owner) is exc
-    assert is_own_refusal(exc, owner) is True
+    # It left a callback, so it is not the nest's own even with the stamp (C25).
+    assert is_own_refusal(exc, owner) is False
+    fresh = ValueError("archivey's")
+    fresh.__dict__ = _HookedDict()
+    assert own_refusal(fresh, owner) is fresh
+    assert is_own_refusal(fresh, owner) is True
 
 
 def _member(name: str, content: bytes) -> bytes:

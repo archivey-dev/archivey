@@ -30,6 +30,8 @@ _local = threading.local()
 
 _E = TypeVar("_E", bound=BaseException)
 
+# Set on an exception that left a caller's callback (:class:`user_callback`).
+_FROM_USER_CALLBACK = "_archivey_raised_by_user_callback"
 # Set on a refusal of archivey's shared limits, to the nest whose limits made it
 # (:func:`own_refusal`).
 _OWN_REFUSAL = "_archivey_own_refusal"
@@ -65,9 +67,11 @@ def own_refusal(exc: _E, owner: object | None) -> _E:
     member's header budget), with ``owner``, the refusal stamp of the nest of
     readers whose limits refused (``NestAccount.refusal_stamp``), and return it
     (:func:`is_own_refusal`). The stamp is a bare token, so the exception still
-    pickles and copies, and a copy is no longer the nest's own (review K16 on
-    #1889). With no ``owner`` (a limit checked outside any reader's nest) nothing
-    is stamped, so no recovery takes it for its own."""
+    pickles and copies (review K16 on #1889). A pickled or deep-copied exception
+    holds a new token and is no longer the nest's own; a shallow ``copy.copy``
+    holds the same token and stays the nest's own (review C26). With no ``owner``
+    (a limit checked outside any reader's nest) nothing is stamped, so no recovery
+    takes it for its own."""
     if owner is not None:
         dict.__setitem__(_marks(exc), _OWN_REFUSAL, owner)
     return exc
@@ -81,8 +85,15 @@ def is_own_refusal(exc: BaseException, owner: object) -> bool:
     it took: a ``ResourceLimitError`` a caller's code made, a limit a codec raises
     itself (archivey's or a plugin's), and a real refusal of another nest's limits
     that a callback, a logging handler, a stream or a file system passes on (review
-    C11, C13, C18, C21, C23, C24 on #1889)."""
-    return owner is not None and dict.get(_marks(exc), _OWN_REFUSAL) is owner
+    C11, C13, C18, C21, C23, C24 on #1889). An exception that left a caller's
+    callback (:class:`user_callback`) is never the nest's own, even a refusal of
+    this same nest: an exception out of a callback stops the operation (review C25)."""
+    marks = _marks(exc)
+    return (
+        owner is not None
+        and dict.get(marks, _OWN_REFUSAL) is owner
+        and dict.get(marks, _FROM_USER_CALLBACK) is not True
+    )
 
 
 def callback_depth() -> int:
@@ -105,3 +116,8 @@ class user_callback:
         tb: TracebackType | None,
     ) -> None:
         _local.depth -= 1
+        if exc is not None:
+            # Whatever it is, the caller's callback raised it, and an exception out
+            # of a callback stops the operation (``on_diagnostic`` in the errors
+            # page), even a refusal of the reader's own nest (review C25 on #1889).
+            set_mark(exc, _FROM_USER_CALLBACK)
