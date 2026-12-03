@@ -1512,7 +1512,6 @@ def test_an_empty_member_is_verified_from_a_pipe_as_from_a_file(
     assert not (tmp_path / "pipe" / "empty").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="S78-C3 round 3 K5")
 def test_an_unstaged_streamed_member_with_data_is_not_decoded_to_its_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
