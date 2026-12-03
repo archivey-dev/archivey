@@ -1510,3 +1510,47 @@ def test_an_empty_member_is_verified_from_a_pipe_as_from_a_file(
         ("after", ExtractionStatus.EXTRACTED),
     ]
     assert not (tmp_path / "pipe" / "empty").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="S78-C3 round 3 K5")
+def test_an_unstaged_streamed_member_with_data_is_not_decoded_to_its_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A streamed member's local header has no size. One the walk does not stage
+    # (here a selection on a field only the directory gives, the mode, leaves it
+    # out until the directory is read) is read only far enough to tell whether it
+    # is empty: decoding it to its end would decompress, outside every limit, data
+    # a read from a file never touches.
+    from archivey.internal.extraction import _CHUNK, ExtractionCoordinator
+
+    read: list[int] = []
+    verify = ExtractionCoordinator._verify_unstaged
+
+    class _Counting:
+        def __init__(self, stream: object) -> None:
+            self._stream = stream
+
+        def read(self, size: int = -1) -> bytes:
+            data = self._stream.read(size)  # type: ignore[attr-defined]
+            read.append(len(data))
+            return data
+
+    def counting(self: ExtractionCoordinator, entry: object, stream: object) -> None:
+        verify(self, entry, None if stream is None else _Counting(stream))  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ExtractionCoordinator, "_verify_unstaged", counting)
+    data = _streamed(
+        _zip(
+            [
+                (_entry("big", mode=0o100600), b"\0" * (4 * _CHUNK)),
+                (_entry("n", mode=0o100644), b""),
+            ]
+        )
+    )
+
+    def wanted(member: ArchiveMember) -> bool:
+        return member.mode is not None and member.mode & 0o777 == 0o644
+
+    results, _ = _both(data, tmp_path, members=wanted)
+    assert [r[:2] for r in results] == [("n", ExtractionStatus.EXTRACTED)]
+    assert 0 < sum(read) <= _CHUNK
