@@ -389,9 +389,13 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     K9). Only a refusal of the reader's own shared limits is recovered from: the
     listing limits, the decoder bomb guard, the nest totals, a member's header budget
     (review K14). Each of these is stamped where it is raised with the refusal stamp
-    of the reader whose limits refused (`callback_scope.own_refusal`; one token per
-    reader, `NestDraws.refusal_stamp`, also for a nest total that reader's draw
-    crossed), and a recovery point takes only a refusal stamped with its own reader's
+    of the reader whose limits refused (`callback_scope.own_refusal`;
+    `NestDraws.refusal_stamp`, also for a nest total that reader's draw crossed).
+    A reader archivey opens inside another (`open_nested`) shares its outer
+    reader's token, as the outer levels refuse on its behalf while it reads (their
+    `max_decoded_bytes` count, the nest totals their member stream draws; review
+    K19); a reader the caller joins with `open_archive(parent=)` has its own. A
+    recovery point takes only a refusal stamped with its own reader's
     token (`is_own_refusal`). Any other exception, whatever its type and whatever
     path it took, leaves the read at once: a `ResourceLimitError` the caller's code
     or a plugin made, a limit a codec raises itself, and a real refusal of another

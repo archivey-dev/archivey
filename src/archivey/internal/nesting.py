@@ -225,6 +225,7 @@ class NestDraws:
         root: ArchiveyConfig,
         own: ArchiveyConfig,
         judges_ratio: bool,
+        stamp: object | None = None,
     ) -> None:
         self._account = account
         self._max_decoded_bytes = _stricter(
@@ -249,10 +250,14 @@ class NestDraws:
         self._mark = 0  # this reader's one-pass high-water mark
         # What a refusal this reader's limits make is stamped with
         # (``callback_scope.own_refusal``, which says which copies keep it): a bare
-        # token, so a stamped refusal pickles and copies (review K16 on #1889). One
-        # per reader, not per nest: a refusal of another reader of the same nest
-        # that the caller's code passes on is not this reader's (review C27).
-        self._stamp = object()
+        # token, so a stamped refusal pickles and copies (review K16 on #1889). Not
+        # one per nest: a refusal of a reader the caller joined with ``parent=``
+        # that the caller's code passes on is not this reader's (review C27). A
+        # reader ``open_nested`` builds passes its outer reader's ``stamp``: the
+        # outer levels refuse on its behalf while it reads (their decode count, the
+        # nest totals their member stream draws), so those refusals are its own
+        # (review K19).
+        self._stamp = object() if stamp is None else stamp
 
     @property
     def refusal_stamp(self) -> object:
