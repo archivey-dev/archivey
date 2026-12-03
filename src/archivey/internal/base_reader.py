@@ -1105,6 +1105,13 @@ class BaseArchiveReader(ArchiveReader):
             root=(self if self._nest_root is None else self._nest_root)._config,
             own=self._config,
             judges_ratio=self._nest_outer is None,
+            # One refusal stamp across the readers archivey opens inside each other
+            # (``NestDraws``; review C27, K19).
+            stamp=(
+                None
+                if self._nest_outer is None
+                else self._nest_outer._nest.refusal_stamp
+            ),
         )
         self._member_streams = member_streams
         self._open_site = open_site

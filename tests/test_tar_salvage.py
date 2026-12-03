@@ -2545,6 +2545,59 @@ def test_a_nest_member_limit_in_salvage_lists_what_the_archive_alone_lists(
     assert nested == alone
 
 
+def _salvage_listing(
+    data: bytes, config: ArchiveyConfig
+) -> tuple[list[str], ArchiveyError | None]:
+    """The names a salvage listing of ``data`` under ``config`` yields, and the
+    error that ends it, if any."""
+    out: list[str] = []
+    with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        try:
+            out.extend(member.name for member, _ in reader.stream_members())
+        except ArchiveyError as exc:
+            return out, exc
+    return out, None
+
+
+@pytest.mark.parametrize("cap", ["max_decoded_bytes", "max_nest_decoded_bytes"])
+@pytest.mark.parametrize("factor", [1.2, 1.5])
+def test_a_decode_cap_in_salvage_of_an_inner_archive_lists_what_it_alone_lists(
+    cap: str, factor: float
+) -> None:
+    """A decode cap refusing the salvage listing of a ``.deb``'s damaged
+    ``data.tar.gz``, which archivey opens inside the package, is the TAR's own
+    refusal although the package's level may make it on the TAR's behalf: the
+    nested listing is the one the ``.tar.gz`` alone lists under the same cap,
+    members the second pass finds in a gap included (review K19 on #1889: the
+    package's ``max_decoded_bytes`` count stamped it as the package's, and the
+    TAR's walk stopped at its first refusal)."""
+    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+
+    data = _two_gaps()
+    compressed = gzip.compress(data, 1)
+    bound = int(len(data) * factor)
+    config = (
+        ArchiveyConfig(
+            listing_limits=ListingLimits(max_decoded_bytes=bound),
+            decoder_limits=DecoderLimits(max_ratio=None),
+        )
+        if cap == "max_decoded_bytes"
+        else ArchiveyConfig(
+            decoder_limits=DecoderLimits(max_ratio=None, max_nest_decoded_bytes=bound)
+        )
+    )
+    alone, alone_error = _salvage_listing(compressed, config)
+    raw = _ar(
+        (b"debian-binary", b"2.0\n"),
+        (b"control.tar", _deb_tar([("./control", CONTROL)])),
+        (b"data.tar.gz", compressed),
+    )
+    nested, nested_error = _salvage_listing(raw, config)
+    assert "s0" in alone  # inside liar1's claim: found by the second pass
+    assert [name for name in nested if name != "DEBIAN/control"] == alone
+    assert type(nested_error) is type(alone_error)
+
+
 def test_a_stamped_refusal_pickles_and_copies() -> None:
     """A refusal of a nest's limits is the caller's once it leaves: it pickles and
     deep-copies like any exception, and such a copy is no longer the reader's own
