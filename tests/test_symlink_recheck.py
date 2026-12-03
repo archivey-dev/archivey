@@ -536,7 +536,6 @@ def test_removing_a_link_rechecks_a_link_that_passed_through_it_earlier(
     assert not os.path.lexists(root / "m")
 
 
-@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX")
 @pytest.mark.parametrize(
     ("target", "changed"),
     [
