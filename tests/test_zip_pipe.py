@@ -386,6 +386,9 @@ def test_one_damaged_byte_in_a_bit3_member_fails_it_alone(
         # The descriptor agrees with the directory.
         assert not failed_at_end
         assert (read["bad.bin"] == _DAMAGED_PAYLOAD) == file_ok
+        if field == "signature":
+            # Fails nothing, from a file as from a pipe (zip.md §2.2.2).
+            assert file_ok
     else:
         assert failed_at_end
     if field == "csize":

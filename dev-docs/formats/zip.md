@@ -581,11 +581,14 @@ none matches whole, one with a single damaged field still ends the member
 (`match_damaged_descriptor`): without its signature, two of its CRC, compressed size and
 uncompressed size agree; with it, its compressed size or two fields; with a damaged
 signature, all three. So one damaged byte in a STORED member's data, or in the
-descriptor of a member the walk ends by its CRC, fails that member alone, by its CRC or
-size check or by the directory at the end of the pass, and the members after it are
-read. A scan matched on the size alone (below) has one field to go on and takes no
-damaged descriptor. A bit-3 codec member the pass reads past (nobody read it, or the
-caller stopped early) is
+descriptor of a member the walk ends by its CRC, ends that member where it ends, and the
+members after it are read. Damage in the data or in a descriptor field fails that member
+alone, by its CRC or size check or by the directory at the end of the pass. A damaged
+signature whose three fields all agree fails nothing: the file read, which reads by the
+directory and not by the descriptor, reads that member cleanly too (DR-5;
+`test_one_damaged_byte_in_a_bit3_member_fails_it_alone`). A scan matched on the size
+alone (below) has one field to go on and takes no damaged descriptor. A bit-3 codec
+member the pass reads past (nobody read it, or the caller stopped early) is
 decoded no further than the byte past the 4096-byte target cap, then the reparse prefix
 a file read reads (the buffer and one byte, §2.2.1), and one byte past that prefix:
 bit-3 data has no size, so only a decode that returns nothing says it ended there, and
