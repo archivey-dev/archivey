@@ -1546,6 +1546,81 @@ def test_the_later_copy_in_the_directory_is_current() -> None:
         assert reader.open("dup.txt").read() == b"first"
 
 
+_READS = [
+    pytest.param("file", id="file"),
+    pytest.param("file-streaming", id="file-streaming"),
+    pytest.param("pipe", id="pipe"),
+]
+
+
+def _open_as(data: bytes, read: str) -> archivey.ArchiveReader:
+    if read == "pipe":
+        return archivey.open_archive(_pipe(data), pipe=True)
+    return archivey.open_archive(io.BytesIO(data), streaming=read == "file-streaming")
+
+
+@pytest.mark.parametrize("read", _READS)
+def test_members_list_in_data_order_whatever_the_directory_order(read: str) -> None:
+    """A directory that lists its entries out of file order: every read lists the
+    members in the order their data is in the file, as a pipe meets them, with ids
+    in that order."""
+    hand = _Hand()
+    hand.local(b"a.txt", b"one")
+    hand.local(b"b.txt", b"two")
+    hand.local(b"c.txt", b"three")
+    data = hand.directory(2, 0, 1)
+    with _open_as(data, read) as reader:
+        streamed = [
+            (member.name, member._member_id, None if s is None else s.read())
+            for member, s in reader.stream_members()
+        ]
+        report = reader.members_report()
+    assert streamed == [
+        ("a.txt", 0, b"one"),
+        ("b.txt", 1, b"two"),
+        ("c.txt", 2, b"three"),
+    ]
+    assert report.error is None
+    assert [(m.name, m._member_id) for m in report.members] == [
+        ("a.txt", 0),
+        ("b.txt", 1),
+        ("c.txt", 2),
+    ]
+    if read == "file":
+        with archivey.open_archive(io.BytesIO(data)) as reader:
+            assert [m.name for m in reader.members()] == ["a.txt", "b.txt", "c.txt"]
+
+
+@pytest.mark.parametrize("read", _READS)
+def test_the_directory_decides_which_copy_is_current_in_data_order(read: str) -> None:
+    """Two copies of one name that the directory lists in reverse file order: the
+    members come in file order and the copy the directory lists last is current, the
+    first one, in every read. The duplicate is reported once, on that copy, naming
+    the other."""
+    hand = _Hand()
+    hand.local(b"dup.txt", b"first")
+    hand.local(b"other.txt", b"x")
+    hand.local(b"dup.txt", b"second")
+    data = hand.directory(2, 1, 0)
+    with _open_as(data, read) as reader:
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+        report = reader.members_report()
+    assert report.error is None
+    assert [(m.name, m.size, m.is_current) for m in report.members] == [
+        ("dup.txt", 5, True),
+        ("other.txt", 1, True),
+        ("dup.txt", 6, False),
+    ]
+    duplicates = [
+        (d.context.member_id, d.context.earlier_member_id)  # type: ignore[union-attr]
+        for d in report.diagnostics.retained
+        if d.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
+    ]
+    assert duplicates == [(0, 2)]
+
+
 def _planted_prefix_zip() -> tuple[bytes, bytes]:
     """A STORED bit-3 member whose data embeds a valid descriptor for a prefix of
     itself, then a local header: from a pipe the scan ends the member at the planted
@@ -1626,6 +1701,36 @@ def test_a_directory_that_takes_the_listing_over_the_limits_ends_the_pass(
             for member, _ in reader.stream_members():
                 yielded.append(member)
         assert len(yielded) == 20
+
+
+@pytest.mark.parametrize("read", _READS)
+def test_every_read_weighs_the_held_directory_text(read: str) -> None:
+    """Every read holds the whole directory before it lists a member (to list the
+    members in data order), and weighs the text it holds against
+    ``max_metadata_bytes`` as it arrives. Short names with an extended-timestamp
+    field: 5 090 bytes of names and extra fields, of which the listing keeps 2 980,
+    over a 4 000-byte cap."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i in range(400):
+            info = zipfile.ZipInfo(f"f{i}")
+            info.extra = b"UT" + struct.pack("<HBI", 5, 1, 1577836800)
+            zf.writestr(info, b"x")
+    config = archivey.ArchiveyConfig(
+        listing_limits=ListingLimits(max_metadata_bytes=4000)
+    )
+    data = buf.getvalue()
+    source = _pipe(data) if read == "pipe" else io.BytesIO(data)
+    with (
+        archivey.open_archive(
+            source,
+            pipe=read == "pipe",
+            streaming=read == "file-streaming",
+            config=config,
+        ) as reader,
+        pytest.raises(ResourceLimitError, match="max_metadata_bytes"),
+    ):
+        reader.members_report()
 
 
 def _with_zip64_extensible(data: bytes, extensible: int) -> bytes:
