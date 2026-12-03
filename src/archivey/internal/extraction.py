@@ -1494,6 +1494,7 @@ class ExtractionCoordinator:
                     # placement. Its data is not staged, and it is not counted as
                     # handled.
                     entry.reported = False
+                    self._verify_unstaged(entry, stream)
                     self._close(stream)
                     continue
                 self._stage_member(entry, stream, len(staging) - 1, members_done)
@@ -1591,12 +1592,12 @@ class ExtractionCoordinator:
         The universal path-safety checks and the name policy run first, on the
         member as its local header names it (``_check_local_name``). A member they
         refuse is not staged; the refusal stops the run at once where ``abort_on``
-        or ``OnError.STOP`` stops on it, and waits for placement otherwise. A FILE,
-        empty or not, is then written to the staging directory, counted toward the bomb
-        limits as any write is. A failure while it is written stops an
-        ``OnError.STOP`` run at once, and is otherwise kept for placement, as is a
-        refusal: an empty file's data still has a CRC to verify. A directory stages
-        nothing.
+        or ``OnError.STOP`` stops on it, and waits for placement otherwise; the data
+        of a refused empty FILE is still read (``_verify_unstaged``). A FILE, empty or
+        not (an empty file's data still has a CRC and a decoder to verify), is then
+        written to the staging directory, counted toward the bomb limits as any write
+        is. A failure while it is written stops an ``OnError.STOP`` run at once, and
+        is otherwise kept for placement, as is a refusal. A directory stages nothing.
         """
         tracker = self._state.tracker
         original = entry.member
@@ -1615,6 +1616,8 @@ class ExtractionCoordinator:
             return AbortOn.BLOCKED_MEMBER not in self._abort_on
 
         def cleanup() -> None:
+            if not started:
+                self._verify_unstaged(entry, stream)
             self._close(stream)
 
         self._current = _MemberState()
@@ -1622,8 +1625,6 @@ class ExtractionCoordinator:
             original, kind=original.type.value, record=record, cleanup=cleanup
         ):
             self._check_local_name(original)
-            # An empty FILE is staged too: its data still has a stored CRC (and a
-            # decoder) to verify, as a read from a file verifies it.
             if original.type is MemberType.FILE and not original.is_anti:
                 tracker.start_member(original)
                 started = True
@@ -1652,6 +1653,30 @@ class ExtractionCoordinator:
                     raise kept.error
                 entry.staged_bytes = tracker.member_bytes
         self._report_progress(original, members_done + 1, entry.staged_bytes)
+
+    def _verify_unstaged(self, entry: _Staging, stream: BinaryIO | None) -> None:
+        """Read the data of an empty FILE the pass does not stage (its local name was
+        refused, or the selection waits for the directory), so its CRC and decoder
+        are checked as a read from a file checks them. A failure waits on
+        ``entry.error`` for placement, which fails the member with it if it selects
+        the member. A FILE with data is not read here: its data is not kept, and
+        placement fails it for that (``_placement_data``)."""
+        member = entry.member
+        if (
+            stream is None
+            or member.type is not MemberType.FILE
+            or member.size != 0
+            or member.is_anti
+        ):
+            return
+        try:
+            if stream.read(_CHUNK):
+                raise CorruptionError(
+                    f"{quoted(member.name)} holds data past its recorded size of 0",
+                    member_name=member.name,
+                )
+        except (ArchiveyError, OSError) as exc:
+            entry.error = exc
 
     def _check_local_name(self, original: ArchiveMember) -> None:
         """Run the universal checks and the name policy on ``original`` as its local
@@ -1785,7 +1810,8 @@ class ExtractionCoordinator:
           with it too, as its target came from the data that failed.
         - A member with a staged file is placed from it.
         - A member that needs no bytes (a directory, a link, an empty file) needs no
-          data.
+          data. An empty file's data was read while the stream held it, staged or not
+          (``_verify_unstaged``), so any failure of it is ``error`` above.
         - Any other member's data went by unstaged: its local header's name was
           refused, or the selection left it out during the pass.
         """

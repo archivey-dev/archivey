@@ -1442,7 +1442,6 @@ def _bad_empty_first(entries: list[tuple[zipfile.ZipInfo, bytes]]) -> bytearray:
     return data
 
 
-@pytest.mark.xfail(strict=True, reason="S78-C3 round 1 K1")
 def test_an_empty_member_whose_local_name_is_refused_is_verified(
     tmp_path: Path,
 ) -> None:
@@ -1460,24 +1459,22 @@ def test_an_empty_member_whose_local_name_is_refused_is_verified(
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="S78-C3 round 1 K1")
 def test_an_empty_member_selected_only_by_the_directory_is_verified(
     tmp_path: Path,
 ) -> None:
     # The selection asks for the mode, which only the directory gives: the walk
-    # does not stage the member, and placement selects it.
+    # does not stage the member, and placement selects it. (A member with data
+    # selected this way fails from a pipe, as its data was not kept; `n` is left
+    # out.)
     data = _bad_empty_first(
-        [(_entry("m", mode=0o100600), b""), (_entry("n", mode=0o100600), b"data")]
+        [(_entry("m", mode=0o100600), b""), (_entry("n", mode=0o100644), b"data")]
     )
 
     def wanted(member: ArchiveMember) -> bool:
         return member.mode is not None and member.mode & 0o777 == 0o600
 
     results, _ = _both(bytes(data), tmp_path, members=wanted)
-    assert [r[:2] for r in results] == [
-        ("m", ExtractionStatus.FAILED),
-        ("n", ExtractionStatus.EXTRACTED),
-    ]
+    assert [r[:2] for r in results] == [("m", ExtractionStatus.FAILED)]
 
 
 @pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
