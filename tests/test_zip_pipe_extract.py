@@ -1432,7 +1432,6 @@ def test_an_unmatched_entry_under_raise_places_nothing(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.xfail(strict=True, reason="S78-C3")
 @pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
 def test_an_empty_member_is_verified_from_a_pipe_as_from_a_file(
     tmp_path: Path, method: int

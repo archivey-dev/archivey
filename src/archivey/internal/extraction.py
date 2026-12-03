@@ -1591,11 +1591,12 @@ class ExtractionCoordinator:
         The universal path-safety checks and the name policy run first, on the
         member as its local header names it (``_check_local_name``). A member they
         refuse is not staged; the refusal stops the run at once where ``abort_on``
-        or ``OnError.STOP`` stops on it, and waits for placement otherwise. A FILE
-        with data is then written to the staging directory, counted toward the bomb
+        or ``OnError.STOP`` stops on it, and waits for placement otherwise. A FILE,
+        empty or not, is then written to the staging directory, counted toward the bomb
         limits as any write is. A failure while it is written stops an
         ``OnError.STOP`` run at once, and is otherwise kept for placement, as is a
-        refusal. A directory or an empty file stages nothing.
+        refusal: an empty file's data still has a CRC to verify. A directory stages
+        nothing.
         """
         tracker = self._state.tracker
         original = entry.member
@@ -1621,11 +1622,9 @@ class ExtractionCoordinator:
             original, kind=original.type.value, record=record, cleanup=cleanup
         ):
             self._check_local_name(original)
-            if (
-                original.type is MemberType.FILE
-                and original.size != 0
-                and not original.is_anti
-            ):
+            # An empty FILE is staged too: its data still has a stored CRC (and a
+            # decoder) to verify, as a read from a file verifies it.
+            if original.type is MemberType.FILE and not original.is_anti:
                 tracker.start_member(original)
                 started = True
                 emit: Callable[[], None] | None = None
