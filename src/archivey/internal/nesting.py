@@ -249,12 +249,12 @@ class NestDraws:
         self._mark = 0  # this reader's one-pass high-water mark
         # What a refusal this reader's limits make is stamped with
         # (``callback_scope.own_refusal``, which says which copies keep it): a bare
-        # token, so a stamped refusal pickles and copies. Not
-        # one per nest: a refusal of a reader the caller joined with ``parent=``
-        # that the caller's code passes on is not this reader's. A
-        # reader ``open_nested`` builds passes its outer reader's ``stamp``: the
-        # outer levels refuse on its behalf while it reads (their decode count, the
-        # nest totals their member stream draws), so those refusals are its own.
+        # token, so a stamped refusal pickles and copies. Not one per nest: a refusal of
+        # a reader the caller joined with ``parent=`` that the caller's code passes on
+        # is not this reader's. A reader ``open_nested`` builds passes its outer
+        # reader's ``stamp``: the outer levels refuse on its behalf while it reads
+        # (their decode count, the nest totals their member stream draws), so those
+        # refusals are its own.
         self._stamp = object() if stamp is None else stamp
 
     @property

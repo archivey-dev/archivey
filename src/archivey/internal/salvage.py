@@ -615,10 +615,10 @@ def search_forward(
     what lies after them (:class:`SearchLookahead`). Each byte of a layer is then read
     a bounded number of times, however close together its damage is.
 
-    ``paid``, when given, names bytes of the layer another search counted already:
-    the search examines them without counting them, and the budget reaches past them
-    (7z's tail searches). A byte counts as paid only where the search
-    examines it, so the bytes it examines and counts stay within the budget.
+    ``paid``, when given, names bytes of the layer another search counted already: the
+    search examines them without counting them, and the budget reaches past them (7z's
+    tail searches). A byte counts as paid only where the search examines it, so the
+    bytes it examines and counts stay within the budget.
     """
     if not state.enabled:
         raise AssertionError("search_forward called on a reader that does not salvage")

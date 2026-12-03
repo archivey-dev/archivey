@@ -63,15 +63,14 @@ def set_mark(exc: BaseException, mark: str) -> None:
 
 def own_refusal(exc: _E, owner: object | None) -> _E:
     """Stamp ``exc``, a ``ResourceLimitError`` that one of archivey's shared limits
-    raises (the listing limits, the decoder bomb guard, the nest totals, a TAR
-    member's header budget), with ``owner``, the refusal stamp of the reader whose
-    limits refused (``NestDraws.refusal_stamp``), and return it
-    (:func:`is_own_refusal`). The stamp is a bare token, so the exception still
-    pickles and copies. A pickled or deep-copied exception
-    holds a new token and is no longer the reader's own; a shallow ``copy.copy``
-    holds the same token and stays the reader's own. With no ``owner``
-    (a limit checked outside any reader's nest) nothing is stamped, so no recovery
-    takes it for its own."""
+    raises (the listing limits, the decoder bomb guard, the nest totals, a TAR member's
+    header budget), with ``owner``, the refusal stamp of the reader whose limits refused
+    (``NestDraws.refusal_stamp``), and return it (:func:`is_own_refusal`). The stamp is
+    a bare token, so the exception still pickles and copies. A pickled or deep-copied
+    exception holds a new token and is no longer the reader's own; a shallow
+    ``copy.copy`` holds the same token and stays the reader's own. With no ``owner`` (a
+    limit checked outside any reader's nest) nothing is stamped, so no recovery takes it
+    for its own."""
     if owner is not None:
         dict.__setitem__(_marks(exc), _OWN_REFUSAL, owner)
     return exc
