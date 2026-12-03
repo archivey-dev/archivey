@@ -657,7 +657,8 @@ def test_segment_scans_grow_with_the_input(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_a_failed_segment_keeps_little_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     # A segment that ended on damage is closed, with its decoder and buffers: what
-    # the reader holds grows by a few kB a segment (its records), not by a decoder.
+    # the reader holds grows by a few kB a segment (its records; 12.5 kB on
+    # free-threaded 3.13, the largest seen), not by an open decoder's 100 kB and more.
     _, _, small = _segment_walk_cost(60, monkeypatch)
     _, _, large = _segment_walk_cost(180, monkeypatch)
-    assert large - small < 120 * 8 * 1024
+    assert large - small < 120 * 32 * 1024
