@@ -1673,3 +1673,44 @@ def test_cli_dry_run_with_dest(tmp_path: Path) -> None:
     assert code == EXIT_OK
     assert "dry run, nothing written: 1 extracted" in err
     assert not dest.exists()
+
+
+@pytest.mark.xfail(strict=True, reason="S78-A6")
+def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Python 3.11 on Windows has no ``os.path.isjunction``, and ``lstat`` reports a
+    # junction as a directory: its reparse tag says what it is. Simulated here: the
+    # entry is a plain directory whose ``lstat`` carries the junction's tag.
+    from archivey.internal.windows_reparse import IO_REPARSE_TAG_MOUNT_POINT
+
+    dest = tmp_path / "out"
+    (dest / "j").mkdir(parents=True)
+    junction = os.fspath(dest / "j")
+    real_lstat = os.lstat
+
+    class _Tagged:
+        def __init__(self, st: os.stat_result) -> None:
+            self._st = st
+            self.st_reparse_tag = IO_REPARSE_TAG_MOUNT_POINT
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._st, name)
+
+    def lstat(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        st = real_lstat(path, *args, **kwargs)
+        return _Tagged(st) if os.fspath(path) == junction else st
+
+    copied: list[str] = []
+
+    def copy_link(self: dry_run_module.DryRun, source: Path, path: Path) -> bool:
+        copied.append(source.name)
+        return False
+
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    monkeypatch.setattr(dry_run_module.DryRun, "_copy_link", copy_link)
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(os, "lstat", lstat)
+        dry._copy_in(dest / "j", dry.scratch / "j")
+        monkeypatch.setattr(os, "lstat", real_lstat)
+        assert copied == ["j"]
