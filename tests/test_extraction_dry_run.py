@@ -1715,7 +1715,6 @@ def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
         assert copied == ["j"]
 
 
-@pytest.mark.xfail(strict=True, reason="S78-A4 round 1 K1")
 @pytest.mark.parametrize("looked_for", ["a.", "a ", "A. "])
 def test_a_name_win32_trims_is_copied_in_under_the_name_dest_holds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, looked_for: str

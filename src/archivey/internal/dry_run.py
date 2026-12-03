@@ -22,7 +22,6 @@ import os
 import re
 import stat
 import tempfile
-import unicodedata
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -30,6 +29,7 @@ from typing import BinaryIO, NamedTuple
 
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.filters import (
+    collision_key,
     resolve_or_raise_on_loop,
     strip_absolute_root,
 )
@@ -37,7 +37,7 @@ from archivey.internal.logs import extraction as logger
 from archivey.internal.long_paths import long_path, plain
 from archivey.internal.windows_reparse import entry_is_junction, is_junction
 from archivey.paths import numbered_name
-from archivey.types import ArchiveMember, ExtractionResult, MemberType
+from archivey.types import ArchiveMember, ExtractionPolicy, ExtractionResult, MemberType
 
 # Prefix of the private scratch directory a dry run extracts into. Removed when the run
 # ends, like the temp files atomic writes stage.
@@ -70,8 +70,11 @@ def _dir_copy_mode(mode: int) -> int:
 
 
 def _fold(name: str) -> str:
-    """``name`` as a case-insensitive, normalizing filesystem compares it."""
-    return unicodedata.normalize("NFC", name).casefold()
+    """``name`` as a case-insensitive, normalizing filesystem compares it, with
+    Win32's trailing dot and space trimmed: the collision map's key under
+    ``STANDARD`` (``collision_key``). A name found by its key is copied only where
+    dest finds it by that spelling (``_bring_held``)."""
+    return collision_key(name, ExtractionPolicy.STANDARD)
 
 
 def _with_ancestors(into: set[str], rel: str) -> None:
