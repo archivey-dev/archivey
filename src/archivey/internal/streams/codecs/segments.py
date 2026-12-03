@@ -54,7 +54,6 @@ from archivey.internal.salvage import ARCHIVE_LAYER, WINDOW_SIZE
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.base import CodecParams
-from archivey.internal.streams.codecs.block_start import BlockStart, BlockState
 from archivey.internal.streams.codecs.bzip2_blocks import (
     BLOCK_MAGIC,
     MARKER_BITS,
@@ -63,7 +62,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
     Bzip2BlockStart,
     find_markers,
 )
-from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
+from archivey.internal.streams.codecs.framed_decoder import BlockState, FramedDecoder
 from archivey.internal.streams.decompressor_stream import (
     Decoder,
     DecompressorStream,
@@ -71,6 +70,7 @@ from archivey.internal.streams.decompressor_stream import (
     release_decoder,
 )
 from archivey.internal.streams.streamtools.slice import SlicingStream
+from archivey.types import BlockStart
 
 if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig

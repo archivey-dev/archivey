@@ -28,7 +28,6 @@ from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState
 from archivey.internal.streams.codecs import Codec, open_codec_stream
-from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.bzip2_blocks import (
     BLOCK_MAGIC,
     Bzip2BlockDecompressor,
@@ -42,6 +41,7 @@ from archivey.internal.streams.codecs.segments import (
     open_segment,
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from archivey.types import BlockStart
 
 
 def _text(size: int, seed: int) -> bytes:
