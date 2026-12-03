@@ -47,7 +47,6 @@ from archivey.internal.backends.zip_aes import (
     ZIP_WRONG_PASSWORD_MSG,
     WinZipAesForwardStream,
     WinZipAesInfo,
-    aes_record_differences,
     local_first,
     open_winzip_aes_forward,
     open_winzip_aes_member,
@@ -92,6 +91,7 @@ from archivey.internal.backends.zip_reader import (
     _unconfirmed_resource_limit,
     _zipcrypto_check_byte,
     _ZipLocator,
+    encryption_differences,
 )
 from archivey.internal.backends.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
@@ -252,31 +252,19 @@ def _header_disagreements(
     counts only when a read checks it (``crc_used``: not WinZip AE-2). The method does
     not count: the data the pass decoded matched the CRC and size the directory gives,
     and a file read decodes by the local method too, reporting
-    ``MEMBER_LOCAL_HEADER_DIFFERS`` as the pass does. WinZip AES (method 99) on one side
-    only counts, as a file read refuses it: the two headers disagree on the encryption.
-    So do two AES records that differ in any field, or a missing or unparseable record
-    on one side (:func:`aes_record_differences`): the pass decoded by the local record, and a file
-    read refuses the member.
+    ``MEMBER_LOCAL_HEADER_DIFFERS`` as the pass does. A disagreement on the encryption
+    counts (:func:`encryption_differences`), as a file read refuses it too.
     """
     flags, crc = local.flags, local.crc
     compressed_size, file_size = local.compressed_size, local.file_size
-    differ = []
-    if local.method != central.method and _WINZIP_AES_METHOD in (
+    differ = encryption_differences(
+        flags,
         local.method,
+        local.aes,
+        central.flags,
         central.method,
-    ):
-        differ.append(f"compression method {local.method} against {central.method}")
-    elif local.method == central.method == _WINZIP_AES_METHOD:
-        differ.extend(
-            aes_record_differences(local.aes, parse_winzip_aes_extra(central.extra))
-        )
-    encrypted = _is_encrypted_entry(flags, local.method)
-    if encrypted != _is_encrypted_entry(central.flags, central.method):
-        differ.append(
-            "encrypted in the local header, not in the directory"
-            if encrypted
-            else "encrypted in the directory, not in the local header"
-        )
+        parse_winzip_aes_extra(central.extra),
+    )
     if not flags & _ZIP_MASK_USE_DATA_DESCRIPTOR:
         # A central CRC-32 of 0 over data against a local value is no
         # contradiction, whatever the member's type: a file or link takes the local

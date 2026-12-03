@@ -3632,13 +3632,10 @@ class ZipReader(BaseArchiveReader):
         having nothing else; a file read does the same, so both read the same bytes,
         which the CRC-32 still checks. A method that differs from the directory's is
         reported (``MEMBER_LOCAL_HEADER_DIFFERS``, which ``STRICT`` refuses: a tool that
-        trusts the directory decodes other bytes or fails). WinZip AES (method 99) on
-        one side only is refused: its record is read from the central extra field, so
-        the two headers disagree on how the data is encrypted. So is AES on both sides
-        when the two AES records differ in any field (version, strength or real
-        method), or one side's record is missing or unparseable
-        (``aes_record_differences``): the pass decodes by the local record, this read
-        by the central one.
+        trusts the directory decodes other bytes or fails). Headers that disagree on
+        the encryption are refused (:func:`encryption_differences`), as the pass
+        refuses them: the pass decrypts by the local header, this read by the central
+        one.
 
         The local header is read and checked here, ahead of the codec and password
         refusals in the open, on purpose: the check holds the overlap guard against a
@@ -3650,31 +3647,26 @@ class ZipReader(BaseArchiveReader):
         except _LOCAL_HEADER_ERRORS as exc:
             self._reraise_member_error(exc, member.name)
         local_method = header.method
-        if local_method == loc.method == _WINZIP_AES_METHOD:
-            differ = aes_record_differences(
-                parse_winzip_aes_extra(header.extra), loc.aes
-            )
-            if differ:
-                raise CorruptionError(
-                    f"ZIP member {quoted(member.name)}: its local header and its "
-                    "central directory entry disagree on its encryption "
-                    f"({', '.join(differ)}{local_first(differ)}), so the two headers describe "
-                    "different data",
-                    archive_name=self._archive_name,
-                    member_name=member.name,
-                    source_format=ArchiveFormat.ZIP,
-                )
-        if local_method == loc.method:
-            return copy_with(loc, data_start=header.data_start)
-        if _WINZIP_AES_METHOD in (local_method, loc.method):
+        differ = encryption_differences(
+            header.flags,
+            local_method,
+            parse_winzip_aes_extra(header.extra),
+            loc.flags,
+            loc.method,
+            loc.aes,
+        )
+        if differ:
             raise CorruptionError(
-                f"ZIP member {quoted(member.name)}: its local header names compression "
-                f"method {local_method} and its central directory entry method "
-                f"{loc.method}, so the two headers disagree on its encryption",
+                f"ZIP member {quoted(member.name)}: its local header and its "
+                "central directory entry disagree on its encryption "
+                f"({', '.join(differ)}{local_first(differ)}), so the two headers "
+                "describe different data",
                 archive_name=self._archive_name,
                 member_name=member.name,
                 source_format=ArchiveFormat.ZIP,
             )
+        if local_method == loc.method:
+            return copy_with(loc, data_start=header.data_start)
         self._report_local_method(loc, member, local_method)
         return copy_with(loc, method=local_method, data_start=header.data_start)
 
@@ -4983,6 +4975,42 @@ def _is_encrypted_entry(flags: int, method: int) -> bool:
     is encrypted, so listing and opening both ask this one predicate.
     """
     return bool(flags & _ZIP_MASK_ENCRYPTED) or method == _WINZIP_AES_METHOD
+
+
+def encryption_differences(
+    local_flags: int,
+    local_method: int,
+    local_aes: WinZipAesInfo | None,
+    central_flags: int,
+    central_method: int,
+    central_aes: WinZipAesInfo | None,
+) -> list[str]:
+    """How a member's local header and central directory entry disagree on its
+    encryption: empty when they agree, else one item per difference.
+
+    A file read decrypts by the directory's fields and a read from a pipe by the
+    local header's, so any difference means the two would read different data, and
+    both refuse the member (``ZipReader._with_local_method``,
+    ``_header_disagreements``). The differences: WinZip AES (method 99) on one side
+    only, two AES records that differ (:func:`aes_record_differences`), and data
+    encrypted on one side only (:func:`_is_encrypted_entry`, bit 0 or method 99).
+    """
+    differ: list[str] = []
+    if local_method != central_method and _WINZIP_AES_METHOD in (
+        local_method,
+        central_method,
+    ):
+        differ.append(f"compression method {local_method} against {central_method}")
+    elif local_method == central_method == _WINZIP_AES_METHOD:
+        differ.extend(aes_record_differences(local_aes, central_aes))
+    encrypted = _is_encrypted_entry(local_flags, local_method)
+    if encrypted != _is_encrypted_entry(central_flags, central_method):
+        differ.append(
+            "encrypted in the local header, not in the directory"
+            if encrypted
+            else "encrypted in the directory, not in the local header"
+        )
+    return differ
 
 
 def _uses_strong_encryption(flags: int, extra: bytes) -> bool:
