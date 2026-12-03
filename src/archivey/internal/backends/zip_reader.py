@@ -113,6 +113,8 @@ from archivey.internal import kernels
 from archivey.internal.backends.zip_aes import (
     ZIP_WRONG_PASSWORD_MSG,
     ExtraField,
+    WinZipAesCodecEnd,
+    WinZipAesDecryptStream,
     WinZipAesInfo,
     aes_record_differences,
     iter_extra_fields,
@@ -4233,8 +4235,8 @@ class ZipReader(BaseArchiveReader):
                 is_aes=False,
             )
 
-        def decode_body(body: BinaryIO) -> ArchiveStreamImpl:
-            return self._decode_body(
+        def decode_body(body: BinaryIO) -> BinaryIO:
+            decoded = self._decode_body(
                 loc,
                 member,
                 body,
@@ -4243,6 +4245,14 @@ class ZipReader(BaseArchiveReader):
                 sequential_body=not cipher.is_aes,
                 keyed_settings=cipher.keyed_settings,
             )
+            if not cipher.is_aes or cipher.method == _METHOD_STORED:
+                # A stored stage is the member's data: its own last read checks the
+                # HMAC (or ZipCrypto has none).
+                return decoded
+            # A codec reads the stage ahead of the caller: the member's end checks
+            # the HMAC instead.
+            assert isinstance(body, WinZipAesDecryptStream)
+            return WinZipAesCodecEnd(decoded, body)
 
         def payload_complete() -> bool:
             return self._payload_is_complete(loc, member)
@@ -4277,7 +4287,7 @@ class ZipReader(BaseArchiveReader):
         loc: _ZipLocator,
         member: ArchiveMember,
         cipher: _ZipCipher,
-        decode_body: Callable[[BinaryIO], ArchiveStreamImpl],
+        decode_body: Callable[[BinaryIO], BinaryIO],
         *,
         payload_complete: Callable[[], bool],
     ) -> MemberStreamParts:
@@ -4356,7 +4366,7 @@ class ZipReader(BaseArchiveReader):
         loc: _ZipLocator,
         member: ArchiveMember,
         cipher: _ZipCipher,
-        decode_body: Callable[[BinaryIO], ArchiveStreamImpl],
+        decode_body: Callable[[BinaryIO], BinaryIO],
         *,
         payload_complete: Callable[[], bool],
     ) -> MemberStreamParts:
@@ -4388,7 +4398,7 @@ class ZipReader(BaseArchiveReader):
             # check all raise from the stage, before anything below can mistake them
             # for a wrong key's garbage.
             body = stage(password)
-            probe: ArchiveStreamImpl | None = None
+            probe: BinaryIO | None = None
             decoded: BinaryIO | None = None
             ended_early: TruncatedError | None = None
             try:

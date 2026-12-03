@@ -36,6 +36,7 @@ from archivey.internal.streams.crypto import (
     open_aes_ctr_stage,
 )
 from archivey.internal.streams.streamtools import (
+    DelegatingStream,
     ReadOnlyIOStream,
     read_exact,
     resolve_seek,
@@ -227,8 +228,10 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
 
     ``source`` must be positioned at the start of the ciphertext (after salt +
     pw_verify) and bounded to ``cipher_len + 10`` (ciphertext + MAC). The HMAC is
-    checked by the read that returns the last plaintext byte, before it returns.
-    ``close`` is teardown only — it does not drain or authenticate (ADR 0014).
+    checked by the read that returns the last plaintext byte, before it returns,
+    unless :meth:`defer_verdict` handed the check to the member's end
+    (:class:`WinZipAesCodecEnd`). ``close`` is teardown only — it does not drain or
+    authenticate (ADR 0014).
 
     Positions are plaintext offsets, equal to ciphertext offsets: CTR adds no bytes.
     Seeking needs a seekable ``source``. CTR decrypts from any offset (the counter
@@ -279,6 +282,39 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
         self._origin = source.tell() if source.seekable() else 0
         self._buf = bytearray()
         self._overshoot = 0  # how far a seek put the position past the ciphertext end
+        self._verdict_deferred = False
+
+    def defer_verdict(self) -> None:
+        """Leave the HMAC to :meth:`authenticate`: no read of this stream checks it.
+
+        For a stage under a codec, which can read the whole ciphertext to answer the
+        caller's first read; the verdict belongs to the read that completes the
+        member (ADR 0014), which :class:`WinZipAesCodecEnd` turns into a call here.
+        """
+        self._verdict_deferred = True
+
+    def authenticate(self) -> None:
+        """Complete the HMAC over the whole ciphertext and check it, once.
+
+        Raises ``CorruptionError`` on a mismatch, again on every later call. Reads
+        the ciphertext this stream has not yet hashed from ``source``, and puts
+        ``source`` back where this stream's reads left it, so a codec that has not
+        read to the end can still read on.
+        """
+        if self._mac_failed:
+            raise _mac_mismatch()
+        if self._authenticated:
+            return
+        resume = (
+            self._origin + self._cipher_len - self._cipher_remaining
+            if self._cipher_remaining > 0
+            else None
+        )
+        try:
+            self._authenticate()
+        finally:
+            if resume is not None:
+                self._source.seek(resume)
 
     def _ctr_stage_at(self, offset: int) -> KeystreamStage:
         # WinZip AE: the whole 16-byte counter block, little-endian, starting at 1.
@@ -307,7 +343,8 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
                 self._hashed = at + len(chunk)
             self._buf.extend(self._ctr.process(chunk))
             return
-        self._authenticate()
+        if not self._verdict_deferred:
+            self._authenticate()
 
     def _authenticate(self) -> None:
         """Complete the HMAC over the whole ciphertext and compare it with the MAC.
@@ -365,7 +402,12 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
         else:
             out = bytes(self._buf[:size])
             del self._buf[:size]
-        if out and not self._buf and self._cipher_remaining <= 0:
+        if (
+            out
+            and not self._buf
+            and self._cipher_remaining <= 0
+            and not self._verdict_deferred
+        ):
             # This read hands out the last plaintext byte: authenticate before it
             # returns, so a consumer that knows the size and never reads past it
             # still gets the verdict (and a mismatch withholds the last chunk).
@@ -406,6 +448,56 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
             self._source.close()
         finally:
             super().close()
+
+
+class WinZipAesCodecEnd(DelegatingStream):
+    """A codec's output over a WinZip AES stage, whose HMAC the member's end checks.
+
+    A codec reads ahead: answering the caller's first read can take the whole
+    ciphertext, and a stage that checked its HMAC at its own end would give the
+    verdict there, long before the member's end (ADR 0014 puts it on the read that
+    completes the member). This takes the check from the stage
+    (:meth:`WinZipAesDecryptStream.defer_verdict`) and runs it on a read here that
+    finds the end of the decoded data: one that returns nothing, or a ``read(-1)``,
+    which reads to the end. The member verifier's read past the declared size is
+    such a read, so a member read to its end gets the verdict before that read
+    returns, and a partial read then ``close()`` gets none.
+
+    Owns both: ``close`` closes the codec stream, then the stage, which the codec
+    borrows.
+    """
+
+    # The stage's HMAC match is the proof; it changes no byte.
+    forwards_verification = True
+    # ``readinto`` must run ``read``, or a read to the end would skip the check.
+    readinto_passthrough = False
+    _SUBCLASS_CLOSES_INNER = True
+
+    def __init__(self, decoded: BinaryIO, stage: WinZipAesDecryptStream) -> None:
+        stage.defer_verdict()
+        self._stage = stage
+        super().__init__(decoded)
+
+    @override
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n is None:
+            n = -1
+        data = self._inner.read(n)
+        if n < 0 or (n and not data):
+            self._stage.authenticate()
+        return data
+
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            self._inner.close()
+        finally:
+            try:
+                self._stage.close()
+            finally:
+                super().close()
 
 
 class WinZipAesForwardStream(ReadOnlyIOStream):

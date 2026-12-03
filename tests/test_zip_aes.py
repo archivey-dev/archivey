@@ -303,6 +303,45 @@ def test_aes_stage_read_none_reads_to_the_hmac() -> None:
         stream.read(None)
 
 
+@pytest.mark.parametrize("tamper", [False, True])
+@requires("cryptography")
+def test_aes_stage_deferred_verdict_checks_only_when_asked(tamper: bool) -> None:
+    """A stage whose verdict is deferred never checks the HMAC on a read; its
+    ``authenticate()`` does, part way through too, and the reads go on from where
+    they were."""
+    # Over one 64 KiB pull, so ``authenticate()`` runs with ciphertext unread.
+    payload = random.Random(5).randbytes(150_000)
+    data = _build_aes_zip(
+        payload=payload,
+        password=_PASSWORD,
+        vendor_version=2,
+        strength=3,
+        method=zipfile.ZIP_STORED,
+        tamper_hmac=tamper,
+    )
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        info = zf.infolist()[0]
+        aes = parse_winzip_aes_extra(info.extra)
+        assert aes is not None
+        (name_len, extra_len) = struct.unpack_from("<HH", data, info.header_offset + 26)
+        start = info.header_offset + 30 + name_len + extra_len
+    raw = io.BytesIO(data[start : start + info.compress_size])
+    stage = open_winzip_aes_member(
+        raw, aes=aes, password=_PASSWORD, compress_size=info.compress_size
+    )
+    assert isinstance(stage, WinZipAesDecryptStream)
+    stage.defer_verdict()
+    head = stage.read(7)
+    for _ in range(2):  # a mismatch raises again
+        if tamper:
+            with raises_corruption_not_truncation(match="HMAC"):
+                stage.authenticate()
+        else:
+            stage.authenticate()
+    if not tamper:
+        assert head + stage.read() + stage.read() == payload
+
+
 @pytest.mark.parametrize("mode", [AcceleratorMode.AUTO, AcceleratorMode.ON])
 @pytest.mark.parametrize("passwords", [[_PASSWORD], [b"other", _PASSWORD]])
 @requires("cryptography", "rapidgzip")
@@ -383,6 +422,55 @@ def test_aes_tampered_hmac_partial_read_then_close_is_quiet(method: int) -> None
     ):
         assert len(stream.read(16)) == 16
         stream.close()  # must not raise CorruptionError
+
+
+@pytest.mark.parametrize("seekable_members", [False, True])
+@requires("cryptography")
+def test_aes_codec_member_gets_its_hmac_verdict_on_the_completing_read(
+    seekable_members: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A codec reads ahead: here it takes the whole ciphertext to answer the first
+    read. The HMAC verdict still comes from the read that completes the member (ADR
+    0014): a first read returns bytes, a partial read then ``close()`` is quiet, and
+    the tag is compared once, at the end."""
+    payload = b"data-" * 8192
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.OFF)
+    comparisons: list[int] = []
+    real_compare = hmac.compare_digest
+
+    def counting_compare(left: bytes, right: bytes) -> bool:
+        if len(left) == len(right) == 10:
+            comparisons.append(1)
+        return real_compare(left, right)
+
+    monkeypatch.setattr(hmac, "compare_digest", counting_compare)
+    for tamper in (False, True):
+        data = _build_aes_zip(
+            payload=payload,
+            password=_PASSWORD,
+            vendor_version=2,
+            strength=3,
+            method=zipfile.ZIP_DEFLATED,
+            tamper_hmac=tamper,
+        )
+        with open_archive(
+            io.BytesIO(data),
+            password=_PASSWORD,
+            seekable_members=seekable_members,
+            config=config,
+        ) as ar:
+            with ar.open("secret.txt") as stream:
+                assert stream.read(16) == payload[:16]
+            comparisons.clear()
+            with ar.open("secret.txt") as stream:
+                assert stream.read(1) == payload[:1]
+                assert comparisons == []
+                if tamper:
+                    with pytest.raises(CorruptionError, match="HMAC mismatch"):
+                        stream.read()
+                else:
+                    assert stream.read() == payload[1:]
+            assert comparisons == [1]
 
 
 class _CloseCounter(io.BytesIO):
