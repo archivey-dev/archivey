@@ -1558,3 +1558,47 @@ def test_an_unstaged_streamed_member_with_data_is_not_decoded_to_its_end(
     results, _ = _both(data, tmp_path, members=wanted)
     assert [r[:2] for r in results] == [("n", ExtractionStatus.EXTRACTED)]
     assert 0 < sum(read) <= _CHUNK
+
+
+def _drop_a(member: ArchiveMember) -> ArchiveMember | None:
+    return None if member.name in ("a.txt", "e") else member
+
+
+def test_an_empty_member_the_filter_drops_does_not_count_toward_max_entries(
+    tmp_path: Path,
+) -> None:
+    # A file never counts a member the filter drops; a pipe must not count it in the
+    # walk either, even when it is empty and its data is checked there. (A streamed
+    # member has no size in its local header, so the walk stages and counts it as
+    # any file with data; this holds for members the local header says are empty.)
+    data = _zip([(_entry("a.txt"), b""), (_entry("b.txt"), b"")])
+    results, tree = _both(
+        data, tmp_path, filter=_drop_a, limits=ExtractionLimits(max_entries=1)
+    )
+    assert [r[:2] for r in results] == [("b.txt", ExtractionStatus.EXTRACTED)]
+    assert sorted(tree) == ["b.txt"]
+
+
+def test_superseded_empty_copies_do_not_count_toward_max_entries(
+    tmp_path: Path,
+) -> None:
+    with pytest.warns(UserWarning):
+        data = _zip([(_entry("a.txt"), b"") for _ in range(3)])
+    results, tree = _both(data, tmp_path, limits=ExtractionLimits(max_entries=1))
+    assert [r[1] for r in results] == [
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert sorted(tree) == ["a.txt"]
+
+
+def test_a_bad_empty_member_the_filter_drops_does_not_stop_the_run(
+    tmp_path: Path,
+) -> None:
+    # A file never reads a member the filter drops, so its bad CRC does not stop an
+    # ``on_problem="stop"`` run; a pipe that checks it in the walk must not either.
+    data = _bad_empty_first([(_entry("e"), b""), (_entry("a"), b"data")])
+    results, tree = _both(bytes(data), tmp_path, filter=_drop_a, on_problem="stop")
+    assert [r[:2] for r in results] == [("a", ExtractionStatus.EXTRACTED)]
+    assert sorted(tree) == ["a"]
