@@ -1971,10 +1971,12 @@ class XzBlockStart:
     """The resume state of an xz block found by salvage, with no index to say where
     its stream's blocks end (``codecs.segments``): only its stream's check ID.
     :class:`_XzSegmentResume` decodes from it. ``walks``: the layer's bound on index
-    walks, not part of the state's identity."""
+    walks, not part of the state's identity. It is required, so every state an
+    engine can resume from (the segment's start, each block's seek point) carries
+    the bound."""
 
     check: int
-    walks: IndexWalks | None = field(default=None, compare=False, repr=False)
+    walks: IndexWalks = field(compare=False, repr=False)
 
 
 # The index after a salvaged segment's blocks is read this many bytes at a time.
@@ -2185,7 +2187,7 @@ class _XzSegmentResume:
             self._index_error = CorruptionError(
                 "XZ index after the salvaged blocks was not read: salvage's bound on "
                 "index walks over this input ran out"
-                if walks is not None and walks.spent
+                if walks.spent
                 else "XZ index after the salvaged blocks does not parse, or its "
                 "footer does not match it"
             )
@@ -2434,7 +2436,7 @@ class XzDecoder(BaseDecoder):
         engine = self._engine
         if not isinstance(engine, _XzSegmentResume):
             return []
-        state = XzBlockStart(engine._check)
+        state = XzBlockStart(engine._check, engine._walks)
         origin = self._engine_origin
         return [
             SeekPoint(origin + decoded, offset, state=state)

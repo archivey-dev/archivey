@@ -1054,11 +1054,50 @@ def test_a_reader_past_the_walk_bound_says_so() -> None:
         state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[3][0], number=2
     )
     assert segment is not None
-    walks = cast(xz_decoder.XzBlockStart, segment.start).walks
-    assert walks is not None
-    walks.left = 0
+    cast(xz_decoder.XzBlockStart, segment.start).walks.left = 0
     with open_segment(XZ_SEGMENTS, io.BytesIO(damaged), segment, _config()) as seg:
         data, error = _read_to_error(seg)
     assert data == DATA[starts[4][1] :]
     assert isinstance(error, CorruptionError)
     assert "bound on index walks" in str(error)
+
+
+def test_seeks_inside_a_segment_share_the_walk_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """K6: a seek inside a segment, and the re-decode that repeats its error, resume
+    from a block's seek point; the engine they build charges the same bound."""
+    flags = bytes([0, lzma.CHECK_CRC32])
+    out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
+    damaged_at = len(out)
+    for i in range(3):
+        out += _plain_block(bytes([0x61 + i]) * 2000)
+    fake_index = b"\x00" + _mbi(1 << 62)
+    out += fake_index + b"\x01" * (-len(fake_index) % 4) + b"\x01" * (256 << 10)
+    blob = _flipped(bytes(out), damaged_at + 100)
+    walked = [0]
+    real = xz_decoder._index_end
+
+    def counting(read_at: Any, at: int, check: int, *args: Any, **kw: Any) -> Any:
+        def counted(offset: int, size: int) -> bytes:
+            data = read_at(offset, size)
+            walked[0] += len(data)
+            return data
+
+        return real(counted, at, check, *args, **kw)
+
+    monkeypatch.setattr(xz_decoder, "_index_end", counting)
+    monkeypatch.setattr(segments_module, "_index_end", counting)
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(blob), after_bit=8 * damaged_at, number=2
+    )
+    assert segment is not None
+    with open_segment(XZ_SEGMENTS, io.BytesIO(blob), segment, _config()) as seg:
+        data, error = _read_to_error(seg)
+        assert data == b"b" * 2000 + b"c" * 2000
+        assert error is not None
+        for _ in range(3):
+            seg.seek(3000)
+            _read_to_error(seg)
+    assert walked[0] <= 4 * len(blob)
