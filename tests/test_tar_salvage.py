@@ -13,6 +13,7 @@ from __future__ import annotations
 import bz2
 import gzip
 import io
+import logging
 import lzma
 import random
 import shutil
@@ -21,6 +22,7 @@ import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -54,6 +56,7 @@ from archivey.internal.backends.tar_parser import (
     passes_header_search,
     tar_header_search,
 )
+from archivey.internal.callback_scope import own_refusal
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.salvage import WINDOW_SIZE, SalvageState
 from tests.conftest import requires_zstd
@@ -1220,13 +1223,9 @@ class _Restarts:
     jumps one, or none."""
 
     ahead: bool
-    jumped: bool = False
 
     def jumps(self, target: int) -> bool:
         return self.ahead
-
-    def resume_before(self, target: int) -> int | None:
-        return target if self.ahead else None
 
 
 @pytest.mark.parametrize("indexed", [True, False])
@@ -1490,7 +1489,7 @@ def _liars(count: int, claimed: int, apart: int) -> bytes:
     [
         pytest.param(40, 6 << 20, 1 << 20, id="40-claiming-6MiB"),
         pytest.param(20, 12 << 20, 2 << 20, id="20-claiming-12MiB"),
-        pytest.param(300, 16 << 20, 512, id="300-dense-claiming-16MiB"),
+        pytest.param(300, 16 << 20, 8 << 10, id="300-dense-claiming-16MiB"),
     ],
 )
 def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
@@ -1513,7 +1512,14 @@ def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
         report = reader.members_report()
     assert [m.name for m in report.members] == plain.names
     assert len(report.members) == count + 1
-    assert source.read_bytes <= 2 * len(source.getvalue()) + (256 << 10)
+    # Two passes, plus the format probes and the read-ahead: up to about 300 KiB
+    # (Python 3.14 with every extra installed reads 64 KiB more than 3.13). The slack
+    # must stay below one more decode of the file, or a third pass would go unseen:
+    # every case's compressed file is over 2 MiB (the dense one's 300 headers still
+    # sit inside one 4 MiB hold).
+    slack = 1 << 20
+    assert len(source.getvalue()) > 2 * slack
+    assert source.read_bytes <= 2 * len(source.getvalue()) + slack
 
 
 @pytest.mark.parametrize(
@@ -1877,43 +1883,6 @@ def test_an_on_source_read_error_during_the_search_escapes_unchanged(
     assert raised.value is mine
 
 
-@dataclass
-class _FarRestarts:
-    """An indexed codec whose restart point for a target lies ``behind`` bytes
-    before it, after a forward seek has jumped one."""
-
-    behind: int
-    jumped: bool = True
-
-    def jumps(self, target: int) -> bool:
-        return False
-
-    def resume_before(self, target: int) -> int | None:
-        return max(0, target - self.behind)
-
-
-@pytest.mark.parametrize(
-    ("behind", "cheap"),
-    [(64 << 10, True), (4 << 20, True), ((4 << 20) + 1, False)],
-    ids=["near", "at-hold", "past-hold"],
-)
-def test_a_rewind_is_cheap_only_when_its_own_restart_point_is_near(
-    behind: int, cheap: bool
-) -> None:
-    """Whether the first pass searches a gap now or leaves it to the second pass
-    depends on the restart point for that gap's start, not on an earlier jump: a
-    codec with one large frame can jump once and still decode far for a rewind."""
-    restarts = _FarRestarts(behind)
-    inner = io.BytesIO(bytes(64 << 20))
-    walker = tar_parser.TarWalker(
-        inner, seekable=True, rewind_costly=True, restarts=restarts
-    )
-    walker._win = tar_parser._Window(
-        inner, 0, head=b"", seekable=True, restarts=restarts
-    )
-    assert walker.rewind_cheap(50 << 20) is cheap
-
-
 def test_a_global_header_after_a_gap_does_not_apply_to_what_pass_two_finds() -> None:
     """A gzip tar whose first pass reads past a gap and then a PAX global header:
     the second pass lists the gap's members with the global records in force at the
@@ -2051,6 +2020,1153 @@ def test_members_held_for_the_second_pass_count_against_the_listing_limits(
         pytest.raises(ResourceLimitError, match="held for the second salvage pass"),
     ):
         reader.members()
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize(
+    "limits",
+    [ListingLimits(max_members=5), ListingLimits(max_metadata_bytes=300)],
+    ids=["members", "metadata"],
+)
+def test_the_listing_limit_keeps_the_members_before_the_later_ones(
+    codec: str | None, limits: ListingLimits
+) -> None:
+    """The listing limit stops the listing after the first members in archive
+    order, whichever pass found them: ``s0`` to ``s2``, which the second pass
+    finds in the first gap, come before the members the first pass held after it
+    (review C4 on #1889). Holding those first refused the listing after
+    ``liar1``."""
+    data = _two_gaps()
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    config = ArchiveyConfig(
+        listing_limits=limits, decoder_limits=DecoderLimits(max_ratio=None)
+    )
+    names: list[str] = []
+    with (
+        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        names.extend(member.name for member, _ in reader.stream_members())
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        everything = [member.name for member in reader.members_report().members]
+    assert names == everything[: len(names)]
+    assert names[:3] == ["a", "liar1", "s0"]
+
+
+@pytest.mark.parametrize(
+    ("seed", "kind", "max_members"),
+    [(155, "ustar", 14), (107, "v7", 12), (271, "ustar", 17)],
+)
+def test_a_listing_limit_hit_in_the_first_pass_still_rewalks_the_gaps(
+    seed: int, kind: str, max_members: int
+) -> None:
+    """When the listing limit stops the first pass, the second pass still decides
+    the held members again after each gap (``_rewalk``): a PAX global header a
+    member there confirms names the members after it as in the listing without a
+    limit, which this one is the start of. Found by a parity sweep of the C4 fix
+    on #1889, which skipped the re-walk once the limit had refused a member."""
+    data = _generated_tar(seed, kind=kind)
+    lifted = DecoderLimits(max_ratio=None)
+
+    def names(limits: ListingLimits) -> list[str]:
+        config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError:
+                pass
+        return out
+
+    limited = names(ListingLimits(max_members=max_members))
+    assert len(limited) == max_members
+    assert limited == names(ListingLimits())[:max_members]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize("cap", [2046, 2054])
+def test_a_metadata_limit_on_found_headers_keeps_the_members_before_them(
+    codec: str | None, cap: int
+) -> None:
+    """The first pass charges each header a search finds past its first gap to
+    ``max_metadata_bytes``. When that charge, not a held member, crosses the cap,
+    the members held before it are still listed in archive order, as a one-pass
+    walk lists them (review K5 on #1889: the walk ended there and listed only
+    ``a`` and ``liar``, so a larger cap listed fewer members)."""
+    rng = random.Random(13)
+    data = _member("a", b"a") + b"\x01" * BLOCKSIZE + _header("liar", 50 << 20)
+    data += rng.randbytes(6 << 20)
+    for i in range(30):
+        data += _member(f"m{i}", b"x" * 100) + rng.randbytes(BLOCKSIZE)
+    data += bytes(2 * BLOCKSIZE)
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    lifted = DecoderLimits(max_ratio=None)
+
+    def names(limits: ListingLimits) -> tuple[list[str], ArchiveyError | None]:
+        config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError as exc:
+                return out, exc
+        return out, None
+
+    limited, error = names(ListingLimits(max_metadata_bytes=cap))
+    assert limited == names(ListingLimits())[0][: len(limited)]
+    assert "m20" in limited
+    # The listing ends in the limit's refusal, after the prefix (review K8).
+    assert isinstance(error, ResourceLimitError)
+
+
+def test_a_decoder_ratio_refusal_in_the_first_pass_keeps_the_held_members() -> None:
+    """The archive-wide decompression ratio refuses a gzip tar's decode inside 64
+    MiB of zeros, after the first pass holds 30 members past its gap. As for a
+    listing limit, the members before the refusal are listed in archive order and
+    the listing then ends in the ratio's error: the second pass decodes only
+    offsets the guard already judged (review K7 on #1889)."""
+    rng = random.Random(17)
+    data = _member("a", b"a") + b"\x01" * BLOCKSIZE + _header("liar", 6300 << 10)
+    data += rng.randbytes(6 << 20)
+    for i in range(30):
+        data += _member(f"m{i}", b"x" * 100) + rng.randbytes(BLOCKSIZE)
+    data += bytes(64 << 20)
+    source = gzip.compress(data, 1)
+    config = ArchiveyConfig(
+        decoder_limits=DecoderLimits(max_ratio=3, ratio_activation_threshold=1 << 20)
+    )
+    names: list[str] = []
+    with (
+        open_archive(io.BytesIO(source), salvage=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="ratio"),
+    ):
+        names.extend(member.name for member, _ in reader.stream_members())
+    unlimited = _list(
+        source,
+        salvage=True,
+        config=ArchiveyConfig(decoder_limits=DecoderLimits(max_ratio=None)),
+    ).names
+    assert names == unlimited[: len(names)]
+    assert "m29" in names
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_the_second_pass_parses_a_pax_header_in_the_room_later_members_hold(
+    codec: str | None,
+) -> None:
+    """A PAX global header in the first gap is parsed in the room the members the
+    first pass held after the gap make by being dropped: they give way to the
+    earlier members, so the listing is the start of the one
+    without a limit, then the limit's error (review C9 on #1889: the header's
+    parse failed first, and only ``a`` and ``liar1`` were listed)."""
+    data = _two_gaps({"uname": "local-owner"})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    lifted = DecoderLimits(max_ratio=None)
+
+    def names(limits: ListingLimits) -> tuple[list[str], ArchiveyError | None]:
+        config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError as exc:
+                return out, exc
+        return out, None
+
+    limited, error = names(ListingLimits(max_metadata_bytes=512))
+    assert isinstance(error, ResourceLimitError)
+    assert limited == names(ListingLimits())[0][: len(limited)]
+    assert limited[:5] == ["a", "liar1", "s0", "s1", "s2"]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_pax_header_too_big_for_the_cap_in_a_gap_ends_the_listing_there(
+    codec: str | None,
+) -> None:
+    """A 4 KB PAX global header in the first gap is bigger than the whole 2 KiB
+    ``max_metadata_bytes``: no held member can make room for it. The listing ends
+    where the second pass stood, as a start of the listing without a limit, then
+    raises (review K9 on #1889: the cutoff was where the first pass ended, so the
+    members held after the header were listed and the gaps after it skipped)."""
+    data = _two_gaps({"comment": "x" * 4000})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    lifted = DecoderLimits(max_ratio=None)
+
+    def names(limits: ListingLimits) -> tuple[list[str], ArchiveyError | None]:
+        config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError as exc:
+                return out, exc
+        return out, None
+
+    limited, error = names(ListingLimits(max_metadata_bytes=2048))
+    assert isinstance(error, ResourceLimitError)
+    assert limited == names(ListingLimits())[0][: len(limited)]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize("refused_at", [1, 3, 8])
+def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
+    codec: str | None, refused_at: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing limit that refuses a member the re-walk after a gap decides ends
+    the listing just before that member, as a start of the listing without a limit,
+    then raises (review K9, K11 on #1889). No archive built for the review reaches
+    this refusal before pass 1 or the gap search refuses, so the test injects it."""
+    from archivey.internal.backends.tar_reader import TarReader
+
+    data = _two_gaps({"uname": "zz"})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    lifted = ArchiveyConfig(decoder_limits=DecoderLimits(max_ratio=None))
+
+    def names() -> tuple[list[str], ArchiveyError | None]:
+        out: list[str] = []
+        with open_archive(io.BytesIO(data), salvage=True, config=lifted) as reader:
+            try:
+                out.extend(member.name for member, _ in reader.stream_members())
+            except ArchiveyError as exc:
+                return out, exc
+        return out, None
+
+    unlimited = names()[0]
+
+    original_rewalk = TarReader._rewalk
+    original_check = TarReader._check_found
+    state = {"depth": 0, "decided": 0, "refused": None}
+
+    def rewalk(self: Any, *args: Any, **kwargs: Any) -> Any:
+        state["depth"] += 1
+        try:
+            return original_rewalk(self, *args, **kwargs)
+        finally:
+            state["depth"] -= 1
+
+    def check_found(self: Any, walker: Any, entry: Any, salvage: Any) -> Any:
+        if state["depth"]:
+            state["decided"] += 1
+            if state["decided"] == refused_at:
+                state["refused"] = entry.name.decode()
+                raise own_refusal(
+                    ResourceLimitError("injected listing limit"),
+                    self._nest.refusal_stamp,
+                )
+        return original_check(self, walker, entry, salvage)
+
+    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
+    monkeypatch.setattr(TarReader, "_check_found", check_found)
+    limited, error = names()
+    assert isinstance(error, ResourceLimitError)
+    assert state["refused"] is not None
+    assert limited == unlimited[: len(limited)]
+    assert unlimited[len(limited)] == state["refused"]
+
+
+def _gap_member_past_the_gap() -> bytes:
+    """``a``, a damaged block, ``liar1`` claiming 8 MiB, ``s0`` of 5 MiB and five
+    600 kB members: pass 1 leaves a gap inside the liar's claim, and ``s0``, which
+    pass 2 finds in it, ends past the gap more than the walk's hold away, where
+    only the offset pass 1's search found (``t0``) confirms it."""
+    rng = random.Random(11)
+
+    def header(name: str, size: int) -> bytes:
+        info = tarfile.TarInfo(name)
+        info.size = size
+        return info.tobuf(format=tarfile.USTAR_FORMAT)
+
+    def member(name: str, size: int) -> bytes:
+        return header(name, size) + rng.randbytes(size) + bytes(-size % BLOCKSIZE)
+
+    out = member("a", 3) + b"\x01" * BLOCKSIZE + header("liar1", 8 << 20)
+    out += member("s0", 5 << 20)
+    out += b"".join(member(f"t{i}", 600_000) for i in range(5))
+    return out + bytes(2 * BLOCKSIZE)
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_dropped_found_offset_ends_the_listing_before_the_member_it_confirmed(
+    codec: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where making room drops the offset of a header the first pass's search found
+    (``_drop_furthest``), a gap member whose data ends there is not confirmed as it
+    is without the limit, so the listing ends before it, in the limit's error, a
+    start of the listing without a limit (review K12 on #1889). No archive built
+    for the review drops such an offset before a member's check, so the test
+    injects the drop just before the second pass checks that member."""
+    from archivey.internal.backends.tar_parser import TarWalker
+    from archivey.internal.backends.tar_reader import TarReader
+
+    data = _gap_member_past_the_gap()
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    limits = ListingLimits(max_metadata_bytes=64 * 2**20)
+    unlimited = _limited_listing(data, limits)[0]
+
+    original_second = TarReader._second_pass
+    original_check = TarReader._check_found
+    original_confirms = TarWalker.salvage_confirms
+    state: dict[str, Any] = {"walk": None, "checking": None, "dropped_for": None}
+
+    def second_pass(self: Any, walker: Any, salvage: Any, held: Any) -> Any:
+        state["walk"] = (self, salvage, held)
+        try:
+            return original_second(self, walker, salvage, held)
+        finally:
+            state["walk"] = None
+
+    def check_found(self: Any, walker: Any, entry: Any, salvage: Any) -> Any:
+        state["checking"] = entry.name.decode()
+        return original_check(self, walker, entry, salvage)
+
+    def salvage_confirms(walker: Any, *args: Any, **kwargs: Any) -> Any:
+        looked = original_confirms(walker, *args, **kwargs)
+        walk = state["walk"]
+        if looked is None and walk is not None and state["dropped_for"] is None:
+            reader, salvage, held = walk
+            pos = walker.position
+            if pos in salvage.noted:
+                # Past its gap, the member's data ends at an offset the first
+                # pass's search found: drop it as making room would.
+                state["dropped_for"] = state["checking"]
+                while pos in salvage.known:
+                    assert reader._drop_furthest(salvage, held, pos - 1) is not None
+        return looked
+
+    monkeypatch.setattr(TarReader, "_second_pass", second_pass)
+    monkeypatch.setattr(TarReader, "_check_found", check_found)
+    monkeypatch.setattr(TarWalker, "salvage_confirms", salvage_confirms)
+    limited, error = _limited_listing(data, limits)
+    assert state["dropped_for"] is not None
+    assert isinstance(error, ResourceLimitError)
+    assert limited == unlimited[: len(limited)]
+    assert unlimited[len(limited)] == state["dropped_for"]
+
+
+def _limited_listing(
+    data: bytes, limits: ListingLimits
+) -> tuple[list[str], ArchiveyError | None]:
+    """The names a salvage listing of ``data`` under ``limits`` yields, the decoder
+    ratio lifted, and the error that ends it, if any."""
+    config = ArchiveyConfig(
+        listing_limits=limits, decoder_limits=DecoderLimits(max_ratio=None)
+    )
+    out: list[str] = []
+    with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        try:
+            out.extend(member.name for member, _ in reader.stream_members())
+        except ArchiveyError as exc:
+            return out, exc
+    return out, None
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize("cap", [4100, 4300, 4600, 6000])
+def test_the_second_pass_reads_no_extended_header_past_the_metadata_cap(
+    codec: str | None, cap: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An extended header the second pass parses is refused before its data is
+    read when it does not fit in what is left of ``max_metadata_bytes``, the
+    members held after it included; they give way only by being dropped first
+    (review C12 on #1889: the held members were left out of the budget, so a
+    4,014-byte header was read with 3,974 bytes left)."""
+    from archivey.internal.backends.tar_parser import _Charger
+    from archivey.internal.backends.tar_reader import TarReader
+
+    data = _two_gaps({"comment": "x" * 4000})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    readers: list[Any] = []
+    original_step = TarReader._step
+    original_claim = _Charger.claim
+    over: list[tuple[int, int]] = []
+
+    def step(self: Any, walker: Any) -> Any:
+        if not readers:
+            readers.append(self)
+        return original_step(self, walker)
+
+    def claim(self: Any, nbytes: int, what: str, **kwargs: Any) -> None:
+        # The claim passes only before the bytes are read: what the listing
+        # retains then, and the claimed bytes, must fit in the cap.
+        original_claim(self, nbytes, what, **kwargs)
+        counted = readers[0]._listing_tracker.metadata_bytes
+        if counted + nbytes > cap:
+            over.append((nbytes, cap - counted))
+
+    monkeypatch.setattr(TarReader, "_step", step)
+    monkeypatch.setattr(_Charger, "claim", claim)
+    limited, error = _limited_listing(data, ListingLimits(max_metadata_bytes=cap))
+    monkeypatch.undo()
+    assert over == []
+    unlimited = _limited_listing(data, ListingLimits())[0]
+    assert limited == unlimited[: len(limited)]
+    if limited != unlimited:
+        assert isinstance(error, ResourceLimitError)
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_found_offsets_held_after_a_gap_give_way_to_a_header_in_it(
+    codec: str | None,
+) -> None:
+    """The offsets of headers the first pass's search found after a gap, charged to
+    ``max_metadata_bytes``, give way to a PAX header the second pass parses in the
+    gap, as the members held after it do: the members first in archive order win
+    (review C15 on #1889: three later offsets refused the header, and only ``s0``
+    and ``s1`` were listed from the gap, fewer than before two passes)."""
+    data = _two_gaps({"uname": "local-owner"})
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    limited, error = _limited_listing(data, ListingLimits(max_metadata_bytes=450))
+    assert isinstance(error, ResourceLimitError)
+    assert limited == _limited_listing(data, ListingLimits())[0][: len(limited)]
+    assert limited[:7] == ["a", "liar1", "s0", "s1", "s2", "s3", "s4"]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_rewalk_whose_reached_chain_drops_the_held_tail_lists_a_prefix(
+    codec: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chain the re-walk reaches can make room for its headers by dropping the
+    held entries past it, and then make no member: the re-walk goes on from the
+    held entries left, and the listing is a start of the one without a limit, then
+    the limit's error (review C16 on #1889: the re-walk kept its old count of held
+    entries and indexed past the list, an ``IndexError``). The drop is made here as
+    ``_make_room`` makes it, since no archive built for the review reaches it."""
+    from archivey.internal.backends.tar_reader import TarReader
+
+    data = _generated_tar(35, kind="mixed")
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    unlimited = _limited_listing(data, ListingLimits())[0]
+
+    original_rewalk = TarReader._rewalk
+    original_reread = TarReader._reread_reached_chain
+    walks: list[tuple[Any, Any]] = []
+    dropped: list[int] = []
+
+    def rewalk(self: Any, walker: Any, salvage: Any, held: Any, *args: Any) -> Any:
+        walks.append((salvage, held))
+        try:
+            return original_rewalk(self, walker, salvage, held, *args)
+        finally:
+            walks.pop()
+
+    def reread(self: Any, walker: Any, offset: int) -> bool:
+        salvage, held = walks[-1]
+        while self._drop_furthest(salvage, held, offset) is not None:
+            dropped.append(offset)
+        return original_reread(self, walker, offset)
+
+    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
+    monkeypatch.setattr(TarReader, "_reread_reached_chain", reread)
+    config = ArchiveyConfig(
+        listing_limits=ListingLimits(max_metadata_bytes=1 << 20),
+        decoder_limits=DecoderLimits(max_ratio=None),
+    )
+    limited: list[str] = []
+    with (
+        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        limited.extend(member.name for member, _ in reader.stream_members())
+    assert dropped
+    assert limited == unlimited[: len(limited)]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_refusal_at_a_reached_chain_past_the_held_entries_keeps_the_confirmed(
+    codec: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing limit that refuses while the re-walk reads the chain where its last
+    confirmed member's data ends, past every held entry, keeps that member and the
+    ones before it: the listing stops at the chain, not at the gap's start (review
+    A1 on #1889: the cutoff fell back to the gap's start and dropped every member
+    the re-walk had confirmed). The refusal is made here at that read, since no
+    archive built for the review reaches it."""
+    from archivey.internal.backends.tar_reader import TarReader
+    from archivey.internal.callback_scope import own_refusal
+
+    # The global header in the gap changes every member after it, so the re-walk
+    # goes on to the end, where no held entry is left past the last member.
+    data = _gap_then_members({"uname": "mid"}, compress=codec == "gzip")
+    unlimited = _limited_listing(data, ListingLimits())[0]
+
+    original_rewalk = TarReader._rewalk
+    original_reread = TarReader._reread_reached_chain
+    held_lists: list[Any] = []
+    confirmed: list[str] = []
+
+    def rewalk(self: Any, walker: Any, salvage: Any, held: Any, *args: Any) -> Any:
+        held_lists.append(held)
+        try:
+            return original_rewalk(self, walker, salvage, held, *args)
+        finally:
+            held_lists.pop()
+
+    def reread(self: Any, walker: Any, offset: int) -> bool:
+        held = held_lists[-1]
+        if not confirmed and held and held[-1].found.offset < offset:
+            confirmed.extend(
+                item.entry.name.decode()
+                for item in held
+                if item.entry.data_end <= offset
+            )
+            raise own_refusal(
+                ResourceLimitError("the test's refusal"), self._nest.refusal_stamp
+            )
+        return original_reread(self, walker, offset)
+
+    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
+    monkeypatch.setattr(TarReader, "_reread_reached_chain", reread)
+    config = ArchiveyConfig(
+        listing_limits=ListingLimits(max_metadata_bytes=1 << 20),
+        decoder_limits=DecoderLimits(max_ratio=None),
+    )
+    limited: list[str] = []
+    with (
+        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        limited.extend(member.name for member, _ in reader.stream_members())
+    assert confirmed
+    assert limited == unlimited[: len(limited)]
+    assert set(confirmed) <= set(limited)
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+@pytest.mark.parametrize("cap", [40, 64, 100, 200])
+def test_a_first_pass_refusal_before_any_held_member_still_searches_the_gap(
+    codec: str | None, cap: int
+) -> None:
+    """A listing limit that refuses in the first pass after its first gap, before
+    any member is held (the charge for the first found offset past the gap), still
+    lets the second pass search that gap: the members first in archive order win,
+    and the listing ends in the limit's error (review C20 on #1889: only ``a`` and
+    ``liar1`` were listed at a 40-byte cap, where a one-pass walk lists ``s0`` to
+    ``s4``)."""
+    data = _two_gaps()
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    unlimited = _limited_listing(data, ListingLimits())[0]
+    limited, error = _limited_listing(data, ListingLimits(max_metadata_bytes=cap))
+    assert isinstance(error, ResourceLimitError)
+    assert limited == unlimited[: len(limited)]
+    assert "s0" in limited
+
+
+def _nested_listing(
+    data: bytes, limits: ListingLimits
+) -> tuple[list[str], ArchiveyError | None]:
+    """The names a salvage listing of ``data``, read as the one member of an outer
+    tar opened under ``limits`` (``open_archive(parent=)``), yields, and the error
+    that ends it, if any."""
+    outer_tar = io.BytesIO()
+    with tarfile.open(fileobj=outer_tar, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        info = tarfile.TarInfo("inner.tar")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    outer_tar.seek(0)
+    config = ArchiveyConfig(
+        listing_limits=limits, decoder_limits=DecoderLimits(max_ratio=None)
+    )
+    out: list[str] = []
+    with (
+        open_archive(outer_tar, seekable_members=True, config=config) as outer,
+        outer.open("inner.tar") as member,
+        open_archive(member, parent=outer, salvage=True) as nested,
+    ):
+        try:
+            out.extend(m.name for m, _ in nested.stream_members())
+        except ArchiveyError as exc:
+            return out, exc
+    return out, None
+
+
+@pytest.mark.parametrize("count", [3, 6, 12, 20])
+def test_a_nest_member_limit_in_salvage_lists_what_the_archive_alone_lists(
+    count: int,
+) -> None:
+    """A nest's ``max_members`` refusing a salvage listing is one of archivey's
+    shared limits: the first pass keeps its prefix and the second pass searches its
+    gaps, so the nested listing is the one the archive alone lists under the same
+    count (review K14 on #1889: the nest limits were not marked as archivey's own)."""
+    data = _two_gaps()
+    alone, alone_error = _limited_listing(data, ListingLimits(max_members=count))
+    nested, nested_error = _nested_listing(data, ListingLimits(max_members=count + 1))
+    assert isinstance(alone_error, ResourceLimitError)
+    assert isinstance(nested_error, ResourceLimitError)
+    assert nested == alone
+
+
+def _salvage_listing(
+    data: bytes, config: ArchiveyConfig
+) -> tuple[list[str], ArchiveyError | None]:
+    """The names a salvage listing of ``data`` under ``config`` yields, and the
+    error that ends it, if any."""
+    out: list[str] = []
+    with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        try:
+            out.extend(member.name for member, _ in reader.stream_members())
+        except ArchiveyError as exc:
+            return out, exc
+    return out, None
+
+
+@pytest.mark.parametrize("cap", ["max_decoded_bytes", "max_nest_decoded_bytes"])
+@pytest.mark.parametrize("factor", [1.2, 1.5])
+def test_a_decode_cap_in_salvage_of_an_inner_archive_lists_what_it_alone_lists(
+    cap: str, factor: float
+) -> None:
+    """A decode cap refusing the salvage listing of a ``.deb``'s damaged
+    ``data.tar.gz``, which archivey opens inside the package, is the TAR's own
+    refusal although the package's level may make it on the TAR's behalf: the
+    nested listing is the one the ``.tar.gz`` alone lists under the same cap,
+    members the second pass finds in a gap included (review K19 on #1889: the
+    package's ``max_decoded_bytes`` count stamped it as the package's, and the
+    TAR's walk stopped at its first refusal)."""
+    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+
+    data = _two_gaps()
+    compressed = gzip.compress(data, 1)
+    bound = int(len(data) * factor)
+    config = (
+        ArchiveyConfig(
+            listing_limits=ListingLimits(max_decoded_bytes=bound),
+            decoder_limits=DecoderLimits(max_ratio=None),
+        )
+        if cap == "max_decoded_bytes"
+        else ArchiveyConfig(
+            decoder_limits=DecoderLimits(max_ratio=None, max_nest_decoded_bytes=bound)
+        )
+    )
+    alone, alone_error = _salvage_listing(compressed, config)
+    raw = _ar(
+        (b"debian-binary", b"2.0\n"),
+        (b"control.tar", _deb_tar([("./control", CONTROL)])),
+        (b"data.tar.gz", compressed),
+    )
+    nested, nested_error = _salvage_listing(raw, config)
+    assert "s0" in alone  # inside liar1's claim: found by the second pass
+    assert [name for name in nested if name != "DEBIAN/control"] == alone
+    assert type(nested_error) is type(alone_error)
+
+
+def test_a_stamped_refusal_pickles_and_copies() -> None:
+    """A refusal of a nest's limits is the caller's once it leaves: it pickles and
+    deep-copies like any exception, and such a copy is no longer the reader's own
+    (review K16 on #1889: the stamp held the nest's account, with its lock and
+    closure). A shallow copy keeps the stamp and stays the reader's own (review C26)."""
+    import copy
+    import pickle
+
+    from archivey.internal.callback_scope import is_own_refusal
+
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("x", "y"):
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    out.seek(0)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    with (
+        open_archive(out, config=config) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        reader.members_report()
+    refusal = info.value
+    stamp = reader._nest.refusal_stamp  # type: ignore[attr-defined]
+    assert is_own_refusal(refusal, stamp)
+    for copied in (pickle.loads(pickle.dumps(refusal)), copy.deepcopy(refusal)):
+        assert type(copied) is type(refusal)
+        assert str(copied) == str(refusal)
+        assert not is_own_refusal(copied, stamp)
+    # A shallow copy holds the same token, so it stays the reader's own (review C26).
+    shallow = copy.copy(refusal)
+    assert shallow is not refusal
+    assert is_own_refusal(shallow, stamp)
+
+
+def test_a_nest_limit_is_one_of_archiveys_own_refusals() -> None:
+    """Every nest total refuses with an error stamped with the stamp of the reader
+    whose draw refused, which a salvage walk of that reader recovers from like the
+    listing limits (review K14 on #1889), and no other reader's walk does, even one
+    of the same nest (review C27)."""
+    from archivey.internal.callback_scope import is_own_refusal
+    from archivey.internal.nesting import NestAccount, NestDraws
+
+    account = NestAccount(lambda: None)
+    tight = ArchiveyConfig(decoder_limits=DecoderLimits(max_nest_decoded_bytes=1))
+    ours, theirs = (
+        NestDraws(account, root=tight, own=tight, judges_ratio=False) for _ in "ab"
+    )
+    with pytest.raises(ResourceLimitError) as info:
+        ours._draw_bytes(2)
+    assert is_own_refusal(info.value, ours.refusal_stamp)
+    assert not is_own_refusal(info.value, theirs.refusal_stamp)
+    assert not is_own_refusal(ResourceLimitError("a caller's"), ours.refusal_stamp)
+
+
+def _genuine_refusal() -> ResourceLimitError:
+    """A real refusal of another reader's listing limits, stamped as that reader's
+    own where it was raised: what an application may hold and pass on
+    (review C21 on #1889)."""
+    from archivey.internal.callback_scope import is_own_refusal
+
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("x", "y"):
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    out.seek(0)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    with (
+        open_archive(out, config=config) as other,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        other.members_report()
+    assert is_own_refusal(info.value, other._nest.refusal_stamp)  # type: ignore[attr-defined]
+    return info.value
+
+
+def _stop(kind: str) -> ResourceLimitError:
+    """The ``ResourceLimitError`` a caller's code raises: one it made itself, or
+    another reader's real refusal it passes on."""
+
+    class Stop(ResourceLimitError):
+        pass
+
+    return Stop("the caller stops here") if kind == "own" else _genuine_refusal()
+
+
+@pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once(
+    kind: str,
+) -> None:
+    """A ``ResourceLimitError`` out of the caller's ``on_diagnostic`` callback is
+    the caller's, not a listing limit: it leaves the read where it is raised,
+    while the first pass holds members, without a second pass or more callbacks
+    (review C11 on #1889). So is another reader's real refusal the callback passes
+    on (review C21)."""
+    stop = _stop(kind)
+    calls_after: list[object] = []
+    raised = False
+
+    def callback(diagnostic: object) -> None:
+        nonlocal raised
+        if raised:
+            calls_after.append(diagnostic)
+            return
+        offset = getattr(getattr(diagnostic, "context", None), "offset", None)
+        if isinstance(offset, int) and offset > 15_000_000:
+            raised = True
+            raise stop
+
+    with (
+        open_archive(
+            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+        ) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        reader.members_report()
+    assert raised
+    assert info.value is stop
+    assert calls_after == []
+
+
+def test_a_callbacks_refusal_of_the_same_nest_leaves_the_read_at_once() -> None:
+    """A real refusal of this reader's own nest that the caller's ``on_diagnostic``
+    passes on (a reader it opens with ``parent=`` hits its own tighter limit) still
+    leaves the read at once: an exception out of the callback stops the operation,
+    as the errors page promises (review C25 on #1889: 20 more members came
+    first)."""
+    from archivey.internal.callback_scope import is_own_refusal
+
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("x", "y"):
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    tight = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    outer_box: list[Any] = []
+    raised: list[BaseException] = []
+    calls_after: list[object] = []
+
+    def callback(diagnostic: object) -> None:
+        if raised:
+            calls_after.append(diagnostic)
+            return
+        offset = getattr(getattr(diagnostic, "context", None), "offset", None)
+        if isinstance(offset, int) and offset > 15_000_000:
+            inner.seek(0)
+            try:
+                with open_archive(inner, config=tight, parent=outer_box[0]) as child:
+                    child.members_report()
+            except ResourceLimitError as exc:
+                raised.append(exc)
+                raise
+
+    yielded_after: list[str] = []
+    with (
+        open_archive(
+            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+        ) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        outer_box.append(reader)
+        for member, _ in reader.stream_members():
+            if raised:
+                yielded_after.append(member.name)
+    assert raised
+    assert info.value is raised[0]
+    assert yielded_after == []
+    assert calls_after == []
+    # The child's refusal, of the same nest, is not the outer reader's own.
+    assert not is_own_refusal(raised[0], reader._nest.refusal_stamp)  # type: ignore[attr-defined]
+
+
+def _same_nest_refusal(outer: Any) -> ResourceLimitError:
+    """A real refusal of ``outer``'s own nest: a two-member TAR that a reader opened
+    with ``parent=outer`` and ``max_members=1`` refuses."""
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("x", "y"):
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    inner.seek(0)
+    tight = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    try:
+        with open_archive(inner, config=tight, parent=outer) as child:
+            child.members_report()
+    except ResourceLimitError as exc:
+        return exc
+    raise AssertionError("the child reader did not refuse")
+
+
+@pytest.mark.parametrize("door", ["handler", "source"])
+def test_a_same_nest_refusal_the_callers_code_relays_leaves_the_read_at_once(
+    door: str,
+) -> None:
+    """A real refusal of another reader of this same nest (one opened with
+    ``parent=``) that an application's logging handler or the caller's own stream
+    passes on leaves the read at once, as one out of a callback does: salvage
+    recovers only a refusal of its own reader's limits (review C27 on #1889: 20
+    and 18 more members came first)."""
+    from archivey.internal.callback_scope import is_own_refusal
+
+    outer_box: list[Any] = []
+    raised: list[BaseException] = []
+
+    def relay() -> None:
+        raised.append(_same_nest_refusal(outer_box[0]))
+        raise raised[0]
+
+    class Handler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if not raised and "15817728" in record.getMessage():
+                relay()
+
+    class Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            if door == "source" and not raised and self.tell() > 15_000_000:
+                relay()
+            return super().read(size)
+
+        def readinto(self, buffer: Any, /) -> int:
+            data = self.read(len(buffer))
+            buffer[: len(data)] = data
+            return len(data)
+
+    handler = Handler(logging.INFO)
+    logger = logging.getLogger("archivey")
+    if door == "handler":
+        logger.addHandler(handler)
+    yielded_after: list[str] = []
+    try:
+        with (
+            open_archive(Source(_two_gaps()), salvage=True) as reader,
+            pytest.raises(ResourceLimitError) as info,
+        ):
+            outer_box.append(reader)
+            for member, _ in reader.stream_members():
+                if raised:
+                    yielded_after.append(member.name)
+    finally:
+        logger.removeHandler(handler)
+    assert raised
+    assert info.value is raised[0]
+    assert yielded_after == []
+    # The child's own refusal, of the same nest: not the outer reader's own.
+    assert not is_own_refusal(raised[0], reader._nest.refusal_stamp)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_logging_handlers_limit_error_leaves_the_read_at_once(kind: str) -> None:
+    """A ``ResourceLimitError`` out of an application's logging handler is the
+    caller's, as one out of a callback is: it leaves the read where it is raised,
+    with no more members or log records (review C13 on #1889: 20 more members and
+    20 more records came first). So is another reader's real refusal the handler
+    passes on (review C21: 20 more members came first)."""
+    stop = _stop(kind)
+    records_after: list[logging.LogRecord] = []
+    raised = False
+
+    class Handler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            nonlocal raised
+            if raised:
+                records_after.append(record)
+                return
+            if "15817728" in record.getMessage():
+                raised = True
+                raise stop
+
+    handler = Handler(logging.INFO)
+    logger = logging.getLogger("archivey")
+    logger.addHandler(handler)
+    yielded_after: list[str] = []
+    try:
+        with (
+            open_archive(io.BytesIO(_two_gaps()), salvage=True) as reader,
+            pytest.raises(ResourceLimitError) as info,
+        ):
+            for member, _ in reader.stream_members():
+                if raised:
+                    yielded_after.append(member.name)
+    finally:
+        logger.removeHandler(handler)
+    assert raised
+    assert info.value is stop
+    assert records_after == []
+    assert yielded_after == []
+
+
+@pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_log_record_factorys_limit_error_leaves_the_read_at_once(kind: str) -> None:
+    """A ``ResourceLimitError`` out of an application's log record factory, which
+    runs before any handler, leaves the read at once: one the factory made carries
+    no stamp, and another reader's real refusal carries that reader's nest's stamp,
+    not this one's (review C24 on #1889: 20 more members and 20 more factory calls
+    came first)."""
+    stop = _stop(kind)
+    made = logging.getLogRecordFactory()
+    calls_after: list[str] = []
+    raised = False
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        nonlocal raised
+        record = made(*args, **kwargs)
+        if not record.name.startswith("archivey"):
+            return record
+        if raised:
+            calls_after.append(record.getMessage())
+        elif "15817728" in record.getMessage():
+            raised = True
+            raise stop
+        return record
+
+    logging.setLogRecordFactory(factory)
+    yielded_after: list[str] = []
+    try:
+        with (
+            open_archive(io.BytesIO(_two_gaps()), salvage=True) as reader,
+            pytest.raises(ResourceLimitError) as info,
+        ):
+            for member, _ in reader.stream_members():
+                if raised:
+                    yielded_after.append(member.name)
+    finally:
+        logging.setLogRecordFactory(made)
+    assert raised
+    assert info.value is stop
+    assert calls_after == []
+    assert yielded_after == []
+
+
+@pytest.mark.parametrize("kind", ["own", "relayed"])
+def test_a_callers_sources_limit_error_leaves_the_read_at_once(kind: str) -> None:
+    """A ``ResourceLimitError`` raised by the caller's own seekable stream, outside
+    any callback, is the caller's: it leaves the read where it is raised, while the
+    first pass holds members, with no more members after it (review C18 on #1889:
+    eight more members came first). So is another reader's real refusal the stream
+    passes on (review C21: 18 more members came first). Only a refusal of this
+    reader's own listing or decoder limits is recovered from."""
+    stop = _stop(kind)
+    data = _two_gaps()
+    raised = False
+
+    class Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            nonlocal raised
+            if not raised and self.tell() > 15_000_000:
+                raised = True
+                raise stop
+            return super().read(size)
+
+        def readinto(self, buffer: Any, /) -> int:
+            data = self.read(len(buffer))
+            buffer[: len(data)] = data
+            return len(data)
+
+    yielded_after: list[str] = []
+    with (
+        open_archive(Source(data), salvage=True) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        for member, _ in reader.stream_members():
+            if raised:
+                yielded_after.append(member.name)
+    assert raised
+    assert info.value is stop
+    assert yielded_after == []
+
+
+def test_an_fsspec_file_systems_relayed_refusal_leaves_the_read_at_once() -> None:
+    """Another reader's real refusal that an fsspec file system's range read
+    passes on carries that reader's nest's stamp, not this one's: it leaves the
+    salvage read at once, with no more members after it (review C23 on #1889: 24
+    more members came first)."""
+    fsspec = pytest.importorskip("fsspec")
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    stop = _genuine_refusal()
+    raised = False
+
+    class Relaying(MemoryFileSystem):
+        def cat_file(
+            self, path: str, start: Any = None, end: Any = None, **kw: Any
+        ) -> Any:
+            nonlocal raised
+            if not raised and start is not None and start > 15_000_000:
+                raised = True
+                raise stop
+            return super().cat_file(path, start=start, end=end, **kw)
+
+    fs = Relaying(skip_instance_cache=True)
+    fs.store = {}
+    fs.pipe("/c23/a.tar", _two_gaps())
+    of = fsspec.core.OpenFile(fs, "/c23/a.tar")
+    yielded_after: list[str] = []
+    with (
+        open_archive(of, salvage=True) as reader,
+        pytest.raises(ResourceLimitError) as info,
+    ):
+        for member, _ in reader.stream_members():
+            if raised:
+                yielded_after.append(member.name)
+    assert raised
+    assert info.value is stop
+    assert yielded_after == []
+
+
+class _Unwritable(RuntimeError):
+    """A caller's exception that refuses new attributes with a ``TypeError``,
+    raises on reading one it lacks, and hides its ``__dict__`` behind a property
+    that raises (review C17 on #1889)."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise TypeError("no new attributes")
+
+    def __getattribute__(self, name: str) -> object:
+        if name.startswith("_archivey"):
+            raise TypeError("no such attribute")
+        return super().__getattribute__(name)
+
+    @property
+    def __dict__(self) -> dict[str, object]:  # type: ignore[override]
+        raise TypeError("no __dict__")
+
+
+def test_a_callbacks_exception_that_refuses_attributes_propagates_as_itself() -> None:
+    """An exception out of a caller's callback whose type refuses attribute writes,
+    or reads, propagates as itself: archivey marks where it came from without the
+    type's attribute hooks (review C14 on #1889: a ``TypeError`` from the
+    exception's ``__setattr__`` propagated in its place)."""
+    raised: list[BaseException] = []
+
+    def callback(diagnostic: object) -> None:
+        exc = _Unwritable("the caller stops here")
+        raised.append(exc)
+        raise exc
+
+    with (
+        open_archive(
+            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+        ) as reader,
+        pytest.raises(_Unwritable) as caught,
+    ):
+        reader.members_report()
+    assert caught.value is raised[0]
+
+
+def test_reading_and_setting_archiveys_marks_calls_no_attribute_hook() -> None:
+    """Every mark archivey keeps on an exception, which may be a caller's, is read
+    and set without the exception type's attribute hooks (review C14 on #1889)."""
+    from archivey.internal.reader_state import is_closed_reader_error
+    from archivey.internal.streams.callers_source import (
+        from_callers_source,
+        from_source_callback,
+        mark_source_callback,
+    )
+
+    exc = _Unwritable("the caller's")
+    for read in (
+        is_closed_reader_error,
+        from_callers_source,
+        from_source_callback,
+    ):
+        assert read(exc) is False
+    mark_source_callback(exc)
+    assert from_source_callback(exc) is True
+    assert from_callers_source(exc) is True
+
+
+class _HookedDict(dict):
+    """A ``__dict__`` whose own methods raise: archivey's marks must not call them."""
+
+    def get(self, *args: object) -> object:
+        raise TypeError("the dict's get hook ran")
+
+    def __getitem__(self, key: object) -> object:
+        raise TypeError("the dict's getitem hook ran")
+
+    def __setitem__(self, key: object, value: object) -> None:
+        raise TypeError("the dict's setitem hook ran")
+
+
+def test_marks_call_no_hook_of_an_exceptions_dict_subclass() -> None:
+    """An exception whose ``__dict__`` is a ``dict`` subclass still propagates as
+    itself out of a callback, and its marks and stamps are read and set without
+    that subclass's methods (review K15 on #1889)."""
+    from archivey.internal.callback_scope import (
+        has_mark,
+        is_own_refusal,
+        own_refusal,
+        set_mark,
+        user_callback,
+    )
+
+    exc = ValueError("the caller's")
+    exc.__dict__ = _HookedDict()
+    assert has_mark(exc, "_some_mark") is False
+    set_mark(exc, "_some_mark")
+    assert has_mark(exc, "_some_mark") is True
+    # No ``match=``: pytest reads ``__notes__`` off the exception to match, and on
+    # PyPy every attribute read goes through the ``__dict__``'s own ``__getitem__``.
+    with pytest.raises(ValueError) as info, user_callback():
+        raise exc
+    assert info.value is exc
+    owner = object()
+    assert is_own_refusal(exc, owner) is False
+    assert own_refusal(exc, owner) is exc
+    # It left a callback, so it is not the reader's own even with the stamp (C25).
+    assert is_own_refusal(exc, owner) is False
+    fresh = ValueError("archivey's")
+    fresh.__dict__ = _HookedDict()
+    assert own_refusal(fresh, owner) is fresh
+    assert is_own_refusal(fresh, owner) is True
 
 
 def _member(name: str, content: bytes) -> bytes:
@@ -2899,9 +4015,10 @@ def _rejected_chains(count: int) -> bytes:
 @pytest.mark.parametrize("codec", ["plain", "gz"])
 def test_the_headers_a_search_finds_are_charged_to_the_listing(codec: str) -> None:
     """The offsets of the headers the searches find, kept for the second pass to
-    confirm from, count against ``max_metadata_bytes``, and only a codec walk past
-    its first gap keeps them (review K16 on #1774): a flood of chains that make no
-    member cannot grow memory the listing limits do not see."""
+    confirm from, count against ``max_metadata_bytes``, and only a walk past its
+    first gap keeps them (review K16 on #1774): a flood of chains that make no
+    member cannot grow memory the listing limits do not see. A plain tar keeps
+    them as a gzip one does: both follow the two-pass rule."""
     data = (
         _member("a", b"abc")
         + b"\x01" * BLOCKSIZE
@@ -2912,17 +4029,9 @@ def test_the_headers_a_search_finds_are_charged_to_the_listing(codec: str) -> No
         + bytes(2 * BLOCKSIZE)
     )
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=64 << 10))
-    if codec == "plain":
-        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
-            # The listing ends in the damage it searched past, as every salvage
-            # listing does.
-            error = reader.members_report().error
-        assert isinstance(error, CorruptionError)
-        return
+    source = data if codec == "plain" else gzip.compress(data, 1)
     with (
-        open_archive(
-            io.BytesIO(gzip.compress(data, 1)), salvage=True, config=config
-        ) as reader,
+        open_archive(io.BytesIO(source), salvage=True, config=config) as reader,
         pytest.raises(ResourceLimitError, match="headers the salvage search found"),
     ):
         reader.members_report()
@@ -2951,3 +4060,421 @@ def test_the_rewalk_confirms_a_member_holding_a_tar_as_the_one_pass_does() -> No
     plain = _salvage_snapshot(out)
     assert ("B.tar", "G", len(inner), (True, False)) in plain[0]
     assert _salvage_snapshot(gzip.compress(out, 1)) == plain
+
+
+# ---------------------------------------------------------------------------
+# Two passes on every random-access walk: a plain tar walks as a codec stream does
+# ---------------------------------------------------------------------------
+
+
+def _header_inside_a_member(*, inner: bool = True, tail: bool = False) -> bytes:
+    """``a``, a damaged block, ``liar`` claiming 20 MiB, then ``m1`` (10 MB) whose
+    data holds a tar header 1 MB in, ``m2``, ``m3`` (12 MB), with ``tail`` a
+    one-byte ``tail``, and the end marker. ``liar``'s claim ends inside ``m3``'s
+    data, so the first pass leaves the range before the last 4 MiB of that claim
+    to the second pass: ``m1`` lies wholly inside it, and the header inside
+    ``m1``'s data lies more than 4 MiB before ``m1``'s end. Without ``inner``,
+    ``m1``'s data holds no header: the second pass checks all of it to confirm
+    ``m1``."""
+    rng = random.Random(3)
+    liar = tarfile.TarInfo("liar")
+    liar.size = 20 << 20
+    body = rng.randbytes(1_000_448)
+    if inner:
+        body += _member("inside", b"inner data")
+    body += rng.randbytes(10_000_000 - len(body))
+    return (
+        _member("a", b"a")
+        + b"\x01" * BLOCKSIZE
+        + liar.tobuf(tarfile.USTAR_FORMAT)
+        + _member("m1", body)
+        + _member("m2", rng.randbytes(1_000))
+        + _member("m3", rng.randbytes(12_000_000))
+        + (_member("tail", b"t") if tail else b"")
+        + bytes(2 * BLOCKSIZE)
+    )
+
+
+def _capped_snapshot(source: bytes, cap: int) -> tuple[list[str], list[str]]:
+    """The names a salvage listing under ``max_search_bytes=cap`` lists, and the
+    reasons of its ``ARCHIVE_REGION_SKIPPED`` records."""
+    config = ArchiveyConfig(
+        salvage_limits=SalvageLimits(max_search_bytes=cap),
+        decoder_limits=DecoderLimits(max_ratio=None),
+    )
+    with open_archive(io.BytesIO(source), salvage=True, config=config) as reader:
+        names = [m.name for m in reader.members_report().members]
+        reasons = [
+            d.context.reason
+            for d in reader.diagnostics.retained
+            if isinstance(d.context, RegionSkippedContext)
+        ]
+    return names, reasons
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_the_second_pass_counts_the_bytes_its_look_checks(codec: str | None) -> None:
+    """The second pass's look through ``m1``'s 10 MB of data, to the block after
+    it, checks each block as the search would: those bytes count against
+    ``max_search_bytes``, on a plain file, which seeks past them otherwise, and on
+    a codec stream alike (review C2 on #1889). Under an 8 MiB cap, about 5 MiB of
+    which the first pass spends, the look runs out inside ``m1``'s data: ``m1``
+    is listed, and nothing after it."""
+    data = _header_inside_a_member(inner=False)
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    names, reasons = _capped_snapshot(data, 8 << 20)
+    assert reasons[-1] == "search_limit"
+    assert names == ["a", "liar", "m1"]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_header_the_look_found_is_listed_at_the_exact_cap(codec: str | None) -> None:
+    """The second pass's look through ``m1``'s data finds ``inside`` and counts the
+    bytes it checked, through that header. The search that goes on from there
+    does not count them again: under a cap of exactly what the walk examined to
+    reach ``inside`` (5,228,032 bytes for the first pass and the gap's first
+    search, 1,000,960 for the look), ``inside`` is listed (review C8 on #1889:
+    the search counted the look's bytes again and stopped before them)."""
+    data = _header_inside_a_member(tail=True)
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    names, reasons = _capped_snapshot(data, 5_228_032 + 1_000_960)
+    assert reasons[-1] == "search_limit"
+    assert names == ["a", "liar", "m1", "inside"]
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_second_pass_stopped_by_the_cap_lists_nothing_after_it(
+    codec: str | None,
+) -> None:
+    """The cap stops the second pass's search inside ``m1``'s data, after
+    ``inside``: ``tail``, which the first pass found past the gap, lies after that
+    point and is not listed, as the search-limit record says (review C1 on
+    #1889)."""
+    data = _header_inside_a_member(tail=True)
+    if codec == "gzip":
+        data = gzip.compress(data, 1)
+    names, reasons = _capped_snapshot(data, 15 << 19)
+    assert reasons[-1] == "search_limit"
+    assert names == ["a", "liar", "m1", "inside"]
+
+
+def test_a_plain_tar_lists_a_header_inside_a_member_as_the_gzip_tar_does() -> None:
+    """Every random-access salvage walk follows the two-pass rule, a plain file's
+    too (davi, 2026-11-26): a header inside a member's data, in the range the
+    second pass searches and more than 4 MiB before that member's end, is listed
+    from the plain tar as from the gzip one (recall first). Before, the plain
+    walk sought back to the member, confirmed it and skipped the header."""
+    data = _header_inside_a_member()
+    plain = _salvage_snapshot(data)
+    assert "inside" in [name for name, *_ in plain[0]]
+    assert _salvage_snapshot(gzip.compress(data, 1)) == plain
+
+
+@pytest.mark.parametrize("deb", [False, True])
+def test_a_plain_tar_walk_seeks_past_a_found_members_data(deb: bool) -> None:
+    """A plain file's first pass looks at the block after a found member's data
+    with a seek, keeping only the hold before it: it does not read the data it
+    passes. ``liar`` claims 200 MiB of a file that holds 64 MiB of members, so a
+    read through would read the whole file twice. A deb's plain data tar, read
+    through a view of the file, seeks the same (review C3 on #1889)."""
+    rng = random.Random(5)
+    liar = tarfile.TarInfo("liar")
+    liar.size = 200 << 20
+    data = (
+        _member("a", b"a")
+        + b"\x01" * BLOCKSIZE
+        + liar.tobuf(tarfile.USTAR_FORMAT)
+        + b"".join(_member(f"m{i}", rng.randbytes(1 << 20)) for i in range(64))
+        + bytes(2 * BLOCKSIZE)
+    )
+    if deb:
+        data = _as_deb(data)
+    source = _ReadCounting(data)
+    with open_archive(source, salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    if deb:
+        names = [name.removeprefix("data.tar/") for name in names]
+        names = names[names.index("a") :]
+    assert names[:2] == ["a", "liar"] and names[-1] == "m63"
+    assert source.read_bytes < 0.2 * len(data), source.read_bytes / len(data)
+
+
+class _ReadCounting(io.BytesIO):
+    """A stream that counts the bytes read from it, by every read method."""
+
+    read_bytes = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        out = super().read(size)
+        self.read_bytes += len(out)
+        return out
+
+    def read1(self, size: int | None = -1, /) -> bytes:
+        out = super().read1(size)
+        self.read_bytes += len(out)
+        return out
+
+    def readinto(self, buffer: Any, /) -> int:
+        got = super().readinto(buffer)
+        self.read_bytes += got
+        return got
+
+
+@pytest.mark.parametrize(("held", "ahead"), [(4096, 500), (1 << 20, 8 << 20)])
+def test_a_window_skip_keeps_the_held_bytes_its_hold_covers(
+    held: int, ahead: int
+) -> None:
+    """``_Window.skip_to`` keeps the last ``keep`` bytes before where it stops,
+    held ones included: a skip a little past the held bytes, or past the stream's
+    end, gives back none of what it already held (review A1 on #1774: it dropped
+    them, so the second pass lost members inside the hold and the first pass
+    searched again over bytes it had)."""
+    data = bytes(range(256)) * 4096  # 1 MiB
+    inner = _SeekCounting(data)
+    window = tar_parser._Window(
+        inner,  # type: ignore[arg-type]
+        0,
+        head=b"",
+        seekable=False,
+    )
+    window.peek(0, held)
+    end = window.end
+    window.skip_to(end + ahead, keep=4096)
+    stop = min(end + ahead, len(data))
+    assert (window.start, window.end) == (stop - 4096, stop)
+    assert window.peek(stop - 4096, 4096) == data[stop - 4096 : stop]
+
+
+def test_a_deb_closes_the_views_of_its_tars(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deb on a plain file reads its control and data tars through seekable
+    views of the file (``_TakenView``); closing the reader closes them, rather
+    than leaving them to the garbage collector (review A2 on #1774)."""
+    from archivey import formats
+
+    views: list[io.RawIOBase] = []
+    original = formats._TakenView.__init__
+
+    def record(self: io.RawIOBase, *args: object) -> None:
+        original(self, *args)  # type: ignore[arg-type]
+        views.append(self)
+
+    monkeypatch.setattr(formats._TakenView, "__init__", record)
+    data = _as_deb(_member("a", b"a") + bytes(2 * BLOCKSIZE))
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        reader.members()
+    assert len(views) == 2
+    assert all(view.closed for view in views)
+
+
+def test_a_plain_files_window_keeps_only_bounded_slices_it_still_holds() -> None:
+    """The slices a plain file's window keeps (``_FileSpan``) are the search
+    windows and look steps it reads again: a larger read, such as a long PAX
+    header's, is not kept, and a slice the window has moved past is dropped (review
+    C5 on #1889). Each kept slice holds only what it read."""
+    data = random.Random(1).randbytes(16 << 20)
+    span = tar_parser._FileSpan(io.BytesIO(data), 0, len(data))
+    assert span[0 : 8 << 20] == data[: 8 << 20]
+    assert span[100 : WINDOW_SIZE + 100] == data[100 : WINDOW_SIZE + 100]
+    assert span[3 << 20 : (3 << 20) + 4096] == data[3 << 20 : (3 << 20) + 4096]
+
+    def kept() -> int:
+        return sum(len(held) for _, held in span._slices)
+
+    assert kept() <= WINDOW_SIZE + 4096
+    del span[: 2 << 20]
+    assert kept() == 4096
+    assert span[(1 << 20) : (1 << 20) + 10] == data[(3 << 20) : (3 << 20) + 10]
+
+
+def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_of_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The re-walk after each gap finds where its held members start without
+    looking at every held member before them: over many gaps the walk looks at
+    each held member a bounded number of times, not once per gap (review C6 on
+    #1889)."""
+    from archivey.internal.backends import tar_reader
+
+    rng = random.Random(11)
+    gaps, per_gap = 24, 40
+    data = _member("a", b"a")
+    for unit in range(gaps):
+        start = len(data) + BLOCKSIZE
+        data += b"\x01" * BLOCKSIZE + _header(f"liar{unit}", (9 << 19) - BLOCKSIZE)
+        data += rng.randbytes(1 << 20)
+        data += b"".join(_member(f"u{unit}m{i}", b"x" * 100) for i in range(per_gap))
+        data += rng.randbytes(start + (9 << 19) + 4096 - len(data))
+    data += bytes(2 * BLOCKSIZE)
+
+    looks = 0
+    original = tar_reader._Held
+
+    class Counting(original):  # type: ignore[valid-type,misc]
+        def __getattribute__(self, name: str) -> object:
+            nonlocal looks
+            if name == "found":
+                looks += 1
+            return super().__getattribute__(name)
+
+    monkeypatch.setattr(tar_reader, "_Held", Counting)
+    with open_archive(io.BytesIO(data), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    held = sum(name.startswith("u") for name in names)
+    assert held >= (gaps - 1) * per_gap
+    assert looks < 8 * held, looks / held
+
+
+def test_a_deb_closes_the_view_of_a_tar_whose_first_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A view of a deb's tar (``_TakenView``) whose first read fails, before its
+    reader is built, is closed all the same (review C7 on #1889)."""
+    from archivey import formats
+
+    views: list[io.RawIOBase] = []
+    original = formats._TakenView.__init__
+
+    def record(self: io.RawIOBase, *args: object) -> None:
+        original(self, *args)  # type: ignore[arg-type]
+        views.append(self)
+
+    def fail(self: io.RawIOBase, size: int | None = -1, /) -> bytes:
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(formats._TakenView, "__init__", record)
+    monkeypatch.setattr(formats._TakenView, "read", fail)
+    data = _as_deb(_member("a", b"a") + bytes(2 * BLOCKSIZE))
+    with (
+        pytest.raises((ArchiveyError, OSError)),
+        open_archive(io.BytesIO(data), salvage=True) as reader,
+    ):
+        reader.members()
+    assert views
+    assert all(view.closed for view in views)
+
+
+class _ShortReads(_ReadCounting):
+    """A seekable stream whose reads return at most 777 bytes, as
+    ``RawIOBase.read`` allows before the end."""
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if size is None or size < 0 or size > 777:
+            size = 777
+        return super().read(size)
+
+    def read1(self, size: int | None = -1, /) -> bytes:
+        return self.read(size)
+
+    def readinto(self, buffer: Any, /) -> int:
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+def test_a_plain_tar_from_a_short_reading_source_lists_the_same() -> None:
+    """A plain file's window reads a slice again until it has the bytes or the
+    file ends: a source whose reads come back short lists what a full-count one
+    lists (review K2 on #1889: one short read lost ``inside``)."""
+    data = _header_inside_a_member()
+    with open_archive(_ShortReads(data), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    assert names == [name for name, *_ in _salvage_snapshot(data)[0]]
+    assert "inside" in names
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -> None:
+    """The TAR header search returns the first block from ``start`` and before
+    ``stop`` that has the ``ustar`` magic or a text checksum field and passes the
+    search's checks, whatever stretch of the window it lies in: the scans go a
+    stretch at a time and stop at the first hit (C5 follow-up to #1889). Checked
+    against a block-by-block scan over windows of headers (ustar, v7, and ustar
+    with a base-256 checksum, which only the ustar scan finds), text and random
+    blocks. Fails with the ustar scan disabled (``_ustar_at`` returning ``None``;
+    review K2 on #1893)."""
+    from archivey.internal.backends.tar_parser import (
+        passes_header_search,
+        tar_header_search,
+    )
+
+    rng = random.Random(seed)
+    blocks = []
+    dense = rng.choice([0.002, 0.02, 0.1])
+    for i in range(rng.randrange(1, 400)):
+        roll = rng.random()
+        if roll < dense:
+            blocks.append(_header(f"u{i}", rng.randrange(0, 1 << 20)))
+        elif roll < 2 * dense:
+            blocks.append(_as_v7(_header(f"v{i}", rng.randrange(0, 1 << 20))))
+        elif roll < 3 * dense:
+            # Only the ustar scan finds it: a base-256 checksum is no text.
+            block = bytearray(_header(f"b{i}", 7)[:BLOCKSIZE])
+            block[148:156] = b" " * 8
+            block[148:156] = b"\x80" + sum(block).to_bytes(7, "big")
+            blocks.append(bytes(block))
+        elif roll < 0.5:
+            blocks.append(bytes(rng.choice(b" 01234567\0") for _ in range(BLOCKSIZE)))
+        else:
+            blocks.append(rng.randbytes(BLOCKSIZE))
+    window = b"".join(blocks) + rng.randbytes(rng.randrange(0, BLOCKSIZE))
+    find = tar_header_search().find_header
+
+    def reference(start: int, stop: int) -> int | None:
+        for at in range(start, min(stop, len(window) - BLOCKSIZE + 1), BLOCKSIZE):
+            if passes_header_search(window[at : at + BLOCKSIZE]):
+                return at
+        return None
+
+    for _ in range(20):
+        start = rng.randrange(0, len(blocks)) * BLOCKSIZE
+        stop = rng.randrange(start, len(window) + 2 * BLOCKSIZE)
+        assert find(window, start, stop) == reference(start, stop), (start, stop)
+
+
+@pytest.mark.parametrize("kind", ["ustar", "v7"])
+def test_a_header_near_the_search_start_scans_one_stretch(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A header a few blocks past where a search starts, in a full 1 MiB window, is
+    found by scanning one stretch of the window, not all of it: the two scans are
+    given at most 64 blocks of candidates each (review C1 on #1893: the result
+    and read-count tests passed with a whole-window stretch)."""
+    scanned: list[int] = []
+    for name in ("_ustar_at", "_checksum_text_at"):
+        scan = getattr(tar_parser, name)
+
+        def counted(window: bytes, start: int, last: int, scan: Any = scan) -> Any:
+            scanned.append(last - start + BLOCKSIZE)
+            return scan(window, start, last)
+
+        monkeypatch.setattr(tar_parser, name, counted)
+    header = _header("near", 7)[:BLOCKSIZE]
+    if kind == "v7":
+        header = _as_v7(header)
+    rng = random.Random(5)
+    window = rng.randbytes(3 * BLOCKSIZE) + header + rng.randbytes(WINDOW_SIZE)
+    find = tar_parser.tar_header_search().find_header
+    assert find(window, 0, len(window)) == 3 * BLOCKSIZE
+    # Both scans over one 64-block stretch at most, whatever the window holds past it.
+    assert scanned
+    assert sum(scanned) <= 2 * 64 * BLOCKSIZE
+
+
+def test_a_flood_of_found_headers_reads_a_plain_file_about_once() -> None:
+    """2000 back-to-back headers after a damaged block, each claiming a size that
+    ends in random data: each starts a search just after itself. A plain file's
+    window serves what the search before read again from memory, as a codec
+    window does, so the walk reads the file a few times, not once per header
+    (review K1 on #1889: 227 times the file)."""
+    rng = random.Random(9)
+    data = _member("a", b"a") + b"\x01" * BLOCKSIZE
+    for i in range(2000):
+        # Past the last header, into the random data.
+        data += _header(f"h{i}", (2000 - i + rng.randrange(1, 50)) * BLOCKSIZE)
+    data += rng.randbytes(8 << 20)
+    source = _ReadCounting(data)
+    with open_archive(source, salvage=True) as reader:
+        reader.members_report()
+    assert source.read_bytes < 6 * len(data), source.read_bytes / len(data)

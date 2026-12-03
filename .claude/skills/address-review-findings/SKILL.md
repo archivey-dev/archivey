@@ -191,6 +191,11 @@ On #1839, Codex rounds 3 and 4 each reopened a fix built on a stand-in check
 (steps 2 and 5), and a self-audit with these steps found one more (step 4) before
 the next round.
 
+**On a deep PR, a proof pass comes before the second models.** Once the loop approves,
+add the `proof` label once, work through its `P<n>` threads like any finding, and run
+the loop until Opus approves those fixes (`dev-docs/review-loop.md` §Second-model
+reviews, step 2).
+
 **After a second model's review, Opus checks your fixes first.** Fix everything from the
 Codex or Antigravity round, then run the `review` label loop until Opus approves the
 fixes, and only then ask that model for its recheck (`dev-docs/review-loop.md`
