@@ -1171,7 +1171,7 @@ class _PluginAdapter(BaseArchiveReader):
         # A ``take()`` stream over a seekable source becomes a view of it
         # (``_view_of_taken``): the inner reader reads it with random access. The
         # reader does not own its source, so the view is closed here, however the
-        # read ends (review A2 on #1774, C7 on #1889).
+        # read ends.
         data = _view_of_taken(data)
         try:
             yield from self._spans_of_inner(

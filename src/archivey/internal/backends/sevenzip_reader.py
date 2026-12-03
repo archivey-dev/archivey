@@ -546,7 +546,7 @@ def _check_header_metadata(header: PlainHeader, max_metadata_bytes: int | None) 
     for record in header.files:
         total += text_bytes(record.filename) + 2 * len(record.filename)
     # Unstamped: the header parses at open, where nothing that recovers from a
-    # reader's own refusal runs (review K17 on #1889).
+    # reader's own refusal runs.
     check_metadata_bytes(
         max_metadata_bytes,
         total,
@@ -1289,8 +1289,9 @@ class SevenZipReader(BaseArchiveReader):
             start: int, stop: int, finder: HeaderSearch, read: ReadAt
         ) -> int | None:
             # The search driver counts in the source, as the regions it records do.
-            # The bytes a claim counted are free to it, where it examines them
-            # (review K13: credit given before it ran paid for unclaimed bytes).
+            # The bytes a claim counted are free to it, where it examines them, and
+            # only there: credit given before the search runs would pay for bytes
+            # no claim counted.
             result = search_forward(
                 state,
                 lambda offset, size: read(offset - origin, size),
@@ -1529,7 +1530,7 @@ class SevenZipReader(BaseArchiveReader):
         else:
             notes.append("salvage found no end header it could use")
         # An end header, found or a copy, names every member: nothing the search
-        # did not reach could change the listing (review C4).
+        # did not reach could change the listing.
         if outcome.limit_reached and outcome.find is None:
             notes.append(
                 "SalvageLimits.max_search_bytes stopped the search, so nothing after "

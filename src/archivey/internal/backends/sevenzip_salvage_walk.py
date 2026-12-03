@@ -131,8 +131,8 @@ class DecoderCap:
     """``DecoderLimits.max_decoder_memory`` for the walk's own trial decodes, which
     judge candidates and decode a header copy: each dictionary is the one its
     output needs, at most the cap (a dictionary as large as the output decodes it
-    exactly), and checked before the decoder is built (review C3: a header copy's
-    decode reserved 64 MiB under a 1 MiB cap)."""
+    exactly), and checked before the decoder is built, so a header copy's decode
+    never reserves more than the cap."""
 
     limits: DecoderLimits = field(default_factory=DecoderLimits)
     usage: ResourceUsageRecorder | None = None
@@ -381,7 +381,7 @@ def scan_chain(
 # A scanned chain keeps a record of one chunk in this many for later candidates. A
 # later chain that runs into it reads at most this many chunk headers more before it
 # reaches a record, and a chain of tiny chunks keeps a small, fixed amount per byte
-# (review K12: a record per chunk held about 95 bytes per byte of the area).
+# (a record for every chunk would hold about 95 bytes per byte of the area).
 _SAMPLE_EVERY = 32
 
 
@@ -430,9 +430,9 @@ class KnownChains:
     """The chains one stream search scanned to their end, by chunk. A chain from a
     later candidate that reaches one of their chunks is the same from there on, so
     its scan takes the rest from it: each chunk header is read once, however many
-    candidates' chains run through it (review C1: a cut chain of small chunks that
-    each reset the dictionary is one candidate per chunk, and each read the chain to
-    the area's end again)."""
+    candidates' chains run through it. A cut chain of small chunks that each reset
+    the dictionary is one candidate per chunk, and without this each would read the
+    chain to the area's end again."""
 
     def __init__(self) -> None:
         self._at: dict[int, tuple[_Scanned, int]] = {}
@@ -598,7 +598,7 @@ class WalkResult:
     #: Where the stream search left candidates untried because the checks of their
     #: window ran out (:data:`LEAD_WORK_FACTOR`): from the first such candidate to
     #: the end of the last such window, in area offsets; ``None`` when no window
-    #: ran out (review K14).
+    #: ran out.
     work_cut: tuple[int, int] | None = None
 
 
@@ -864,9 +864,9 @@ class _UncompressedRuns:
 
     A chain's uncompressed chunks (``01``, ``02``) are each followed by one at a place
     their header gives, so two candidates whose chains meet share every chunk after
-    that place. Walking each candidate's chain on its own made the stream search
-    quadratic in a window of ``01`` bytes, each of them a candidate whose chain of
-    uncompressed chunks runs to the window's end (review C1: 80 000 bytes took 4 s).
+    that place. Walking each candidate's chain on its own would make the stream
+    search quadratic in a window of ``01`` bytes, each of them a candidate whose
+    chain of uncompressed chunks runs to the window's end (80,000 bytes take 4 s).
     Each run is walked once, and where it ends is kept for every chunk on it.
     """
 
@@ -1142,7 +1142,7 @@ def lzma1_dictionary(packed: int, limits: DecoderLimits) -> int:
     ``ratio_activation_threshold`` (``DecoderLimits``: a read that would give more
     raises), at most ``max_decoder_memory`` and 4 GiB - 1. A dictionary as large as
     the output decodes it exactly, and liblzma reserves the whole of it, so the cap
-    alone cost a 2 GiB reservation for any member (review C5)."""
+    alone cost a 2 GiB reservation for any member."""
     size = MAX_LZMA1_DICT
     if limits.max_ratio is not None:
         size = min(

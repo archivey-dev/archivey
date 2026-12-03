@@ -18,7 +18,7 @@ archivey's shared listing and decoder limits with the refusal stamp of the reade
 whose limits made it (``NestDraws.refusal_stamp``: one per reader the caller opens,
 shared with the readers archivey opens inside it). Marks on an exception
 (:func:`set_mark`) are kept in its own ``__dict__``, read and written without any
-attribute hook of its type, so a caller's exception propagates as itself (review C14, C17 on #1889).
+attribute hook of its type, so a caller's exception propagates as itself.
 """
 
 from __future__ import annotations
@@ -39,8 +39,7 @@ _OWN_REFUSAL = "_archivey_own_refusal"
 
 
 # BaseException's own ``__dict__`` slot: reading it through this descriptor runs no
-# code of the exception's type, not even a ``__dict__`` the type redefines (review C17
-# on #1889).
+# code of the exception's type, not even a ``__dict__`` the type redefines.
 _EXCEPTION_DICT = BaseException.__dict__["__dict__"]
 
 
@@ -52,7 +51,7 @@ def _marks(exc: BaseException) -> dict[str, object]:
 def has_mark(exc: BaseException, mark: str) -> bool:
     """Whether :func:`set_mark` marked ``exc`` with ``mark``."""
     # The unbound ``dict`` method: no method of a ``dict`` subclass the exception's
-    # ``__dict__`` may be runs either (review K15 on #1889).
+    # ``__dict__`` may be runs either.
     return dict.get(_marks(exc), mark) is True
 
 
@@ -68,9 +67,9 @@ def own_refusal(exc: _E, owner: object | None) -> _E:
     member's header budget), with ``owner``, the refusal stamp of the reader whose
     limits refused (``NestDraws.refusal_stamp``), and return it
     (:func:`is_own_refusal`). The stamp is a bare token, so the exception still
-    pickles and copies (review K16 on #1889). A pickled or deep-copied exception
+    pickles and copies. A pickled or deep-copied exception
     holds a new token and is no longer the reader's own; a shallow ``copy.copy``
-    holds the same token and stays the reader's own (review C26). With no ``owner``
+    holds the same token and stays the reader's own. With no ``owner``
     (a limit checked outside any reader's nest) nothing is stamped, so no recovery
     takes it for its own."""
     if owner is not None:
@@ -81,14 +80,13 @@ def own_refusal(exc: _E, owner: object | None) -> _E:
 def is_own_refusal(exc: BaseException, owner: object) -> bool:
     """Whether ``exc`` is a refusal that the limits of the reader whose refusal
     stamp is ``owner`` made (:func:`own_refusal`): the only exception that code
-    recovering from its reader's limits recovers from. Anything else is not,
-    whatever its type and whatever path it took: a ``ResourceLimitError`` a
-    caller's code made, a limit a codec raises itself (archivey's or a plugin's),
-    and a real refusal of another reader, of this nest or another, that a callback,
-    a logging handler, a stream or a file system passes on (review C11, C13, C18,
-    C21, C23, C24, C27 on #1889). An exception that left a caller's callback
+    recovering from its reader's limits recovers from. Anything else is not, whatever
+    its type and whatever path it took: a ``ResourceLimitError`` a caller's code made, a
+    limit a codec raises itself (archivey's or a plugin's), and a real refusal of
+    another reader, of this nest or another, that a callback, a logging handler, a
+    stream or a file system passes on. An exception that left a caller's callback
     (:class:`user_callback`) is never the reader's own either, even one stamped
-    with ``owner``: an exception out of a callback stops the operation (C25)."""
+    with ``owner``: an exception out of a callback stops the operation."""
     marks = _marks(exc)
     return (
         owner is not None
@@ -120,5 +118,5 @@ class user_callback:
         if exc is not None:
             # Whatever it is, the caller's callback raised it, and an exception out
             # of a callback stops the operation (``on_diagnostic`` in the errors
-            # page), even a refusal of the reader's own nest (review C25 on #1889).
+            # page), even a refusal of the reader's own nest.
             set_mark(exc, _FROM_USER_CALLBACK)
