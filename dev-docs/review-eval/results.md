@@ -5,6 +5,41 @@ One section per run worth keeping, newest first. `skill` is the tree hash of
 Score: `yes` = 1, `partial` = 0.5. The reviews themselves are kept outside the
 repository.
 
+## 2026-12-03: invariant-proof pass vs focused contract pass
+
+Not the skill: two separate cold Opus passes (`claude-opus-5-5`, default effort, project
+installed), judge `claude-sonnet-5-5`, one run each. Cases: 12 bugs on 6 PRs that Codex or
+Antigravity found after an Opus pass approved, each replayed at the head that reviewer
+read, with the PR body cut to its title and "For dummies" so it does not describe the
+fixes. The focused prompt is the 2026-11-25 trial's (list contracts, every state and path);
+the proof prompt is `.github/proof-pass-prompt.md` without the posting part (theorems from
+callers' promises, threat-model §3 and DR-1/2/5/9, lemmas per state, a script for each
+lemma it cannot discharge).
+
+| Bug | Head | Proof | Focused |
+|---|---|---|---|
+| #1783 Codex C1: `.Z` bad code at EOF lost | `5fa37d35` | yes | yes |
+| #1783 Codex C2: BCJ2 end-check error raised late | `5fa37d35` | no | no |
+| #1728 Codex C1: `pipe=True` seeks in source resolution | `779e75d4` | yes | yes |
+| #1728 Codex C2: `pipe=True` accepts a list of volume streams | `779e75d4` | yes | yes |
+| #1728 Codex C3: pipe view loses remote provenance | `779e75d4` | yes | yes |
+| #1782 Codex CX2: a directory replacing a file keeps its claim | `0329725e` | yes | yes |
+| #1806 Antigravity A1: late size after a frame-end error | `114f866f` | yes | yes |
+| #1834 Codex C1: close under the shared handle lock | `72ee628e` | yes | yes |
+| #1834 Codex C2: `info` not counted as a running call | `72ee628e` | no | no |
+| #1834 Codex C3: interrupt in `_settle_listing` | `72ee628e` | partial | no |
+| #1889 Codex C12: extended header read past the metadata cap | `5f4f9a14` | yes | yes |
+| #1889 Codex C15: found-offset charges not reclaimable | `5f4f9a14` | partial | no |
+| **Score (of 12)** | | **9** | **8** |
+| Cost, 6 reviews (USD) | | 13.45 | 10.01 |
+| Scripts run | | about 90 | about 34 |
+
+One run per arm, so the one-point gap is within noise. Both arms found #1889 C12, which
+Codex found in its round 3 after Opus's round 6 approved the commit before it. The
+proof prompt's two extra half-points are both state left after an interrupt or held by
+bookkeeping. It became the proof pass (step 2 of `review-loop.md` §Second-model
+reviews). These cases are not in `cases.toml`, which replays the skill.
+
 ## 2026-10-30: batching tool calls and Sonnet subagents, stated in the prompt
 
 Opus (`claude-opus-5`), judge `claude-sonnet-5-5`. The baseline is skill

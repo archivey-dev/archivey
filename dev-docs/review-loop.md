@@ -250,18 +250,28 @@ multi-model PR in the week to 2026-11-25 (evidence, with the PR list behind each
 [`review-eval/multi-model-2026-11-25.md`](review-eval/multi-model-2026-11-25.md)).
 
 1. **Opus first.** Run the label loop until Opus approves.
-2. **Then the second models together, on one head.** Codex and Antigravity (or whichever
+2. **Then one proof pass.** Add the `proof` label (`.github/workflows/proof-pass.yml`).
+   A cold Opus session writes the change's invariants as theorems, from its callers'
+   promises, the threat model's defended properties and what the base code kept, and
+   runs a script for each claim it cannot prove from the code. What a script shows comes
+   back as `P<n>` threads. Fix them as any finding, run the label loop until Opus
+   approves the fixes, and go on. One pass per pull request; it is not an approval. On
+   2026-12-03 the pass caught 9 of 12 bugs that Codex or Antigravity had found after
+   Opus approved, including #1889's metadata-cap read that took a Codex round to find,
+   at about $2.20 a pull request ([`review-eval/results.md`](review-eval/results.md)).
+   It saves the second models' scarce credit for what it misses.
+3. **Then the second models together, on one head.** Codex and Antigravity (or whichever
    of Codex, Cursor and Antigravity have quota) each read the whole PR cold, on the same
    commit. The first cold read is where they pay off: on 6 of
    8 implementation PRs Codex found a real bug that Opus had approved past.
-3. **The implementer fixes everything from both**, and fixes the class, not the instance
+4. **The implementer fixes everything from both**, and fixes the class, not the instance
    ([`address-review-findings`](../.claude/skills/address-review-findings/SKILL.md) §2).
-4. **Opus reviews the fixes** in the label loop until it approves again. About 20 of the
+5. **Opus reviews the fixes** in the label loop until it approves again. About 20 of the
    findings after round 1 were bugs that an earlier fix or merge introduced; an Opus fix
    round catches those sooner and cheaper than another external round.
-5. **One external recheck**, by the model that had blocking findings (Codex if both
+6. **One external recheck**, by the model that had blocking findings (Codex if both
    did). Do not alternate models round by round.
-6. **At most two external rechecks per model.** After that, a finding that still turns
+7. **At most two external rechecks per model.** After that, a finding that still turns
    up goes to the maintainer as a decision or a follow-up issue, not another round.
 
 Do not ask for an external review of code whose design still waits on a maintainer

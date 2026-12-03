@@ -1,0 +1,141 @@
+name: Proof pass
+
+# Adding the `proof` label to a pull request runs one proof pass on its head, and the
+# label comes off as it starts. It is for a deep-tier pull request whose Opus review loop
+# has approved, before Codex or Antigravity read it (`dev-docs/review-loop.md`
+# §Second-model reviews).
+#
+# A proof pass is a cold Opus session that writes the change's invariants as theorems,
+# tries to discharge each from the code, and runs a script for every claim it cannot
+# discharge. It posts what a script showed as `P<n>` findings, one inline thread each,
+# which the implementer works through like any review (`address-review-findings`). It is
+# not an approval and gives no `ok:` label. The method is from Anthropic's "Finding logic
+# bugs without general-purpose bug oracles" (informal correctness proofs); the
+# 2026-12-03 comparison is in `dev-docs/review-eval/results.md`.
+#
+# One pass per head: a second label at a head that already has one is refused, so a
+# label added twice by mistake costs nothing. The prompt is `.github/proof-pass-prompt.md`.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  id-token: write
+
+concurrency:
+  group: proof-pass-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    name: Proof pass
+    if: >-
+      github.event.label.name == 'proof' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE: ${{ github.event.pull_request.base.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Take the label off
+        if: always()
+        run: |
+          gh api --method DELETE \
+            "repos/$GITHUB_REPOSITORY/issues/$PR/labels/proof" --silent || true
+
+      # The marker is this workflow's own closing comment; one per head.
+      - name: Decide whether to run
+        id: gate
+        run: |
+          set -euo pipefail
+          marker="<!-- archivey-proof-pass sha=$HEAD_SHA -->"
+          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
+              | grep -qF "$marker"; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body \
+              "**No proof pass ran.** Commit \`${HEAD_SHA:0:8}\` already had one. Push the change you want read, then add the \`proof\` label again."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install uv
+        if: steps.gate.outputs.run == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install the project
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          uv python install 3.11
+          uv sync --frozen --group dev --extra all
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Write the prompt
+        id: prompt
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import os, re, secrets
+          text = open(".github/proof-pass-prompt.md", encoding="utf-8").read()
+          text = re.sub(r"\A<!--.*?-->\n", "", text, flags=re.DOTALL)
+          head = os.environ["HEAD_SHA"]
+          for name, value in {
+              "PR": os.environ["PR"], "REPOSITORY": os.environ["GITHUB_REPOSITORY"],
+              "HEAD": head, "SHORT": head[:8], "BASE": os.environ["BASE"],
+          }.items():
+              text = text.replace("{" + name + "}", value)
+          delimiter = f"EOF_{secrets.token_hex(16)}"
+          print(f"prompt<<{delimiter}\n{text}\n{delimiter}")
+          EOF
+
+      # The checkout is the pull request's tree; a file there must not replace the
+      # built-in `Explore` subagent the prompt names.
+      - name: Use only the built-in subagents
+        if: steps.gate.outputs.run == 'true'
+        run: rm -rf .claude/agents
+
+      - name: Claude proof pass
+        if: steps.gate.outputs.run == 'true'
+        timeout-minutes: 45
+        uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # As in review-loop.yml: an agent adds the label as a bot.
+          allowed_bots: "claude,claude[bot],cursor,cursor[bot]"
+          claude_args: |
+            --model claude-opus-5-5
+            --allowedTools Read,Grep,Glob,Bash,Task,Agent
+          prompt: ${{ steps.prompt.outputs.prompt }}
+
+      - name: Close the pass
+        if: always() && steps.gate.outputs.run == 'true'
+        env:
+          OUTCOME: ${{ job.status }}
+        run: |
+          if [ "$OUTCOME" = success ]; then
+            line="**Proof pass finished** at \`${HEAD_SHA:0:8}\`. Its findings, if any, are the \`P\` threads above."
+          else
+            line="**The proof pass did not finish** at \`${HEAD_SHA:0:8}\` ($OUTCOME). Add the \`proof\` label again to retry once the cause is fixed."
+          fi
+          if [ "$OUTCOME" = success ]; then
+            body="<!-- archivey-proof-pass sha=$HEAD_SHA -->"$'\n'"$line"
+          else
+            body="$line"
+          fi
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$body"
