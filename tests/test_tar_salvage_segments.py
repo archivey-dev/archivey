@@ -1,0 +1,406 @@
+"""A compressed TAR walked over stream segments in salvage mode (salvage step 6, PR 2 of
+``openspec/changes/salvage-stream-segments``, design §5, §5.1, §9 and §12).
+
+Where a damaged bzip2 block ends the default walk of a ``.tar.bz2``, the walk moves to
+the next segment: the next block that passes its CRC (PR 1's segment search). The
+decoded bytes lost before it have no known size, so the TAR search in a later segment
+runs at every byte offset for a header with ``ustar`` magic, and realigns to 512 from
+the first header that makes a member. Each member found there is flagged
+``MEMBER_FOUND_BY_SCAN`` with the segment it is in and an offset that counts from the
+segment's first byte, and reads from that segment.
+"""
+
+from __future__ import annotations
+
+import bz2
+import functools
+import io
+import random
+import tarfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from archivey import ArchiveyConfig, DiagnosticCode, open_archive
+from archivey.config import ListingLimits, SalvageLimits
+from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
+from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.internal.backends.tar_parser import BLOCKSIZE
+from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
+
+
+def _text(size: int, seed: int) -> bytes:
+    rng = random.Random(seed)
+    words = [
+        bytes(rng.choice(b"abcdefghijklmnop") for _ in range(rng.randint(2, 9)))
+        for _ in range(2000)
+    ]
+    out = bytearray()
+    while len(out) < size:
+        out += rng.choice(words) + b" "
+    return bytes(out[:size])
+
+
+@dataclass(frozen=True)
+class _Tar:
+    raw: bytes
+    names: list[str]
+    contents: dict[str, bytes]
+    # Where each member's header starts in ``raw``.
+    offsets: dict[str, int]
+
+
+@functools.cache
+def _tar(count: int = 60, seed: int = 7) -> _Tar:
+    rng = random.Random(seed)
+    buf = io.BytesIO()
+    contents: dict[str, bytes] = {}
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for index in range(count):
+            name = f"dir/file{index:03d}.txt"
+            data = _text(rng.randrange(2_000, 30_000), seed * 1000 + index)
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mtime = 1_700_000_000
+            tar.addfile(info, io.BytesIO(data))
+            contents[name] = data
+    raw = buf.getvalue()
+    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+        offsets = {m.name: m.offset for m in tar.getmembers()}
+    return _Tar(raw, list(contents), contents, offsets)
+
+
+@functools.cache
+def _clean() -> bytes:
+    # Level 1: 100 kB blocks, so the tar is about ten blocks.
+    return bz2.compress(_tar().raw, 1)
+
+
+def _block_starts(blob: bytes) -> list[int]:
+    """The byte each block marker of ``blob`` starts in."""
+    return [
+        bit // 8
+        for bit, magic, _crc in find_markers(blob, 0, 8 * len(blob))
+        if magic == BLOCK_MAGIC
+    ]
+
+
+def _damaged(*blocks: int) -> bytes:
+    """The clean ``.tar.bz2`` with 64 bytes zeroed in the middle of each block named."""
+    blob = bytearray(_clean())
+    starts = _block_starts(bytes(blob))
+    for block in blocks:
+        middle = (starts[block] + starts[block + 1]) // 2
+        blob[middle : middle + 64] = bytes(64)
+    return bytes(blob)
+
+
+def _lost(*blocks: int) -> list[tuple[int, int]]:
+    """The decoded ranges of ``_tar().raw`` the damaged blocks held."""
+    blob = _clean()
+    starts = _block_starts(blob)
+    # Each block's decoded start: decode the stream a block at a time.
+    from archivey.internal.streams.codecs.bzip2_blocks import Bzip2BlockDecompressor
+
+    decomp = Bzip2BlockDecompressor()
+    ends: list[int] = []
+    total = 0
+    for index, start in enumerate(starts):
+        stop = starts[index + 1] if index + 1 < len(starts) else len(blob)
+        total += len(decomp.decompress(blob[start:stop] if index else blob[:stop]))
+        ends.append(total)
+    while not decomp.eof:
+        total += len(decomp.decompress(b""))
+    ends[-1] = total
+    del start
+    out = []
+    for block in blocks:
+        first = ends[block - 1] if block else 0
+        out.append((first, ends[block]))
+    return out
+
+
+def _readable(name: str, lost: list[tuple[int, int]]) -> bool:
+    """Whether ``name``'s header and data lie outside every lost range."""
+    tar = _tar()
+    start = tar.offsets[name]
+    end = start + BLOCKSIZE + len(tar.contents[name])
+    return all(end <= lo or start >= hi for lo, hi in lost)
+
+
+def _open(data: bytes, seen: list[Diagnostic] | None = None, **kwargs: Any) -> Any:
+    config = kwargs.pop("config", None) or ArchiveyConfig()
+    if seen is not None:
+        config = ArchiveyConfig(
+            on_diagnostic=seen.append,
+            listing_limits=config.listing_limits,
+            salvage_limits=config.salvage_limits,
+        )
+    return open_archive(io.BytesIO(data), config=config, **kwargs)
+
+
+def _found(seen: list[Diagnostic]) -> list[SalvageScanContext]:
+    return [
+        d.context
+        for d in seen
+        if d.code is DiagnosticCode.MEMBER_FOUND_BY_SCAN
+        and isinstance(d.context, SalvageScanContext)
+    ]
+
+
+def _regions(seen: list[Diagnostic]) -> list[RegionSkippedContext]:
+    return [
+        d.context
+        for d in seen
+        if d.code is DiagnosticCode.ARCHIVE_REGION_SKIPPED
+        and isinstance(d.context, RegionSkippedContext)
+    ]
+
+
+def _listing(data: bytes, **kwargs: Any) -> tuple[list[str], ArchiveyError | None]:
+    with _open(data, **kwargs) as reader:
+        report = reader.members_report()
+        return [m.name for m in report.members], report.error
+
+
+# ---------------------------------------------------------------------------
+# The walk moves to the next segment
+# ---------------------------------------------------------------------------
+
+
+def test_members_past_a_damaged_block_are_listed() -> None:
+    data = _damaged(3)
+    lost = _lost(3)
+    names, error = _listing(data, salvage=True)
+    default, _ = _listing(data)
+    past = [
+        name
+        for name in _tar().names
+        if _tar().offsets[name] >= lost[0][1] and _readable(name, lost)
+    ]
+    assert past, "the fixture puts members after the damaged block"
+    assert len(names) > len(default)
+    assert set(past) <= set(names)
+    assert isinstance(error, CorruptionError)
+
+
+def test_the_default_listing_is_a_prefix_of_the_salvage_listing() -> None:
+    """Add-only (Q2): the default's members, in order, with their data, then the
+    error the default ends in."""
+    data = _damaged(3)
+    with _open(data) as reader:
+        default = reader.members_report()
+        default_data = []
+        for member in default.members:
+            try:
+                with reader.open(member) as stream:
+                    default_data.append(stream.read())
+            except CorruptionError:
+                default_data.append(None)
+    with _open(data, salvage=True) as reader:
+        report = reader.members_report()
+        head = report.members[: len(default.members)]
+        assert [(m.name, m.size) for m in head] == [
+            (m.name, m.size) for m in default.members
+        ]
+        for member, expected in zip(head, default_data, strict=True):
+            if expected is None:
+                with pytest.raises(CorruptionError), reader.open(member) as stream:
+                    stream.read()
+            else:
+                with reader.open(member) as stream:
+                    assert stream.read() == expected
+    assert type(report.error) is type(default.error)
+    assert str(report.error) == str(default.error)
+
+
+def test_a_later_segment_member_reads_from_its_segment() -> None:
+    data = _damaged(3)
+    lost = _lost(3)
+    tar = _tar()
+    with _open(data, salvage=True) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        past = [
+            n for n in tar.names if tar.offsets[n] >= lost[0][1] and _readable(n, lost)
+        ]
+        for name in past:
+            with reader.open(members[name]) as stream:
+                assert stream.read() == tar.contents[name], name
+        # A seek inside a later segment's member reads from that segment too.
+        name = past[len(past) // 2]
+        with reader.open(members[name]) as stream:
+            stream.seek(1000)
+            assert stream.read(500) == tar.contents[name][1000:1500]
+
+
+def test_found_members_name_their_segment() -> None:
+    data = _damaged(3)
+    lost = _lost(3)
+    seen: list[Diagnostic] = []
+    with _open(data, seen, salvage=True) as reader:
+        report = reader.members_report()
+    found = _found(seen)
+    assert found
+    by_name = {c.member_name: c for c in found}
+    first = report.members[len(_listing(data)[0])].name
+    for context in found:
+        assert context.segment == 2
+        assert context.decoded_offset_known is False
+        assert context.method == "header_search"
+        assert "position" in context.unchecked
+    # The offset counts from the segment's first byte, the decoded byte after the
+    # last block that was lost.
+    segment_start = lost[0][1]
+    for name, context in by_name.items():
+        assert context.offset == _tar().offsets[name] - segment_start, name
+    assert first in by_name
+
+
+def test_the_undecodable_bytes_are_one_region_and_the_search_one_more() -> None:
+    data = _damaged(3)
+    starts = _block_starts(_clean())
+    seen: list[Diagnostic] = []
+    with _open(data, seen, salvage=True) as reader:
+        reader.members_report()
+    regions = _regions(seen)
+    undecodable = [r for r in regions if r.reason == "undecodable"]
+    assert len(undecodable) == 1
+    (gap,) = undecodable
+    assert gap.layer == "archive"
+    assert gap.offset <= starts[4] - 1 < gap.offset + (gap.length or 0) + 1
+    # The TAR search from the segment's first byte to the first header found there.
+    searched = [r for r in regions if r.reason == "no_header" and r.segment == 2]
+    for region in searched:
+        assert region.layer == "bzip2"
+        assert region.decoded_offset_known is False
+
+
+def test_members_raises_the_default_error() -> None:
+    data = _damaged(3)
+    with _open(data) as reader, pytest.raises(CorruptionError) as default:
+        reader.members()
+    with _open(data, salvage=True) as reader, pytest.raises(CorruptionError) as got:
+        reader.members()
+    assert str(got.value) == str(default.value)
+
+
+def test_two_damaged_blocks_make_three_segments() -> None:
+    data = _damaged(2, 6)
+    lost = _lost(2, 6)
+    seen: list[Diagnostic] = []
+    with _open(data, seen, salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    tar = _tar()
+    third = [
+        n for n in tar.names if tar.offsets[n] >= lost[1][1] and _readable(n, lost)
+    ]
+    assert third and set(third) <= set(names)
+    segments = {c.segment for c in _found(seen)}
+    assert segments == {2, 3}
+    assert len([r for r in _regions(seen) if r.reason == "undecodable"]) == 2
+
+
+def test_a_member_across_a_later_gap_reads_to_the_hole_and_raises() -> None:
+    """Q5: a member of segment 2 whose data runs into the bytes lost before segment 3
+    reads to the hole, then raises."""
+    data = _damaged(2, 6)
+    lost = _lost(2, 6)
+    tar = _tar()
+    lo, _hi = lost[1]
+    across = [
+        n
+        for n in tar.names
+        if tar.offsets[n] + BLOCKSIZE
+        < lo
+        < tar.offsets[n] + BLOCKSIZE + len(tar.contents[n])
+        and tar.offsets[n] >= lost[0][1]
+    ]
+    assert across, "the fixture puts a member across the second damaged block"
+    (name,) = across
+    with _open(data, salvage=True) as reader:
+        member = {m.name: m for m in reader.members_report().members}[name]
+        got = bytearray()
+        with pytest.raises(CorruptionError), reader.open(member) as stream:
+            while chunk := stream.read(4096):
+                got += chunk
+    data_start = tar.offsets[name] + BLOCKSIZE
+    assert bytes(got) == tar.contents[name][: lo - data_start]
+
+
+def test_keep_partial_extracts_every_segment(tmp_path: Path) -> None:
+    data = _damaged(2, 6)
+    lost = _lost(2, 6)
+    tar = _tar()
+    dest = tmp_path / "out"
+    with _open(data, salvage=True) as reader, pytest.raises(CorruptionError) as raised:
+        reader.extract_all(dest, on_problem="keep_partial")
+    for name in tar.names:
+        if _readable(name, lost) and tar.offsets[name] >= lost[1][1]:
+            assert (dest / name).read_bytes() == tar.contents[name], name
+    assert any("dir/file" in note for note in raised.value.__notes__)
+
+
+def test_later_segment_members_are_not_verify_failures_for_the_stream_check() -> None:
+    """§9: a later segment cannot reach bzip2's combined CRC. Its members are failures
+    of ``verify_all()`` only when their own read fails."""
+    data = _damaged(3)
+    lost = _lost(3)
+    tar = _tar()
+    with _open(data, salvage=True) as reader:
+        report = reader.verify_all()
+    failed = {member.name for member, _error in report.failures}
+    later = {
+        n for n in tar.names if tar.offsets[n] >= lost[0][1] and _readable(n, lost)
+    }
+    assert later
+    assert not failed & later
+
+
+def test_the_segment_search_stops_at_max_search_bytes() -> None:
+    data = _damaged(3)
+    seen: list[Diagnostic] = []
+    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=1000))
+    with _open(data, seen, config=config, salvage=True) as reader:
+        report = reader.members_report()
+    default, _ = _listing(data)
+    assert [m.name for m in report.members] == default
+    assert any(r.reason == "search_limit" for r in _regions(seen))
+
+
+def test_later_segments_count_toward_max_decoded_bytes() -> None:
+    """The walk's decode of later segments counts toward the listing's decoded bytes,
+    as segment 1's does: a cap just past the clean stream's size stops it."""
+    data = _damaged(3)
+    cap = len(_tar().raw) // 2
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap))
+    with _open(data, config=config, salvage=True) as reader:
+        report = reader.members_report()
+    assert isinstance(report.error, ResourceLimitError)
+
+
+def test_an_intact_stream_lists_the_same_in_salvage_mode() -> None:
+    names, error = _listing(_clean(), salvage=True)
+    assert names == _tar().names
+    assert error is None
+
+
+def test_a_deb_data_tar_bz2_on_a_file_runs_segments() -> None:
+    """A deb on a seekable source reads its ``data.tar.bz2`` through a seekable view
+    of the member, so segments run there too (design §7, nested readers)."""
+    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+
+    deb = _ar(
+        (b"debian-binary", b"2.0\n"),
+        (b"control.tar", _deb_tar([("./control", CONTROL)])),
+        (b"data.tar.bz2", _damaged(3)),
+    )
+    lost = _lost(3)
+    tar = _tar()
+    later = [
+        n for n in tar.names if tar.offsets[n] >= lost[0][1] and _readable(n, lost)
+    ]
+    with open_archive(io.BytesIO(deb), salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    assert set(later) <= set(names)
