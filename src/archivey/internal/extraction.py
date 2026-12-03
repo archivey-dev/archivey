@@ -3132,7 +3132,11 @@ class ExtractionCoordinator:
         state = self._state
         cache = state.through_run_link
         dest = os.fspath(state.dest)
-        # The directories from ``parent`` up to the first one already known.
+        # The directories from ``parent`` up to the first one already known. The walk
+        # stops at the destination, or above it. Compared with ``dest_prefix``, not
+        # ``dest``: under ``dest="."`` a member's path is ``s/x``, whose top
+        # directory ``s`` is as long as ``.``, and the prefix is ``""``.
+        prefix_len = len(state.dest_prefix)
         unknown: list[str] = []
         answer = False
         current = parent
@@ -3141,7 +3145,7 @@ class ExtractionCoordinator:
             if known is not None:
                 answer = known
                 break
-            if current == dest or len(current) <= len(dest):
+            if current == dest or len(current) < prefix_len or not current:
                 break
             unknown.append(current)
             head = os.path.dirname(current)

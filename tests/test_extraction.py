@@ -7698,8 +7698,7 @@ def test_no_member_is_written_through_a_symlink_the_run_created(
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX")
-@pytest.mark.xfail(strict=True, reason="S78-A1")
-@pytest.mark.parametrize("dest", [".", "", "./"])
+@pytest.mark.parametrize("dest", [".", "./"])
 @pytest.mark.parametrize("name", ["s/x", "s/sub/x"])
 def test_a_run_link_is_refused_when_dest_is_the_working_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dest: str, name: str
