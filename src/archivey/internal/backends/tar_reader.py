@@ -1591,13 +1591,12 @@ class TarReader(BaseArchiveReader):
     def _note_found(self, found: int, salvage: _SalvageWalk) -> None:
         """Keep the offset of a block the search found for the second pass.
 
-        Such a block confirms a member whose data ends there, whether or not its
-        chain makes a member, and the second pass answers from these past its gap. Only
-        the first pass of a walk that has left a gap keeps them: the second pass asks
-        only about positions past a gap's end, and a forward-only walk never asks. Each
-        one is charged to ``max_metadata_bytes`` (``_FOUND_OFFSET_BYTES``), so a flood
-        of headers
-        that make no member cannot grow memory the listing limits do not see."""
+        Such a block confirms a member whose data ends there, whether or not its chain
+        makes a member, and the second pass answers from these past its gap. Only the
+        first pass of a walk that has left a gap keeps them: the second pass asks only
+        about positions past a gap's end, and a forward-only walk never asks. Each one
+        is charged to ``max_metadata_bytes`` (``_FOUND_OFFSET_BYTES``), so a flood of
+        headers that make no member cannot grow memory the listing limits do not see."""
         if (
             self._streaming
             or not salvage.gaps
@@ -1850,8 +1849,7 @@ class TarReader(BaseArchiveReader):
         raises ``exc`` (:meth:`_hold_found`). After a decoder refusal the second pass
         stays bounded: it decodes only offsets the ratio guard already judged, and a
         read past the refused offset raises again. No ``revisiting`` block is open, so
-        the
-        position is the first pass's own."""
+        the position is the first pass's own."""
         stood = self._salvage_mode.position(self._salvage_layer)
         if held:
             stood = max(stood, held[-1].found.offset + 1)
@@ -1899,8 +1897,7 @@ class TarReader(BaseArchiveReader):
         last offset of a header its search found (``_note_found``), whichever lies
         further. Nothing from its offset on is listed (``_SalvageWalk.cutoff``), and the
         listing ends in the limit's error. Returns the bytes freed, or ``None`` when
-        nothing lies past
-        ``past``."""
+        nothing lies past ``past``."""
         held_at = held[-1].found.offset if held else -1
         noted_at = salvage.noted[-1] if salvage.noted else -1
         at = max(held_at, noted_at)
