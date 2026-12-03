@@ -1742,7 +1742,6 @@ def test_a_name_win32_trims_is_copied_in_under_the_name_dest_holds(
         assert os.listdir(dry.scratch) == ["a"]
 
 
-@pytest.mark.xfail(strict=True, reason="S78-A4 proof P1")
 def test_a_case_variant_is_copied_in_as_the_entry_it_names_beside_a_trimmed_twin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

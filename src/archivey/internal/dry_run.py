@@ -22,6 +22,7 @@ import os
 import re
 import stat
 import tempfile
+import unicodedata
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -70,10 +71,15 @@ def _dir_copy_mode(mode: int) -> int:
 
 
 def _fold(name: str) -> str:
-    """``name`` as a case-insensitive, normalizing filesystem compares it, with
-    Win32's trailing dot and space trimmed: the collision map's key under
-    ``STANDARD`` (``collision_key``). A name found by its key is copied only where
-    dest finds it by that spelling (``_bring_held``)."""
+    """``name`` as a case-insensitive, normalizing filesystem compares it."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _trim(name: str) -> str:
+    """``name`` as Win32 also compares it, without a trailing dot or space: the
+    collision map's key under ``STANDARD`` (``collision_key``). Looked up only when
+    ``_fold`` finds nothing (``_bring_held``): where a filesystem folds case but
+    does not trim, ``a.`` is another entry beside ``a``."""
     return collision_key(name, ExtractionPolicy.STANDARD)
 
 
@@ -304,6 +310,9 @@ class _Listing(NamedTuple):
     # spelled from it, in any case, as RENAME spells a free name (``_NUMBERED``).
     folded: dict[str, str]
     numbered: dict[str, tuple[str, ...]]
+    # Each name by its ``_trim`` key, the first in sorted order where two share one
+    # (``a`` before ``a.``: the name Win32 trims to).
+    trimmed: dict[str, str]
 
 
 class ScratchRecord(NamedTuple):
@@ -747,7 +756,11 @@ class DryRun:
     def _bring_held(self, directory: Path, listing: _Listing, name: str) -> None:
         """Copy in the entry of ``listing`` that the caller's filesystem finds by
         ``name``, under the name dest holds it by, if there is one."""
-        held = name if name in listing.present else listing.folded.get(_fold(name))
+        held = (
+            name
+            if name in listing.present
+            else listing.folded.get(_fold(name)) or listing.trimmed.get(_trim(name))
+        )
         if held is not None and (
             held == name or os.path.lexists(long_path(listing.source / name))
         ):
@@ -796,7 +809,9 @@ class DryRun:
                 logger.debug("Dry run could not list %r: %s", str(source), exc)
             else:
                 numbered: dict[str, list[str]] = {}
+                trimmed: dict[str, str] = {}
                 for name in names:
+                    trimmed.setdefault(_trim(name), name)
                     found = _NUMBERED.fullmatch(name)
                     if found is not None:
                         base = found.group(1) + found.group(3)
@@ -807,6 +822,7 @@ class DryRun:
                     frozenset(names),
                     {_fold(name): name for name in names},
                     {base: tuple(found) for base, found in numbered.items()},
+                    trimmed,
                 )
         self._listings[directory] = listing
         return listing
