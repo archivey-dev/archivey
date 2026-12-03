@@ -11,6 +11,7 @@ import random
 import struct
 import subprocess
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -1343,3 +1344,38 @@ def test_aes_record_differences_compares_every_record_field() -> None:
     missing = zip_aes.aes_record_differences(None, central)
     assert missing == ["the local header holds no valid WinZip AES record"]
     assert zip_aes.local_first(missing) == ""
+
+
+def _cut_deflate(payload: bytes) -> bytes:
+    # A raw deflate stream missing its last 20 bytes, cut before encryption: the
+    # ciphertext and its MAC are whole.
+    return zlib.compress(payload)[2:-4][:-20]
+
+
+@pytest.mark.parametrize("rapidgzip", [AcceleratorMode.OFF, AcceleratorMode.ON])
+@pytest.mark.parametrize(
+    "passwords", [[_PASSWORD], [b"other", _PASSWORD]], ids=["one", "list"]
+)
+def test_an_aes_hmac_mismatch_wins_over_the_codec_ending_in_an_error(
+    rapidgzip: AcceleratorMode, passwords: list[bytes]
+) -> None:
+    """A codec that raises at its end (a deflate stream cut short inside a whole
+    ciphertext) still gets the HMAC verdict first: a tampered member is
+    ``CorruptionError``, not the codec's ``TruncatedError``, whatever the accelerator."""
+    if rapidgzip is AcceleratorMode.ON:
+        pytest.importorskip("rapidgzip")
+    data = build_aes_zip(
+        [(b"m", b"data-" * 8192)],
+        password=_PASSWORD,
+        method=8,
+        encode=_cut_deflate,
+        tamper_hmac=True,
+    )
+    password = passwords[0] if len(passwords) == 1 else passwords
+    config = ArchiveyConfig(use_rapidgzip=rapidgzip)
+    with (
+        open_archive(io.BytesIO(data), password=password, config=config) as ar,
+        raises_corruption_not_truncation(),
+        ar.open("m") as stream,
+    ):
+        stream.read()

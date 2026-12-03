@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import BinaryIO, NamedTuple
 
 from archivey.exceptions import (
+    ArchiveyError,
     CorruptionError,
     TruncatedError,
 )
@@ -496,7 +497,18 @@ class WinZipAesCodecEnd(DelegatingStream):
     def read(self, n: int | None = -1, /) -> bytes:
         if n is None:
             n = -1
-        data = read_blocking(self._inner, n)
+        try:
+            data = read_blocking(self._inner, n)
+        except ArchiveyError as exc:
+            # A codec can also raise at its end (its own stream cut short, a declared
+            # size it checks). The read fails either way, so the HMAC verdict comes
+            # first: a mismatch is the stronger finding, and a match lets the
+            # codec's error through.
+            try:
+                self._stage.authenticate()
+            except CorruptionError as mismatch:
+                raise mismatch from exc
+            raise
         if n < 0 or (n and not data):
             self._stage.authenticate()
         return data
