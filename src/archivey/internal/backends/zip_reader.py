@@ -4988,12 +4988,13 @@ def encryption_differences(
     """How a member's local header and central directory entry disagree on its
     encryption: empty when they agree, else one item per difference.
 
-    A file read decrypts by the directory's fields and a read from a pipe by the
-    local header's, so any difference means the two would read different data, and
-    both refuse the member (``ZipReader._with_local_method``,
-    ``_header_disagreements``). The differences: WinZip AES (method 99) on one side
-    only, two AES records that differ (:func:`aes_record_differences`), and data
-    encrypted on one side only (:func:`_is_encrypted_entry`, bit 0 or method 99).
+    A file read decrypts by the directory's fields and a read from a pipe by the local
+    header's, so any difference means the two would read different data. A file read
+    refuses the member (``ZipReader._with_local_method``), and the pass refuses it when
+    it gets that far (``_header_disagreements``). The differences: WinZip AES
+    (method 99) on one side only, two AES records that differ
+    (:func:`aes_record_differences`), and data encrypted on one side only
+    (:func:`_is_encrypted_entry`, bit 0 or method 99).
     """
     differ: list[str] = []
     if local_method != central_method and _WINZIP_AES_METHOD in (
