@@ -131,7 +131,6 @@ from archivey.internal.streams.codecs.registry import (
     stream_codecs,
 )
 from archivey.internal.streams.codecs.stored_codec import StoredCodec
-from archivey.internal.streams.codecs.unix_compress_codec import UnixCompressCodec
 from archivey.internal.streams.codecs.zip_legacy_codec import (
     DclImplodeCodec,
     ImplodeCodec,
@@ -174,7 +173,6 @@ __all__ = [
     "ShrinkCodec",
     "StoredCodec",
     "StreamCodec",
-    "UnixCompressCodec",
     "XzCodec",
     "ZlibCodec",
     "ZstdCodec",

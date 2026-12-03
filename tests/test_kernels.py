@@ -69,8 +69,8 @@ from archivey.internal.streams.codecs.lzo_decoder import (
     lzo1x_decompressor,
 )
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
-from archivey.internal.streams.codecs.unix_compress_decoder import (
-    UnixCompressDecoder,
+from archivey.internal.streams.codecs.unix_compress_codec import (
+    UnixCompressDecompressor,
 )
 from archivey.types import OptionalLibrary
 from tests.bcj2_util import bcj2_encode
@@ -1134,10 +1134,11 @@ def test_z_seeks_back_through_clear_points_with_the_kernel() -> None:
 @requires("ncompress")
 @pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
 def test_a_finished_z_decoder_is_not_fed_again(twin: bool) -> None:
-    """The decoder contract: ``needs_input`` false means ``feed(b"")`` may be called.
-    At its end the kernel takes no more calls (``decompress`` raises ``EOFError``), so
-    a finished ``.Z`` decoder reports ``needs_input``; and a stream read past the end
-    returns ``b""``."""
+    """The decoder contract: ``needs_input`` false means ``decompress(b"")`` may be
+    called. The format has no end mark, so the decoder reaches ``eof`` only once the
+    input ends (``end_input()``); at its end the kernel takes no more calls
+    (``decompress`` raises ``EOFError``), and a stream read past the end returns
+    ``b""``."""
     if not twin and not deps.archivey_speedups.available():
         pytest.skip("needs archivey-speedups")
     data = b"read me to the end " * 3000
@@ -1147,14 +1148,16 @@ def test_a_finished_z_decoder_is_not_fed_again(twin: bool) -> None:
         if twin
         else kernels.lzw(frozenset(), isolated=False).Decompressor
     )
-    decoder = UnixCompressDecoder(make, comp_cursor=0, decomp_cursor=0)
-    out = decoder.feed(raw).data
+    decoder = UnixCompressDecompressor(make, None)
+    out = decoder.decompress(raw)
     while not decoder.needs_input:
-        out += decoder.feed(b"").data
-    out += decoder.flush().data
+        out += decoder.decompress(b"")
+    assert not decoder.eof
+    decoder.end_input()
+    while not decoder.eof:
+        out += decoder.decompress(b"")
     assert out == data
-    assert decoder.finished
-    assert decoder.needs_input
+    assert not decoder.needs_input
     config = OFF if twin else None
     with open_stream(
         io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
@@ -1331,23 +1334,20 @@ def test_a_bad_code_met_by_the_final_pass_still_raises(
 
 
 def _z_points(make: Callable[..., object], raw: bytes) -> tuple[bytes, list]:
-    decoder = UnixCompressDecoder(
-        make,  # type: ignore[arg-type]
-        comp_cursor=0,
-        decomp_cursor=0,
-    )
+    decoder = UnixCompressDecompressor(make, None)  # type: ignore[arg-type]
     out = bytearray()
     points = []
     for start in range(0, len(raw), 5000):
-        got = decoder.feed(raw[start : start + 5000], 7000)
-        out += got.data
-        points += got.points
+        out += decoder.decompress(raw[start : start + 5000], 7000)
+        points += decoder.block_starts()
         while not decoder.needs_input:
-            got = decoder.feed(b"", 7000)
-            out += got.data
-            points += got.points
-    got = decoder.flush()
-    return bytes(out + got.data), points + got.points
+            out += decoder.decompress(b"", 7000)
+            points += decoder.block_starts()
+    decoder.end_input()
+    while not decoder.eof:
+        out += decoder.decompress(b"")
+        points += decoder.block_starts()
+    return bytes(out), points
 
 
 @needs_speedups
@@ -1361,16 +1361,16 @@ def test_z_clear_points_match_and_restart_with_the_kernel() -> None:
     out, points = _z_points(make, raw)
     assert out == data
     assert (out, points) == _z_points(lzw_twin.Decompressor, raw)
-    assert len(points) >= 3  # the header point and the CLEARs
-    template = UnixCompressDecoder(make, comp_cursor=0, decomp_cursor=0)
-    template.feed(raw[:3])  # reads the header
-    for point in points[1:]:
-        restarted = template.recreate(point, io.BytesIO())
-        got = restarted.feed(raw[point.compressed_offset :]).data
+    assert len(points) >= 2  # the CLEARs
+    for point in points:
+        restarted = UnixCompressDecompressor(make, point)
+        got = restarted.decompress(raw[point.input_offset :])
         while not restarted.needs_input:
-            got += restarted.feed(b"").data
-        got += restarted.flush().data
-        assert got == data[point.decompressed_offset :]
+            got += restarted.decompress(b"")
+        restarted.end_input()
+        while not restarted.eof:
+            got += restarted.decompress(b"")
+        assert got == data[point.output_offset :]
 
 
 def _drive_lzw(d: kernels.LzwDecompressor, data: bytes, cap: int) -> tuple:
