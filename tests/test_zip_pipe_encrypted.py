@@ -1473,3 +1473,39 @@ def test_a_password_probe_counts_toward_max_decoded_bytes() -> None:
     stops(io.BytesIO(raw), pipe=False)
     with NonSeekableBytesIO(raw) as pipe:
         stops(pipe, pipe=True)
+
+
+@pytest.mark.parametrize(
+    "password", [None, "pw", ["wrong", "pw"]], ids=["plain", "one", "candidates"]
+)
+def test_a_special_entry_with_a_crc_lists_as_from_a_file(password: object) -> None:
+    """A zero-size FIFO entry whose CRC field is not 0 lists as ``OTHER`` with no
+    digest from a pipe, as from a file. Its Unix mode comes with the central
+    directory, after the pass, so a caller who reads the stream the pass yields
+    reads a ``FILE`` and gets its CRC checked (zip.md §2.2.1)."""
+    if password is None:
+        info = zipfile.ZipInfo("fifo")
+        info.create_system = 3
+        info.external_attr = 0o010644 << 16
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(info, b"")
+        raw = bytearray(buf.getvalue())
+    else:
+        raw = bytearray(
+            build_zipcrypto_zip(
+                b"pw", b"fifo", b"", compression=zipfile.ZIP_STORED, unix_mode=0o010644
+            )
+        )
+    central = raw.index(b"PK\x01\x02")
+    for at in (14, central + 16):
+        struct.pack_into("<I", raw, at, 0x00ABCDEF)
+
+    def listed(source: object, *, pipe: bool) -> list[tuple[object, ...]]:
+        with archivey.open_archive(source, pipe=pipe, password=password) as reader:  # type: ignore[arg-type]
+            return [(m.name, m.type, m.hashes) for m in reader.members_report().members]
+
+    expected = listed(io.BytesIO(bytes(raw)), pipe=False)
+    assert expected == [("fifo", archivey.MemberType.OTHER, {})]
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        assert listed(pipe, pipe=True) == expected
