@@ -278,6 +278,10 @@ class SalvageState:
         )
         # Bytes the searches have examined, all layers together.
         self.searched_bytes = 0
+        # For stream segments' bound on the work of trials that fail
+        # (``codecs.segments``): the bytes their finder examined, and the work.
+        self.segment_scanned = 0
+        self.trial_work = 0
         # Set once max_search_bytes stops a search; every later search stops at once.
         self.limit_reached = False
         # Where that search stopped: nothing at or after it is listed.
@@ -421,12 +425,15 @@ class SalvageState:
         volume_index: int | None = None,
         segment: int | None = None,
         decoded_offset_known: bool = True,
+        cause: str | None = None,
     ) -> None:
         """Record the ``ARCHIVE_REGION_SKIPPED`` with ``reason="search_limit"`` for a
         search that started at ``started_at`` and that ``max_search_bytes`` stopped at
-        ``stopped_at``, having examined the bytes from ``examined_from``. It is made
-        whatever the count of records, as ``report_limit`` is: it says why the listing
-        stops. ``limit_at`` keeps ``stopped_at``: a format that found members past it
+        ``stopped_at``, having examined the bytes from ``examined_from``. ``cause``
+        names another bound that stopped it, in place of ``max_search_bytes``. It is
+        made whatever the count of records, as ``report_limit`` is: it says why the
+        listing stops. ``limit_at`` keeps ``stopped_at``: a format that found members
+        past it
         before (TAR's first pass) lists none of them."""
         self.limit_at = stopped_at
         if stopped_at > examined_from:
@@ -434,6 +441,9 @@ class SalvageState:
         else:
             stop = "stopped before examining a byte"
         searched = "" if layer == ARCHIVE_LAYER else f"the {layer} stream of "
+        why = cause or (
+            f"SalvageLimits.max_search_bytes ({self.limits.max_search_bytes}) ran out"
+        )
         self._record(
             RegionSkippedContext(
                 archive_name=self._archive_name,
@@ -447,8 +457,7 @@ class SalvageState:
                 decoded_offset_known=decoded_offset_known,
             ),
             f"Salvage stopped searching {searched}the {self._format_name} "
-            f"archive: SalvageLimits.max_search_bytes "
-            f"({self.limits.max_search_bytes}) ran out. The search started at offset "
+            f"archive: {why}. The search started at offset "
             f"{started_at}{_in_volume(volume_index)}{_in_segment(segment)} and {stop}; "
             "nothing after it is "
             "listed.",

@@ -27,7 +27,11 @@ from archivey.exceptions import CorruptionError, ResourceLimitError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState
-from archivey.internal.streams.codecs import Codec, open_codec_stream
+from archivey.internal.streams.codecs import (
+    Codec,
+    open_codec_stream,
+    segments as segments_module,
+)
 from archivey.internal.streams.codecs.bzip2_blocks import (
     BLOCK_MAGIC,
     Bzip2BlockDecompressor,
@@ -610,3 +614,85 @@ def test_a_false_candidate_charges_little_input() -> None:
     )
     assert trial.start is None
     assert trial.fed <= 4096
+
+
+# -- proof pass P1 to P3 ----------------------------------------------------------------
+
+
+def test_dense_false_block_magics_cost_linear_work() -> None:
+    """Proof pass P1: a block magic every 10 bytes. A pure check of each candidate's
+    block header refuses them before any decoder is built, so the search examines
+    each byte about once (DR-9: linear in the input)."""
+    dense = (BLOCK_MAGIC.to_bytes(6, "big") + b"\xff" * 4) * 4000
+    state, _ = _state()
+    built: list[int] = []
+    real = Bzip2BlockDecompressor.__init__
+
+    def counting(self: Any, *args: Any, **kwargs: Any) -> None:
+        built.append(1)
+        real(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Bzip2BlockDecompressor, "__init__", counting)
+        segment = find_next_segment(
+            state, BZIP2_SEGMENTS, _reader(dense), after_bit=-1, number=2
+        )
+    assert segment is None
+    assert not built
+    assert state.searched_bytes <= 2 * len(dense)
+
+
+def test_trial_work_is_bounded_when_every_header_looks_plausible() -> None:
+    """Proof pass P1: should false candidates pass the header check, the work their
+    trials do stays within a bound linear in the bytes searched, and the search ends
+    with a ``search_limit`` record when it is reached."""
+    dense = (BLOCK_MAGIC.to_bytes(6, "big") + b"\xff" * 4) * 4000
+    state, collector = _state()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(segments_module, "_plausible_block", lambda *_a: True)
+        segment = find_next_segment(
+            state, BZIP2_SEGMENTS, _reader(dense), after_bit=-1, number=2
+        )
+    assert segment is None
+    assert state.limit_reached
+    assert state.searched_bytes <= 8 * len(dense) + (2 << 20)
+    [record] = _regions(collector)
+    assert record.reason == "search_limit"
+
+
+def test_an_unexpected_error_in_a_trial_is_not_taken_for_damage() -> None:
+    """Proof pass P2: only the decoder's refusal of the data fails a candidate;
+    ``MemoryError`` and other errors propagate, as from the default decode."""
+    blob = _bz2()
+    lost = 2
+    damaged = _flipped(blob, _blocks()[lost][0] // 8 + 300)
+    state, _ = _state()
+    with pytest.MonkeyPatch.context() as mp:
+
+        def boom(self: Any, data: bytes, max_length: int = -1) -> bytes:
+            raise MemoryError
+
+        mp.setattr(Bzip2BlockDecompressor, "decompress", boom)
+        with pytest.raises(MemoryError):
+            find_next_segment(
+                state,
+                BZIP2_SEGMENTS,
+                _reader(damaged),
+                after_bit=_blocks()[lost][0],
+                number=2,
+            )
+
+
+def test_a_damaged_level_digit_still_finds_the_block_after_it() -> None:
+    """Proof pass P3: a further stream's level digit damaged downward (``9`` to
+    ``1``) refuses its level-9 block as a stream; the block is tried again as a
+    level-9 segment start."""
+    first = bz2.compress(DATA[:350_000], 9)
+    second = bz2.compress(DATA[350_000:], 9)
+    damaged = bytearray(_zeroed(first, len(first) // 2, 2048) + second)
+    damaged[len(first) + 3] = ord("1")
+    segments = _salvage(bytes(damaged))
+    segment = segments[1][0]
+    assert segment is not None
+    assert segment.compressed_start == len(first) + 4
+    assert segments[1][1] == DATA[350_000:]

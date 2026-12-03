@@ -408,7 +408,15 @@ under it as follows:
   is fed a few KiB and each later one twice as much, so a candidate that fails in its
   first bytes charges little. Each candidate has passed a
   header check of at least 27 bits first (gzip; 32 to 48 bits for the others), so on
-  real data a false trial is rare.
+  real data a false trial is rare. Crafted input can plant a false header every few
+  bytes, so two more steps keep the search linear (DR-9). A pure check of the unit's
+  header past its magic (for bzip2: the start pointer, the byte map, the table and
+  selector counts, the code lengths) refuses a candidate before a decoder is built.
+  The work of the trials that fail (header-check reads, input fed, a share for each
+  decoder built) stays within four times the bytes the finder examined, plus 1 MiB,
+  with or without `max_search_bytes`; past that the search ends with a `search_limit`
+  record. A trial that passes is outside this bound: its input is a real unit that no
+  later search reads again.
 - **Decoded layer.** Segments do not overlap, and the container's search cursor in a
   segment only moves forward. Each decoded byte is searched at most once.
 - **Decoding** is not searching: segment reads and trial decodes count against

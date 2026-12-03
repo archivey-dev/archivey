@@ -1635,7 +1635,9 @@ class RegionSkippedContext(_JsonSafeContext):
       ``.tar.bz2``.
     - ``"search_limit"``: :attr:`SalvageLimits.max_search_bytes
       <archivey.config.SalvageLimits.max_search_bytes>` stopped the search, which started at
-      ``offset``. Nothing after it is listed. ``length`` is ``None``.
+      ``offset``, or, in a search for a stream segment, the bound on the work of trial
+      decodes that failed (four times the bytes searched, plus 1 MiB); the message
+      says which. Nothing after it is listed. ``length`` is ``None``.
     - ``"report_limit"``: the record after the last one
       :attr:`SalvageLimits.max_reported_regions
       <archivey.config.SalvageLimits.max_reported_regions>` allows. ``offset`` is where the
