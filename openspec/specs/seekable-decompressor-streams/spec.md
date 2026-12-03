@@ -609,16 +609,17 @@ decoded point is kept (an empty lzip member makes such a pair in an honest file)
 ### Requirement: Unix-compress uses CLEAR seek points
 
 When seekability is declared and the compressed source is seekable, the system
-SHALL register a `SeekPoint` at each LZW CLEAR realignment, as a block the `.Z`
-codec reports (`RestartableDecompressor`) with the header's maximum code width and
-block mode as its state. A seek before the first CLEAR SHALL decode from the start of
-the stream. In a 9-bit stream the state SHALL also carry the layout the table took
-when it first filled, since a decoder restarted after that fill cannot probe it again,
-and every decode reports the same state for a block: a CLEAR passed before that layout
-is known SHALL be held, the first 64 of them, and reported once it is known, or at the
-end with no layout when the table never fills; a later CLEAR passed before the layout is
-known is not a seek point. A seek SHALL resume from the nearest
-preceding seek point with an empty dictionary and MUST NOT emit
+SHALL register a `SeekPoint` at each LZW CLEAR realignment, as a block the `.Z` codec
+reports (`RestartableDecompressor`) with the header's maximum code width and block mode
+as its state. A seek before the first CLEAR SHALL decode from the start of the stream.
+In a 9-bit stream the state SHALL also carry the layout the table took when it first
+filled, since a decoder restarted after that fill cannot probe it again, and every
+decode reports the same state for a block: a CLEAR passed before that layout is known
+SHALL be held, 64 at most, and reported once it is known, or at the end with no layout
+when the table never fills. Past 64, a CLEAR passed before the layout is known is not a
+seek point, except one at the output offset of the last CLEAR held, which SHALL take its
+place, so that every decode keeps the same CLEAR at that offset. A seek SHALL resume
+from the nearest preceding seek point with an empty dictionary and MUST NOT emit
 `STREAM_REWIND_REDECOMPRESSES`.
 
 Forward decode SHALL NOT call `seek` on the compressed source: CLEAR bit-block

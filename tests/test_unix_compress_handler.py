@@ -204,7 +204,8 @@ def test_a_nine_bit_stream_reports_its_clears_with_its_layout(
 ) -> None:
     """A CLEAR passed before the layout is known is held and reported once it is,
     the same blocks with the same state whatever the input chunks. Past a fill, no
-    CLEAR is lost; a stream that never fills reports its first 64 (the cap)."""
+    CLEAR is lost; a stream that never fills reports its first 64 (the cap: none of
+    its CLEARs share an output offset)."""
     if not twin and not deps.archivey_speedups.available():
         pytest.skip("needs archivey-speedups")
     make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
@@ -226,3 +227,62 @@ def test_a_nine_bit_stream_reports_its_clears_with_its_layout(
         assert [(b.input_offset, b.output_offset) for b in first] == every
     assert {b.state for b in first} == {(9, True, widens)}
     assert all(blocks == first for _, blocks in results)
+
+
+def _nine_bit_eras(eras: list[int], tail: bytes = b"") -> bytes:
+    """A 9-bit block-mode ``.Z`` of literal-only eras, each ending in a CLEAR: ``n``
+    literals (``b"x"``) then the CLEAR, padded to its group of eight codes. A 0 is a
+    CLEAR alone, at the same output offset as the CLEAR before it. ``tail`` follows
+    as literals with no CLEAR."""
+    out = bytearray(b"\x1f\x9d\x89")
+    for n in [*eras, None]:
+        codes = list(tail) if n is None else [ord("x")] * n + [256]
+        bits = nbits = 0
+        era = bytearray()
+        for code in codes:
+            bits |= code << nbits
+            nbits += 9
+            while nbits >= 8:
+                era.append(bits & 0xFF)
+                bits >>= 8
+                nbits -= 8
+        if nbits:
+            era.append(bits & 0xFF)
+        if n is not None:
+            era += bytes(-(-len(codes) // 8) * 9 - len(era))
+        out += era
+    return bytes(out)
+
+
+@pytest.mark.parametrize("config", _ENGINES)
+@pytest.mark.parametrize("read_size", [1, -1])
+@pytest.mark.parametrize(
+    "tail",
+    # The table never fills; a 400-literal tail fills it, so the layout settles.
+    [b"", bytes(range(200)) * 2],
+    ids=["unsettled", "settles"],
+)
+def test_two_clears_at_one_offset_past_the_cap_seek_the_same_on_every_pass(
+    config: ArchiveyConfig, read_size: int, tail: bytes
+) -> None:
+    """CLEARs 64 and 65 share an output offset, at the cap of held CLEARs. Every
+    pass, whatever its read size or restart point, keeps the later one there, so a
+    seek's second decode never disagrees with the first (proof pass P1)."""
+    eras = [50] * 80
+    eras[64] = 0  # CLEAR 65 alone: CLEARs 64 and 65 share an output offset
+    raw = _nine_bit_eras(eras, tail)
+    data = b"x" * (50 * 79) + tail
+    with open_stream(
+        io.BytesIO(raw),
+        format=StreamFormat.UNIX_COMPRESS,
+        config=config,
+        seekable=True,
+    ) as stream:
+        got = bytearray()
+        while chunk := stream.read(read_size):
+            got += chunk
+            if read_size < 0:
+                break
+        assert got == data
+        stream.seek(151)
+        assert stream.read() == data[151:]

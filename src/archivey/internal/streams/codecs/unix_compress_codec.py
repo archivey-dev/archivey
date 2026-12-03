@@ -34,7 +34,8 @@ else:
 _NINE_BITS = 9
 # The most CLEARs a 9-bit stream holds while its layout is not known
 # (UnixCompressDecompressor). compress writes a CLEAR only once the table is full, so a
-# real stream holds none; past this many, a CLEAR is no seek point.
+# real stream holds none. Past this many, a CLEAR is no seek point, except one at the
+# output offset of the last CLEAR held, which takes its place.
 _MAX_UNSETTLED_CLEARS = 64
 
 
@@ -153,8 +154,13 @@ class UnixCompressDecompressor:
                 unsettled = self._unsettled
                 widens = d.nine_bit_widens
                 if widens is None and not (self._ended and d.eof):
-                    room = _MAX_UNSETTLED_CLEARS - len(unsettled)
-                    unsettled += clears[: max(room, 0)]
+                    for clear in clears:
+                        if len(unsettled) < _MAX_UNSETTLED_CLEARS:
+                            unsettled.append(clear)
+                        elif unsettled[-1][1] == clear[1]:
+                            # Core keeps the later of two blocks at one output
+                            # offset; so does every pass, wherever it starts.
+                            unsettled[-1] = clear
                 else:
                     state = (max_width, block_mode, widens)
                     self._pending += [

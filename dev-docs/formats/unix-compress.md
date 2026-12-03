@@ -100,7 +100,9 @@ when it filled (§3, "9-bit files come in two layouts"): a decoder restarted aft
 fill must keep it. Every decode must report an equal state for a block, and a call can
 pass a CLEAR before the layout is known, so a 9-bit stream holds such CLEARs (64 at
 most) and reports them once the layout is settled, or at the end with `None` when the
-table never fills.
+table never fills. Past the cap, a CLEAR at the output offset of the last one held
+replaces it: core keeps the later of two blocks at one offset, and a decode restarted
+at a later CLEAR must keep the same one.
 
 The decoder raises archivey's errors itself; there is no library exception to translate. An
 impossible code (one past the next table entry) is `CorruptionError`. At the end of input,
