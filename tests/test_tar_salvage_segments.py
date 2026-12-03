@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from archivey import ArchiveyConfig, DiagnosticCode, open_archive
+from archivey import ArchiveFormat, ArchiveyConfig, DiagnosticCode, open_archive
 from archivey.config import ListingLimits, SalvageLimits
 from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
@@ -98,27 +98,21 @@ def _damaged(*blocks: int) -> bytes:
 
 
 def _lost(*blocks: int) -> list[tuple[int, int]]:
-    """The decoded ranges of ``_tar().raw`` the damaged blocks held."""
-    blob = _clean()
-    starts = _block_starts(blob)
-    # Each block's decoded start: decode the stream a block at a time.
-    from archivey.internal.streams.codecs.bzip2_blocks import Bzip2BlockDecompressor
+    """The decoded ranges of ``_tar().raw`` the damaged blocks held: from where each
+    segment's bytes end to where the next one's start, as PR 1's segment search finds
+    them."""
+    from tests.test_salvage_segments import _salvage
 
-    decomp = Bzip2BlockDecompressor()
-    ends: list[int] = []
-    total = 0
-    for index, start in enumerate(starts):
-        stop = starts[index + 1] if index + 1 < len(starts) else len(blob)
-        total += len(decomp.decompress(blob[start:stop] if index else blob[:stop]))
-        ends.append(total)
-    while not decomp.eof:
-        total += len(decomp.decompress(b""))
-    ends[-1] = total
-    del start
+    raw = _tar().raw
     out = []
-    for block in blocks:
-        first = ends[block - 1] if block else 0
-        out.append((first, ends[block]))
+    end = 0
+    for segment, data in _salvage(_damaged(*blocks)):
+        start = 0 if segment is None else raw.find(data[:4096], end)
+        assert start >= 0 and raw[start : start + len(data)] == data
+        if segment is not None:
+            out.append((end, start))
+        end = start + len(data)
+    assert len(out) == len(blocks)
     return out
 
 
@@ -220,7 +214,7 @@ def test_a_later_segment_member_reads_from_its_segment() -> None:
     data = _damaged(3)
     lost = _lost(3)
     tar = _tar()
-    with _open(data, salvage=True) as reader:
+    with _open(data, salvage=True, seekable_members=True) as reader:
         members = {m.name: m for m in reader.members_report().members}
         past = [
             n for n in tar.names if tar.offsets[n] >= lost[0][1] and _readable(n, lost)
@@ -375,9 +369,14 @@ def test_later_segments_count_toward_max_decoded_bytes() -> None:
     data = _damaged(3)
     cap = len(_tar().raw) // 2
     config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap))
-    with _open(data, config=config, salvage=True) as reader:
-        report = reader.members_report()
-    assert isinstance(report.error, ResourceLimitError)
+    with (
+        _open(data, config=config, salvage=True) as reader,
+        pytest.raises(ResourceLimitError, match="max_decoded_bytes"),
+    ):
+        reader.members_report()
+    # The default listing stops at the damage, before the cap.
+    with _open(data, config=config) as reader:
+        assert isinstance(reader.members_report().error, CorruptionError)
 
 
 def test_an_intact_stream_lists_the_same_in_salvage_mode() -> None:
@@ -404,3 +403,112 @@ def test_a_deb_data_tar_bz2_on_a_file_runs_segments() -> None:
     with open_archive(io.BytesIO(deb), salvage=True) as reader:
         names = [m.name for m in reader.members_report().members]
     assert set(later) <= set(names)
+
+
+def test_a_damaged_first_block_opens_in_salvage_mode() -> None:
+    """Design §10: damage in the stream's first block, the format named by
+    ``format=`` (detection cannot read the tar's first header). The default open
+    raises; in salvage mode segment 1 holds no header, and the walk lists the
+    members of the next segment, then ends in the default's error."""
+    data = _damaged(0)
+    lost = _lost(0)
+    tar = _tar()
+    with pytest.raises(CorruptionError) as default:
+        _listing(data, format=ArchiveFormat.TAR_BZ2)
+    names, error = _listing(data, salvage=True, format=ArchiveFormat.TAR_BZ2)
+    later = [
+        n for n in tar.names if tar.offsets[n] >= lost[0][1] and _readable(n, lost)
+    ]
+    assert later and set(later) <= set(names)
+    assert isinstance(error, CorruptionError)
+    assert str(error) == str(default.value)
+
+
+def _header_damaged_tar() -> tuple[bytes, str]:
+    """The fixture's tar with one member header in what becomes segment 2 damaged
+    (its checksum fails), compressed, then block 3 damaged: the member's name."""
+    tar = _tar()
+    lost = _lost(3)
+    name = next(n for n in tar.names if tar.offsets[n] >= lost[0][1] + 100_000)
+    raw = bytearray(tar.raw)
+    raw[tar.offsets[name] + 10] ^= 0x41
+    blob = bytearray(bz2.compress(bytes(raw), 1))
+    starts = _block_starts(bytes(blob))
+    middle = (starts[3] + starts[4]) // 2
+    blob[middle : middle + 64] = bytes(64)
+    return bytes(blob), name
+
+
+def test_a_damaged_header_in_a_later_segment_is_searched_past() -> None:
+    """Inside a later segment the walk meets TAR damage as on main: the search from
+    there runs at the phase the segment's first header proved, and finds the next
+    member."""
+    data, damaged = _header_damaged_tar()
+    tar = _tar()
+    names, _error = _listing(data, salvage=True)
+    after = tar.names[tar.names.index(damaged) + 1 :]
+    assert damaged not in names
+    assert set(after) <= set(names)
+
+
+def _pax_tar() -> tuple[bytes, dict[str, bytes]]:
+    """A PAX tar whose members have names longer than the 100-byte field, so each
+    has an ``x`` header before it, compressed with block 3 damaged."""
+    rng = random.Random(3)
+    buf = io.BytesIO()
+    contents: dict[str, bytes] = {}
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for index in range(60):
+            name = f"{'deep/' * 25}file{index:03d}.txt"
+            data = _text(rng.randrange(2_000, 30_000), index)
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mtime = 1_700_000_000
+            tar.addfile(info, io.BytesIO(data))
+            contents[name] = data
+    blob = bytearray(bz2.compress(buf.getvalue(), 1))
+    starts = _block_starts(bytes(blob))
+    middle = (starts[3] + starts[4]) // 2
+    blob[middle : middle + 64] = bytes(64)
+    return bytes(blob), contents
+
+
+def test_extended_headers_after_a_gap_apply_to_their_member_only() -> None:
+    """Design §5, extended headers across a gap: an ``x`` header found in a later
+    segment applies to the member after it, which gets its full name; a member whose
+    ``x`` header was lost is listed by its own header, with ``"name"`` unchecked."""
+    data, contents = _pax_tar()
+    seen: list[Diagnostic] = []
+    with _open(data, seen, salvage=True) as reader:
+        members = reader.members_report().members
+    found = {c.member_name: c for c in _found(seen)}
+    assert found
+    full = [name for name in found if name in contents]
+    assert full, "members after the first found one keep their PAX names"
+    for name, context in found.items():
+        if name not in contents:
+            assert "name" in context.unchecked, name
+    by_name = {m.name: m for m in members}
+    with _open(data, salvage=True) as reader:
+        listed = {m.name: m for m in reader.members_report().members}
+        for name in full:
+            with reader.open(listed[name]) as stream:
+                assert stream.read() == contents[name]
+    assert set(full) <= set(by_name)
+
+
+def test_the_unaligned_search_finds_a_header_with_magic_at_any_byte() -> None:
+    from archivey.internal.backends.tar_parser import tar_unaligned_header_search
+
+    info = tarfile.TarInfo("a.txt")
+    info.size = 3
+    ustar = info.tobuf(format=tarfile.USTAR_FORMAT)
+    v7 = info.tobuf(format=tarfile.USTAR_FORMAT)
+    v7 = v7[:257] + bytes(8) + v7[265:]
+    find = tar_unaligned_header_search().find_header
+    window = b"x" * 37 + ustar + b"y" * 600
+    assert find(window, 0, len(window)) == 37
+    assert find(window, 38, len(window)) is None
+    # No magic, nothing to anchor on: a v7 header is not taken.
+    window = b"x" * 37 + v7 + b"y" * 600
+    assert find(window, 0, len(window)) is None

@@ -76,6 +76,7 @@ from archivey.internal.salvage import (
     SearchResult,
     search_forward,
 )
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.decompressor_stream import _LARGE_READ_STEP
 from archivey.internal.streams.streamtools import read_within_reach
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
@@ -1493,6 +1494,32 @@ class GlobalRecords:
     binary: bool
 
 
+@dataclass(frozen=True)
+class SearchSpace:
+    """Where a salvage search at some offset of the walk's stream runs: the offset
+    space of the stream segment that offset is in (salvage step 6, design §5).
+
+    A compressed TAR whose stream a damaged unit split into segments is walked in one
+    offset space (``codecs.segmented.SegmentedStream``): segment 1 at the decoded
+    stream's own offsets, each later one from an ``origin`` of its own. A search's
+    records and its search position count from that origin, in ``segment``;
+    ``known`` says whether that is the decoded stream's own offset
+    (``RegionSkippedContext.decoded_offset_known``). ``phase`` is where the 512-byte
+    blocks fall, as an offset from the origin modulo 512, or ``None`` while it is not
+    proven: the bytes lost before a later segment have no known size, so its first
+    search runs at every byte offset (:func:`tar_unaligned_header_search`) and the
+    walk realigns to the first header that makes a member. A stream with one segment
+    has the default space: origin 0, phase 0."""
+
+    origin: int = 0
+    segment: int | None = None
+    phase: int | None = 0
+    known: bool = True
+
+
+_ONE_SPACE = SearchSpace()
+
+
 class TarWalker:
     """Walks the headers of one TAR byte stream, one member per :meth:`next_entry`.
 
@@ -1602,6 +1629,12 @@ class TarWalker:
         # A forward-only walk: the furthest offset of the bytes the data of members
         # nothing confirms has handed out (open_held_data), which each count once.
         self._held_drawn_to = 0
+        # The search space of an offset (:class:`SearchSpace`), when the stream is a
+        # damaged compressed stream walked segment after segment; ``None``: one space.
+        self.spaces: Callable[[int], SearchSpace] | None = None
+        # On such a stream: the codec damage that ended the bytes the last search
+        # read, short of what it asked for (:meth:`_salvage_read`).
+        self._search_damage: CorruptionError | None = None
 
     # The stream ---------------------------------------------------------------
 
@@ -1765,6 +1798,11 @@ class TarWalker:
 
     # Salvage (open_archive(salvage=True)) --------------------------------------
 
+    def space(self, offset: int) -> SearchSpace:
+        """The search space ``offset`` is in (:class:`SearchSpace`)."""
+        spaces = self.spaces
+        return _ONE_SPACE if spaces is None else spaces(offset)
+
     def salvage_search(
         self,
         state: SalvageState,
@@ -1791,6 +1829,11 @@ class TarWalker:
         A ``start`` at or past the end (``end``, or the archive's known end) searches
         nothing: the walk can end there, past a member whose size the archive cuts
         short, and the shared search takes a start past its end as a bug.
+
+        On a stream with segments (:attr:`spaces`), the search runs in the space of
+        ``start`` (:class:`SearchSpace`): its records, its search position and its
+        budget count from the segment's origin, and where the segment's phase is not
+        proven it examines every byte offset (:func:`tar_unaligned_header_search`).
         """
         if self._end is not None:
             end = self._end if end is None else min(end, self._end)
@@ -1799,13 +1842,33 @@ class TarWalker:
             return SearchResult(found=None)
         self._window().keep_behind(_FORWARD_HOLD)
         paid, self._look_paid = self._look_paid, None
+        self._search_damage = None
+        space = self.space(start)
+        origin = space.origin
+        if space.phase is None:
+            # A later segment whose phase nothing proves yet: every byte offset.
+            search = tar_unaligned_header_search()
+            base = 0
+        else:
+            search = tar_header_search()
+            # The last block start at or before ``start``, at the segment's phase.
+            base = start - origin - (start - origin - space.phase) % BLOCKSIZE
+        if paid is not None and origin:
+            paid = PaidRange(paid.low - origin, paid.high - origin)
+
+        def read(offset: int, size: int) -> bytes:
+            return self._salvage_read(origin + offset, size)
+
         result = search_forward(
             state,
-            self._salvage_read,
-            tar_header_search(),
-            start=start,
-            end=end,
+            read,
+            search,
+            start=start - origin,
+            end=None if end is None else end - origin,
+            base=base,
             layer=layer,
+            segment=space.segment,
+            decoded_offset_known=space.known,
             paid=paid,
             # A walk through its window reads each search with one full window
             # from the start: the confirmation after a found member skips the
@@ -1815,6 +1878,8 @@ class TarWalker:
             # plain tar lists.
             first_window_size=WINDOW_SIZE,
         )
+        if origin and result.found is not None:
+            result = SearchResult(found=origin + result.found)
         found = result.found
         if found is not None:
             if not self._seekable:
@@ -1829,10 +1894,26 @@ class TarWalker:
         """``size`` bytes from ``offset``, fewer only where the stream ends.
 
         A forward-only walk reads zeros for bytes it has read past and its window no
-        longer keeps, then the window, which reads on from the stream."""
+        longer keeps, then the window, which reads on from the stream.
+
+        On a stream with segments (:attr:`spaces`), codec damage after some bytes ends
+        the read there, as the layer's end would, and is kept for the reader
+        (:meth:`take_search_damage`): a later segment's search examines the bytes
+        before the damage that ends the segment, then the walk moves to the next
+        one."""
         if self._seekable:
             self._seek(offset)
-            return self._read_header_bytes(size)
+            if self.spaces is None:
+                return self._read_header_bytes(size)
+            data = self._read(size)
+            if data and len(data) < size:
+                try:
+                    data += self._read(size - len(data))
+                except CorruptionError as exc:
+                    if from_source_callback(exc):
+                        raise
+                    self._search_damage = exc
+            return data
         window = self._window()
         gap = min(size, max(0, window.start - offset))
         out = bytes(gap)
@@ -1841,6 +1922,13 @@ class TarWalker:
             self._stream_pos = offset + gap
             out += self._read_header_bytes(size - gap)
         return out
+
+    def take_search_damage(self) -> CorruptionError | None:
+        """The codec damage that ended the bytes the last search read, once
+        (:meth:`_salvage_read`); ``None`` when the bytes ended with the stream or
+        the search found a header."""
+        damage, self._search_damage = self._search_damage, None
+        return damage
 
     def _window(self) -> _Window:
         """The stream as a :class:`_Window`, wrapped the first time it is needed,
@@ -2048,7 +2136,9 @@ class TarWalker:
         ``budget.limit_reached`` set."""
         find = tar_header_search().find_header
         window.keep_behind(_FORWARD_HOLD)
-        at = max(start, -(-window.start // BLOCKSIZE) * BLOCKSIZE)
+        # The first block start at or after what the window keeps, at the phase of
+        # ``start``, a header's own block start.
+        at = start + max(0, -(-(window.start - start) // BLOCKSIZE)) * BLOCKSIZE
         target = pos
         if stops is not None:
             i = bisect.bisect_left(stops, at)
@@ -2081,11 +2171,14 @@ class TarWalker:
                 if limited and len(data) >= stop - at:
                     assert budget is not None
                     budget.limit_reached = True
+                    space = self.space(first)
                     budget.record_search_limit(
                         layer=layer,
-                        started_at=first,
-                        examined_from=first,
-                        stopped_at=stop,
+                        started_at=first - space.origin,
+                        examined_from=first - space.origin,
+                        stopped_at=stop - space.origin,
+                        segment=space.segment,
+                        decoded_offset_known=space.known,
                     )
                     hit = True
                     break
@@ -2111,10 +2204,19 @@ class TarWalker:
         end = window.eof_at
         data = window.peek(window.start, end - window.start)
         zeros = window.start + len(data.rstrip(b"\0"))
+        # Block starts fall at the phase of the segment the stream ends in.
+        space = self.space(end)
+        phase = space.origin + (space.phase or 0)
+
+        def block_at_or_after(offset: int) -> int:
+            return offset + (phase - offset) % BLOCKSIZE
+
         first = max(
-            -(-zeros // BLOCKSIZE) * BLOCKSIZE, end - _CLEAN_END_SCAN - BLOCKSIZE
+            block_at_or_after(zeros),
+            block_at_or_after(end - _CLEAN_END_SCAN - BLOCKSIZE),
         )
         last = end - 2 * BLOCKSIZE
+        last -= (last - phase) % BLOCKSIZE
         return (first, last) if first <= last else None
 
     def points_past_end(self) -> bool:
@@ -3787,6 +3889,33 @@ def tar_header_search() -> HeaderSearch:
         return None
 
     return HeaderSearch(find_header, step=BLOCKSIZE, max_header_size=BLOCKSIZE)
+
+
+@lru_cache(maxsize=1)
+def tar_unaligned_header_search() -> HeaderSearch:
+    """Salvage's search for a TAR header at any byte offset, where the walk's phase
+    is not proven (a later segment of a compressed stream, design §5): a block with
+    the ``ustar`` magic (POSIX or GNU) that passes :func:`passes_header_search`. A v7
+    header has no magic to anchor on, so this search takes none. It jumps from one
+    ``ustar`` to the next."""
+
+    def find_header(window: bytes, start: int, stop: int) -> int | None:
+        last = min(len(window) - BLOCKSIZE, stop - 1)
+        look = start + 257
+        while look <= last + 257:
+            hit = window.find(b"ustar", look, last + 257 + 5)
+            if hit < 0:
+                return None
+            at = hit - 257
+            magic = window[hit : hit + 8]
+            if (
+                magic[:6] == POSIX_MAGIC or magic == GNU_MAGIC
+            ) and passes_header_search(window[at : at + BLOCKSIZE]):
+                return at
+            look = hit + 1
+        return None
+
+    return HeaderSearch(find_header, step=1, max_header_size=BLOCKSIZE)
 
 
 class _HoldExceeded:

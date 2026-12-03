@@ -619,6 +619,7 @@ def search_forward(
     first_window_size: int = FIRST_WINDOW_SIZE,
     volume_index: int | None = None,
     segment: int | None = None,
+    decoded_offset_known: bool = True,
     accept: Callable[[int], bool] | None = None,
     lookahead: SearchLookahead | None = None,
     paid: PaidBytes | None = None,
@@ -654,8 +655,10 @@ def search_forward(
     it; one that walks on from the member searches again only at the next damage.
 
     ``volume_index`` names the volume of a multi-volume set the layer is in, and
-    ``segment`` the segment of a decoded layer a damaged stream splits: each has its
-    own positions, and the records name it. ``accept(offset)``, when
+    ``segment`` the segment of a decoded layer a damaged stream splits: each has its own
+    positions, and the records name it. ``decoded_offset_known=False`` says the layer's
+    offsets count from the segment's first byte, since the bytes lost before it have no
+    known size (``RegionSkippedContext.decoded_offset_known``). ``accept(offset)``, when
     given, is asked about each header found: ``False`` passes it over without ending
     the range, so one record covers the bytes on both sides of it, as for a copy of
     a header that is not a member (the search counts the position examined and goes
@@ -707,7 +710,15 @@ def search_forward(
     if end is not None and pos >= end:
         # No candidate position is left before the end: nothing to examine.
         state._examined(layer, end, end, volume_index, segment)
-        _record_no_header(state, layer, region_start, end, volume_index, segment)
+        _record_no_header(
+            state,
+            layer,
+            region_start,
+            end,
+            volume_index,
+            segment,
+            decoded_offset_known,
+        )
         return SearchResult(found=None)
     examined_from = pos
     remaining = afford(pos)
@@ -721,6 +732,7 @@ def search_forward(
             stopped_at=pos,
             volume_index=volume_index,
             segment=segment,
+            decoded_offset_known=decoded_offset_known,
         )
         return SearchResult(found=None, limit_reached=True)
     if end is None and pos > region_start:
@@ -732,7 +744,13 @@ def search_forward(
             layer_end = region_start + len(gap)
             state._examined(layer, layer_end, layer_end, volume_index, segment)
             _record_no_header(
-                state, layer, region_start, layer_end, volume_index, segment
+                state,
+                layer,
+                region_start,
+                layer_end,
+                volume_index,
+                segment,
+                decoded_offset_known,
             )
             return SearchResult(found=None)
     # With a budget, no read goes past the last header the budget lets the search
@@ -838,6 +856,7 @@ def search_forward(
                         length=header_at - region_start,
                         volume_index=volume_index,
                         segment=segment,
+                        decoded_offset_known=decoded_offset_known,
                     )
                 return keep(SearchResult(found=header_at))
             # The last candidate position examined, then the first one after it.
@@ -856,7 +875,13 @@ def search_forward(
             # even when this one examined no candidate position.
             state._examined(layer, buf_end, buf_end, volume_index, segment)
             _record_no_header(
-                state, layer, region_start, buf_end, volume_index, segment
+                state,
+                layer,
+                region_start,
+                buf_end,
+                volume_index,
+                segment,
+                decoded_offset_known,
             )
             return keep(SearchResult(found=None))
         if budget_bound:
@@ -868,6 +893,7 @@ def search_forward(
                 stopped_at=pos,
                 volume_index=volume_index,
                 segment=segment,
+                decoded_offset_known=decoded_offset_known,
             )
             return keep(SearchResult(found=None, limit_reached=True))
 
@@ -902,6 +928,7 @@ def _record_no_header(
     layer_end: int,
     volume_index: int | None = None,
     segment: int | None = None,
+    decoded_offset_known: bool = True,
 ) -> None:
     if layer_end > region_start:
         state.record_region(
@@ -910,6 +937,7 @@ def _record_no_header(
             length=layer_end - region_start,
             volume_index=volume_index,
             segment=segment,
+            decoded_offset_known=decoded_offset_known,
         )
 
 
