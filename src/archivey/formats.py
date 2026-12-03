@@ -1775,8 +1775,10 @@ class RestartableDecompressor(Decompressor, Protocol):
         non-negative ``int`` values, ``input_offset`` no larger than the input fed so
         far, and ``state`` a small plain value (:class:`BlockStart`); archivey raises
         ``ArchiveyUsageError`` for any other, whether or not it keeps the
-        block. archivey holds at most 64 blocks that output has not yet reached; a
-        block reported further ahead is not a place a seek can start."""
+        block. A block may be reported before its output; archivey holds at most 64
+        such blocks at once, and a block reported while 64 are held is not kept on
+        that pass. A block whose ``output_offset`` is past the output its stream ends
+        with raises ``ArchiveyUsageError`` when the stream ends."""
         ...
 
 
