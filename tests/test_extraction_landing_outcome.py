@@ -35,7 +35,6 @@ def _add_hardlink(tar: tarfile.TarFile, name: str, target: str) -> None:
 
 
 @pytest.mark.parametrize("selected_source", [True, False])
-@pytest.mark.xfail(strict=True, reason="S78-C1")
 def test_failed_replace_keeps_hardlink_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected_source: bool
 ) -> None:
@@ -83,7 +82,6 @@ def test_failed_replace_keeps_hardlink_source(
     assert os.path.samefile(dest / target, dest / "last-link")
 
 
-@pytest.mark.xfail(strict=True, reason="S78-C4")
 def test_held_link_failure_keeps_requested_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -144,7 +142,6 @@ def _extract_collided_link(archive: Path, dest: Path):
     return {result.member.name: result for result in report.results}
 
 
-@pytest.mark.xfail(strict=True, reason="S78-A2")
 def test_held_link_source_failure_keeps_collision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -172,7 +169,6 @@ def test_held_link_source_failure_keeps_collision(
     assert link.requested_path == dest / "a"
 
 
-@pytest.mark.xfail(strict=True, reason="S78-A2")
 def test_held_link_own_failure_keeps_collision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

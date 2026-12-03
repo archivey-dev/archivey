@@ -234,7 +234,8 @@ def test_rewrites_survive_the_second_pass_for_an_orphaned_hardlink(
     tmp_path: Path,
 ) -> None:
     """A hardlink whose source the filter dropped is written in the second pass, which
-    rebuilds its result (``_revise_result``); the first pass's rewrites stay on it."""
+    revises its result only to fail it (``_revise_to_failure``); the first pass's
+    rewrites stay on it."""
     archive = _tar(
         tmp_path / "a.tar",
         [("file.txt", "file", b"data"), ("/etc/hard.txt", "hard", "file.txt")],
