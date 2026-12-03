@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 import hmac
 import io
+import lzma
 import os
 import random
 import struct
@@ -17,17 +18,19 @@ from pathlib import Path
 import pytest
 
 from archivey import open_archive
-from archivey.config import AcceleratorMode, ArchiveyConfig
+from archivey.config import AcceleratorMode, ArchiveyConfig, DecoderLimits
 from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
     PackageNotInstalledError,
+    ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.internal.backends import zip_aes
 from archivey.internal.backends.zip_aes import (
     ExtraField,
+    WinZipAesCodecEnd,
     WinZipAesDecryptStream,
     WinZipAesForwardStream,
     WinZipAesInfo,
@@ -1381,3 +1384,108 @@ def test_an_aes_hmac_mismatch_wins_over_the_codec_ending_in_an_error(
         ar.open("m") as stream,
     ):
         stream.read()
+
+
+def _xz_big_dictionary(payload: bytes) -> bytes:
+    # An XZ stream whose 64 MiB dictionary a small ``max_decoder_memory`` refuses.
+    return lzma.compress(
+        payload,
+        format=lzma.FORMAT_XZ,
+        filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 64 << 20}],
+    )
+
+
+@pytest.mark.parametrize("tamper", [False, True], ids=["intact", "tampered"])
+@requires("cryptography")
+def test_a_codec_resource_limit_under_aes_is_not_replaced_by_the_hmac(
+    tamper: bool,
+) -> None:
+    """A codec refused by a resource limit raises ``ResourceLimitError`` whatever the
+    HMAC: only a codec's damage finding gives way to an HMAC mismatch."""
+    data = build_aes_zip(
+        [(b"m", b"x" * 1000)],
+        password=_PASSWORD,
+        method=95,
+        encode=_xz_big_dictionary,
+        tamper_hmac=tamper,
+    )
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=1 << 20))
+    with (
+        open_archive(io.BytesIO(data), password=_PASSWORD, config=config) as ar,
+        pytest.raises(ResourceLimitError),
+        ar.open("m") as stream,
+    ):
+        stream.read(16)
+
+
+class _RaisesOnRead(io.RawIOBase):
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        raise self._error
+
+
+@requires("cryptography")
+def test_a_codec_resource_limit_under_aes_reads_no_more_ciphertext() -> None:
+    """A codec error that is not damage leaves the ciphertext unread: the HMAC check
+    is not run for it."""
+    stage = _ctr_stream(random.Random(7).randbytes(300_000), tamper_mac=True)
+    end = WinZipAesCodecEnd(_RaisesOnRead(ResourceLimitError("cap")), stage)
+    with pytest.raises(ResourceLimitError):
+        end.read(16)
+    assert stage._source.tell() == 0
+
+
+@pytest.mark.parametrize("payload", [b"", b"a"], ids=["empty", "one-byte"])
+@requires("cryptography", "rapidgzip")
+def test_a_codec_prefix_peek_at_open_gives_no_hmac_verdict(payload: bytes) -> None:
+    """A codec that peeks at the start of a tiny AES member at open reaches the
+    ciphertext end; the HMAC verdict still waits for the read."""
+    data = _build_aes_zip(
+        payload=payload,
+        password=_PASSWORD,
+        vendor_version=2,
+        strength=3,
+        method=zipfile.ZIP_DEFLATED,
+        tamper_hmac=True,
+    )
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
+    with open_archive(io.BytesIO(data), password=_PASSWORD, config=config) as ar:
+        stream = ar.open("secret.txt")  # no verdict here
+        with stream, raises_corruption_not_truncation(match="HMAC"):
+            stream.read()
+
+
+class _Unseekable(io.RawIOBase):
+    def __init__(self, data: bytes) -> None:
+        self._inner = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:  # type: ignore[override]
+        return self._inner.readinto(buffer)
+
+
+@pytest.mark.parametrize("tamper", [False, True], ids=["intact", "tampered"])
+@requires("cryptography")
+def test_a_deferred_stage_over_an_unseekable_source_authenticates(
+    tamper: bool,
+) -> None:
+    """``authenticate()`` part way through a stage on a source that cannot seek reads
+    the rest of the ciphertext forward, then the MAC."""
+    stage = _ctr_stream(random.Random(8).randbytes(150_000), tamper_mac=tamper)
+    stage._source = _Unseekable(stage._source.getvalue())  # pyright: ignore
+    stage._origin = 0
+    stage.defer_verdict()
+    stage.read(10)
+    for _ in range(2):  # a mismatch raises again
+        if tamper:
+            with raises_corruption_not_truncation(match="HMAC"):
+                stage.authenticate()
+        else:
+            stage.authenticate()

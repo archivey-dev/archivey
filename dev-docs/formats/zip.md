@@ -998,10 +998,10 @@ returned; a tampered ciphertext fails on the HMAC at the terminal read, as
 `CorruptionError` whether one password or several were tried. The terminal read is the
 member's, not the decrypt stage's: a codec can read the whole ciphertext to answer the
 first read, so under a codec the stage leaves its HMAC to the member's end
-(`WinZipAesCodecEnd`), or to a codec read that fails, and a STORED stage checks it on
-its own last read. Every candidate that reached the HMAC had passed the 16-bit check, so
-damage is the likelier cause. A partial read then `close()` is quiet — HMAC is a content
-verdict, not teardown ([ADR
+(`WinZipAesCodecEnd`), or to a codec read that finds damage, and a STORED stage checks
+it on its own last read. Every candidate that reached the HMAC had passed the 16-bit
+check, so damage is the likelier cause. A partial read then `close()` is quiet — HMAC is
+a content verdict, not teardown ([ADR
 0014](../decisions/0014-integrity-verdicts-from-reads-not-close.md)). AE-1 surfaces and
 verifies `crc32` alongside the HMAC; AE-2 surfaces neither. Under
 `seekable_members=True` an AES member seeks by restarting CTR at the target's block. A

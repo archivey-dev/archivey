@@ -4236,22 +4236,32 @@ class ZipReader(BaseArchiveReader):
             )
 
         def decode_body(body: BinaryIO) -> BinaryIO:
+            if not cipher.is_aes or cipher.method == _METHOD_STORED:
+                # A stored stage is the member's data: its own last read checks the
+                # HMAC (or ZipCrypto has none).
+                return self._decode_body(
+                    loc,
+                    member,
+                    body,
+                    method=cipher.method,
+                    codec=cipher.codec,
+                    sequential_body=not cipher.is_aes,
+                    keyed_settings=cipher.keyed_settings,
+                )
+            # A codec reads the stage ahead of the caller: the member's end checks
+            # the HMAC instead. Deferred before the codec opens, because a codec that
+            # peeks at its input at open reaches the end of a tiny ciphertext there.
+            assert isinstance(body, WinZipAesDecryptStream)
+            body.defer_verdict()
             decoded = self._decode_body(
                 loc,
                 member,
                 body,
                 method=cipher.method,
                 codec=cipher.codec,
-                sequential_body=not cipher.is_aes,
+                sequential_body=False,
                 keyed_settings=cipher.keyed_settings,
             )
-            if not cipher.is_aes or cipher.method == _METHOD_STORED:
-                # A stored stage is the member's data: its own last read checks the
-                # HMAC (or ZipCrypto has none).
-                return decoded
-            # A codec reads the stage ahead of the caller: the member's end checks
-            # the HMAC instead.
-            assert isinstance(body, WinZipAesDecryptStream)
             return WinZipAesCodecEnd(decoded, body)
 
         def payload_complete() -> bool:

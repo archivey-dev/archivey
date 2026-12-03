@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from typing import BinaryIO, NamedTuple
 
 from archivey.exceptions import (
-    ArchiveyError,
     CorruptionError,
     TruncatedError,
 )
@@ -304,7 +303,9 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
         Raises ``CorruptionError`` on a mismatch, again on every later call. Reads
         the ciphertext this stream has not yet hashed from ``source``, and puts
         ``source`` back where this stream's reads left it, so a codec that has not
-        read to the end can still read on.
+        read to the end can still read on. A ``source`` that cannot seek is read
+        forward instead, and this stream then ends after the plaintext it already
+        holds.
         """
         if self._mac_failed:
             raise _mac_mismatch()
@@ -312,7 +313,7 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
             return
         resume = (
             self._origin + self._cipher_len - self._cipher_remaining
-            if self._cipher_remaining > 0
+            if self._cipher_remaining > 0 and self._source.seekable()
             else None
         )
         try:
@@ -360,13 +361,19 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
 
         Runs once, from a read at the ciphertext end or from :meth:`authenticate`. The
         source must be at the MAC, or anywhere when part of the ciphertext is still
-        unhashed: that part is then read from the source again first. The source ends
-        after the MAC either way.
+        unhashed: that part is then read from the source again first (read on from
+        where it is, when the source cannot seek). The source ends after the MAC
+        either way.
         """
         if self._authenticated:
             return
         if self._hashed < self._cipher_len:
-            self._source.seek(self._origin + self._hashed)
+            if self._source.seekable():
+                self._source.seek(self._origin + self._hashed)
+            else:
+                # No seek has moved it: the source is at the end of the hashed
+                # prefix, and the ciphertext read here is not decrypted.
+                self._cipher_remaining = 0
             while self._hashed < self._cipher_len:
                 chunk = self._source.read(min(65536, self._cipher_len - self._hashed))
                 if not chunk:
@@ -472,9 +479,10 @@ class WinZipAesCodecEnd(DelegatingStream):
     which reads to the end. The member verifier's read past the declared size is
     such a read, so a member read to its end gets the verdict before that read
     returns, and a partial read then ``close()`` gets none. A codec read that
-    raises, at any position, also runs the check first: a mismatch replaces the
-    codec's error (chained from it), and a match lets the codec's error through. The
-    check reads the ciphertext the codec has not yet pulled.
+    raises ``CorruptionError`` (damage, truncation included), at any position, also
+    runs the check first: a mismatch replaces the codec's error (chained from it),
+    and a match lets the codec's error through. The check reads the ciphertext the
+    codec has not yet pulled. Any other codec error passes without the check.
 
     Owns both: ``close`` closes the codec stream, then the stage, which the codec
     borrows. The stage's own ``close`` returns at once when it is already closed, so
@@ -502,11 +510,13 @@ class WinZipAesCodecEnd(DelegatingStream):
             n = -1
         try:
             data = read_blocking(self._inner, n)
-        except ArchiveyError as exc:
-            # A codec read can also raise, at its end or before it (its own stream cut
-            # short, a declared size it checks). The read fails either way, so the HMAC
-            # verdict comes first: a mismatch is the stronger finding, and a match lets
-            # the codec's error through.
+        except CorruptionError as exc:
+            # A codec read can also find damage, at its end or before it (its own
+            # stream cut short, a declared size it checks). The read fails either way,
+            # so the HMAC verdict comes first: a mismatch is the stronger finding, and a
+            # match lets the codec's error through. Any other error (a resource limit,
+            # a missing decoder) is not about the bytes: it passes as it is, and the
+            # ciphertext stays unread.
             try:
                 self._stage.authenticate()
             except CorruptionError as mismatch:
