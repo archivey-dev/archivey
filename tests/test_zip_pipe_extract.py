@@ -1520,22 +1520,27 @@ def test_an_unstaged_streamed_member_with_data_is_not_decoded_to_its_end(
     # out until the directory is read) is read only far enough to tell whether it
     # is empty: decoding it to its end would decompress, outside every limit, data
     # a read from a file never touches.
-    from archivey.internal.extraction import _CHUNK, ExtractionCoordinator
+    from typing import BinaryIO, cast
+
+    from archivey.internal.extraction import _CHUNK, ExtractionCoordinator, _Staging
 
     read: list[int] = []
     verify = ExtractionCoordinator._verify_unstaged
 
     class _Counting:
-        def __init__(self, stream: object) -> None:
+        def __init__(self, stream: BinaryIO) -> None:
             self._stream = stream
 
         def read(self, size: int = -1) -> bytes:
-            data = self._stream.read(size)  # type: ignore[attr-defined]
+            data = self._stream.read(size)
             read.append(len(data))
             return data
 
-    def counting(self: ExtractionCoordinator, entry: object, stream: object) -> None:
-        verify(self, entry, None if stream is None else _Counting(stream))  # type: ignore[arg-type]
+    def counting(
+        self: ExtractionCoordinator, entry: _Staging, stream: BinaryIO | None
+    ) -> None:
+        spy = None if stream is None else cast("BinaryIO", _Counting(stream))
+        verify(self, entry, spy)
 
     monkeypatch.setattr(ExtractionCoordinator, "_verify_unstaged", counting)
     data = _streamed(
