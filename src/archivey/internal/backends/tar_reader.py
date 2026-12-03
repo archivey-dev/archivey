@@ -148,7 +148,7 @@ from archivey.internal.streams.archive_stream import (
 )
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
-from archivey.internal.streams.codecs.segmented import SegmentedStream
+from archivey.internal.streams.codecs.segmented import SegmentedStream, max_segments
 from archivey.internal.streams.codecs.segments import (
     SegmentCodec,
     find_next_segment,
@@ -1001,9 +1001,6 @@ class TarReader(BaseArchiveReader):
         self._segments: SegmentedStream | None = None
         self._segment_codec: SegmentCodec | None = None
         self._phases: dict[int, int] = {}
-        # Where the offsets of the last search that ran count from (a segment's
-        # origin), for ``SalvageState.limit_at``.
-        self._search_origin = 0
         # The decoded bytes of every segment and trial decode, for the archive-wide
         # ratio (one running total over the listing, design §7).
         self._segment_tally: ReadRatioTally | None = None
@@ -1708,14 +1705,10 @@ class TarReader(BaseArchiveReader):
         assert segments is not None
         number = segments.segment_at(offset)
         if number == 1:
-            space = SearchSpace()
-        else:
-            space = SearchSpace(
-                segments.origin(number), number, self._phases.get(number), known=False
-            )
-        if not self._salvage_mode.limit_reached:
-            self._search_origin = space.origin
-        return space
+            return SearchSpace()
+        return SearchSpace(
+            segments.origin(number), number, self._phases.get(number), known=False
+        )
 
     def _codec_damage(self, exc: BaseException, salvage: _SalvageWalk) -> bool:
         """Whether ``exc`` is codec damage that ends a segment, to walk on from in the
@@ -1747,6 +1740,22 @@ class TarReader(BaseArchiveReader):
         state = self._salvage_mode
         if bit is None or state.limit_reached:
             return None
+        if number >= max_segments():
+            # The next segment's offsets would pass 2**63: stop, and say so.
+            state.limit_reached = True
+            state.record_search_limit(
+                layer=ARCHIVE_LAYER,
+                started_at=bit // 8,
+                examined_from=bit // 8,
+                stopped_at=bit // 8,
+                cause=(
+                    f"the walk has {number} stream segments, as many as their "
+                    "offsets allow"
+                ),
+            )
+            salvage.limit_reached = True
+            salvage.codec_limit = True
+            return None
         tally = self._ratio_tally()
         tally.advance(1, segments.reached(1))
         config = self._outer_codec_config(
@@ -1767,17 +1776,21 @@ class TarReader(BaseArchiveReader):
                 salvage.limit_reached = True
                 salvage.codec_limit = True
             return None
-        view = SharedView(
-            self._source_for_segments(),
-            0,
-            lock=self._io_guard(),
-            probe_source_size=False,
-        )
-        # As the archive's own codec stream: read only through views, where a
-        # repeated verdict would drop the prefix of the read that meets the damage.
-        decoded = open_segment(codec, view, segment, config, repeat_verdict=False)
-        stream = self._codec_stage(decoded, tally=tally, key=segment.number)
-        return segments.mount(segment, stream)
+
+        def open_stream() -> BinaryIO:
+            view = SharedView(
+                self._source_for_segments(),
+                0,
+                lock=self._io_guard(),
+                probe_source_size=False,
+            )
+            # As the archive's own codec stream: read only through views, where a
+            # repeated verdict would drop the prefix of the read that meets the
+            # damage.
+            decoded = open_segment(codec, view, segment, config, repeat_verdict=False)
+            return self._codec_stage(decoded, tally=tally, key=segment.number)
+
+        return segments.mount(segment, open_stream)
 
     def _source_for_segments(self) -> ArchiveSource:
         assert self._source is not None
@@ -1852,7 +1865,11 @@ class TarReader(BaseArchiveReader):
         state = self._salvage_mode
         if not state.enabled or state.limit_at is None or salvage.codec_limit:
             return None
-        return self._search_origin + state.limit_at
+        segment = state.limit_segment
+        if segment is None:
+            return state.limit_at
+        assert self._segments is not None
+        return self._segments.origin(segment) + state.limit_at
 
     def _note_found(self, found: int, salvage: _SalvageWalk) -> None:
         """Keep the offset of a block the search found for the second pass.

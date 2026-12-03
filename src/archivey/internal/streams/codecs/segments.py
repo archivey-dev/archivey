@@ -91,10 +91,10 @@ __all__ = [
     "segment_codec",
 ]
 
-# The first window of a search; each later one doubles, up to ``WINDOW_SIZE``. The next
-# unit after a damaged one is usually close: a bzip2 block is at most about 1 MB of
-# input.
-_FIRST_WINDOW = 64 << 10
+# The first window of a search; each later one doubles, up to ``WINDOW_SIZE``. Small,
+# so a search that finds a unit in its first bytes scans little past it: a file of
+# many tiny segments scans about each byte once, not one window per segment.
+_FIRST_WINDOW = 1 << 10
 # The input a trial decode is fed first, and the most one call is fed: each call
 # after the first doubles it. A false candidate usually fails in its first bytes
 # (``bz2`` refuses its tables), so a trial charges the search budget little for it.

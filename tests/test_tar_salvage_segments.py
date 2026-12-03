@@ -358,6 +358,33 @@ def test_the_segment_search_stops_at_max_search_bytes() -> None:
     assert any(r.reason == "search_limit" for r in _regions(seen))
 
 
+def test_the_walk_stops_where_segment_offsets_run_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Segment n starts at (n - 1) * SEGMENT_SPAN, and no offset passes 2**63 - 1: the
+    # walk mounts no segment past that, and says so, not a silent end. With a span
+    # of 2**62 only two segments fit.
+    from archivey.internal.streams.codecs import segmented
+
+    monkeypatch.setattr(segmented, "SEGMENT_SPAN", 1 << 62)
+    data = _damaged(2, 6)
+    lost = _lost(2, 6)
+    seen: list[Diagnostic] = []
+    with _open(data, seen, salvage=True) as reader:
+        names = [m.name for m in reader.members_report().members]
+    tar = _tar()
+    assert not [n for n in names if tar.offsets[n] >= lost[1][1]]
+    assert {c.segment for c in _found(seen)} == {2}
+    limits = [
+        d
+        for d in seen
+        if isinstance(d.context, RegionSkippedContext)
+        and d.context.reason == "search_limit"
+    ]
+    assert len(limits) == 1
+    assert "segments" in limits[0].message
+
+
 def test_later_segments_count_toward_max_decoded_bytes() -> None:
     """The walk's decode of later segments counts toward the listing's decoded bytes,
     as segment 1's does: a cap just past the clean stream's size stops it."""
@@ -493,13 +520,20 @@ def test_extended_headers_after_a_gap_apply_to_their_member_only() -> None:
 
 
 def test_the_unaligned_search_finds_a_header_with_magic_at_any_byte() -> None:
-    from archivey.internal.backends.tar_parser import tar_unaligned_header_search
+    from archivey.internal.backends.tar_parser import (
+        tar_header_search,
+        tar_unaligned_header_search,
+    )
 
     info = tarfile.TarInfo("a.txt")
     info.size = 3
     ustar = info.tobuf(format=tarfile.USTAR_FORMAT)
-    v7 = info.tobuf(format=tarfile.USTAR_FORMAT)
-    v7 = v7[:257] + bytes(8) + v7[265:]
+    # The same header with no magic and its checksum made again: a valid v7 header.
+    v7 = bytearray(ustar[:257] + bytes(8) + ustar[265:])
+    v7[148:156] = b" " * 8
+    v7[148:156] = b"%06o\0 " % sum(v7)
+    v7 = bytes(v7)
+    assert tar_header_search().find_header(v7 + bytes(512), 0, 1024) == 0
     find = tar_unaligned_header_search().find_header
     window = b"x" * 37 + ustar + b"y" * 600
     assert find(window, 0, len(window)) == 37
@@ -507,3 +541,83 @@ def test_the_unaligned_search_finds_a_header_with_magic_at_any_byte() -> None:
     # No magic, nothing to anchor on: a v7 header is not taken.
     window = b"x" * 37 + v7 + b"y" * 600
     assert find(window, 0, len(window)) is None
+
+
+# -- what each segment costs (review K1) ---------------------------------------------
+
+
+def _many_segments(count: int) -> bytes:
+    """A ``.tar.bz2`` of ``count`` + 1 segments: one member in the first bzip2 stream,
+    then ``count`` times a tiny good stream after a damaged one. Each segment is a few
+    hundred bytes of input, and its own damage ends it."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 100
+        tar.addfile(info, io.BytesIO(b"x" * 100))
+    first = bz2.compress(buf.getvalue()[:1024], 1)
+    good = bz2.compress(b"hello world " * 3, 1)
+    bad = bytearray(bz2.compress(random.Random(1).randbytes(48), 1))
+    bad[len(bad) // 2] ^= 0xFF
+    return first + bytes(bad) + (good + bytes(bad)) * count
+
+
+def _segment_walk_cost(
+    count: int, monkeypatch: pytest.MonkeyPatch
+) -> tuple[int, int, int]:
+    """The segments the walk mounted, the input bytes its marker scans covered, and
+    the traced memory the open reader holds after the walk, over
+    ``_many_segments(count)``."""
+    import gc
+    import tracemalloc
+
+    from archivey.internal.streams.codecs import bzip2_blocks, segments
+
+    scanned = 0
+    real = bzip2_blocks.find_markers
+
+    def counting(data: Any, first_bit: int, end_bit: int) -> Any:
+        nonlocal scanned
+        scanned += max(0, min(len(data), -(-end_bit // 8)) - first_bit // 8)
+        return real(data, first_bit, end_bit)
+
+    monkeypatch.setattr(bzip2_blocks, "find_markers", counting)
+    monkeypatch.setattr(segments, "find_markers", counting)
+    seen: list[Diagnostic] = []
+    blob = _many_segments(count)
+    tracemalloc.start()
+    try:
+        with _open(blob, seen, salvage=True, format=ArchiveFormat.TAR_BZ2) as archive:
+            archive.members_report()
+            gc.collect()
+            held = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+    mounted = max(
+        (
+            d.context.segment
+            for d in seen
+            if isinstance(d.context, RegionSkippedContext)
+            and d.context.segment is not None
+        ),
+        default=1,
+    )
+    assert mounted == count + 1
+    return mounted, scanned, held
+
+
+def test_segment_scans_grow_with_the_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each segment's decode and each search for the next segment scan for markers in
+    # about as much input as they get through, not in all the input after them: three
+    # times the segments, about three times the scanning.
+    _, small, _ = _segment_walk_cost(60, monkeypatch)
+    _, large, _ = _segment_walk_cost(180, monkeypatch)
+    assert large < 4 * small
+
+
+def test_a_failed_segment_keeps_little_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A segment that ended on damage is closed, with its decoder and buffers: what
+    # the reader holds grows by a few kB a segment (its records), not by a decoder.
+    _, _, small = _segment_walk_cost(60, monkeypatch)
+    _, _, large = _segment_walk_cost(180, monkeypatch)
+    assert large - small < 120 * 8 * 1024
