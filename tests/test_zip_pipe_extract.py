@@ -1450,16 +1450,7 @@ def _bad_empty_first(
     return data
 
 
-_WRITTEN = [
-    "sized",
-    pytest.param(
-        "streamed",
-        marks=pytest.mark.xfail(strict=True, reason="S78-C3 round 2 K3"),
-    ),
-]
-
-
-@pytest.mark.parametrize("written", _WRITTEN)
+@pytest.mark.parametrize("written", ["sized", "streamed"])
 def test_an_empty_member_whose_local_name_is_refused_is_verified(
     tmp_path: Path, written: str
 ) -> None:
@@ -1479,7 +1470,7 @@ def test_an_empty_member_whose_local_name_is_refused_is_verified(
     ]
 
 
-@pytest.mark.parametrize("written", _WRITTEN)
+@pytest.mark.parametrize("written", ["sized", "streamed"])
 def test_an_empty_member_selected_only_by_the_directory_is_verified(
     tmp_path: Path, written: str
 ) -> None:

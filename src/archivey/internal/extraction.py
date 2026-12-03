@@ -612,7 +612,8 @@ class _Staging:
 
     ``final``: the member was final when yielded, so the walk's selection already
     took it. ``staged``: its data in the staging directory, and ``staged_bytes`` what
-    the bomb limits counted for it. ``error``: the failure that stopped its staging.
+    the bomb limits counted for it. ``error``: the failure that stopped its staging,
+    or the failure of reading a FILE the pass did not stage (``_verify_unstaged``).
     ``refused``: its local header's name was refused, so nothing was staged.
     ``reported``: the pass reported it to ``on_progress``. ``reversed``: it is the
     current copy of its name, though the stream holds another copy after it.
@@ -1655,26 +1656,37 @@ class ExtractionCoordinator:
         self._report_progress(original, members_done + 1, entry.staged_bytes)
 
     def _verify_unstaged(self, entry: _Staging, stream: BinaryIO | None) -> None:
-        """Read the data of an empty FILE the pass does not stage (its local name was
-        refused, or the selection waits for the directory), so its CRC and decoder
-        are checked as a read from a file checks them. A failure waits on
+        """Read the data of a FILE the pass does not stage (its local name was
+        refused, or the selection waits for the directory) when placement may place
+        it as empty, so its CRC and decoder are checked as a read from a file checks
+        them: a size of 0, or no size yet (a streamed member, whose size the
+        directory gives after the walk). The bytes are dropped. A failure waits on
         ``entry.error`` for placement, which fails the member with it if it selects
-        the member. A FILE with data is not read here: its data is not kept, and
-        placement fails it for that (``_placement_data``)."""
+        the member; for a streamed member with data, that error takes the place of
+        "was not kept", with the same status. A member that stops the run
+        (``AlwaysStopResourceLimitError``) stops it here. A FILE with a known
+        non-zero size is not read: its data is not kept, and placement fails it for
+        that (``_placement_data``)."""
         member = entry.member
         if (
             stream is None
             or member.type is not MemberType.FILE
-            or member.size != 0
+            or member.size not in (0, None)
             or member.is_anti
         ):
             return
         try:
-            if stream.read(_CHUNK):
-                raise CorruptionError(
-                    f"{quoted(member.name)} holds data past its recorded size of 0",
-                    member_name=member.name,
-                )
+            if member.size == 0:
+                if stream.read(_CHUNK):
+                    raise CorruptionError(
+                        f"{quoted(member.name)} holds data past its recorded size of 0",
+                        member_name=member.name,
+                    )
+            else:
+                while stream.read(_CHUNK):
+                    pass
+        except AlwaysStopResourceLimitError:
+            raise
         except (ArchiveyError, OSError) as exc:
             entry.error = exc
 
@@ -1810,7 +1822,8 @@ class ExtractionCoordinator:
           with it too, as its target came from the data that failed.
         - A member with a staged file is placed from it.
         - A member that needs no bytes (a directory, a link, an empty file) needs no
-          data. An empty file's data was read while the stream held it, staged or not
+          data. An empty file's data was read while the stream held it, staged or not,
+          including a streamed one whose size the walk did not know
           (``_verify_unstaged``), so any failure of it is ``error`` above.
         - Any other member's data went by unstaged: its local header's name was
           refused, or the selection left it out during the pass.
