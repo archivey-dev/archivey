@@ -642,7 +642,7 @@ def _aes_zip_with_a_patched_record(
         ({}, 4, 1, "AES key strength 1 against 3", EncryptionError),
         ({"strength": 1}, 4, 3, "AES key strength 3 against 1", EncryptionError),
         # AE-1 checks a CRC-32 that AE-2 data leaves at 0: refused mid-pass.
-        ({}, 0, 1, "AE-1 against AE-2", "CRC-32 mismatch"),
+        ({}, 0, 1, "AE-1 against AE-2", "Digest mismatch for .crc32."),
         # AE-2 checks no CRC-32, so the pass reads the data and refuses the member at
         # its end, on the records.
         ({"vendor_version": 1}, 0, 2, "AE-2 against AE-1", "AE-2 against AE-1"),

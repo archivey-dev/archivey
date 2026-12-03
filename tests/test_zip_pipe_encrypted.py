@@ -1018,8 +1018,11 @@ def _unverified(reader: archivey.ArchiveReader) -> list[EncryptedVerificationCon
     ]
 
 
-@pytest.mark.parametrize("read_all", [True, False])
-def test_a_partial_read_is_reported_as_unverified(read_all: bool) -> None:
+@pytest.mark.parametrize("read", ["all", "exact", "short"])
+def test_a_partial_read_is_reported_as_unverified(read: str) -> None:
+    """A read that stops before the member's check is reported; one that reaches it
+    is not. A sized member's check runs on the read that reaches its size, so a read
+    of exactly its size is not partial, as from a file."""
     data = _with_plain_member(
         build_zipcrypto_zip(_PASSWORD, b"a.txt", _TEXT, compression=zipfile.ZIP_STORED)
     )
@@ -1030,14 +1033,14 @@ def test_a_partial_read_is_reported_as_unverified(read_all: bool) -> None:
             assert stream is not None
             if member.name == "a.txt":
                 with stream:
-                    if read_all:
+                    if read == "all":
                         assert stream.read() == _TEXT
-                    else:
-                        # Even all of its bytes: the CRC runs on the read that finds
-                        # the end.
+                    elif read == "exact":
                         assert stream.read(len(_TEXT)) == _TEXT
+                    else:
+                        assert stream.read(len(_TEXT) - 1) == _TEXT[:-1]
         contexts = _unverified(reader)
-    if read_all:
+    if read != "short":
         assert contexts == []
     else:
         (context,) = contexts
