@@ -15,8 +15,10 @@ from typing import Any, ClassVar
 
 import pytest
 
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal.config import StreamConfig
+from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
 from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
@@ -429,12 +431,18 @@ def test_plugin_block_states_in_the_seek_table_stay_within_a_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The seek table charges a plugin's block states against a fixed total, keeps a
-    spaced subset of their blocks past it, and seeks still give the right bytes."""
+    spaced subset of their blocks past it, reports that once, and seeks still give
+    the right bytes."""
     monkeypatch.setattr(decompressor_stream, "MAX_BLOCK_STATE_BYTES", 20 * 32)
     parts = [bytes([65 + i % 26]) for i in range(200)]
     expected = b"".join(parts)
-    with _open(_PluginStateCodec(), _blocks(*parts)) as stream:
+    seen: list[Any] = []
+    collector = DiagnosticCollector(on_diagnostic=seen.append)
+    with _open(_PluginStateCodec(), _blocks(*parts), collector=collector) as stream:
         assert stream.read() == expected
+        degraded = [d for d in seen if d.code is DiagnosticCode.SEEK_INDEX_DEGRADED]
+        assert len(degraded) == 1
+        assert "bytes of block states" in degraded[0].message
         charged = [p.state for p in stream._seek_points if p.state is not None]
         assert sum(s.charge for s in charged) <= 20 * 32
         assert 0 < len(charged) < len(parts) - 1
