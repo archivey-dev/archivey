@@ -12,7 +12,7 @@ destination without an error.
 ## Cost of each recurring job
 
 GitHub Actions minutes are free on a public repository. So most jobs cost only
-attention: a red run is something to read. Two workflows start a Claude session, and
+attention: a red run is something to read. Three workflows start a Claude session, and
 those use the AI plan's quota.
 
 | Workflow | When it runs | Uses AI quota | What a red run means |

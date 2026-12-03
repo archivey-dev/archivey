@@ -55,6 +55,9 @@ Then post the result yourself with `gh api`, as one review on commit `{HEAD}` wi
   then the line `**Claude Code** · Opus 5.5 · proof pass · \`{SHORT}\``. Then the
   theorem it breaks, the trace, the input, what running it showed, and the guard that
   fixes the class (where the condition is decided, not a check at one caller).
+  GitHub refuses the whole review if one inline comment's line is not in the diff, so a
+  finding whose line is outside the diff goes in the review body instead, in full, under
+  its `### P<n>` heading, with its `file:line`.
 - The review body opens with `## Proof pass · 🔄 Request Changes` when there is any 🔴
   or 🟡 finding, else `## Proof pass · ✅ No findings` (or `✅ Nits only`), then the same
   attribution line. Below it: one bullet per theorem, marked `proved` or `broken (P<n>)`,
