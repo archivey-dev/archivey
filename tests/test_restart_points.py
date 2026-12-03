@@ -368,3 +368,18 @@ def test_blocks_reported_far_ahead_of_the_output_are_held_up_to_a_bound() -> Non
         assert len(decoder._held_blocks) <= MAX_HELD_BLOCKS
     assert bytes(data) == b"".join(parts)
     assert offsets == list(range(1, MAX_HELD_BLOCKS + 1))
+
+
+def test_blocks_whose_output_came_in_the_same_call_are_not_capped() -> None:
+    """The hold bounds blocks that output has not reached; blocks whose output a call
+    already returned all become points, however many."""
+    parts = [bytes([65 + i % 26]) for i in range(3 * MAX_HELD_BLOCKS)]
+    decoder = FramedDecoder(
+        lambda restart: _BlockDecompressor(restart),
+        magic=_ToyCodec().stream_start(CodecParams()),
+        index=_ToyCodec().stream_index(CodecParams(), StreamConfig(seekable=True)),
+        restart_points=True,
+    )
+    out = decoder.feed(_blocks(*parts))
+    assert out.data == b"".join(parts)
+    assert [p.decompressed_offset for p in out.points] == list(range(1, len(parts)))

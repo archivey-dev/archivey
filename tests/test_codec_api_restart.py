@@ -455,15 +455,16 @@ class _FarAheadHandler(BlockHandler):
         return _FarAheadDecompressor(call.restart)
 
 
-def test_a_block_past_the_streams_output_is_refused_at_its_end() -> None:
-    """A block held for output that the stream never produces is the codec's bug,
-    found when the stream ends, not kept for the stream's life."""
+@pytest.mark.parametrize("seekable", [True, False], ids=["seekable", "forward"])
+def test_a_block_past_the_streams_output_is_refused_at_its_end(seekable: bool) -> None:
+    """A block reported past any output the stream produces is the codec's bug,
+    found when the stream ends, whether or not the read keeps blocks."""
     with registration_scope():
         register_codec(_FarAheadHandler)
         with (
             pytest.raises(ArchiveyUsageError, match="past the stream's output"),
             open_stream(
-                io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=True
+                io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=seekable
             ) as stream,
         ):
             stream.read()

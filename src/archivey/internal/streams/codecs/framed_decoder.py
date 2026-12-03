@@ -334,6 +334,9 @@ class FramedDecoder(BaseDecoder):
         # (``_block_points``). More than one when a capped call reported blocks past
         # the output it returned; at most ``MAX_HELD_BLOCKS``.
         self._held_blocks: deque[SeekPoint] = deque()
+        # The furthest output offset a block of the current stream was reported at,
+        # kept or not: past the stream's output at its end, the report was wrong.
+        self._reported_end = 0
         # The magic-based codecs only (not LZMA Alone): they also judge a short run of
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
@@ -583,8 +586,12 @@ class FramedDecoder(BaseDecoder):
         starts: list[BlockStart] = report()
         for block in starts:
             self._check_block(block)
+            self._reported_end = max(
+                self._reported_end, self._stream_dec + block.output_offset
+            )
         if self._index is None:
             return []
+        points: list[SeekPoint] = []
         held = self._held_blocks
         for block in starts:
             point = SeekPoint(
@@ -598,11 +605,19 @@ class FramedDecoder(BaseDecoder):
                 # The same output offset (reports come in input order, and output
                 # offsets do not go back): the later block wins.
                 held[-1] = point
-            elif len(held) < MAX_HELD_BLOCKS:
+                continue
+            # A held block that output has passed, before this one's offset, can no
+            # longer be replaced: it is a point now, and frees its slot.
+            while (
+                held
+                and held[0].decompressed_offset < output_end
+                and held[0].decompressed_offset < point.decompressed_offset
+            ):
+                points.append(held.popleft())
+            if len(held) < MAX_HELD_BLOCKS:
                 held.append(point)
             # Else the block is not held: no seek point, which a later pass may
             # still offer, as a missing point never disagrees with a kept one.
-        points: list[SeekPoint] = []
         while held and held[0].decompressed_offset < output_end:
             points.append(held.popleft())
         return points
@@ -610,9 +625,11 @@ class FramedDecoder(BaseDecoder):
     def _end_held_blocks(self, stream_end: int) -> None:
         """At a stream's end, drop the blocks still held: one at ``stream_end`` is
         where the next stream or the end of the output starts, and gets no point.
-        One past it lies outside any output this stream gave, a report the codec got
-        wrong, refused here rather than held for the stream's life."""
-        if any(p.decompressed_offset > stream_end for p in self._held_blocks):
+        A block reported past it, held or not and whether or not the read keeps
+        blocks, lies outside any output this stream gave: a report the codec got
+        wrong, refused here."""
+        reported_end, self._reported_end = self._reported_end, 0
+        if reported_end > stream_end:
             raise ArchiveyUsageError(
                 f"{self._codec_name}: block_starts() reported a bad block: "
                 "output_offset is past the stream's output"

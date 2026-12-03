@@ -536,16 +536,18 @@ tuple's slots counted before its items, a str that is not ASCII at 4 bytes a cha
 When the stream keeps seek points, archivey SHALL keep those blocks as seek points, and
 a seek SHALL build a decompressor with `CodecCall.restart` set to the block, its offsets
 counted from the start of the data, and feed it the input from the block's first byte.
-Of two blocks at one output offset, archivey SHALL keep the later. A decompressor that
-does not match its handler's `restart_points` SHALL raise `ArchiveyUsageError`, except
-during a detection probe, and so SHALL a `BlockStart` whose offsets are not non-negative
-`int`s, whose `input_offset` is past the input fed so far, or whose `state` breaks that
-rule, whether or not the stream keeps it. A seek SHALL start at the nearest kept block
-at or before its target, or at the stream's start. A decode that reports another input
-offset or state for a block archivey keeps SHALL raise `CorruptionError`.
-`holds_back_errors = True` SHALL tell archivey that the decompressor returns every good
-byte before damage before it raises, so archivey does not decode that part again. The
-built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declarations.
+Of two blocks at one output offset, archivey SHALL keep the later. archivey MAY leave
+out a block reported while 64 blocks that output has not reached are held; it SHALL NOT
+leave out a block for any other reason. A decompressor that does not match its handler's
+`restart_points` SHALL raise `ArchiveyUsageError`, except during a detection probe, and
+so SHALL a `BlockStart` whose offsets are not non-negative `int`s, whose `input_offset`
+is past the input fed so far, or whose `state` breaks that rule, whether or not the
+stream keeps it. A seek SHALL start at the nearest kept block at or before its target,
+or at the stream's start. A decode that reports another input offset or state for a
+block archivey keeps SHALL raise `CorruptionError`. `holds_back_errors = True` SHALL
+tell archivey that the decompressor returns every good byte before damage before it
+raises, so archivey does not decode that part again. The built-in bzip2, bzip3, lzop,
+LZ4 and Snappy codecs SHALL use the same declarations.
 
 #### Scenario: seeking in a block codec
 
@@ -560,6 +562,8 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | `block_starts()` reports a negative or non-`int` offset, an input offset past the input fed, or a state that is not a small plain value, seekable or not | `ArchiveyUsageError` |
 | a seek into the first block | the decompressor is built with no `restart` |
 | a second decode reports a kept block at another input offset | `CorruptionError` |
+| a call returns 192 one-byte blocks with their output | 191 seek points, none left out |
+| a block reported past its stream's output, seekable or forward | `ArchiveyUsageError` when the stream ends |
 | a restart call with a plain-value state | pickles and round-trips |
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
 | the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
