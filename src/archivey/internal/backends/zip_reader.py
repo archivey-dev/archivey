@@ -169,7 +169,6 @@ from archivey.internal.backends.zipcrypto import (
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
-    _apply_last_entry_wins_is_current,
 )
 from archivey.internal.config import (
     StreamConfig,
@@ -2166,13 +2165,14 @@ class ZipReader(BaseArchiveReader):
         order = sorted(range(len(listed)), key=listed.__getitem__)
         directory_entries = len(entries)
 
-        def build(member_id: int, slot: int) -> ArchiveMember:
+        def build(member_id: int, slot: int, *, keep: bool = False) -> ArchiveMember:
             if slot < directory_entries:
                 entry = entries[slot]
                 assert entry is not None
-                # Freed as it is built, so the held entries and the members built
-                # from them do not peak together.
-                entries[slot] = None
+                if not keep:
+                    # Freed as it is built, so the held entries and the members
+                    # built from them do not peak together.
+                    entries[slot] = None
                 return self._to_member(entry, member_id, slot)
             assert past is not None
             return self._member_past_damage(past, slot, listed[slot])
@@ -2181,9 +2181,7 @@ class ZipReader(BaseArchiveReader):
             for member_id, slot in enumerate(order):
                 yield build(member_id, slot)
         else:
-            yield from self._reordered_members(
-                [build(member_id, slot) for member_id, slot in enumerate(order)]
-            )
+            yield from self._reordered_members(order, build)
         if failure is not None:
             raise failure
         # The end record and the central directory disagree. Info-ZIP unzip and 7-Zip
@@ -2193,11 +2191,13 @@ class ZipReader(BaseArchiveReader):
             self._emit_walk_finding(finding)
 
     def _reordered_members(
-        self, members: list[ArchiveMember]
+        self, order: list[int], build: Callable[..., ArchiveMember]
     ) -> Iterator[ArchiveMember]:
-        """``members``, built in data order from a directory in another order: each
-        marked current or not before it is listed, and the names an earlier member
-        has reported once all are listed, both in the directory's order.
+        """The members of a directory in another order than the data, in data order:
+        ``order`` holds each one's directory slot, and ``build(member_id, slot)``
+        builds it. Each is marked current or not before it is listed, and the names
+        an earlier member has are reported once all are listed, both in the
+        directory's order.
 
         Of two members with one name, the one the directory lists last is current,
         as unzip writes it and as a read from a pipe decides once the directory
@@ -2208,17 +2208,37 @@ class ZipReader(BaseArchiveReader):
         names the copy the directory lists later, so it waits for the whole listing
         (``_emit_name_duplicates``), as from a pipe.
 
-        Every member is built before the first is listed, so an error while building
-        one (a strict policy refusing a report) lists none of them, where a directory
-        in data order lists the members before it. Marking ``is_current`` over the
-        members before the error could make a copy current that a later entry, never
-        built, supersedes.
+        The names come from a first, muted build of every member, which reports
+        nothing and keeps nothing but the names; each member is then built again
+        where it is listed, so its reports go to it and to its own place in the
+        walk's replay log (``BaseArchiveReader._pull_replayable``). Building a
+        member twice costs only an archive whose directory is out of data order. A
+        build that fails stops the first one there: the members before it are listed
+        as from a directory in data order, marked over the names built, and the
+        listing build raises the same error at the same member.
         """
-        in_directory_order = sorted(members, key=_directory_position)
-        _apply_last_entry_wins_is_current(in_directory_order)
+        names: list[str] = []
+        with self._diagnostics_collector.muted():
+            for member_id, slot in enumerate(order):
+                try:
+                    names.append(build(member_id, slot, keep=True).name)
+                except ArchiveyError:
+                    # A strict policy's refusal or damage: the listing build raises
+                    # it again at this member.
+                    break
+        # The directory's last copy of each name, by member id.
+        last: dict[str, int] = {}
+        for member_id in sorted(range(len(names)), key=order.__getitem__):
+            last[names[member_id]] = member_id
         self._NAMES_FINAL_AT_REGISTRATION = False
-        yield from members
-        self._emit_name_duplicates(in_directory_order)
+        members: list[ArchiveMember] = []
+        for member_id, slot in enumerate(order):
+            member = build(member_id, slot)
+            if member_id < len(names) and last[names[member_id]] != member_id:
+                member.is_current = False
+            members.append(member)
+            yield member
+        self._emit_name_duplicates(sorted(members, key=_directory_position))
 
     def _charge_held_directory(self, held: int) -> None:
         """Stop holding directory entries: their text passed ``max_metadata_bytes``.

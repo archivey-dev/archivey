@@ -1628,6 +1628,36 @@ def test_a_local_header_report_names_the_member_by_its_id(
     assert reports == [("c.txt", 2, 2)]
 
 
+@pytest.mark.parametrize("directory", [(0, 1, 2), (2, 0, 1)], ids=["in", "out"])
+def test_a_walk_started_over_keeps_each_members_reports(
+    directory: tuple[int, ...],
+) -> None:
+    """A callback that raises once ends the first listing part way; the second
+    listing starts the walk over and replays it. Each member still carries the
+    reports made while it was typed, whatever the directory's order."""
+    hand = _Hand()
+    hand.local(b"a.txt", b"one")
+    hand.local("b\u202e.txt".encode(), b"two")
+    hand.local(b"\x80c.txt", b"three")
+    data = hand.directory(*directory)
+    raised = []
+
+    def once(diagnostic: archivey.diagnostics.Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_BIDI_CONTROL and not raised:
+            raised.append(diagnostic)
+            raise RuntimeError("callback")
+
+    with archivey.open_archive(io.BytesIO(data), on_diagnostic=once) as reader:
+        with pytest.raises(RuntimeError, match="callback"):
+            reader.members()
+        members = reader.members()
+    codes = {
+        m.name: [d.code for d in m._diagnostics]  # type: ignore[attr-defined]
+        for m in members
+    }
+    assert DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING in codes["\xc7c.txt"]
+
+
 @pytest.mark.parametrize("read", _READS)
 def test_the_directory_decides_which_copy_is_current_in_data_order(read: str) -> None:
     """Two copies of one name that the directory lists in reverse file order: the
