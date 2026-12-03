@@ -1,0 +1,196 @@
+"""What a landing did on disk decides what the run records about the old entry.
+
+A failed atomic replacement leaves the old file in place, so the run still offers it as
+a hardlink source, and a held link's placeholder there stays to be filled. A held
+link that fails in the second pass keeps the facts its first pass recorded: the path
+it asked for and the entry it collided with.
+"""
+
+from __future__ import annotations
+
+import errno
+import io
+import os
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from archivey.internal.extraction import ExtractionCoordinator
+from archivey.types import ExtractionStatus
+from tests.extract_util import open_and_extract
+
+
+def _add_file(tar: tarfile.TarFile, name: str, data: bytes) -> None:
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    tar.addfile(info, io.BytesIO(data))
+
+
+def _add_hardlink(tar: tarfile.TarFile, name: str, target: str) -> None:
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.LNKTYPE
+    info.linkname = target
+    tar.addfile(info)
+
+
+@pytest.mark.parametrize("selected_source", [True, False])
+@pytest.mark.xfail(strict=True, reason="S78-C1")
+def test_failed_replace_keeps_hardlink_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected_source: bool
+) -> None:
+    """A REPLACE whose write fails leaves the old file, and the run still links to it.
+
+    Streaming with the source selected: ``last-link`` links to ``source``, which the
+    failed replacement left in place. Random access with the source excluded:
+    ``first-link`` is a placeholder the second pass fills, and ``last-link`` names it.
+    """
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "source", b"data")
+        if not selected_source:
+            _add_hardlink(tar, "first-link", "source")
+        _add_file(tar, "replacement", b"new")
+        _add_hardlink(tar, "last-link", "source")
+
+    target = "source" if selected_source else "first-link"
+
+    def rename(member):
+        return member.replace(name=target) if member.name == "replacement" else member
+
+    write = ExtractionCoordinator._write_file_data
+
+    def fail_replacement(self, original, transformed, stream, destination):
+        if original.name == "replacement":
+            raise OSError(errno.EIO, "injected write failure")
+        return write(self, original, transformed, stream, destination)
+
+    monkeypatch.setattr(ExtractionCoordinator, "_write_file_data", fail_replacement)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        archive,
+        dest,
+        streaming=selected_source,
+        members=None if selected_source else ["first-link", "replacement", "last-link"],
+        filter=rename,
+        overwrite="replace",
+        on_problem="continue",
+    )
+    results = {result.member.name: result for result in report.results}
+    assert results["replacement"].status is ExtractionStatus.FAILED
+    assert results["last-link"].status is ExtractionStatus.EXTRACTED
+    assert (dest / target).read_bytes() == b"data"
+    assert os.path.samefile(dest / target, dest / "last-link")
+
+
+@pytest.mark.xfail(strict=True, reason="S78-C4")
+def test_held_link_failure_keeps_requested_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held link renamed to ``link (1)`` that fails on its own in the second pass
+    still reports the path it asked for."""
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "source", b"data")
+        _add_hardlink(tar, "link", "source")
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "link").write_bytes(b"existing")
+
+    def fail_before_copy(self, stream, path, member, **kwargs):
+        raise PermissionError(errno.EACCES, "injected temp creation failure")
+
+    monkeypatch.setattr(ExtractionCoordinator, "_write_file_atomic", fail_before_copy)
+    report = open_and_extract(
+        archive, dest, members=["link"], overwrite="rename", on_problem="continue"
+    )
+    (result,) = report.results
+    assert result.status is ExtractionStatus.FAILED
+    assert result.path is None
+    assert (dest / "link").read_bytes() == b"existing"
+    assert not (dest / "link (1)").exists()
+    assert result.requested_path == dest / "link"
+
+
+def _collided_link_archive(tmp_path: Path) -> Path:
+    """``0_src``, then ``1_A``, then ``2_a``, a hardlink to ``0_src``. The filter in
+    ``_extract_collided_link`` names the last two ``A`` and ``a``, which collide."""
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "0_src", b"secret")
+        _add_file(tar, "1_A", b"hello")
+        _add_hardlink(tar, "2_a", "0_src")
+    return archive
+
+
+def _extract_collided_link(archive: Path, dest: Path):
+    def rename(member):
+        if member.name == "1_A":
+            return member.replace(name="A")
+        if member.name == "2_a":
+            return member.replace(name="a")
+        return member
+
+    report = open_and_extract(
+        archive,
+        dest,
+        members=["1_A", "2_a"],
+        filter=rename,
+        policy="standard",
+        overwrite="rename",
+        on_problem="continue",
+    )
+    return {result.member.name: result for result in report.results}
+
+
+@pytest.mark.xfail(strict=True, reason="S78-A2")
+def test_held_link_source_failure_keeps_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held link whose source fails in the second pass (a failure group) keeps the
+    collision and the requested path its first pass recorded."""
+    write = ExtractionCoordinator._write_file_atomic
+
+    def fail_source(self, stream, path, member, **kwargs):
+        copy_begins = kwargs.get("copy_begins")
+        if copy_begins is None:
+            return write(self, stream, path, member, **kwargs)
+        # Only the second pass passes ``copy_begins``: a failure from here on is
+        # the source's.
+        copy_begins()
+        raise OSError(errno.EIO, "injected source read failure")
+
+    monkeypatch.setattr(ExtractionCoordinator, "_write_file_atomic", fail_source)
+    dest = tmp_path / "out"
+    by_name = _extract_collided_link(_collided_link_archive(tmp_path), dest)
+    link = by_name["2_a"]
+    assert link.status is ExtractionStatus.FAILED
+    assert link.failure_group_id is not None
+    assert link.path is None
+    assert link.collided_with == dest / "A"
+    assert link.requested_path == dest / "a"
+
+
+@pytest.mark.xfail(strict=True, reason="S78-A2")
+def test_held_link_own_failure_keeps_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held link that fails on its own in the second pass (before the copy begins)
+    keeps the collision and the requested path its first pass recorded."""
+    write = ExtractionCoordinator._write_file_atomic
+
+    def fail_link(self, stream, path, member, **kwargs):
+        if kwargs.get("copy_begins") is None:
+            return write(self, stream, path, member, **kwargs)
+        raise PermissionError(errno.EACCES, "injected temp creation failure")
+
+    monkeypatch.setattr(ExtractionCoordinator, "_write_file_atomic", fail_link)
+    dest = tmp_path / "out"
+    by_name = _extract_collided_link(_collided_link_archive(tmp_path), dest)
+    link = by_name["2_a"]
+    assert link.status is ExtractionStatus.FAILED
+    assert link.failure_group_id is None
+    assert link.path is None
+    assert link.collided_with == dest / "A"
+    assert link.requested_path == dest / "a"
