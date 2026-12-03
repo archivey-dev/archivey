@@ -3434,7 +3434,7 @@ def _take(buf: bytearray | _FileSpan, at: int, count: int) -> bytes:
         return buf[at : at + count]
     # Both views are released here, the slice too: a view still open when the
     # window grows or trims ``buf`` makes that resize fail, and PyPy frees an
-    # unreleased one only at a later collection (review K1 on #1893).
+    # unreleased one only at a later collection.
     with memoryview(buf) as view, view[at : at + count] as part:
         return bytes(part)
 
