@@ -259,6 +259,12 @@ _WALK_BUFFER = 8 * 1024
 # What a salvage walk keeps per found header offset it holds for the second pass
 # (``_TarReader._note_found``): about what CPython keeps for an int in a set.
 _FOUND_OFFSET_BYTES = 64
+# What a later stream segment's stream keeps while the reader is open, once its decoder
+# is given back (``SegmentedStream``): its buffered view of the source, the decode
+# stages around it, its seek points and its kept error: about 23 kB on CPython 3.11,
+# about twice that on free-threaded 3.13. Charged to ``max_metadata_bytes``, so a file
+# of many tiny segments cannot grow memory the listing limits do not see.
+_SEGMENT_BYTES = 32 << 10
 # How many of the other fields one MEMBER_HEADER_AMBIGUOUS report names; it counts
 # the rest. A PAX header can hold a shape for thousands of keys.
 _AMBIGUOUS_FIELDS_NAMED = 3
@@ -1777,21 +1783,21 @@ class TarReader(BaseArchiveReader):
                 salvage.limit_reached = True
                 salvage.codec_limit = True
             return None
-
-        def open_stream() -> BinaryIO:
-            view = SharedView(
-                self._source_for_segments(),
-                0,
-                lock=self._io_guard(),
-                probe_source_size=False,
-            )
-            # As the archive's own codec stream: read only through views, where a
-            # repeated verdict would drop the prefix of the read that meets the
-            # damage.
-            decoded = open_segment(codec, view, segment, config, repeat_verdict=False)
-            return self._codec_stage(decoded, tally=tally, key=segment.number)
-
-        return segments.mount(segment, open_stream)
+        # The segment's stream stays open with the reader: charge what it keeps.
+        self._listing_tracker.keep(
+            _SEGMENT_BYTES, "the streams of the salvage walk's stream segments"
+        )
+        view = SharedView(
+            self._source_for_segments(),
+            0,
+            lock=self._io_guard(),
+            probe_source_size=False,
+        )
+        # As the archive's own codec stream: read only through views, where a
+        # repeated verdict would drop the prefix of the read that meets the damage.
+        decoded = open_segment(codec, view, segment, config, repeat_verdict=False)
+        stream = self._codec_stage(decoded, tally=tally, key=segment.number)
+        return segments.mount(segment, stream)
 
     def _source_for_segments(self) -> ArchiveSource:
         assert self._source is not None

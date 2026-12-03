@@ -2204,19 +2204,11 @@ class TarWalker:
         end = window.eof_at
         data = window.peek(window.start, end - window.start)
         zeros = window.start + len(data.rstrip(b"\0"))
-        # Block starts fall at the phase of the segment the stream ends in.
-        space = self.space(end)
-        phase = space.origin + (space.phase or 0)
-
-        def block_at_or_after(offset: int) -> int:
-            return offset + (phase - offset) % BLOCKSIZE
-
-        first = max(
-            block_at_or_after(zeros),
-            block_at_or_after(end - _CLEAN_END_SCAN - BLOCKSIZE),
-        )
+        # Not rounded to block starts: the offset checked against the span is a block
+        # start at its own chain's phase, which in a later segment of a compressed
+        # stream is not known after the walk (a search forgets it).
+        first = max(zeros, end - _CLEAN_END_SCAN - BLOCKSIZE)
         last = end - 2 * BLOCKSIZE
-        last -= (last - phase) % BLOCKSIZE
         return (first, last) if first <= last else None
 
     def points_past_end(self) -> bool:

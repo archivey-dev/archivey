@@ -148,6 +148,13 @@ def _regions(seen: list[Diagnostic]) -> list[RegionSkippedContext]:
     ]
 
 
+def _diagnostics(data: bytes, config: ArchiveyConfig) -> list[Diagnostic]:
+    seen: list[Diagnostic] = []
+    with _open(data, seen, config=config, salvage=True) as reader:
+        reader.members_report()
+    return seen
+
+
 def _listing(data: bytes, **kwargs: Any) -> tuple[list[str], ArchiveyError | None]:
     with _open(data, **kwargs) as reader:
         report = reader.members_report()
@@ -399,6 +406,20 @@ def test_later_segments_count_toward_max_decoded_bytes() -> None:
     # The default listing stops at the damage, before the cap.
     with _open(data, config=config) as reader:
         assert isinstance(reader.members_report().error, CorruptionError)
+
+
+def test_a_segment_read_again_resumes_at_its_nearest_block() -> None:
+    """A later segment that ended on damage keeps its seek points: the second pass's
+    revisit of the gap before its damage, and a member read that comes back to it,
+    resume at the nearest block, not at the segment's first byte. The listing
+    decodes little more than the tar once, so a cap just past its size holds."""
+    data = _damaged(1, 7)
+    cap = len(_tar().raw) * 21 // 20
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap))
+    with _open(data, config=config, salvage=True) as reader:
+        report = reader.members_report()
+    assert report.error is None or not isinstance(report.error, ResourceLimitError)
+    assert {c.segment for c in _found(_diagnostics(data, config))} == {2, 3}
 
 
 def test_an_intact_stream_lists_the_same_in_salvage_mode() -> None:
@@ -656,9 +677,41 @@ def test_segment_scans_grow_with_the_input(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_a_failed_segment_keeps_little_memory(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A segment that ended on damage is closed, with its decoder and buffers: what
-    # the reader holds grows by a few kB a segment (its records; 12.5 kB on
-    # free-threaded 3.13, the largest seen), not by an open decoder's 100 kB and more.
+    # A segment that ended on damage gives back its decoder and buffers: what the
+    # reader holds grows by what its open stream keeps (about 23 kB on 3.11, about
+    # twice that on free-threaded 3.13), not by a live decoder's 100 kB and more.
     _, _, small = _segment_walk_cost(60, monkeypatch)
     _, _, large = _segment_walk_cost(180, monkeypatch)
-    assert large - small < 120 * 32 * 1024
+    assert large - small < 120 * 64 * 1024
+
+
+def test_the_clean_end_span_takes_a_member_at_any_phase() -> None:
+    """``clean_end_span`` holds every offset from the first zero byte, at whatever
+    phase: a member ending where the zeros start, in a later segment whose phase a
+    search has forgotten, is confirmed by the clean end."""
+    from archivey.internal.backends import tar_parser
+    from archivey.internal.backends.tar_parser import SearchSpace, TarWalker
+
+    data = b"x" * 1000 + bytes(3000)
+    walker = TarWalker(io.BytesIO(data), seekable=True)
+    walker.spaces = lambda offset: SearchSpace(0, 2, None, known=False)
+    window = tar_parser._Window(io.BytesIO(data), 0, head=b"", seekable=True)
+    window.peek(0, len(data) + 1)
+    walker._win = window
+    span = walker.clean_end_span()
+    assert span is not None
+    assert span[0] <= 1000 <= span[1]
+
+
+def test_mounted_segments_count_toward_max_metadata_bytes() -> None:
+    # What each later segment's open stream keeps is charged to max_metadata_bytes,
+    # so a file of many tiny segments stops at the cap, not at memory.
+    data = _many_segments(100)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=1 << 20))
+    with (
+        _open(
+            data, config=config, salvage=True, format=ArchiveFormat.TAR_BZ2
+        ) as reader,
+        pytest.raises(ResourceLimitError, match="stream segments"),
+    ):
+        reader.members_report()
