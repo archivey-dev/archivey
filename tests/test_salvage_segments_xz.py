@@ -766,7 +766,8 @@ def test_empty_blocks_keep_the_walk_bounded() -> None:
     walker = xz_decoder._XzBlockWalker(lzma.CHECK_CRC64)
     walker.feed(blob[12:])
     assert walker._count == 5004
-    assert len(walker.block_ends) <= 64
+    # The four data blocks keep their own entries; the empty run, at most 64.
+    assert len(walker.block_ends) <= 4 + 64
 
 
 def test_a_damaged_block_after_empty_blocks_is_still_named() -> None:
@@ -1101,3 +1102,123 @@ def test_seeks_inside_a_segment_share_the_walk_bound(
             seg.seek(3000)
             _read_to_error(seg)
     assert walked[0] <= 4 * len(blob)
+
+
+# -- Antigravity round 1 (A1) ----------------------------------------------------------
+
+
+def _plain_stream(pieces: list[bytes]) -> tuple[bytes, list[int]]:
+    """A CRC-32 stream of one :func:`_plain_block` per piece, with its index, and
+    each block's start."""
+    flags = bytes([0, lzma.CHECK_CRC32])
+    out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
+    records = []
+    starts = []
+    for piece in pieces:
+        starts.append(len(out))
+        block = _plain_block(piece)
+        out += block
+        unpadded = 12 + 3 + len(piece) + 1 + 4
+        records.append((unpadded, len(piece)))
+    index = bytearray(b"\x00" + _mbi(len(records)))
+    for unpadded, size in records:
+        index += _mbi(unpadded) + _mbi(size)
+    index += bytes(-len(index) % 4)
+    index += struct.pack("<I", zlib.crc32(index))
+    out += index
+    backward = struct.pack("<I", len(index) // 4 - 1)
+    out += struct.pack("<I", zlib.crc32(backward + flags)) + backward + flags + b"YZ"
+    blob = bytes(out)
+    assert lzma.decompress(blob) == b"".join(pieces)
+    return blob, starts
+
+
+_SMALL = [bytes([0x41 + i % 26]) * 100 for i in range(80)]
+
+
+def test_a_seek_inside_a_segment_of_many_small_blocks_reads_its_own_block() -> None:
+    """A1: more blocks than the walk keeps arrive in one read; each seek point
+    still pairs a block's start with that block's own decoded offset."""
+    blob, starts = _plain_stream(_SMALL)
+    damaged = _flipped(blob, starts[0] + 20)
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[0], number=2
+    )
+    assert segment is not None
+    want = b"".join(_SMALL[1:])
+    with open_segment(XZ_SEGMENTS, io.BytesIO(damaged), segment, _config()) as seg:
+        assert seg.read() == want
+        for at in (0, 100, 1550, 7000):
+            seg.seek(at)
+            assert seg.read(100) == want[at : at + 100]
+
+
+def test_a_damaged_header_after_many_small_blocks_is_named() -> None:
+    """A1: the walk runs ahead of liblzma over a whole read of small blocks; the
+    block that failed is still named."""
+    blob, starts = _plain_stream(_SMALL)
+    damaged = _flipped(blob, starts[5] + 1)
+    with open_codec_stream(
+        Codec.XZ, io.BytesIO(damaged), config=_config(restart_points=True)
+    ) as s:
+        _data, error = _read_to_error(s)
+        assert isinstance(error, CorruptionError)
+        assert _engine(s).damaged_unit_bit() == 8 * starts[5]
+
+
+def test_a_long_run_of_empty_blocks_before_damage_names_no_unit() -> None:
+    """A1: past 64 empty blocks in a row the run shares one entry, which cannot be
+    settled block by block: no unit is named, rather than an intact one."""
+    blob, starts = _with_empty_blocks(70)
+    damaged = _flipped(blob, starts[2][0] + 4)
+    with open_codec_stream(
+        Codec.XZ, io.BytesIO(damaged), config=_config(restart_points=True)
+    ) as s:
+        _data, error = _read_to_error(s)
+        assert isinstance(error, CorruptionError)
+        assert _engine(s).damaged_unit_bit() in (None, 8 * starts[2][0])
+
+
+def test_a_false_header_declaring_a_size_past_the_input_is_passed_over() -> None:
+    """A2: a false block header whose stored compressed size ends past the input
+    cannot pass; it is a failed candidate, not the end of the search budget."""
+    blob, starts = _xz()
+    head = b"\x03\x40" + _mbi(1 << 40) + b"\x21\x01\x00"
+    head += bytes(12 - len(head))
+    fake = head + struct.pack("<I", zlib.crc32(head))
+    planted = bytearray(_no_index(_flipped(blob, starts[3][0] + 3000)))
+    at = starts[3][0] + 5000
+    planted[at : at + len(fake)] = fake
+    collector = DiagnosticCollector()
+    state = SalvageState(
+        requested=True,
+        enabled=True,
+        limits=SalvageLimits(max_search_bytes=4 * len(planted)),
+        collector=collector,
+        archive_name="data.xz",
+        format_name="xz",
+    )
+    segment = find_next_segment(
+        state,
+        XZ_SEGMENTS,
+        _reader(bytes(planted)),
+        after_bit=8 * starts[3][0],
+        number=2,
+    )
+    assert not state.limit_reached
+    assert segment is not None
+    assert segment.compressed_start == starts[4][0]
+
+
+def test_the_fallback_check_order_skips_a_check_liblzma_cannot_run() -> None:
+    """A3: a first stream header naming a check type liblzma does not run (it
+    verifies nothing) is not tried first."""
+    flags = bytes([0, 0x02])
+    head = _MAGIC + flags + struct.pack("<I", zlib.crc32(flags))
+    assert not lzma.is_check_supported(0x02)
+    blob = head + bytes(range(1, 200))
+    walks = xz_decoder.IndexWalks(len(blob))
+    order = segments_module._xz_check_order(_reader(blob), 40, walks)
+    assert 0x02 not in order
+    assert order == [lzma.CHECK_CRC64, lzma.CHECK_CRC32, lzma.CHECK_SHA256]

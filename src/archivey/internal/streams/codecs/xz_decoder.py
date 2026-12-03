@@ -828,15 +828,18 @@ class _XzBlockWalker:
         self.keep_ended = True
         # The walk stopped on purpose (tiny chunks), not on bytes it cannot follow.
         self.gave_up = False
-        # ``(end, decoded end)`` of the last block dropped from ``block_ends`` to
-        # keep it at ``_BLOCK_ENDS_KEPT`` entries, before the engine pruned it.
-        self.dropped: tuple[int, int] | None = None
         # Each block walked, as ``(start, end, decoded end, data end)``: where its
         # header starts, where its check ends, the decoded size up to its end, and
         # where its LZMA2 data ends (before its padding), until
         # the engine drops it (:func:`_prune_block_ends`). What
-        # :func:`_failed_block` names the block that failed from.
+        # :func:`_failed_block` names the block that failed from. The entries are
+        # contiguous: each starts where the one before ends. Blocks that decode to
+        # nothing past ``_EMPTY_BLOCKS_KEPT`` in a row share one entry, whose data
+        # end is ``_EMPTY_RUN``: their decoded offsets are all the same, so the
+        # engine's prune keeps them, and one entry each would grow the list with
+        # the block count.
         self.block_ends: deque[tuple[int, int, int, int]] = deque()
+        self._empty_run = 0
         # Where the index starts, once the walk reaches it.
         self.index_at: int | None = None
 
@@ -944,20 +947,16 @@ class _XzBlockWalker:
             self.ended.append((self._out, self._out + self._block_out))
         self._out += self._block_out
         padding = -self._pos % 4
-        self.block_ends.append(
-            (
-                self._block_pos,
-                self._pos + padding + self._check_size,
-                self._out,
-                self._pos,
-            )
-        )
-        if len(self.block_ends) > _BLOCK_ENDS_KEPT:
-            # Blocks that decode to nothing all end at the same decoded offset, so
-            # the engine's prune keeps them all: a stream of them would grow the
-            # list with the block count.
-            _start, end, decoded_end, _data_end = self.block_ends.popleft()
-            self.dropped = (end, decoded_end)
+        end = self._pos + padding + self._check_size
+        ends = self.block_ends
+        if self._block_out:
+            self._empty_run = 0
+            ends.append((self._block_pos, end, self._out, self._pos))
+        elif self._empty_run < _EMPTY_BLOCKS_KEPT or not ends:
+            self._empty_run += 1
+            ends.append((self._block_pos, end, self._out, self._pos))
+        else:
+            ends[-1] = (ends[-1][0], end, self._out, _EMPTY_RUN)
         self._expect(1, self._block_start, skip=padding + self._check_size)
 
     def _index_count(self, field: bytes) -> None:
@@ -990,9 +989,13 @@ class _XzBlockWalker:
         )
 
 
-# The most blocks a walk keeps in ``block_ends``: the last that passed and the
-# pending ones :func:`_failed_block` reads, with room for the walk to run ahead.
-_BLOCK_ENDS_KEPT = 64
+# The most blocks that decode to nothing a walk keeps in ``block_ends`` one entry
+# each, in a row; the rest of the run shares one entry, marked by ``_EMPTY_RUN`` as
+# its data end. Every block with output keeps its own entry, until the engine's
+# prune drops it once liblzma hands out past it, so the list holds at most the
+# blocks of the input liblzma has not decoded yet.
+_EMPTY_BLOCKS_KEPT = 64
+_EMPTY_RUN = -1
 
 
 @dataclass(slots=True, frozen=True)
@@ -1052,14 +1055,10 @@ def _failed_block(
     before ``out``), or one that decodes to nothing right after a pending block: as
     liblzma can hold back a block's last byte, such a block begins past ``out``
     although liblzma may have reached it. Decoding a pending block alone costs no
-    more than the default decode did, or one header for an empty one; the walk keeps
-    at most ``_BLOCK_ENDS_KEPT`` blocks, which bounds them. ``None`` when the walk
-    dropped a block liblzma had not passed: the failed unit is then not known."""
+    more than the default decode did, or one header for an empty one. ``None`` when
+    a pending entry is a run of empty blocks that share it (``_EMPTY_RUN``): they
+    cannot be decoded alone, so the failed unit is not known."""
     start, decoded = first, 0
-    if walker.dropped is not None:
-        start, decoded = walker.dropped
-        if decoded >= out:
-            return None
     pending: list[tuple[int, int, int, int]] = []
     for block_start, end, decoded_end, data_end in walker.block_ends:
         if decoded_end < out and not pending:
@@ -1070,6 +1069,8 @@ def _failed_block(
         empty = decoded_end == begins
         if block_start != expected or (begins > out and not (empty and pending)):
             break
+        if data_end == _EMPTY_RUN:
+            return None
         pending.append((block_start, data_end, end, decoded_end))
     return FailedUnit(start, decoded, check, tuple(pending))
 

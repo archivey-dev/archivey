@@ -818,7 +818,9 @@ class _XzSegments:
         until one verifies (design §3, "xz check type").
 
         What the header check and the check-type evidence read counts in ``fed``, as
-        the block's own input does, and stops at ``max_input``."""
+        the block's own input does, and stops at ``max_input``. A block whose stored
+        size ends it past the input's end cannot pass: it fails as a candidate, and
+        does not count against the search budget's limit."""
         counted = _CountedReads(read_at, max_input)
         try:
             walks = _index_walks(counted, memo)
@@ -852,7 +854,10 @@ class _XzSegments:
         decoder_work = (
             _ISOLATED_DECODER_WORK if config.natives.isolated else _DECODER_WORK
         )
+        size = _layer_size(counted, memo)
         for kind in order:
+            if padded + _check_size(kind) > size:
+                continue
             need = padded + _check_size(kind) - start
             if max_input is not None and fed + need > max_input:
                 return Trial(None, fed, limit_reached=True, work=work)
@@ -1129,10 +1134,10 @@ def _xz_check_order(
     read_at: Callable[[int, int], bytes], padded: int, walks: IndexWalks
 ) -> list[int]:
     """The check types to try for a block whose data (with its padding) ends at
-    ``padded``, when no stream header gives it: each type whose check size puts a
-    block header that passes its CRC-32, or an index that parses, right after it.
-    Only when none does (the next header is damaged or lost), the file's first
-    stream header's type, then CRC-64, CRC-32 and SHA-256: each type tried decodes
+    ``padded``, when no stream header gives it: each type whose check size puts a block
+    header that passes its CRC-32, or an index that parses, right after it. Only when
+    none does (the next header is damaged or lost), the file's first stream header's
+    type when liblzma runs it, then CRC-64, CRC-32 and SHA-256: each type tried decodes
     the block again, so the fallback types are tried only without that evidence.
     ``CHECK_NONE`` only when a header or index follows at distance 0: it verifies
     nothing, so the distance is its only evidence (design §3)."""
@@ -1148,7 +1153,12 @@ def _xz_check_order(
         return order
     first = _stream_header_check(read_at(0, STREAM_HEADER_SIZE))
     for kind in (first, *_XZ_CHECKS_TRIED):
-        if kind is not None and kind != lzma.CHECK_NONE and kind not in order:
+        if (
+            kind is not None
+            and kind != lzma.CHECK_NONE
+            and lzma.is_check_supported(kind)
+            and kind not in order
+        ):
             order.append(kind)
     return order
 
