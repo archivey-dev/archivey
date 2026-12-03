@@ -39,13 +39,13 @@ from archivey.internal.streams.codecs.base import (
     CodecSource,
     StreamCodec,
 )
-from archivey.internal.streams.codecs.block_start import BlockState
 from archivey.internal.streams.codecs.bzip2_blocks import (
     Bzip2BlockDecompressor,
     Bzip2BlockStart,
     rotate_combined,
 )
 from archivey.internal.streams.codecs.framed_decoder import (
+    BlockState,
     StreamStart,
     stream_magic,
 )

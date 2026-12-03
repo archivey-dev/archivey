@@ -525,6 +525,53 @@ codec off, and `FormatInfo.from_plugin` SHALL be true for a format that uses it.
 | `open_stream(format=ToyStream.TOY)` before `register_codec()` | `UnsupportedFeatureError` naming `register_codec`, as `open_archive` refuses an unregistered format |
 | `stream_format = StreamFormat.GZIP`, or a value a built-in uses | `ArchiveyUsageError` at registration |
 
+### Requirement: A codec whose stream is a run of blocks restarts a seek at a block
+
+A `CodecHandler` with `restart_points = True` SHALL return a decompressor with
+`block_starts()` (`archivey.formats.RestartableDecompressor`), which reports each block
+it begins as a `BlockStart` with offsets from its own first input and output byte and a
+`state` that is `None`, a `bool`, `int`, `float`, `str` or `bytes`, or a tuple of those,
+taking at most 256 bytes of memory by a fixed charge at least what CPython spends (a
+tuple's slots counted before its items, a str that is not ASCII at 4 bytes a character),
+holding no NaN float. When the stream keeps seek points, archivey SHALL keep those
+blocks as seek points, and a seek SHALL build a decompressor with `CodecCall.restart`
+set to the block, its offsets counted from the start of the data, and feed it the input
+from the block's first byte. Of two blocks at one output offset, archivey SHALL keep the
+later. archivey MAY leave out a block reported while 64 blocks that output has not
+reached are held, and MAY keep a spaced subset of the blocks once the seek table passes
+its entry cap (262,144) or its total for plugin block states (16 MiB), reporting
+`SEEK_INDEX_DEGRADED`; it SHALL NOT leave out any other block that starts inside the
+stream's output, after the point the decompressor started from. A decompressor that does
+not match its handler's `restart_points` SHALL raise `ArchiveyUsageError`, except during
+a detection probe, and so SHALL a `BlockStart` whose offsets are not non-negative
+`int`s, whose `input_offset` is past the input fed so far or not past the stream's
+previous block's, whose `output_offset` is before the previous block's, or whose `state`
+breaks that rule, whether or not the stream keeps it. A seek SHALL start at the nearest
+kept block at or before its target, or at the stream's start. A decode that reports
+another input offset or state for a block archivey keeps SHALL raise `CorruptionError`.
+`holds_back_errors = True` SHALL tell archivey that the decompressor returns every good
+byte before damage before it raises, so archivey does not decode that part again. The
+built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declarations.
+
+#### Scenario: seeking in a block codec
+
+| Case | Expected |
+| --- | --- |
+| `open_stream(seekable=True)`, read to the end, seek back into block 5 | the decompressor is built with `CodecCall.restart == BlockStart(<block 5's input offset>, <its output offset>, 5)`, and the bytes match |
+| the same, `seekable=False` | no decompressor is built with a `restart` |
+| `restart_points = True`, the decompressor has no `block_starts()` | `ArchiveyUsageError` |
+| `restart_points = False`, the decompressor has `block_starts()` | `ArchiveyUsageError` |
+| `restart_points = 1` | `ArchiveyUsageError` at registration |
+| an empty block, then a block at the same output offset | the later block is the seek point, on every read |
+| `block_starts()` reports a negative or non-`int` offset, an input offset past the input fed, or a state that is not a small plain value, seekable or not | `ArchiveyUsageError` |
+| a seek into the first block | the decompressor is built with no `restart` |
+| a second decode reports a kept block at another input offset | `CorruptionError` |
+| a call returns 192 one-byte blocks with their output | 191 seek points, none left out |
+| a block reported past its stream's output, seekable or forward | `ArchiveyUsageError` when the stream ends |
+| a restart call with a plain-value state | pickles and round-trips |
+| `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
+| the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
+
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 
 `ReaderContext.speedup(name)` and `CodecCall.speedup(name)` SHALL return the named fast

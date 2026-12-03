@@ -15,6 +15,11 @@ line. How to write the entry: see
 
 ### Added
 
+- A plugin codec whose stream is a run of blocks can let a seek start at a block, not at
+  the stream's start: `CodecHandler.restart_points`, `RestartableDecompressor` with its
+  `block_starts()`, `BlockStart` and `CodecCall.restart`, in `archivey.formats`.
+  `CodecHandler.holds_back_errors` says the decoder returns its good bytes before it
+  raises. See [Adding a format](docs/adding-a-format.md#seeking-to-a-block).
 - `open_archive(salvage=True)` opts into salvage mode, capped by the new `SalvageLimits`
   (`ArchiveyConfig.salvage_limits`). TAR, CPIO, ar (a `.deb` package's outer layer
   too) and RAR search past damage for the next header and list what they find, flagged

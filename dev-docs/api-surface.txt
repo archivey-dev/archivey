@@ -1299,11 +1299,17 @@ function archivey.paths.match_tar_glob(*patterns: str) -> Callable[[ArchiveMembe
 function archivey.paths.numbered_name(name: str, n: int, *, is_dir: bool) -> str
 function archivey.paths.sanitize_names(member: ArchiveMember) -> ArchiveMember
 module archivey.formats
+class archivey.formats.BlockStart()
+init archivey.formats.BlockStart(input_offset: int, output_offset: int, state: Hashable = None) -> None
+field archivey.formats.BlockStart.input_offset: int
+field archivey.formats.BlockStart.output_offset: int
+field archivey.formats.BlockStart.state: Hashable = None
 class archivey.formats.CodecCall()
-init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None) -> None
+init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None) -> None
 field archivey.formats.CodecCall.limits: DecoderLimits = <factory>
 field archivey.formats.CodecCall.probe_bound: int | None = None
 field archivey.formats.CodecCall.properties: bytes | None = None
+field archivey.formats.CodecCall.restart: BlockStart | None = None
 field archivey.formats.CodecCall.size: int | None = None
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
@@ -1311,10 +1317,12 @@ attribute archivey.formats.CodecHandler.checks_content = False
 attribute archivey.formats.CodecHandler.concatenated = True
 method archivey.formats.CodecHandler.decompressor(self, call: CodecCall) -> Decompressor
 attribute archivey.formats.CodecHandler.extension_aliases = ()
+attribute archivey.formats.CodecHandler.holds_back_errors = False
 attribute archivey.formats.CodecHandler.install_hint = None
 attribute archivey.formats.CodecHandler.magic = ()
 attribute archivey.formats.CodecHandler.probe = None
 attribute archivey.formats.CodecHandler.requires = ()
+attribute archivey.formats.CodecHandler.restart_points = False
 method archivey.formats.CodecHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.Decompressor(Protocol)
 init archivey.formats.Decompressor(*args, **kwargs)
@@ -1439,6 +1447,13 @@ method archivey.formats.ReaderSource.read_exact(self, offset: int, n: int) -> by
 method archivey.formats.ReaderSource.read_struct(self, offset: int, fmt: str | struct.Struct) -> tuple[Any, ...]
 property archivey.formats.ReaderSource.size: int | None
 method archivey.formats.ReaderSource.view(self, start: int, length: int | None = None) -> BinaryIO
+class archivey.formats.RestartableDecompressor(Decompressor, Protocol)
+init archivey.formats.RestartableDecompressor(*args, **kwargs)
+method archivey.formats.RestartableDecompressor.block_starts(self) -> list[BlockStart]
+method archivey.formats.RestartableDecompressor.decompress(self, data: bytes, max_length: int = -1) -> bytes
+property archivey.formats.RestartableDecompressor.eof: bool
+property archivey.formats.RestartableDecompressor.needs_input: bool
+property archivey.formats.RestartableDecompressor.unused_data: bytes
 class archivey.formats.SequentialFormatHandler(FormatHandler)
 attribute archivey.formats.SequentialFormatHandler.extensions = ()
 attribute archivey.formats.SequentialFormatHandler.install_hint = None

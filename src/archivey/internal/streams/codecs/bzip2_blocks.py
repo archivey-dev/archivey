@@ -62,8 +62,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from archivey.exceptions import CorruptionError, ResourceLimitError
 from archivey.internal.config import decoder_cap_error
-from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.resume import ResumeReachedStreamEnd
+from archivey.types import BlockStart
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor

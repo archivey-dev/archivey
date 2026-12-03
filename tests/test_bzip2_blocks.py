@@ -20,7 +20,6 @@ from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, ResourceLimitError, TruncatedError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams.codecs import Codec, bzip2_blocks, open_codec_stream
-from archivey.internal.streams.codecs.block_start import BlockStart, BlockState
 from archivey.internal.streams.codecs.bzip2_blocks import (
     BLOCK_MAGIC,
     EOS_MAGIC,
@@ -28,8 +27,10 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
     Bzip2BlockStart,
     find_markers,
 )
+from archivey.internal.streams.codecs.framed_decoder import BlockState
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.resume import ResumeReachedStreamEnd
+from archivey.types import BlockStart
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 

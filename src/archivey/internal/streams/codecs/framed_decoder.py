@@ -8,20 +8,19 @@ data by its start (:data:`StreamStart`).
 
 from __future__ import annotations
 
+import math
 import os
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.exceptions import TruncatedError
+from archivey.exceptions import ArchiveyUsageError, TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
-from archivey.internal.streams.codecs.block_start import (
-    BlockStart,
-    BlockState,
-)
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
+    BlockState,
     DecodeOut,
     Decoder,
     DecompressorStream,
@@ -31,6 +30,7 @@ from archivey.internal.streams.decompressor_stream import (
     near_stream_magic,
     release_decoder,
 )
+from archivey.types import BlockStart
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
@@ -116,9 +116,9 @@ def no_file_index(
 
 
 # The :class:`StreamIndex` of a codec whose seek points are the blocks its
-# :class:`RestartableDecompressor` reports as a decode passes them (bzip2, lzop,
-# legacy LZ4, Snappy): no stream start is kept, since a further stream's first block is
-# a point, and nothing indexes the blocks without decoding them.
+# decompressor reports as a decode passes them (bzip2, lzop, legacy LZ4, Snappy): no
+# stream start is kept, since a further stream's first block is a point, and nothing
+# indexes the blocks without decoding them.
 BLOCKS_ONLY = StreamIndex(resumes_at=lambda data: False, build=no_file_index)
 
 
@@ -168,6 +168,87 @@ def _magic_state(data: bytes, magic: StreamMagic) -> bool | None:
     return None if undecided else False
 
 
+# The most blocks a decoder holds that output has not yet passed (``_block_points``).
+# A decoder may report blocks ahead of its output; past this many, a further block is
+# not held and is no seek point, so what core keeps does not grow with the reports.
+MAX_HELD_BLOCKS = 64
+
+# The most memory a plugin codec's block state may take
+# (``weigh_plugin_block_state``). The seek table also charges the states it holds
+# against ``MAX_BLOCK_STATE_BYTES`` in total, so what it keeps for a codec's states
+# stays bounded whatever the data.
+MAX_PLUGIN_BLOCK_STATE_BYTES = 256
+# What CPython (64-bit) spends on each kind of value, before its contents; ``None``
+# and the bools are shared objects and cost only the slot that holds them. Constants,
+# not ``sys.getsizeof``, which PyPy does not support.
+_TUPLE_BYTES = 40
+_SLOT_BYTES = 8
+_STR_BYTES = 49
+# A str that is not ASCII: CPython stores 1, 2 or 4 bytes a character behind a larger
+# header; charged as the widest, 4, so the check need not scan the characters.
+_WIDE_STR_BYTES = 80
+_BYTES_BYTES = 33
+_INT_BYTES = 28
+_FLOAT_BYTES = 24
+
+
+def weigh_plugin_block_state(state: object) -> int | str:
+    """The memory a plugin codec's ``BlockStart.state`` is charged, or why it is
+    refused.
+
+    The state must be ``None``, a ``bool``, ``int``, ``float``, ``str`` or ``bytes``, or
+    a tuple of those (nested tuples too), taking at most
+    :data:`MAX_PLUGIN_BLOCK_STATE_BYTES` of memory, charged at least as CPython spends
+    it: a tuple 40 bytes and 8 a slot, an ASCII ``str`` 49 plus its length, any other
+    ``str`` 80 plus 4 a character, a ``bytes`` 33 plus its length, an ``int`` 28 plus 4
+    per 30 bits, a ``float`` 24, ``None`` and the bools nothing. A NaN ``float`` is
+    refused, since it is not equal to itself. A tuple's slots are
+    charged before its items are looked at, so a long one is refused at once. Plain
+    values pickle and copy, as ``CodecCall`` must, and the bound keeps what core retains
+    for a plugin's blocks small, since the seek table cannot see inside a state. The
+    seek table charges the weight against ``MAX_BLOCK_STATE_BYTES`` too.
+    """
+    weight = 0
+    pending = [state]
+    while pending:
+        value = pending.pop()
+        # Exact types: a subclass could carry anything.
+        kind = type(value)
+        if isinstance(value, tuple) and kind is tuple:
+            weight += _TUPLE_BYTES + _SLOT_BYTES * len(value)
+            if weight <= MAX_PLUGIN_BLOCK_STATE_BYTES:
+                pending.extend(value)
+        elif isinstance(value, str) and kind is str:
+            weight += (
+                _STR_BYTES + len(value)
+                if value.isascii()
+                else _WIDE_STR_BYTES + 4 * len(value)
+            )
+        elif isinstance(value, bytes) and kind is bytes:
+            weight += _BYTES_BYTES + len(value)
+        elif isinstance(value, bool) or value is None:
+            pass
+        elif isinstance(value, int) and kind is int:
+            weight += _INT_BYTES + 4 * -(-value.bit_length() // 30)
+        elif isinstance(value, float) and kind is float:
+            # A NaN is not equal to itself, so two decodes of one block would
+            # disagree and the seek table would call an honest file corrupt.
+            if math.isnan(value):
+                return "state must not hold a NaN float"
+            weight += _FLOAT_BYTES
+        else:
+            return (
+                "state must be None, a bool, int, float, str or bytes, or a tuple "
+                f"of those, not {kind.__name__}"
+            )
+        if weight > MAX_PLUGIN_BLOCK_STATE_BYTES:
+            return (
+                f"state must take at most {MAX_PLUGIN_BLOCK_STATE_BYTES} bytes of "
+                "memory"
+            )
+    return weight
+
+
 class FramedDecoder(BaseDecoder):
     """Decode a codec whose library decompressor stops at the end of one stream.
 
@@ -187,15 +268,15 @@ class FramedDecoder(BaseDecoder):
     With an ``index`` (:class:`StreamIndex`), each further stream's start is a seek
     point, and ``start`` is the point this decoder resumes from. A codec whose stream is
     a run of independent blocks (bzip3) adds a point at each block its decompressor
-    reports (``restart_points``, :class:`RestartableDecompressor`). Its offsets count
-    from that decompressor's start, which this adds. Of two blocks at one output offset
-    the later is kept, and a block is a point only once output follows it. A ``start``
-    at such a block (a :class:`BlockState`) builds the decompressor there:
-    ``new_decompressor`` gets the block as a :class:`BlockStart`, and ``None`` at a
-    stream's start. Each codec's own tool stops at zeros between streams too: ``bzip2``,
-    ``zstd``, ``lz4`` and ``xz --format=lzma``, and 7-Zip for bzip2 and LZMA Alone.
-    ``zstd``, ``lz4`` and ``xz --format=lzma`` also refuse zeros at the end of the file,
-    which archivey accepts on purpose, as for every codec
+    reports (``restart_points``, :class:`~archivey.formats.RestartableDecompressor`).
+    Its offsets count from that decompressor's start, which this adds. Of two blocks at
+    one output offset the later is kept, and a block is a point only once output follows
+    it. A ``start`` at such a block (a :class:`BlockState`) builds the decompressor
+    there: ``new_decompressor`` gets the block as a :class:`BlockStart`, and ``None`` at
+    a stream's start. Each codec's own tool stops at zeros between streams too:
+    ``bzip2``, ``zstd``, ``lz4`` and ``xz --format=lzma``, and 7-Zip for bzip2 and LZMA
+    Alone. ``zstd``, ``lz4`` and ``xz --format=lzma`` also refuse zeros at the end of
+    the file, which archivey accepts on purpose, as for every codec
     (``dev-docs/formats/single-file.md`` §6). A codec with no magic (LZMA Alone) passes
     a :data:`StreamStart` check of the header instead, which may raise to refuse the
     next stream. ``zero_padding=False`` hands zeros to that check too (raw LZMA, where
@@ -221,8 +302,12 @@ class FramedDecoder(BaseDecoder):
         frame_check: FrameCheck | None = None,
         restart_points: bool = False,
         holds_back_errors: bool = False,
+        codec_name: str = "codec",
+        plugin_states: bool = False,
     ) -> None:
         self._new = new_decompressor
+        self._codec_name = codec_name
+        self._plugin_states = plugin_states
         self._restart_points = restart_points
         self._holds_back_errors = holds_back_errors
         # The codec's per-frame check test and what it found (``frame_checks``): the
@@ -243,7 +328,7 @@ class FramedDecoder(BaseDecoder):
         self._fed_end = start.compressed_offset if start is not None else 0
         self._produced = start.decompressed_offset if start is not None else 0
         # Where the current stream's decompressor started, in the source and in the
-        # output: a :class:`RestartableDecompressor` counts its blocks from there.
+        # output: a ``RestartableDecompressor`` counts its blocks from there.
         self._stream_comp = self._fed_end
         self._stream_dec = self._produced
         # A block that starts here or before is the point this decoder started from.
@@ -252,9 +337,17 @@ class FramedDecoder(BaseDecoder):
         # with none shares its offset with the next one, and the point is the next's,
         # as in an index that lists both.
         self._pending_point: SeekPoint | None = None
-        # The last block reported, until output follows it: a later block at the same
-        # output offset replaces it (``_block_points``).
-        self._held_block: SeekPoint | None = None
+        # The blocks reported that output has not yet passed, in output order, one per
+        # output offset: a later block at the same offset replaces the earlier one
+        # (``_block_points``). More than one when a capped call reported blocks past
+        # the output it returned; at most ``MAX_HELD_BLOCKS``.
+        self._held_blocks: deque[SeekPoint] = deque()
+        # The furthest output offset a block of the current stream was reported at,
+        # kept or not: past the stream's output at its end, the report was wrong.
+        self._reported_end = 0
+        # The offsets of the current stream's last reported block: a later report
+        # must start further in the input, and not earlier in the output.
+        self._last_block: tuple[int, int] | None = None
         # The magic-based codecs only (not LZMA Alone): they also judge a short run of
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
@@ -299,6 +392,8 @@ class FramedDecoder(BaseDecoder):
             frame_check=self._frame_check,
             restart_points=self._restart_points,
             holds_back_errors=self._holds_back_errors,
+            codec_name=self._codec_name,
+            plugin_states=self._plugin_states,
         )
 
     def _take_head(self, data: bytes) -> None:
@@ -427,6 +522,7 @@ class FramedDecoder(BaseDecoder):
             points += self._block_points(self._produced + len(output))
             data = b""
             if self._decomp.eof:
+                self._end_held_blocks(self._produced + len(output))
                 # lz4 reports no leftover as None rather than b"".
                 data = self._decomp.unused_data or b""
                 self._between = True
@@ -465,6 +561,7 @@ class FramedDecoder(BaseDecoder):
         points = self._block_points(self._produced + len(output))
         self._draining = False
         if self._decomp.eof:
+            self._end_held_blocks(self._produced + len(output))
             # A stream with no end mark ended with its input, so no stream follows
             # it: any byte it did not use is after its end.
             self._past_end(self._decomp.unused_data or b"")
@@ -484,11 +581,17 @@ class FramedDecoder(BaseDecoder):
         a codec with ``restart_points`` when the stream keeps seek points (an
         ``index``). ``output_end`` is the output offset just past every byte decoded.
 
-        A block is a point once output follows it: until then it is held, and a later
-        block at the same output offset replaces it. Every pass then offers the same
-        point at an output offset, the later block, whichever call reported each
-        (``DecodeOut``). A block at or before the point this decoder started from is
-        not offered again.
+        A block is a point once output passes its start: until then it is held, and a
+        later block at the same output offset replaces it. A capped call may report
+        several blocks past the output it returned; each waits for its own output, up
+        to ``MAX_HELD_BLOCKS`` held at once, past which a block is no seek point. Every
+        pass then offers the same point at an output offset, the later block, whichever
+        call reported each (``DecodeOut``). A block at or before the point this decoder
+        started from is not offered again. Every report is checked, kept or not: a block
+        whose offsets are not ``int`` offsets in what this decompressor was fed, or, for
+        a plugin codec, whose state is not a small plain value
+        (:func:`weigh_plugin_block_state`), is the codec's bug, and raises
+        ``ArchiveyUsageError`` here rather than a confusing error at a later seek.
         """
         # A detection probe's decompressor may report none
         # (``restartable_decompressor``).
@@ -497,29 +600,107 @@ class FramedDecoder(BaseDecoder):
             return []
         # Drained even without an index, so a read that keeps no points holds none.
         starts: list[BlockStart] = report()
+        if not isinstance(starts, list):
+            raise ArchiveyUsageError(
+                f"{self._codec_name}: block_starts() must return a list of "
+                f"BlockStart, not {type(starts).__name__}"
+            )
+        charges = []
+        for block in starts:
+            charges.append(self._check_block(block))
+            self._reported_end = max(
+                self._reported_end, self._stream_dec + block.output_offset
+            )
         if self._index is None:
             return []
         points: list[SeekPoint] = []
-        held = self._held_block
-        for block in starts:
+        held = self._held_blocks
+        for block, charge in zip(starts, charges, strict=True):
             point = SeekPoint(
                 self._stream_dec + block.output_offset,
                 self._stream_comp + block.input_offset,
-                BlockState(block.state),
+                BlockState(block.state, charge),
             )
             if point.decompressed_offset <= self._start_dec:
                 continue
-            if (
-                held is not None
-                and held.decompressed_offset < point.decompressed_offset
+            if held and held[-1].decompressed_offset == point.decompressed_offset:
+                # The same output offset (reports come in input order, and output
+                # offsets do not go back: _check_block): the later block wins.
+                held[-1] = point
+                continue
+            # A held block that output has passed, before this one's offset, can no
+            # longer be replaced: it is a point now, and frees its slot.
+            while (
+                held
+                and held[0].decompressed_offset < output_end
+                and held[0].decompressed_offset < point.decompressed_offset
             ):
-                points.append(held)
-            held = point
-        if held is not None and held.decompressed_offset < output_end:
-            points.append(held)
-            held = None
-        self._held_block = held
+                points.append(held.popleft())
+            if len(held) < MAX_HELD_BLOCKS:
+                held.append(point)
+            # Else the block is not held: no seek point, which a later pass may
+            # still offer, as a missing point never disagrees with a kept one.
+        while held and held[0].decompressed_offset < output_end:
+            points.append(held.popleft())
         return points
+
+    def _end_held_blocks(self, stream_end: int) -> None:
+        """At a stream's end, drop the blocks still held: one at ``stream_end`` is
+        where the next stream or the end of the output starts, and gets no point.
+        A block reported past it, held or not and whether or not the read keeps
+        blocks, lies outside any output this stream gave: a report the codec got
+        wrong, refused here."""
+        reported_end, self._reported_end = self._reported_end, 0
+        self._last_block = None
+        if reported_end > stream_end:
+            raise ArchiveyUsageError(
+                f"{self._codec_name}: block_starts() reported a bad block: "
+                "output_offset is past the stream's output"
+            )
+        self._held_blocks.clear()
+
+    def _check_block(self, block: BlockStart) -> int:
+        """Refuse a reported block whose input offset is not in the input fed so far,
+        whose output offset is not a non-negative ``int`` (a block may start past the
+        output a capped call returned), that is out of order (its input offset not past
+        the last block's, or its output offset before it), or, for a plugin codec, whose
+        state is not a small plain value. Returns what the seek table charges for the
+        state: its
+        weight for a plugin codec, else 0."""
+        fed = self._fed_end - self._stream_comp
+        problem = None
+        charge = 0
+        # Only the field and the rule go in the message: a rejected value's repr may
+        # be long, or raise.
+        if type(block) is not BlockStart:
+            problem = f"it is a {type(block).__name__}, not a BlockStart"
+        elif type(block.input_offset) is not int or not 0 <= block.input_offset <= fed:
+            problem = (
+                f"input_offset must be an int from 0 to {fed}, the bytes this "
+                "decompressor has been fed"
+            )
+        elif type(block.output_offset) is not int or block.output_offset < 0:
+            problem = "output_offset must be a non-negative int"
+        elif self._last_block is not None and (
+            block.input_offset <= self._last_block[0]
+            or block.output_offset < self._last_block[1]
+        ):
+            problem = (
+                "blocks must come in order: each input_offset past the last block's, "
+                "and each output_offset at or past it"
+            )
+        elif self._plugin_states:
+            weight = weigh_plugin_block_state(block.state)
+            if isinstance(weight, str):
+                problem = weight
+            else:
+                charge = weight
+        if problem is not None:
+            raise ArchiveyUsageError(
+                f"{self._codec_name}: block_starts() reported a bad block: {problem}"
+            )
+        self._last_block = (block.input_offset, block.output_offset)
+        return charge
 
     def _end_input(self) -> None:
         """Tell the decompressor, when it has an ``end_input()``, that the input ended.
@@ -623,6 +804,7 @@ def FramedDecompressorStream(
     frame_check: FrameCheck | None = None,
     restart_points: bool = False,
     holds_back_errors: bool = False,
+    plugin_states: bool = False,
     file_index: bool = True,
     source_origin: int = 0,
 ) -> DecompressorStream:
@@ -642,6 +824,8 @@ def FramedDecompressorStream(
             frame_check=frame_check,
             restart_points=restart_points,
             holds_back_errors=holds_back_errors,
+            codec_name=codec_name,
+            plugin_states=plugin_states,
         ),
         collector=collector,
         codec_name=codec_name,

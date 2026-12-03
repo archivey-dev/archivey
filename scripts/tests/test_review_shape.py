@@ -246,3 +246,27 @@ def test_until_checks_a_past_round_alone():
     assert shape.check(e) == [
         "top-level post 2 does not end with the attribution footer"
     ]
+
+
+@pytest.mark.parametrize(
+    "marker", ["archivey-proof-pass sha=abc", "archivey-proof-pass-attempt sha=abc"]
+)
+def test_a_proof_pass_before_the_round_is_not_its_post(marker: str):
+    """A proof pass posts `P<n>` findings as the same bot; its closing marker ends them."""
+    e = event()
+    e["review_comments"].append(
+        {
+            "id": 20,
+            "user": BOT,
+            "created_at": "2026-10-30T10:10:00Z",
+            "body": "### P1 · 🟡 `[important]` · `CONFIRMED`\n\nBroken." + FOOT,
+        }
+    )
+    e["issue_comments"].append(
+        {
+            "user": ACTIONS,
+            "created_at": "2026-10-30T10:20:00Z",
+            "body": f"<!-- {marker} -->\n**Proof pass finished**.",
+        }
+    )
+    assert shape.check(e) == []
