@@ -736,9 +736,11 @@ class FramedDecoder(BaseDecoder):
 
     @property
     def damaged_unit_bit(self) -> int | None:
-        """Once a decode raised, the source bit where the unit that failed starts, for
-        a decompressor that knows it (``unit_start``: bzip2 one block at a time);
-        else ``None``, as once the stream ended cleanly. Salvage starts its search for
+        """Once a decode raised, the source bit where the unit that failed starts:
+        for a damaged further stream header (any codec this decodes), the bytes after
+        the ended stream; within a stream, the failed unit's start where the
+        decompressor knows it (``unit_start``: bzip2 one block at a time). Else
+        ``None``, as once the stream ended cleanly. Salvage starts its search for
         the next segment there (``codecs.segments``)."""
         if self._done:
             return None
