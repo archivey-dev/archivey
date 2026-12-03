@@ -310,8 +310,9 @@ class _Listing(NamedTuple):
     # spelled from it, in any case, as RENAME spells a free name (``_NUMBERED``).
     folded: dict[str, str]
     numbered: dict[str, tuple[str, ...]]
-    # Each name by its ``_trim`` key, the first in sorted order where two share one
-    # (``a`` before ``a.``: the name Win32 trims to).
+    # Each name by its ``_trim`` key: the last resort of ``_bring_held``, after the
+    # exact, folded and exactly trimmed spellings. Sort order only breaks a tie
+    # between names that no closer spelling told apart.
     trimmed: dict[str, str]
 
 
@@ -756,10 +757,15 @@ class DryRun:
     def _bring_held(self, directory: Path, listing: _Listing, name: str) -> None:
         """Copy in the entry of ``listing`` that the caller's filesystem finds by
         ``name``, under the name dest holds it by, if there is one."""
+        # Most exact first: the name itself, then as the filesystem folds case, then
+        # trimmed as Win32 trims it, and only last trimmed and folded too.
+        stripped = name.rstrip(". ") or name
         held = (
             name
             if name in listing.present
-            else listing.folded.get(_fold(name)) or listing.trimmed.get(_trim(name))
+            else listing.folded.get(_fold(name))
+            or (stripped if stripped in listing.present else None)
+            or listing.trimmed.get(_trim(name))
         )
         if held is not None and (
             held == name or os.path.lexists(long_path(listing.source / name))
