@@ -611,6 +611,10 @@ class ForwardStream:
         self._taken = None
         left = taken.end - self._offset
         taken.ended = True
+        if isinstance(taken, _TakenView):
+            # Nothing reads a view once the walk is past its bytes, also when the inner
+            # reader stopped before its own close.
+            taken.close()
         if left:
             self._skip_fn(self._offset, left)
             self._offset += left
@@ -735,16 +739,26 @@ class _TakenBytes(io.RawIOBase):
         return got
 
 
-class _TakenView(io.RawIOBase):
+class _TakenView(io.BufferedIOBase):
     """A seekable view of the bytes a :meth:`ForwardStream.take` stream holds, up to
-    ``end``, read at its own position (``_view_of_taken``). Internal."""
+    ``end``, read at its own position (``_view_of_taken``). Internal.
+
+    Its reads are full-count, as the shared view under it is over the archive's
+    source, so the inner reader's source takes it as it is: a ``BufferedReader``
+    in front would read a whole buffer (128 KiB from Python 3.15) at each of a
+    salvage walk's seeks (``_FileWindow``)."""
 
     # What close() reads, set before __init__ runs.
     _view: BinaryIO | None = None
 
-    def __init__(self, view: BinaryIO, end: int) -> None:
+    def __init__(self, view: BinaryIO, end: int, size: int) -> None:
         self._view = view
         self.end = end
+        # The view's length, which ``_view_fn`` checked the source holds: the
+        # inner reader's source takes it as a fact (``ArchiveSource.for_stream``),
+        # so a plain TAR's salvage walk seeks past data it does not need, as on a
+        # file of its own.
+        self.size = size
         # Set once the walk moved past these bytes: a read then is a bug.
         self.ended = False
 
@@ -776,6 +790,10 @@ class _TakenView(io.RawIOBase):
         self._check()
         assert self._view is not None
         return self._view.read(-1 if size is None else size)
+
+    @override
+    def read1(self, size: int = -1, /) -> bytes:
+        return self.read(size)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
@@ -817,7 +835,7 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     if view is None:
         return data
     data.ended = True
-    taken = forward._taken = _TakenView(view, data.end)
+    taken = forward._taken = _TakenView(view, data.end, data.end - data.start)
     return cast(BinaryIO, taken)
 
 

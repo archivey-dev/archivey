@@ -3892,6 +3892,7 @@ class RarReader(BaseArchiveReader):
             self._config.listing_limits,
             total,
             detail=f"RAR names and comments hold or declare {total} bytes",
+            owner=self._nest.refusal_stamp,
         )
 
     def _resolve_rar3_comment(self, comment: str | _Rar3Comment | None) -> str | None:

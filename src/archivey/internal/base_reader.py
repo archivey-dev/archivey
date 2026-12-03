@@ -1105,6 +1105,13 @@ class BaseArchiveReader(ArchiveReader):
             root=(self if self._nest_root is None else self._nest_root)._config,
             own=self._config,
             judges_ratio=self._nest_outer is None,
+            # One refusal stamp across the readers archivey opens inside each other
+            # (``NestDraws``).
+            stamp=(
+                None
+                if self._nest_outer is None
+                else self._nest_outer._nest.refusal_stamp
+            ),
         )
         self._member_streams = member_streams
         self._open_site = open_site
@@ -1250,6 +1257,7 @@ class BaseArchiveReader(ArchiveReader):
             outer=None
             if self._nest_outer is None
             else self._nest_outer._listing_tracker,
+            owner=self._nest.refusal_stamp,
         )
         # What one listing pass decodes (``ListingLimits.max_decoded_bytes``), and what
         # a decode stage draws from: that and the reader's budget (``_budget_drawn``).
@@ -1262,6 +1270,7 @@ class BaseArchiveReader(ArchiveReader):
                 parent=None
                 if self._nest_outer is None
                 else self._nest_outer._listing_decode,
+                owner=self._nest.refusal_stamp,
             )
             if decode_cap is not None
             else None
@@ -2009,6 +2018,7 @@ class BaseArchiveReader(ArchiveReader):
                     consumed=self._live_consumed(),
                     counted="member data read",
                     member_name=counted_as.name,
+                    owner=self._nest.refusal_stamp,
                 )
             self._nest.report_pass(total)
             return
