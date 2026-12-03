@@ -1595,13 +1595,15 @@ class ExtractionCoordinator:
         The universal path-safety checks and the name policy run first, on the member as
         its local header names it (``_check_local_name``). A member they refuse is not
         staged; the refusal stops the run at once where ``abort_on`` or ``OnError.STOP``
-        stops on it, and waits for placement otherwise; the data of a refused FILE that
-        may be empty (size 0, or not known yet) is still checked (``_verify_unstaged``).
-        A FILE, empty or not (an empty file's data still has a CRC and a decoder to
-        verify), is then written to the staging directory, counted toward the bomb
-        limits as any write is. A failure while it is written stops an ``OnError.STOP``
-        run at once, and is otherwise kept for placement, as is a refusal. A directory
-        stages nothing.
+        stops on it, and waits for placement otherwise. A FILE with data, or whose size
+        the local header does not give, is then written to the staging directory,
+        counted toward the bomb limits as any write is. A failure while it is written
+        stops an ``OnError.STOP`` run at once, and is otherwise kept for placement, as
+        is a refusal. A directory stages nothing. A FILE the walk does not stage,
+        refused or empty, may still be placed as empty, and an empty file's data still
+        has a CRC and a decoder to verify: its data is read here (``_verify_unstaged``),
+        and a failure waits for placement, so a member that placement drops counts
+        toward no limit and stops nothing, as from a file.
         """
         tracker = self._state.tracker
         original = entry.member
@@ -1629,7 +1631,11 @@ class ExtractionCoordinator:
             original, kind=original.type.value, record=record, cleanup=cleanup
         ):
             self._check_local_name(original)
-            if original.type is MemberType.FILE and not original.is_anti:
+            if (
+                original.type is MemberType.FILE
+                and original.size != 0
+                and not original.is_anti
+            ):
                 tracker.start_member(original)
                 started = True
                 emit: Callable[[], None] | None = None
@@ -1659,16 +1665,17 @@ class ExtractionCoordinator:
         self._report_progress(original, members_done + 1, entry.staged_bytes)
 
     def _verify_unstaged(self, entry: _Staging, stream: BinaryIO | None) -> None:
-        """Read one chunk of a FILE the pass does not stage (its local name was
-        refused, or the selection waits for the directory) when placement may place
-        it as empty: a size of 0, or no size yet (a streamed member, whose size the
-        directory gives after the walk). A read that returns nothing reached the end
-        of the data, so the CRC and decoder checks there have run, as a read from a
-        file runs them; a failure waits on ``entry.error`` for placement, which fails
-        the member with it if it selects the member. A read that returns data stops
-        there, so a member the walk leaves out is never decoded further, outside the
-        limits: ``held_data`` records it, and placement fails the member if the
-        directory makes it empty. A FILE with a known non-zero size is not read: its
+        """Read one chunk of a FILE the pass does not stage (its local header gives
+        a size of 0, its local name was refused, or the selection waits for the
+        directory) when placement may place it as empty: a size of 0, or no size yet (a
+        streamed member, whose size the directory gives after the walk). A read that
+        returns nothing reached the end of the data, so the CRC and decoder checks there
+        have run, as a read from a file runs them; a failure waits on ``entry.error``
+        for placement, which fails the member with it if it selects the member. A read
+        that returns data stops there, so a member the walk leaves out is never decoded
+        further, outside the limits: ``held_data`` records it, and placement fails the
+        member if the directory makes it empty. A FILE with a known non-zero size is not
+        read: its
         data is not kept, and placement fails it for that (``_placement_data``)."""
         member = entry.member
         if (
