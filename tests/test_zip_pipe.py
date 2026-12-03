@@ -1658,6 +1658,33 @@ def test_a_walk_started_over_keeps_each_members_reports(
     assert DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING in codes["\xc7c.txt"]
 
 
+@pytest.mark.parametrize("directory", [(0, 1, 2), (1, 0, 2)], ids=["in", "out"])
+def test_a_refused_member_ends_the_listing_after_the_members_before_it(
+    directory: tuple[int, ...],
+) -> None:
+    """A strict policy refuses the third member while it is typed (UTF-8 flag over
+    bytes that are not UTF-8): the members before it are listed first, whatever the
+    directory's order."""
+    hand = _Hand()
+    hand.local(b"a.txt", b"one")
+    hand.local(b"b.txt", b"two")
+    hand.local(b"c\xff.txt", b"three")
+    data = bytearray(hand.directory(*directory))
+    record = data.rindex(b"c\xff.txt") - 46
+    struct.pack_into("<H", data, record + 8, 0x800)
+    config = archivey.ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    names = []
+    with (
+        archivey.open_archive(
+            io.BytesIO(bytes(data)), streaming=True, config=config
+        ) as reader,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        for member, _stream in reader.stream_members():
+            names.append(member.name)
+    assert names == ["a.txt", "b.txt"]
+
+
 @pytest.mark.parametrize("read", _READS)
 def test_the_directory_decides_which_copy_is_current_in_data_order(read: str) -> None:
     """Two copies of one name that the directory lists in reverse file order: the
