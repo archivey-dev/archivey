@@ -859,11 +859,12 @@ class _MemberState:
     spelled_from: ArchiveMember | None = None
     # What the landing did to the entry at the member's destination, as the writers
     # report it (``_OldEntry``, ``_old_entry_gone``). Only the non-atomic landings
-    # (DIRECTORY, SYMLINK), a directory in the way and, on Windows, a directory link
-    # in the way remove an entry up front (``REMOVED``); a FILE or HARDLINK lands by
-    # a rename or a link (``_swap_into_place``) and replaces it only then
-    # (``REPLACED``). So a failure before that leaves the old content (``KEPT``),
-    # and a failure after one of the other two has taken it.
+    # (DIRECTORY, SYMLINK), a directory in the way and, on Windows, a directory link in
+    # the way remove an entry up front (``REMOVED``); a FILE or HARDLINK lands by a
+    # rename or a link (``_swap_into_place``) and replaces it only then (``REPLACED``),
+    # or, for a hardlink onto a path of its own source, when ``_place_link`` takes the
+    # name over. So a failure before that leaves the old content (``KEPT``), and a
+    # failure after one of the other two has taken it.
     old_entry: _OldEntry = _OldEntry.NONE
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
@@ -4362,8 +4363,9 @@ class ExtractionCoordinator:
 
     def _old_entry_gone(self, path: Path, how: _OldEntry) -> None:
         """Record that the entry at ``path`` is gone: ``_prepare_destination`` removed
-        it (``REMOVED``), or ``_swap_into_place`` landed a new entry over it
-        (``REPLACED``). Called right after the filesystem call that did it, and only
+        it (``REMOVED``), or a landing replaced it (``REPLACED``): ``_swap_into_place``
+        landed a new entry over it, or ``_place_link`` took over a name that already
+        holds its source's file. Called right after the step that did it, and only
         then, so a write that fails before it leaves every record of the old entry as
         it was.
 
