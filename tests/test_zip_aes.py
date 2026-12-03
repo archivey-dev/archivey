@@ -365,6 +365,7 @@ def _seekable_aes_stage(payload: bytes) -> WinZipAesDecryptStream:
     return stage
 
 
+@requires("cryptography")
 def test_aes_stage_deferred_verdict_after_a_seek_back_reads_the_mac() -> None:
     """A deferred stage read to its end, then seeked back, still finds its MAC:
     ``authenticate()`` must not take ciphertext at the read position for it."""
@@ -1356,6 +1357,7 @@ def _cut_deflate(payload: bytes) -> bytes:
 @pytest.mark.parametrize(
     "passwords", [[_PASSWORD], [b"other", _PASSWORD]], ids=["one", "list"]
 )
+@requires("cryptography")
 def test_an_aes_hmac_mismatch_wins_over_the_codec_ending_in_an_error(
     rapidgzip: AcceleratorMode, passwords: list[bytes]
 ) -> None:
