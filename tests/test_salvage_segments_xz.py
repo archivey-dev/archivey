@@ -996,3 +996,69 @@ def test_empty_blocks_before_a_damaged_block_are_not_named(index: bool) -> None:
     assert regions[0] == (starts[2][0], "undecodable")
     assert all(offset >= starts[2][0] for offset, _r in regions)
     assert all(data for _s, data in segments[1:])
+
+
+# -- review round 3 (K5) --------------------------------------------------------------
+
+
+def _plain_block(data: bytes) -> bytes:
+    """A CRC-32 block whose data is one uncompressed LZMA2 chunk: with ``data`` 7-bit
+    clean, an index walk reads through it as one-byte MBIs."""
+    head = b"\x02\x00\x21\x01\x00\x00\x00\x00"
+    header = head + struct.pack("<I", zlib.crc32(head))
+    lz = b"\x01" + (len(data) - 1).to_bytes(2, "big") + data + b"\x00"
+    body = header + lz
+    return body + bytes(-len(body) % 4) + struct.pack("<I", zlib.crc32(data))
+
+
+def test_fake_indexes_after_many_blocks_are_walked_within_a_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """K5: each block is followed by ``00`` and a huge record count, so every walk
+    of an index from there would run to the input's end. Over all segments of the
+    layer, the search's and the readers' walks read a bounded multiple of the input."""
+    flags = bytes([0, lzma.CHECK_CRC32])
+    out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
+    fake_index = b"\x00" + _mbi(1 << 62)
+    damaged_at = len(out)
+    for i in range(8):
+        out += _plain_block(bytes([0x61 + i]) * 2000)
+        out += fake_index + b"\x01" * (-len(fake_index) % 4)
+    out += b"\x01" * (256 << 10)
+    blob = _flipped(bytes(out), damaged_at + 100)
+    walked = [0]
+    real = xz_decoder._index_end
+
+    def counting(read_at: Any, at: int, check: int, *args: Any, **kw: Any) -> Any:
+        def counted(offset: int, size: int) -> bytes:
+            data = read_at(offset, size)
+            walked[0] += len(data)
+            return data
+
+        return real(counted, at, check, *args, **kw)
+
+    monkeypatch.setattr(xz_decoder, "_index_end", counting)
+    monkeypatch.setattr(segments_module, "_index_end", counting)
+    segments = _salvage(blob)
+    assert [data[:1] for _s, data in segments[1:]][:2] == [b"b", b"c"]
+    assert walked[0] <= 4 * len(blob)
+
+
+def test_a_reader_past_the_walk_bound_says_so() -> None:
+    """K5: a segment reader whose layer's index-walk bound has run out ends at the
+    index with an error that names the bound, not damage."""
+    blob, starts = _xz()
+    damaged = _no_index(_flipped(blob, starts[3][0] + 3000))
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[3][0], number=2
+    )
+    assert segment is not None
+    walks = cast(xz_decoder.XzBlockStart, segment.start).walks
+    assert walks is not None
+    walks.left = 0
+    with open_segment(XZ_SEGMENTS, io.BytesIO(damaged), segment, _config()) as seg:
+        data, error = _read_to_error(seg)
+    assert data == DATA[starts[4][1] :]
+    assert isinstance(error, CorruptionError)
+    assert "bound on index walks" in str(error)

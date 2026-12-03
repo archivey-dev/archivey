@@ -32,7 +32,7 @@ import struct
 import zlib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.diagnostics import DiagnosticCode, DigestContext, SeekIndexContext
@@ -1928,13 +1928,53 @@ class _XzBlockResume:
         return self._finished or self._dec.needs_input
 
 
+# The index walks salvage makes over one layer read at most this many times the
+# layer's size, plus ``_INDEX_WALK_SLACK`` bytes (:class:`IndexWalks`).
+_INDEX_WALK_RATIO = 2
+_INDEX_WALK_SLACK = 64 << 10
+
+
+class IndexWalks:
+    """What the index walks (:func:`_index_end`) over one layer's input may still
+    read, shared by its salvage search and every segment reader from it.
+
+    A walk is one Python step per byte, and its length comes from a record count in
+    the input: a ``00`` and a large count after each block would make every walk run
+    to the input's end, once per segment. So the bound is per layer, not per walk:
+    ``_INDEX_WALK_RATIO`` times the layer's size and ``_INDEX_WALK_SLACK``. An index
+    is a small share of its stream, so this runs out only when many segments end at
+    one large index or at fake ones. A walk past it stops and finds no index there,
+    and ``spent`` says so: the segment ends at that index, and the search still finds
+    a later stream by its header."""
+
+    __slots__ = ("left", "spent")
+
+    def __init__(self, input_size: int) -> None:
+        self.left = _INDEX_WALK_RATIO * input_size + _INDEX_WALK_SLACK
+        self.spent = False
+
+    def read(
+        self, read_at: Callable[[int, int], bytes], offset: int, size: int
+    ) -> bytes | None:
+        """``read_at(offset, size)``, counted; ``None`` (and ``spent``) once nothing
+        is left, so a walk reads at most one read past the bound."""
+        if self.left <= 0:
+            self.spent = True
+            return None
+        data = read_at(offset, size)
+        self.left -= len(data)
+        return data
+
+
 @dataclass(frozen=True, slots=True)
 class XzBlockStart:
     """The resume state of an xz block found by salvage, with no index to say where
     its stream's blocks end (``codecs.segments``): only its stream's check ID.
-    :class:`_XzSegmentResume` decodes from it."""
+    :class:`_XzSegmentResume` decodes from it. ``walks``: the layer's bound on index
+    walks, not part of the state's identity."""
 
     check: int
+    walks: IndexWalks | None = field(default=None, compare=False, repr=False)
 
 
 # The index after a salvaged segment's blocks is read this many bytes at a time.
@@ -1944,7 +1984,12 @@ _SEGMENT_INDEX_READ = 64 << 10
 _MAX_INDEX_SIZE = 4 << 32
 
 
-def _index_end(read_at: Callable[[int, int], bytes], at: int, check: int) -> int | None:
+def _index_end(
+    read_at: Callable[[int, int], bytes],
+    at: int,
+    check: int,
+    walks: IndexWalks | None = None,
+) -> int | None:
     """Where the stream whose index starts at ``at`` ends: just past its footer, when
     the index parses, matches its CRC32, and the footer after it passes and declares
     that index's size and ``check``. ``None`` otherwise.
@@ -1952,12 +1997,21 @@ def _index_end(read_at: Callable[[int, int], bytes], at: int, check: int) -> int
     The index lists blocks a salvaged segment never decoded, so its records are not
     compared with the blocks; it only says where the stream ends. Its record count
     comes from the input, so the walk stops past the largest index a footer can
-    declare (``_MAX_INDEX_SIZE``); a caller with a smaller budget bounds ``read_at``."""
+    declare (``_MAX_INDEX_SIZE``), and at ``walks`` when given (salvage's bound on
+    the index walks over one layer). A caller with a smaller budget bounds
+    ``read_at``."""
+
+    def read(offset: int, size: int) -> bytes | None:
+        return (
+            read_at(offset, size)
+            if walks is None
+            else walks.read(read_at, offset, size)
+        )
 
     def data() -> Iterator[int]:
         pos = at
         while True:
-            chunk = read_at(pos, _SEGMENT_INDEX_READ)
+            chunk = read(pos, _SEGMENT_INDEX_READ)
             if not chunk:
                 return
             pos += len(chunk)
@@ -1977,8 +2031,8 @@ def _index_end(read_at: Callable[[int, int], bytes], at: int, check: int) -> int
     except CorruptionError:
         return None
     padded = _round_up_4(length)
-    body = read_at(at, padded + 4)
-    if len(body) < padded + 4 or any(body[length:padded]):
+    body = read(at, padded + 4)
+    if body is None or len(body) < padded + 4 or any(body[length:padded]):
         return None
     if zlib.crc32(body[:padded]) != struct.unpack_from("<I", body, padded)[0]:
         return None
@@ -2018,6 +2072,7 @@ class _XzSegmentResume:
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
     ) -> None:
         check = token.check
+        self._walks = token.walks
         self._limits = limits
         self._inner = inner
         self._start = offset
@@ -2123,12 +2178,16 @@ class _XzSegmentResume:
             inner.seek(offset)
             return inner.read(size)
 
-        end = _index_end(read_at, self._source(index_at), self._check)
+        walks = self._walks
+        end = _index_end(read_at, self._source(index_at), self._check, walks)
         if end is None:
             self.failed = FailedUnit(self._source(index_at), self.output, self._check)
             self._index_error = CorruptionError(
-                "XZ index after the salvaged blocks does not parse, or its footer "
-                "does not match it"
+                "XZ index after the salvaged blocks was not read: salvage's bound on "
+                "index walks over this input ran out"
+                if walks is not None and walks.spent
+                else "XZ index after the salvaged blocks does not parse, or its "
+                "footer does not match it"
             )
             return
         self.handoff = end

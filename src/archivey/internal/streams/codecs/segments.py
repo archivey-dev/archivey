@@ -81,6 +81,7 @@ from archivey.internal.streams.codecs.framed_decoder import BlockState, FramedDe
 from archivey.internal.streams.codecs.xz_decoder import (
     _XZ_STREAM_MAGIC,
     STREAM_HEADER_SIZE,
+    IndexWalks,
     XzBlockStart,
     XzDecoder,
     _block_filters,
@@ -216,10 +217,12 @@ class SegmentCodec(Protocol):
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        memo: dict[str, Any] | None = None,
     ) -> Trial:
         """Decode the unit whose header is at input bit ``bit`` to its end, reading at
         most ``max_input`` bytes, and say whether it passes its check. Its output goes
-        to ``draw``."""
+        to ``draw``. ``memo``: what the codec keeps for the input's layer across
+        searches (``SalvageState.structures``); ``None`` keeps nothing."""
         ...
 
     def open(
@@ -416,6 +419,7 @@ def find_next_segment(
                 max_input=state.remaining_bytes(),
                 draw=draw,
                 config=config,
+                memo=memo,
             )
             state.spend(trial.fed)
             if trial.start is not None:
@@ -476,6 +480,7 @@ class _Bzip2Segments:
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        memo: dict[str, Any] | None = None,
     ) -> Trial:
         """Decode the block at ``bit``, once its header passes :func:`_plausible_block`
         (no decoder is built for one that does not). A block that follows a stream
@@ -784,9 +789,16 @@ class _XzSegments:
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        memo: dict[str, Any] | None = None,
     ) -> Trial:
         return self._try(
-            read_at, bit // 8, None, max_input=max_input, draw=draw, config=config
+            read_at,
+            bit // 8,
+            None,
+            max_input=max_input,
+            draw=draw,
+            config=config,
+            memo={} if memo is None else memo,
         )
 
     def _try(
@@ -798,6 +810,7 @@ class _XzSegments:
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        memo: dict[str, Any],
     ) -> Trial:
         """Decode the unit at byte ``start`` (a stream header and its first block, or
         a block) to the end of its first block. ``check``: the check type the
@@ -808,6 +821,7 @@ class _XzSegments:
         the block's own input does, and stops at ``max_input``."""
         counted = _CountedReads(read_at, max_input)
         try:
+            walks = _index_walks(counted, memo)
             head: bytes | None = None
             block = start
             stream_check = _stream_header_check(counted(start, STREAM_HEADER_SIZE))
@@ -826,7 +840,11 @@ class _XzSegments:
                 if data_end is None:
                     return Trial(None, counted.used, work=counted.used)
             padded = data_end + (-(data_end - block) % 4)
-            order = [check] if check is not None else _xz_check_order(counted, padded)
+            order = (
+                [check]
+                if check is not None
+                else _xz_check_order(counted, padded, walks)
+            )
         except _ReadBudgetSpent:
             return Trial(None, counted.used, limit_reached=True, work=counted.used)
         fed = counted.used
@@ -851,7 +869,7 @@ class _XzSegments:
             fed += used
             work += used + decoder_work
             if verdict == "pass":
-                token = None if head is not None else XzBlockStart(kind)
+                token = None if head is not None else XzBlockStart(kind, walks)
                 return Trial((start, token), fed, work=work)
             if verdict == "data":
                 break
@@ -880,7 +898,7 @@ class _XzSegments:
         start, check, decoded = target
         left = None if max_input is None else max_input - counted.used
         trial = self._try(
-            read_at, start, check, max_input=left, draw=draw, config=config
+            read_at, start, check, max_input=left, draw=draw, config=config, memo=memo
         )
         return replace(trial, fed=trial.fed + counted.used), decoded
 
@@ -1107,7 +1125,9 @@ def _lzma2_end(
     return None
 
 
-def _xz_check_order(read_at: Callable[[int, int], bytes], padded: int) -> list[int]:
+def _xz_check_order(
+    read_at: Callable[[int, int], bytes], padded: int, walks: IndexWalks
+) -> list[int]:
     """The check types to try for a block whose data (with its padding) ends at
     ``padded``, when no stream header gives it: each type whose check size puts a
     block header that passes its CRC-32, or an index that parses, right after it.
@@ -1120,7 +1140,8 @@ def _xz_check_order(read_at: Callable[[int, int], bytes], padded: int) -> list[i
     for kind in (lzma.CHECK_NONE, *_XZ_CHECKS_TRIED):
         at = padded + _check_size(kind)
         if _read_block_header(read_at, at) is not None or (
-            read_at(at, 1) == b"\x00" and _index_end(read_at, at, kind) is not None
+            read_at(at, 1) == b"\x00"
+            and _index_end(read_at, at, kind, walks) is not None
         ):
             order.append(kind)
     if order:
@@ -1190,6 +1211,23 @@ class _ReadAtIO(io.RawIOBase):
         return len(data)
 
 
+def _layer_size(read_at: Callable[[int, int], bytes], memo: dict[str, Any]) -> int:
+    """The size of the layer's input, found once per layer (:func:`_input_size`)."""
+    if "size" not in memo:
+        memo["size"] = _input_size(read_at)
+    return memo["size"]
+
+
+def _index_walks(
+    read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+) -> IndexWalks:
+    """The layer's bound on index walks, shared by its searches and its segments'
+    readers (:class:`IndexWalks`)."""
+    if "index_walks" not in memo:
+        memo["index_walks"] = IndexWalks(_layer_size(read_at, memo))
+    return memo["index_walks"]
+
+
 def _xz_index(
     read_at: Callable[[int, int], bytes], memo: dict[str, Any]
 ) -> list[_XzBlockBounds] | None:
@@ -1199,7 +1237,7 @@ def _xz_index(
     where its sizes put it. Read once per layer and kept in ``memo``."""
     if "xz_index" in memo:
         return memo["xz_index"]
-    size = _input_size(read_at)
+    size = _layer_size(read_at, memo)
     try:
         blocks = _read_xz_index_backwards(
             cast(BinaryIO, _ReadAtIO(read_at, size)), size
