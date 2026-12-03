@@ -710,8 +710,6 @@ def _empty_block(check: int = lzma.CHECK_CRC64) -> bytes:
     head = _block(b"x", check, False)[0]
     header = head[: (head[0] + 1) * 4]
     size = _CHECK_SIZE[check]
-    empty_check = lzma.compress(b"", format=lzma.FORMAT_XZ, check=check)
-    del empty_check
     check_bytes = {
         lzma.CHECK_NONE: b"",
         lzma.CHECK_CRC32: struct.pack("<I", zlib.crc32(b"")),
@@ -722,28 +720,23 @@ def _empty_block(check: int = lzma.CHECK_CRC64) -> bytes:
     return header + lz + bytes(-(len(header) + 1) % 4) + check_bytes
 
 
-def _with_empty_blocks(count: int) -> tuple[bytes, list[tuple[int, int]], int]:
+def _with_empty_blocks(count: int) -> tuple[bytes, list[tuple[int, int]]]:
     """A stream: two data blocks, ``count`` empty blocks, two data blocks. Returns
-    it, the data blocks' starts, and where the empty run starts."""
+    it and the data blocks' starts."""
     check = lzma.CHECK_CRC64
     flags = bytes([0, check])
     out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
     records = []
     starts = []
     empty = _empty_block(check)
-    empty_unpadded = len(empty) - (-(len(empty) - 8) % 4 and 0)
-    run_at = 0
-    for i, piece in enumerate(
-        [
-            DATA[:_BLOCK],
-            DATA[_BLOCK : 2 * _BLOCK],
-            None,
-            DATA[2 * _BLOCK : 3 * _BLOCK],
-            DATA[3 * _BLOCK : 4 * _BLOCK],
-        ]
-    ):
+    for piece in [
+        DATA[:_BLOCK],
+        DATA[_BLOCK : 2 * _BLOCK],
+        None,
+        DATA[2 * _BLOCK : 3 * _BLOCK],
+        DATA[3 * _BLOCK : 4 * _BLOCK],
+    ]:
         if piece is None:
-            run_at = len(out)
             header_size = (empty[0] + 1) * 4
             for _ in range(count):
                 out += empty
@@ -753,8 +746,6 @@ def _with_empty_blocks(count: int) -> tuple[bytes, list[tuple[int, int]], int]:
         starts.append((len(out), sum(r[1] for r in records)))
         out += raw
         records.append((unpadded, len(piece)))
-        del i
-    del empty_unpadded
     index = bytearray(b"\x00" + _mbi(len(records)))
     for unpadded, size in records:
         index += _mbi(unpadded) + _mbi(size)
@@ -765,13 +756,13 @@ def _with_empty_blocks(count: int) -> tuple[bytes, list[tuple[int, int]], int]:
     out += struct.pack("<I", zlib.crc32(backward + flags)) + backward + flags + b"YZ"
     blob = bytes(out)
     assert lzma.decompress(blob) == DATA[: 4 * _BLOCK]
-    return blob, starts, run_at
+    return blob, starts
 
 
 def test_empty_blocks_keep_the_walk_bounded() -> None:
     """K1: blocks that decode to nothing all end at the same decoded offset, so the
     walk keeps at most a fixed number of them, however many there are."""
-    blob, _starts, _run = _with_empty_blocks(5000)
+    blob, _starts = _with_empty_blocks(5000)
     walker = xz_decoder._XzBlockWalker(lzma.CHECK_CRC64)
     walker.feed(blob[12:])
     assert walker._count == 5004
@@ -779,7 +770,7 @@ def test_empty_blocks_keep_the_walk_bounded() -> None:
 
 
 def test_a_damaged_block_after_empty_blocks_is_still_named() -> None:
-    blob, starts, _run = _with_empty_blocks(5000)
+    blob, starts = _with_empty_blocks(5000)
     damaged = _no_index(_flipped(blob, starts[2][0] + 3000))
     with open_codec_stream(
         Codec.XZ, io.BytesIO(damaged), config=_config(restart_points=True)
@@ -791,7 +782,7 @@ def test_a_damaged_block_after_empty_blocks_is_still_named() -> None:
 
 def test_a_segment_over_empty_blocks_keeps_its_walk_bounded() -> None:
     """K1: the segment reader's walk keeps no per-block list that nothing reads."""
-    blob, starts, _run = _with_empty_blocks(5000)
+    blob, starts = _with_empty_blocks(5000)
     damaged = _no_index(_flipped(blob, starts[0][0] + 3000))
     state, _ = _state()
     segment = find_next_segment(
@@ -816,12 +807,10 @@ def test_a_failing_trial_draws_its_output_as_it_decodes() -> None:
     big, _ = _block(zeros, check, False)
     last, _ = _block(DATA[_BLOCK : 2 * _BLOCK], check, False)
     out += first
-    big_at = len(out)
     out += big[:-1] + bytes([big[-1] ^ 0xFF])  # its check fails
     out += last
     blob = bytes(out) + b"\x00" * 8  # no index: the end of the input
     damaged = _flipped(blob, 12 + 3000)
-    del big_at
     drawn = [0]
 
     def draw(size: int) -> None:

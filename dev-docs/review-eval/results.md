@@ -8,13 +8,13 @@ repository.
 ## 2026-12-03: invariant-proof pass vs focused contract pass
 
 Not the skill: two separate cold Opus passes (`claude-opus-5-5`, default effort, project
-installed), judge `claude-sonnet-5-5`, one run each. Cases: 12 bugs on 6 PRs that Codex or
-Antigravity found after an Opus pass approved, each replayed at the head that reviewer
-read, with the PR body cut to its title and "For dummies" so it does not describe the
-fixes. The focused prompt is the 2026-11-25 trial's (list contracts, every state and path);
-the proof prompt is `.github/proof-pass-prompt.md` without the posting part (theorems from
-callers' promises, threat-model §3 and DR-1/2/5/9, lemmas per state, a script for each
-lemma it cannot discharge).
+installed), judge `claude-sonnet-5-5`, one run each. Cases: 12 bugs on 6 PRs that Codex
+or Antigravity found after an Opus pass approved, each replayed at the head that
+reviewer read, with the PR body cut to its title and "For dummies" so it does not
+describe the fixes. The focused prompt is the 2026-11-25 trial's (list contracts, every
+state and path); the proof prompt is `.github/proof-pass-prompt.md` without the posting
+part (theorems from callers' promises, threat-model §3 and DR-1/2/5/9, lemmas per state,
+a script for each lemma it cannot discharge).
 
 | Bug | Head | Proof | Focused |
 |---|---|---|---|
