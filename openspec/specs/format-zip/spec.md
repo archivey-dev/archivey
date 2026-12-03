@@ -1069,7 +1069,9 @@ bounded prefix without an error, a later integrity failure SHALL raise as for th
 damage unencrypted. An integrity failure before that point, or in a member the prefix
 cannot confirm (one that fits the prefix, a STORED member, a codec that does not
 reject), SHALL raise the `EncryptionError` that names both a wrong password and damage.
-The same damaged member SHALL raise the same type with one password or a list.
+When the caller reads from the start, the same damaged member SHALL raise the same type
+with one password or a list. A forward seek decodes nothing a read returned, so it
+confirms nothing for a lone password.
 
 #### Scenario: ZipCrypto confirmation matrix
 
@@ -1088,6 +1090,7 @@ The same damaged member SHALL raise the same type with one password or a list.
 | Corruption beyond confirmed prefix | Caller read raises what the codec layer raises for the same damage unencrypted (`CorruptionError` or `TruncatedError`) |
 | Lone password, corruption after reads decoded the prefix | The same as with a list: what the codec layer raises for the damage unencrypted |
 | Lone password, corruption inside the prefix or in a STORED member | `EncryptionError` naming a wrong password and damage, as with a list |
+| Lone password, a seek past the prefix before reads decoded it, then corruption | `EncryptionError`, while a list, confirmed at open, raises what the codec layer raises |
 | ZipCrypto candidates fail confirmation | `EncryptionError` says password may be wrong or member corrupt; no bytes returned |
 | WinZip AES candidates all fail after passing `pw_verify` | `CorruptionError` (`TruncatedError` for a short member); no bytes returned |
 | `OSError` from the source | Propagates unchanged; failed stream is closed |
