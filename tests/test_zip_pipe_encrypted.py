@@ -628,25 +628,35 @@ def test_a_bit3_aes_member_past_the_kept_window_reads_as_from_a_file(
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("recorded", [100, 4096], ids=["tiny", "short"])
-def test_a_bit3_aes_descriptor_size_short_of_what_the_codec_read_is_corruption(
-    recorded: int,
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        pytest.param(lambda real: 100, id="tiny"),
+        pytest.param(lambda real: 4096, id="short"),
+        pytest.param(lambda real: real + 200_000, id="long"),
+        pytest.param(lambda real: 0xFFFF_FF00, id="huge"),
+    ],
+)
+def test_a_bit3_aes_descriptor_size_the_data_cannot_have_is_corruption(
+    recorded: Callable[[int], int],
 ) -> None:
     """A damaged descriptor whose compressed size ends the data before the bytes
-    the codec already decoded. The signature, CRC-32 and uncompressed size still
-    match, so the walk accepts the descriptor; the size is the archive's claim, and
-    a wrong one is ``CorruptionError``, never an ``AssertionError``."""
+    the codec already decoded, or past the bytes at hand. The signature, CRC-32 and
+    uncompressed size still match, so the walk accepts the descriptor; the size is
+    the archive's claim, and a wrong one is ``CorruptionError`` naming it, never an
+    ``AssertionError`` or a slice from the wrong end."""
     from tests.zip_aes_fixture import build_aes_zip
 
     payload = random.Random(0).randbytes(5 << 20)
     data = bytearray(
         _bit3(build_aes_zip([(b"a.txt", payload)], password=_PASSWORD, method=8))
     )
-    struct.pack_into("<I", data, data.index(b"PK\x07\x08") + 8, recorded)
-    result = _pipe_read(bytes(data), _PASSWORD)
-    failure = result.get("a.txt", result.get(_WALK_ENDED))
-    assert isinstance(failure, tuple)
-    assert failure[0] is CorruptionError
+    at = data.index(b"PK\x07\x08") + 8
+    (real,) = struct.unpack_from("<I", data, at)
+    struct.pack_into("<I", data, at, recorded(real))
+    kind, message = _pipe_read(bytes(data), _PASSWORD)["a.txt"]  # type: ignore[misc]
+    assert kind is CorruptionError
+    assert "recorded size does not match" in message
 
 
 def _bit3(data: bytes) -> bytes:
