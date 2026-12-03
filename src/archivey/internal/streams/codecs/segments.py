@@ -77,7 +77,11 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
     Bzip2BlockStart,
     find_markers,
 )
-from archivey.internal.streams.codecs.framed_decoder import BlockState, FramedDecoder
+from archivey.internal.streams.codecs.framed_decoder import (
+    BLOCKS_ONLY,
+    BlockState,
+    FramedDecoder,
+)
 from archivey.internal.streams.codecs.xz_decoder import (
     _XZ_STREAM_MAGIC,
     STREAM_HEADER_SIZE,
@@ -217,12 +221,16 @@ class SegmentCodec(Protocol):
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        input_end: int | None = None,
         memo: dict[str, Any] | None = None,
     ) -> Trial:
         """Decode the unit whose header is at input bit ``bit`` to its end, reading at
         most ``max_input`` bytes, and say whether it passes its check. Its output goes
-        to ``draw``. ``memo``: what the codec keeps for the input's layer across
-        searches (``SalvageState.structures``); ``None`` keeps nothing."""
+        to ``draw`` as it is decoded, a unit that fails its check included.
+        ``input_end``, when known, is where the input ends: the trial ends its input
+        there without a read the budget would have to pay for. ``memo``: what the
+        codec keeps for the input's layer across searches
+        (``SalvageState.structures``); ``None`` keeps nothing."""
         ...
 
     def open(
@@ -408,6 +416,7 @@ def find_next_segment(
         data = read_at(byte0, want + codec.header_bytes - 1)
         at_end = len(data) < want + codec.header_bytes - 1
         scan_end = byte0 + (len(data) if at_end else want)
+        input_end = scan_end if at_end else None
         for rel in codec.candidates(data, cursor - 8 * byte0, 8 * (scan_end - byte0)):
             bit = 8 * byte0 + rel
             if not pay(bit // 8):
@@ -419,6 +428,7 @@ def find_next_segment(
                 max_input=state.remaining_bytes(),
                 draw=draw,
                 config=config,
+                input_end=input_end,
                 memo=memo,
             )
             state.spend(trial.fed)
@@ -480,6 +490,7 @@ class _Bzip2Segments:
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        input_end: int | None = None,
         memo: dict[str, Any] | None = None,
     ) -> Trial:
         """Decode the block at ``bit``, once its header passes :func:`_plausible_block`
@@ -512,7 +523,13 @@ class _Bzip2Segments:
         for start, start_token, restart in tries:
             room = None if max_input is None else max_input - fed
             passed, used, limit_reached = _decode_first_block(
-                read_at, start, restart, room=room, draw=draw, config=config
+                read_at,
+                start,
+                restart,
+                room=room,
+                draw=draw,
+                config=config,
+                end=input_end,
             )
             fed += used
             work += used + (
@@ -555,7 +572,9 @@ class _Bzip2Segments:
                 make_decoder,
                 new,
                 magic=codec.stream_start(params),
-                index=codec.stream_index(params, config),
+                # Its blocks are its seek points whatever the config asks: the
+                # segment's stream is seekable (``open_segment``).
+                index=BLOCKS_ONLY,
                 start=point,
                 restart_points=True,
                 holds_back_errors=True,
@@ -567,6 +586,8 @@ class _Bzip2Segments:
                 make_decoder=make_decoder,
                 collector=config.collector,
                 codec_name=codec.stream_name,
+                report_trailing_data=config.report_trailing_data,
+                refuse_input_after_end=config.refuse_input_after_end,
                 owns_inner=True,
                 source_origin=config.source_origin + segment.compressed_start,
             )
@@ -660,11 +681,18 @@ def _decode_first_block(
     room: int | None,
     draw: Callable[[int], None] | None,
     config: StreamConfig,
+    end: int | None = None,
 ) -> tuple[bool, int, bool]:
     """Decode from input byte ``start`` (a stream header when ``restart`` is
     ``None``, else the block ``restart`` names) to the end of the first block, reading
     at most ``room`` bytes. Returns whether the block passed its CRC, the input fed,
-    and whether ``room`` ran out first.
+    and whether ``room`` ran out first. The decoder's output goes to ``draw`` as
+    ``bz2`` gives it, before its CRC is checked (a block that fails counts too).
+
+    The input ends where a read returns short (``read_at`` returns fewer bytes only
+    at the input's end) or at ``end``, when known: a final block whose end-of-stream
+    marker is cut short is released only then, so the budget need not pay for a read
+    past the last byte.
 
     Only the decoder's refusal of the data fails the block: ``OSError`` and
     ``EOFError`` from ``bz2``, and archivey's ``CorruptionError``. Any other error,
@@ -674,6 +702,7 @@ def _decode_first_block(
         config.natives.bz2_decompressor,
         memory_cap=config.decoder_limits.max_decoder_memory,
         restart=restart,
+        on_output=draw,
     )
     fed = 0
     chunk_size = _TRIAL_FIRST_CHUNK
@@ -681,18 +710,28 @@ def _decode_first_block(
     try:
         while True:
             chunk = b""
+            at_end = False
             if decomp.needs_input:
                 if ended:
                     return False, fed, False
-                left = chunk_size if room is None else room - fed
-                if left <= 0:
-                    return False, fed, True
-                chunk = read_at(start + fed, min(chunk_size, left))
-                chunk_size = min(2 * chunk_size, _TRIAL_CHUNK)
-                fed += len(chunk)
-                if not chunk:
-                    decomp.end_input()
-                    ended = True
+                ask = chunk_size if end is None else min(chunk_size, end - start - fed)
+                if ask > 0 and room is not None and room - fed <= 0:
+                    # The budget is spent. Where the input's end is not known, a
+                    # read of one byte, not fed, tells whether it ends here: a final
+                    # block whose end-of-stream marker is cut short is released only
+                    # at the end (review K9).
+                    if end is not None or read_at(start + fed, 1):
+                        return False, fed, True
+                    ask = 0
+                    at_end = True
+                if ask > 0:
+                    if room is not None:
+                        ask = min(ask, room - fed)
+                    chunk = read_at(start + fed, ask)
+                    chunk_size = min(2 * chunk_size, _TRIAL_CHUNK)
+                    fed += len(chunk)
+                    at_end = len(chunk) < ask
+                at_end = at_end or (end is not None and start + fed >= end)
             try:
                 # One byte asked for: the call stops at the first block that passes,
                 # and holds the rest of its output.
@@ -704,12 +743,13 @@ def _decode_first_block(
                     raise
                 return False, fed, False
             if out:
-                # The first block passed its CRC: its whole output is ``out``.
-                if draw is not None:
-                    draw(decomp.checked_bytes)
+                # The first block passed its CRC (``draw`` was told its output).
                 return True, fed, False
             if decomp.eof:
                 return False, fed, False
+            if at_end:
+                decomp.end_input()
+                ended = True
     finally:
         release_decoder(decomp)
 
@@ -789,8 +829,12 @@ class _XzSegments:
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        input_end: int | None = None,
         memo: dict[str, Any] | None = None,
     ) -> Trial:
+        # The layer's size, which ``input_end`` gives when the search window
+        # reaches the end, is in the layer's memo (``_layer_size``).
+        del input_end
         return self._try(
             read_at,
             bit // 8,
