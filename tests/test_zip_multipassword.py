@@ -260,7 +260,9 @@ def test_unconfirmed_stream_translates_integrity_failures(
 ) -> None:
     """Each entry point, ``readinto``'s zero-copy path included, names both causes."""
     stream = zip_reader._UnconfirmedZipCryptoStream(
-        cast(Any, _FailingInner(error)), payload_complete=lambda: payload_complete
+        cast(Any, _FailingInner(error)),
+        payload_complete=lambda: payload_complete,
+        confirmed_after=None,
     )
     with pytest.raises(EncryptionError, match=UNCONFIRMED) as caught:
         _call(stream, call)
@@ -285,7 +287,9 @@ def test_unconfirmed_stream_passes_other_failures_through(
     so the ordinary translator still reports it.
     """
     stream = zip_reader._UnconfirmedZipCryptoStream(
-        cast(Any, _FailingInner(error)), payload_complete=lambda: False
+        cast(Any, _FailingInner(error)),
+        payload_complete=lambda: False,
+        confirmed_after=None,
     )
     with pytest.raises(type(error)) as caught:
         _call(stream, call)
@@ -850,6 +854,62 @@ def test_corruption_beyond_prefix_fails_caller_read_as_corruption(
         stream = ar.open(NAME)
         with stream, pytest.raises(CorruptionError):
             stream.read()
+
+
+def _damaged_zipcrypto(compression: int, where: str) -> bytes:
+    """A ZipCrypto member of 192 000 bytes with one ciphertext byte flipped: right
+    after the encryption header (``early``) or near the end (``late``)."""
+    plaintext = b"prefix-ok-then-corrupt\n" * 8000
+    blob = bytearray(
+        build_zipcrypto_zip(RIGHT, NAME.encode(), plaintext, compression=compression)
+    )
+    name_len, extra_len = struct.unpack_from("<HH", blob, 26)
+    comp_size = struct.unpack_from("<I", blob, 18)[0]
+    payload_start = 30 + name_len + extra_len
+    at = payload_start + 12 if where == "early" else payload_start + comp_size - 8
+    blob[at] ^= 0xFF
+    return bytes(blob)
+
+
+@pytest.mark.parametrize(
+    "passwords", [[RIGHT], [b"wrong", RIGHT]], ids=["one-password", "password-list"]
+)
+@pytest.mark.parametrize(
+    ("compression", "where", "expected"),
+    [
+        # The decoder took the prefix, so the password is right: plain damage.
+        (zipfile.ZIP_DEFLATED, "late", CorruptionError),
+        # The decoder failed inside the prefix: a wrong key looks the same.
+        (zipfile.ZIP_DEFLATED, "early", EncryptionError),
+        # No decoder to vouch for the key: only the CRC can, so damage stays
+        # ambiguous wherever it is.
+        (zipfile.ZIP_STORED, "late", EncryptionError),
+    ],
+    ids=["deflated-late", "deflated-early", "stored-late"],
+)
+def test_a_damaged_zipcrypto_member_raises_by_what_was_decoded_not_by_password_count(
+    monkeypatch: pytest.MonkeyPatch,
+    passwords: list[bytes],
+    compression: int,
+    where: str,
+    expected: type[Exception],
+) -> None:
+    """Damage found after the decoder accepted the confirm prefix is
+    ``CorruptionError``; earlier damage, or damage only a CRC finds in a stored member,
+    is the ``EncryptionError`` that names both causes. One password or a list gives
+    the same type."""
+    monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    blob = _damaged_zipcrypto(compression, where)
+    password: bytes | list[bytes] = passwords[0] if len(passwords) == 1 else passwords
+    with (
+        open_archive(io.BytesIO(blob), password=password) as ar,
+        pytest.raises(expected) as info,
+        ar.open(NAME) as stream,
+    ):
+        stream.read()
+    if expected is CorruptionError:
+        assert not isinstance(info.value, EncryptionError)
 
 
 # ZipCrypto members decode through the shared codec layer.
