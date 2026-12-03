@@ -15,11 +15,12 @@ This reads one JSON object on stdin and writes one on stdout::
     -> {"misses": ["inline finding 123 has no `### K<n> ·` heading", ...]}
 
 The three lists are the pull request's, as the REST API returns them. The round's posts
-are the reviewer's ones after the workflow's last closing comment (a round or attempt
-marker), so earlier rounds are not checked again. A top-level comment counts only when
-it opens like a review post, since other answers share the reviewer's login. The
-optional ``until`` timestamp ends the window too, to check a past round after the fact:
-set it to that round's closing comment and the later rounds are left out.
+are the reviewer's ones after the last closing comment (a review-loop round or attempt
+marker, or a proof pass's closing marker), so earlier rounds are not checked again. A
+top-level comment counts only when it opens like a review post, since other answers
+share the reviewer's login. The optional ``until`` timestamp ends the window too, to
+check a past round after the fact: set it to that round's closing comment and the later
+rounds are left out.
 
 `scripts/review/review_loop_close.sh` passes the misses to the gate, which lists them in the
 closing comment, and the round marker carries their count for `scripts/review/review_tally.py`.

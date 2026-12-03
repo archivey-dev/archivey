@@ -131,7 +131,8 @@ jobs:
 
       # The action's success alone does not mean a review was posted (a refused POST, a
       # session that gave up), so the marker that blocks a retry needs a `claude[bot]`
-      # review on this head. A pass that did not finish gets the `-attempt` marker,
+      # review on this head that opens with the pass's own `## Proof pass` heading: the
+      # loop's approval at the same head is a `claude[bot]` review too. A pass that did not finish gets the `-attempt` marker,
       # which `review_shape.py` reads as the end of its posts and the gate ignores.
       - name: Close the pass
         if: always() && steps.gate.outputs.run == 'true'
@@ -139,7 +140,7 @@ jobs:
           OUTCOME: ${{ job.status }}
         run: |
           posted=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
-            --jq '.[] | select(.user.login == "claude[bot]" and .commit_id == env.HEAD_SHA) | .id' \
+            --jq '.[] | select(.user.login == "claude[bot]" and .commit_id == env.HEAD_SHA and ((.body // "") | startswith("## Proof pass"))) | .id' \
             || true)
           if [ "$OUTCOME" = success ] && [ -z "$posted" ]; then
             OUTCOME="no review posted"
