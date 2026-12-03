@@ -1432,6 +1432,54 @@ def test_an_unmatched_entry_under_raise_places_nothing(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def _bad_empty_first(entries: list[tuple[zipfile.ZipInfo, bytes]]) -> bytearray:
+    """``entries`` zipped, with CRC 1 in both headers of the first member, which is
+    empty: no empty data has that CRC."""
+    data = bytearray(_zip(entries))
+    central = data.index(b"PK\x01\x02")
+    struct.pack_into("<I", data, 14, 1)  # The first local header's CRC
+    struct.pack_into("<I", data, central + 16, 1)  # Its central entry's CRC
+    return data
+
+
+@pytest.mark.xfail(strict=True, reason="S78-C3 round 1 K1")
+def test_an_empty_member_whose_local_name_is_refused_is_verified(
+    tmp_path: Path,
+) -> None:
+    # The local header names it `../e`, which is refused, so the walk does not
+    # stage it; the directory names it `okay`, which placement takes. Its data must
+    # still be read and its CRC checked, as a read from a file does.
+    data = _bad_empty_first([(_entry("okay"), b""), (_entry("after"), b"data")])
+    local_name = 30
+    assert data[local_name : local_name + 4] == b"okay"
+    data[local_name : local_name + 4] = b"../e"
+    results, _ = _both(bytes(data), tmp_path)
+    assert [r[:2] for r in results] == [
+        ("okay", ExtractionStatus.FAILED),
+        ("after", ExtractionStatus.EXTRACTED),
+    ]
+
+
+@pytest.mark.xfail(strict=True, reason="S78-C3 round 1 K1")
+def test_an_empty_member_selected_only_by_the_directory_is_verified(
+    tmp_path: Path,
+) -> None:
+    # The selection asks for the mode, which only the directory gives: the walk
+    # does not stage the member, and placement selects it.
+    data = _bad_empty_first(
+        [(_entry("m", mode=0o100600), b""), (_entry("n", mode=0o100600), b"data")]
+    )
+
+    def wanted(member: ArchiveMember) -> bool:
+        return member.mode is not None and member.mode & 0o777 == 0o600
+
+    results, _ = _both(bytes(data), tmp_path, members=wanted)
+    assert [r[:2] for r in results] == [
+        ("m", ExtractionStatus.FAILED),
+        ("n", ExtractionStatus.EXTRACTED),
+    ]
+
+
 @pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
 def test_an_empty_member_is_verified_from_a_pipe_as_from_a_file(
     tmp_path: Path, method: int
