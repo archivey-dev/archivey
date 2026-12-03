@@ -594,15 +594,23 @@ def _decode_first_block(
                 if ended:
                     return False, fed, False
                 ask = chunk_size if end is None else min(chunk_size, end - start - fed)
+                if ask > 0 and room is not None and room - fed <= 0:
+                    # The budget is spent. Where the input's end is not known, a
+                    # read of one byte, not fed, tells whether it ends here: a final
+                    # block whose end-of-stream marker is cut short is released only
+                    # at the end (review K9).
+                    if end is not None or read_at(start + fed, 1):
+                        return False, fed, True
+                    ask = 0
+                    at_end = True
                 if ask > 0:
                     if room is not None:
-                        if room - fed <= 0:
-                            return False, fed, True
                         ask = min(ask, room - fed)
                     chunk = read_at(start + fed, ask)
                     chunk_size = min(2 * chunk_size, _TRIAL_CHUNK)
                     fed += len(chunk)
-                at_end = len(chunk) < ask or (end is not None and start + fed >= end)
+                    at_end = len(chunk) < ask
+                at_end = at_end or (end is not None and start + fed >= end)
             try:
                 # One byte asked for: the call stops at the first block that passes,
                 # and holds the rest of its output.

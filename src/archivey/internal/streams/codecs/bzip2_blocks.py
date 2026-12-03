@@ -280,7 +280,8 @@ class Bzip2BlockDecompressor:
         or, for a damaged marker after a whole block, a bit before that marker: at most
         8 bits before it when ``_recover_block`` fed the block's end a byte at a time,
         at most one ``_RECOVER_SLICE`` before it when a slice ended it; for a marker the
-        input's end cuts short after a whole block, ``MARKER_BITS`` before that end.
+        input's end cuts short after a whole block, ``MARKER_BITS`` before that end
+        (up to 10 bytes inside the block when the cut falls at its end).
         ``None`` before the first block marker (a damaged stream header) and once the
         stream ended cleanly. Salvage searches for the next segment after it
         (``FramedDecoder.damaged_unit_bit``)."""
@@ -454,9 +455,11 @@ class Bzip2BlockDecompressor:
             # Its bytes passed their CRC; no point is kept.
             self._end_block(out)
             if self._input_ended:
-                # What follows the block is a marker cut short (a whole one would be
-                # a candidate, and other bytes ``bz2`` refuses): it starts in the
-                # last ``MARKER_BITS`` bits, which are the unit that failed.
+                # What follows the block is at most a marker cut short (a whole one
+                # would be a candidate, and other bytes ``bz2`` refuses): it starts
+                # at most ``MARKER_BITS`` before the input's end, the unit that
+                # failed. When the cut falls at the block's end, no marker bit is
+                # left, and the range from there names up to 10 bytes of the block.
                 self._unit_bit = max(
                     self._unit_bit or 0, self._input_end() - MARKER_BITS
                 )

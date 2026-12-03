@@ -899,3 +899,29 @@ def test_an_exact_search_budget_finds_a_final_block_with_a_cut_end_marker() -> N
     found, state = search(spent - 1)
     assert found is None
     assert state.limit_reached
+
+
+def test_an_exact_budget_finds_a_final_block_past_the_finder_window() -> None:
+    """Review K9: the final block starts more than a finder window before the end, so
+    the trial, not the finder, reaches the input's end; an exact budget still finds
+    it."""
+    noise = random.Random(7).randbytes(1_300_000)
+    blob = bytearray(bz2.compress(noise, 9)[:-3])
+    blob[4 + 300] ^= 0x55
+
+    def search(budget: int | None) -> tuple[StreamSegment | None, SalvageState]:
+        state, _ = _state(max_search_bytes=budget)
+        found = find_next_segment(
+            state, BZIP2_SEGMENTS, _reader(bytes(blob)), after_bit=32, number=2
+        )
+        return found, state
+
+    found, state = search(None)
+    assert found is not None
+    assert len(blob) - found.compressed_start > 64 << 10
+    spent = state.searched_bytes
+    found, state = search(spent)
+    assert found is not None
+    assert state.searched_bytes == spent
+    found, state = search(spent - 1)
+    assert found is None and state.limit_reached
