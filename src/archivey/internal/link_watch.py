@@ -30,12 +30,13 @@ needs no entry, because removing that ancestor removes the link.
 
 The index is :class:`~archivey.internal.dependency_index.DependencyIndex`, shared with
 the Debian reader's data tree, which drops the nodes a recheck leaves behind. This
-module keys paths by component, normalized to NFC and case-folded. On a
-case-sensitive filesystem a change can then reach a link that did not depend on it;
-the recheck finds nothing, and costs one resolution. The opposite mistake would miss
-an escape on a case-insensitive one. That argument covers the index only: the map from
-a path to the link recorded there is keyed on the exact path, because there a false
-match forgets a link instead of rechecking one.
+module keys paths by component as the collision map does under ``STANDARD``
+(``collision_key``): normalized to NFC, case-folded, and without a trailing dot or
+space, which Win32 trims. On a filesystem that keeps such names apart a change can then
+reach a link that did not depend on it; the recheck finds nothing, and costs one
+resolution. The opposite mistake would miss an escape on one that folds them. That
+argument covers the index only: the map from a path to the link recorded there is keyed
+on the exact path, because there a false match forgets a link instead of rechecking one.
 """
 
 from __future__ import annotations
@@ -43,15 +44,15 @@ from __future__ import annotations
 import os
 import re
 import stat
-import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
 from archivey.internal.dependency_index import DependencyIndex, IndexNode
-from archivey.internal.filters import resolve_or_raise_on_loop
+from archivey.internal.filters import collision_key, resolve_or_raise_on_loop
 from archivey.internal.long_paths import long_path, plain
+from archivey.types import ExtractionPolicy
 
 # More symlink follows than any supported kernel allows in one resolution (Linux 40,
 # macOS and FreeBSD 32, Windows 63 reparse points). A walk stops there: the OS
@@ -68,9 +69,10 @@ L = TypeVar("L")
 
 
 def _key(name: str) -> str:
-    """One path component as the dependency index keys it: NFC, case-folded (see the
-    module docstring)."""
-    return unicodedata.normalize("NFC", name).casefold()
+    """One path component as the dependency index keys it: as the collision map keys
+    a name under ``STANDARD`` (``collision_key``), so NFC, case-folded, and without
+    Win32's trailing dot and space (see the module docstring)."""
+    return collision_key(name, ExtractionPolicy.STANDARD)
 
 
 @dataclass(eq=False)

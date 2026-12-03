@@ -1675,7 +1675,6 @@ def test_cli_dry_run_with_dest(tmp_path: Path) -> None:
     assert not dest.exists()
 
 
-@pytest.mark.xfail(strict=True, reason="S78-A6")
 def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

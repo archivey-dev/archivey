@@ -35,7 +35,7 @@ from archivey.internal.filters import (
 )
 from archivey.internal.logs import extraction as logger
 from archivey.internal.long_paths import long_path, plain
-from archivey.internal.windows_reparse import entry_is_junction
+from archivey.internal.windows_reparse import entry_is_junction, is_junction
 from archivey.paths import numbered_name
 from archivey.types import ArchiveMember, ExtractionResult, MemberType
 
@@ -852,10 +852,7 @@ class DryRun:
         meets nothing there, as it does in a directory that cannot be listed."""
         try:
             st = os.lstat(long_path(source))
-            isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
-            if stat.S_ISLNK(st.st_mode) or (
-                isjunction is not None and isjunction(long_path(source))
-            ):
+            if stat.S_ISLNK(st.st_mode) or is_junction(st):
                 if not self._copy_link(source, path):
                     open(long_path(path), "xb").close()
             elif stat.S_ISDIR(st.st_mode):

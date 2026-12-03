@@ -536,9 +536,7 @@ def test_removing_a_link_rechecks_a_link_that_passed_through_it_earlier(
     assert not os.path.lexists(root / "m")
 
 
-
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX")
-@pytest.mark.xfail(strict=True, reason="S78-A4")
 @pytest.mark.parametrize("changed", ["a.", "a ", "A. "])
 def test_a_change_under_a_trimmed_spelling_rechecks_the_link(
     tmp_path: Path, changed: str
@@ -562,6 +560,7 @@ def test_a_change_under_a_trimmed_spelling_rechecks_the_link(
     watch.note_change(root / changed)
     watch.recheck(escapes)
     assert calls == ["l"]
+
 
 def _refuse_unlinking(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Make ``os.unlink`` of an entry called ``name`` fail, as a filesystem that
