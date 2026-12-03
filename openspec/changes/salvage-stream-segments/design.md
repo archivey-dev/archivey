@@ -280,6 +280,7 @@ salvage design's §3, point 5). In their layers the phase is never proven.
 | Any search, phase proven | Step 3's search, at the container's step, at the proven phase |
 | Any search, phase not proven | ustar/GNU/PAX magic at every byte offset, then the checksum; CPIO magic and ar's header end at every byte |
 | A header found by an unaligned search | The walk goes on from it at the container's step (it realigns) for the chain it starts. When the walk falls back to a search, that search is unaligned again: a tar stored in a member at an offset that is not a multiple of 512 makes a chain of its own, and locking the segment to its phase would hide every outer header after it (davitf, D1 on #1916, 2026-12-03) |
+| A size that points past the end of its segment's offsets | The chain ends where its segment ends, as a read of that segment past its bytes: only a search moves the walk to another segment. Otherwise a walk started over, which finds the next segment mounted already, would read the size into that segment and list what the first walk did not |
 | v7 TAR headers | Searched only at a proven phase, where they pass as on main (step 3 takes v7 and ustar headers wherever its aligned search runs). An unaligned search takes only headers with magic: a v7 header has nothing to anchor on |
 
 - Not-proven searches run in a DEFLATE, LZMA1, zstd or LZ4 layer at any damage the walk

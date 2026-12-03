@@ -715,3 +715,91 @@ def test_mounted_segments_count_toward_max_metadata_bytes() -> None:
         pytest.raises(ResourceLimitError, match="stream segments"),
     ):
         reader.members_report()
+
+
+# -- a chain stays in its segment (proof pass P1) -------------------------------------
+
+
+def _header(name: str, size: int, fmt: int = tarfile.GNU_FORMAT) -> bytes:
+    info = tarfile.TarInfo(name)
+    info.size = size
+    info.mtime = 1_700_000_000
+    return info.tobuf(format=fmt)
+
+
+def _padded(data: bytes) -> bytes:
+    return data + bytes(-len(data) % BLOCKSIZE)
+
+
+@functools.cache
+def _offset_jump_tar() -> bytes:
+    """A ``.tar.bz2`` whose second bzip2 block is damaged. Segment 1 holds ``a.txt``
+    and ``m.bin``, whose base-256 size puts its data end at segment 2's offset space
+    (``2**48 + 8192``). Segment 2 holds ``h.txt`` (at its offset 3001, so the
+    unaligned search finds it) and ``after.txt``. The data of ``h.txt`` holds an
+    ``evil.txt`` header at segment 2's offset 8192, then two zero blocks."""
+    from archivey.internal.streams.codecs.segmented import SEGMENT_SPAN
+    from tests.test_salvage_segments import _salvage
+
+    jump = 8192
+    a = _text(1000, 1)
+    prefix = bytearray(_header("a.txt", len(a)) + _padded(a))
+    data_at = len(prefix) + BLOCKSIZE
+    prefix += _header("m.bin", SEGMENT_SPAN + jump - data_at)
+    filler = _text(400_000, 2)
+    assert b"ustar" not in filler
+
+    def compressed(raw: bytes) -> bytes:
+        blob = bytearray(bz2.compress(raw, 1))
+        starts = _block_starts(bytes(blob))
+        middle = (starts[1] + starts[2]) // 2
+        blob[middle : middle + 64] = bytes(64)
+        return bytes(blob)
+
+    # Where segment 2 starts in the decoded bytes: blocks fill from the front, so
+    # the bytes before it decide it.
+    raw = bytes(prefix) + filler
+    segment2 = _salvage(compressed(raw))[1][1]
+    start = raw.find(segment2[:4096])
+    assert start > len(prefix)
+    h_at = start + 3001
+    evil = _text(100, 3)
+    inner = _header("evil.txt", len(evil)) + _padded(evil) + bytes(2 * BLOCKSIZE)
+    h_data = _text(start + jump - (h_at + BLOCKSIZE), 4) + inner + _text(3000, 5)
+    after = _text(2000, 6)
+    raw = (
+        raw[:h_at]
+        + _header("h.txt", len(h_data))
+        + _padded(h_data)
+        + _header("after.txt", len(after))
+        + _padded(after)
+        + bytes(2 * BLOCKSIZE)
+        + _text(150_000, 7)
+    )
+    assert raw[start + jump : start + jump + 8] == b"evil.txt"
+    return compressed(raw)
+
+
+def test_a_walk_started_over_lists_what_the_first_walk_listed() -> None:
+    # A walk started over after a discarded failure finds segment 2 mounted already.
+    # m.bin's data end is in segment 2's offsets: the chain must still end where
+    # segment 1 ends, as it did when segment 2 was not mounted yet.
+    data = _offset_jump_tar()
+    first = _listing(data, salvage=True, format=ArchiveFormat.TAR_BZ2)
+    assert first[0] == ["a.txt", "m.bin", "h.txt", "after.txt"]
+    assert isinstance(first[1], CorruptionError)
+    raised: list[Diagnostic] = []
+
+    def stop_once(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_FOUND_BY_SCAN and not raised:
+            raised.append(diagnostic)
+            raise RuntimeError("stop once")
+
+    with _open(
+        data, on_diagnostic=stop_once, salvage=True, format=ArchiveFormat.TAR_BZ2
+    ) as reader:
+        with pytest.raises(RuntimeError, match="stop once"):
+            reader.members_report()
+        report = reader.members_report()
+    assert [m.name for m in report.members] == first[0]
+    assert type(report.error) is type(first[1])

@@ -148,7 +148,11 @@ from archivey.internal.streams.archive_stream import (
 )
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
-from archivey.internal.streams.codecs.segmented import SegmentedStream, max_segments
+from archivey.internal.streams.codecs.segmented import (
+    SEGMENT_SPAN,
+    SegmentedStream,
+    max_segments,
+)
 from archivey.internal.streams.codecs.segments import (
     SegmentCodec,
     find_next_segment,
@@ -1711,10 +1715,15 @@ class TarReader(BaseArchiveReader):
         segments = self._segments
         assert segments is not None
         number = segments.segment_at(offset)
+        origin = segments.origin(number)
         if number == 1:
-            return SearchSpace()
+            return SearchSpace(end=origin + SEGMENT_SPAN)
         return SearchSpace(
-            segments.origin(number), number, self._phases.get(number), known=False
+            origin,
+            number,
+            self._phases.get(number),
+            known=False,
+            end=origin + SEGMENT_SPAN,
         )
 
     def _codec_damage(self, exc: BaseException, salvage: _SalvageWalk) -> bool:

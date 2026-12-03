@@ -1508,13 +1508,16 @@ class SearchSpace:
     blocks fall, as an offset from the origin modulo 512, or ``None`` while it is not
     proven: the bytes lost before a later segment have no known size, so its first
     search runs at every byte offset (:func:`tar_unaligned_header_search`) and the
-    walk realigns to a header that makes a member, for the chain it starts. A stream
-    with one segment has the default space: origin 0, phase 0."""
+    walk realigns to a header that makes a member, for the chain it starts. ``end``
+    is where the segment's offsets end: a size that points past it points past the
+    segment's bytes, whatever segment is mounted there (:meth:`TarWalker._seek`). A
+    stream with one segment has the default space: origin 0, phase 0, no end."""
 
     origin: int = 0
     segment: int | None = None
     phase: int | None = 0
     known: bool = True
+    end: int | None = None
 
 
 _ONE_SPACE = SearchSpace()
@@ -1635,6 +1638,10 @@ class TarWalker:
         # On such a stream: the codec damage that ended the bytes the last search
         # read, short of what it asked for (:meth:`_salvage_read`).
         self._search_damage: CorruptionError | None = None
+        # On such a stream: an offset in the segment the walk is in, where the last
+        # search started or found its header. A size never moves the walk to
+        # another segment (:meth:`_seek`).
+        self._chain_from = 0
 
     # The stream ---------------------------------------------------------------
 
@@ -1644,8 +1651,18 @@ class TarWalker:
                 f"TAR archive asks for offset {offset}, past any file's size"
             )
         if self._seekable:
+            target = offset
+            if self.spaces is not None:
+                # A size that points past the end of the segment the walk is in
+                # points past that segment's bytes, not into the next segment: the
+                # read there reads the segment's own stream past what it holds, so
+                # the walk ends where the segment ends whatever is mounted after it.
+                # Only a search moves the walk to another segment (_chain_from).
+                end = self.space(self._chain_from).end
+                if end is not None and offset >= end:
+                    target = end - 1
             try:
-                self._stream.seek(offset)
+                self._stream.seek(target)
             except (OverflowError, ValueError) as exc:
                 raise CorruptionError(
                     f"TAR archive asks for offset {offset}, which the source cannot "
@@ -1843,6 +1860,7 @@ class TarWalker:
         self._window().keep_behind(_FORWARD_HOLD)
         paid, self._look_paid = self._look_paid, None
         self._search_damage = None
+        self._chain_from = start
         space = self.space(start)
         origin = space.origin
         if space.phase is None:
@@ -1962,6 +1980,7 @@ class TarWalker:
         """Start the walk again at ``offset``, where a salvage search found a
         header: the next :meth:`next_entry` reads its chain."""
         self._pos = offset
+        self._chain_from = offset
         self._found_at = offset
         self.found_name_full = False
         self.end = None
