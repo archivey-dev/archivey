@@ -615,8 +615,9 @@ block mode as its state. A seek before the first CLEAR SHALL decode from the sta
 the stream. In a 9-bit stream the state SHALL also carry the layout the table took
 when it first filled, since a decoder restarted after that fill cannot probe it again,
 and every decode reports the same state for a block: a CLEAR passed before that layout
-is known SHALL be held, at most 64 at a time, and reported once it is known, or at the
-end with no layout when the table never fills. A seek SHALL resume from the nearest
+is known SHALL be held, the first 64 of them, and reported once it is known, or at the
+end with no layout when the table never fills; a later CLEAR passed before the layout is
+known is not a seek point. A seek SHALL resume from the nearest
 preceding seek point with an empty dictionary and MUST NOT emit
 `STREAM_REWIND_REDECOMPRESSES`.
 
