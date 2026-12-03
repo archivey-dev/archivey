@@ -489,6 +489,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         tar_reader._DecodeThroughSkips,  # the codec stream's offsets
         rar_reader._ClosesSyntheticFile,  # the member stream's offsets
         zip_aes.WinZipAesCodecEnd,  # the codec stream's offsets
+        zip_reader._ClosesPayload,  # the codec stream's offsets
         slice_mod.SlicingStream,  # translates remapped offset space; clamp at 0
         verify.VerifyingStream,
     }
@@ -756,6 +757,7 @@ def test_delegating_stream_close_inventory() -> None:
         rar_copy_sources._TeeBlock,
         rar_reader._ClosesSyntheticFile,
         zip_aes.WinZipAesCodecEnd,
+        zip_reader._ClosesPayload,
         rar_forward_reader._ForwardMemberStream,
         sparse.SparseStream,
         readahead.ReadAheadStream,

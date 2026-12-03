@@ -642,7 +642,8 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         ``data_len`` is the member's whole data length (its descriptor's compressed
         size, salt to MAC); ``passed_over`` the data's bytes after those this stream
         read, which the end's search read instead. Raises ``CorruptionError`` on a
-        data length too short for the envelope or a code that does not match.
+        data length too short for the envelope, one that ends before the bytes the
+        codec already read or past the bytes at hand, or a code that does not match.
         """
         assert not self._ends_with_data, (
             "a stream that ends with its data checks itself"
@@ -654,9 +655,15 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
                 f"({data_len} < {self._header_len + _HMAC_LEN})"
             )
         hashed = self._read - len(self._held)
-        # The codec's layers read at most ``hold_back`` past the data's end.
-        assert hashed <= cipher_len, "hold_back covers how far the codec read ahead"
         rest = bytes(self._held) + passed_over
+        # The codec's layers read at most ``hold_back`` past the data's real end, so
+        # a true ``data_len`` lands inside ``rest``. One that does not is the
+        # archive's own claim gone wrong, such as a damaged descriptor size.
+        if not hashed <= cipher_len <= hashed + len(rest) - _HMAC_LEN:
+            raise CorruptionError(
+                "WinZip AES member's recorded size does not match where its data "
+                f"ended ({data_len} bytes recorded)"
+            )
         self._hmac.update(rest[: cipher_len - hashed])
         self._check_mac(rest[cipher_len - hashed : cipher_len - hashed + _HMAC_LEN])
 
