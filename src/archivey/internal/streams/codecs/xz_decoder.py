@@ -789,10 +789,12 @@ class _XzBlockWalker:
     the walk does not expect makes it give up; liblzma reports the damage itself.
     """
 
-    def __init__(self, check: int) -> None:
+    def __init__(self, check: int, *, pos: int = STREAM_HEADER_SIZE) -> None:
+        """``pos`` is the offset of the first byte fed, counted so that a block
+        starts at a multiple of four (from the stream header's first byte)."""
         self.check = check
         self._check_size = _check_size(check)
-        self._pos = STREAM_HEADER_SIZE  # stream-relative offset of the next byte
+        self._pos = pos  # stream-relative offset of the next byte
         self._out = 0  # decompressed size of the blocks walked so far
         self._skip = 0  # bytes to pass over before the next field
         self._hashing = False  # whether skipped bytes go to the index digest
@@ -822,6 +824,16 @@ class _XzBlockWalker:
         # output each block check covers, which gives up on tiny chunks (``_chunk``).
         self.chunks = 0
         self.checks_only = False
+        # The walk stopped on purpose (tiny chunks), not on bytes it cannot follow.
+        self.gave_up = False
+        # Each block walked, as ``(start, end, decoded end, data end)``: where its
+        # header starts, where its check ends, the decoded size up to its end, and
+        # where its LZMA2 data ends (before its padding), until
+        # the engine drops it (:func:`_prune_block_ends`). What
+        # :func:`_failed_block` names the block that failed from.
+        self.block_ends: deque[tuple[int, int, int, int]] = deque()
+        # Where the index starts, once the walk reaches it.
+        self.index_at: int | None = None
 
     @property
     def decompressed_size(self) -> int:
@@ -865,6 +877,7 @@ class _XzBlockWalker:
             # The index indicator: the blocks end here. Its record count is the number
             # of blocks walked, and its records are as long as theirs.
             self.blocks_end = self._pos - 1
+            self.index_at = self._pos - 1
             count = _encode_mbi(self._count)
             self._expect(len(count), self._index_count)
             self._expected_count = count
@@ -886,6 +899,7 @@ class _XzBlockWalker:
             # the stream's end. A walk for block points goes on (threat model, "No
             # CPU or wall-clock bound").
             self.failed = True
+            self.gave_up = True
             return
         control = field[0]
         if control == 0:
@@ -924,6 +938,14 @@ class _XzBlockWalker:
         self.ended.append((self._out, self._out + self._block_out))
         self._out += self._block_out
         padding = -self._pos % 4
+        self.block_ends.append(
+            (
+                self._block_pos,
+                self._pos + padding + self._check_size,
+                self._out,
+                self._pos,
+            )
+        )
         self._expect(1, self._block_start, skip=padding + self._check_size)
 
     def _index_count(self, field: bytes) -> None:
@@ -954,6 +976,166 @@ class _XzBlockWalker:
             self.check,
             thinned=self.blocks.thinned,
         )
+
+
+# The most blocks :meth:`XzDecoder._settle` decodes alone to find the one that failed.
+_SETTLE_BLOCKS = 16
+
+
+@dataclass(slots=True, frozen=True)
+class FailedUnit:
+    """Where the xz unit that failed starts: its first byte in the engine's source
+    (``offset``) and the decoded offset of its first output byte, from the engine's
+    first output byte (``decoded``). ``check`` is its stream's check ID, or ``None``
+    when the unit is a stream header.
+
+    ``pending``: the blocks walked from ``offset`` on that liblzma did not hand out
+    past the end of, as ``(start, data end, end, decoded end)``. liblzma may have
+    passed them all the same (it can raise before handing out a block's last byte),
+    so :meth:`XzDecoder._settle` decodes them alone, in order: the first that fails
+    is the unit that failed, and when all pass, what follows the last does.
+    """
+
+    offset: int
+    decoded: int
+    check: int | None
+    pending: tuple[tuple[int, int, int, int], ...] = ()
+
+    def moved(self, by: int, decoded_by: int) -> FailedUnit:
+        return FailedUnit(
+            self.offset + by,
+            self.decoded + decoded_by,
+            self.check,
+            tuple(
+                (start + by, data_end + by, end + by, decoded_end + decoded_by)
+                for start, data_end, end, decoded_end in self.pending
+            ),
+        )
+
+
+def _prune_block_ends(walker: _XzBlockWalker, out: int) -> None:
+    """Drop the walked blocks :func:`_failed_block` no longer needs: every one before
+    the last whose output ends before ``out``, the decoded bytes liblzma has handed
+    out (and so whose check liblzma has passed)."""
+    ends = walker.block_ends
+    while len(ends) >= 2 and ends[1][2] < out:
+        ends.popleft()
+
+
+def _failed_block(
+    walker: _XzBlockWalker, out: int, first: int, check: int
+) -> FailedUnit:
+    """The block that failed, in the walker's offsets, from the blocks ``walker``
+    walked and ``out``, the decoded bytes liblzma handed out before it raised.
+    ``first`` is where the walk's first block starts.
+
+    liblzma reads a block's check right after its data, before any output of the
+    next block. So a walked block whose output ends before ``out`` passed, and the
+    unit that failed is the block after the last such one, or one of the walked
+    blocks after it (``FailedUnit.pending``). The walk follows the structure liblzma
+    follows, so the blocks it ended before ``out`` are the blocks liblzma ended."""
+    start, decoded = first, 0
+    pending: list[tuple[int, int, int, int]] = []
+    for block_start, end, decoded_end, data_end in walker.block_ends:
+        if decoded_end < out and not pending:
+            start, decoded = end, decoded_end
+            continue
+        if len(pending) == _SETTLE_BLOCKS:
+            break
+        expected = pending[-1][2] if pending else start
+        if block_start != expected:
+            break
+        pending.append((block_start, data_end, end, decoded_end))
+    return FailedUnit(start, decoded, check, tuple(pending))
+
+
+def synthetic_stream_header(check: int) -> bytes:
+    """A stream header for ``check``, put ahead of a block that is decoded without
+    its own stream's header (``_XzBlockResume``)."""
+    flags = bytes([0x00, check])
+    return _XZ_STREAM_MAGIC + flags + struct.pack("<I", zlib.crc32(flags))
+
+
+# The input :func:`decode_one_block` feeds liblzma per call, and the output it asks
+# for per call.
+_ONE_BLOCK_CHUNK = 64 << 10
+
+
+def decode_one_block(
+    read_at: Callable[[int, int], bytes],
+    start: int,
+    data_end: int,
+    check: int,
+    *,
+    limits: DecoderLimits,
+    natives: Natives = IN_PROCESS,
+    head: bytes | None = None,
+) -> tuple[str, int, int]:
+    """Decode the one block whose header starts at ``start`` and whose LZMA2 data
+    ends at ``data_end``, then its padding and its check, behind a stream header for
+    ``check`` (``head``, or a synthetic one), and close the stream with an index and
+    footer made for that block alone. Returns ``(verdict, fed, out)``: ``"pass"``
+    when liblzma accepts all of it, so the block ends where the walk said and its
+    check holds; ``"data"`` when liblzma refuses the block's header or data, whatever
+    the check type; ``"check"`` when only what comes after the data fails; then the
+    input read and the bytes decoded.
+
+    Only liblzma's verdict on the data counts: a memory cap refusal or an option
+    liblzma does not know raises, as from the default decode."""
+    dec = new_capped_decompressor(limits, natives=natives)
+    fed = 0
+    out = 0
+    padded_end = data_end + (-(data_end - start) % 4)
+    try:
+
+        def run(data: bytes) -> None:
+            nonlocal out
+            out += len(dec.decompress(data, _ONE_BLOCK_CHUNK))
+            while not dec.needs_input and not dec.eof:
+                piece = dec.decompress(b"", _ONE_BLOCK_CHUNK)
+                if not piece:
+                    break
+                out += len(piece)
+
+        def verdict(exc: lzma.LZMAError) -> None:
+            failure = lzma_error_to_archivey(exc, "XZ block", limits)
+            if not isinstance(failure, CorruptionError):
+                raise failure from exc
+
+        try:
+            run(head if head is not None else synthetic_stream_header(check))
+            pos = start
+            while pos < padded_end:
+                chunk = read_at(pos, min(_ONE_BLOCK_CHUNK, padded_end - pos))
+                if not chunk:
+                    return "data", fed, out
+                fed += len(chunk)
+                pos += len(chunk)
+                run(chunk)
+        except lzma.LZMAError as e:
+            verdict(e)
+            return "data", fed, out
+        size = _check_size(check)
+        tail = read_at(padded_end, size) if size else b""
+        fed += len(tail)
+        if len(tail) < size:
+            return "check", fed, out
+        unpadded = data_end - start + size
+        index = bytearray(b"\x00" + _encode_mbi(1))
+        index += _encode_mbi(unpadded) + _encode_mbi(out)
+        index += bytes(-len(index) % 4)
+        index += struct.pack("<I", zlib.crc32(index))
+        backward = struct.pack("<I", len(index) // 4 - 1)
+        flags = bytes([0x00, check])
+        footer = struct.pack("<I", zlib.crc32(backward + flags)) + backward + flags
+        try:
+            run(tail + bytes(index) + footer + _XZ_FOOTER_MAGIC)
+        except lzma.LZMAError as e:
+            verdict(e)
+            return "check", fed, out
+        return ("pass" if dec.eof else "check"), fed, out
+    finally:
+        release_decoder(dec)
 
 
 # The xz filter IDs that run a decoder of their own ahead of LZMA2 (xz spec §5.3), as
@@ -1268,6 +1450,9 @@ class _XzState:
         # Whether any byte that is not stream padding followed the last stream, a zero
         # too (see Decoder.input_after_end).
         self.input_after_end = False
+        # The unit that failed, once a decode raised on damage, in source offsets
+        # with ``start_offset`` added (``XzDecoder.damaged_unit_bit``).
+        self.failed: FailedUnit | None = None
 
     def feed(
         self, data: bytes, max_length: int = -1
@@ -1304,14 +1489,17 @@ class _XzState:
                 # The source ended before a first header: nothing, or the start of the
                 # magic, is a cut-short xz file; anything else was never one.
                 head = bytes(self._buf[:6])
+                self._fail_at_header()
                 if self._padding_before_stream or head != _XZ_STREAM_MAGIC[: len(head)]:
                     raise CorruptionError("Not valid XZ data: no streams found")
                 self.truncated = True
                 return b"", []
             if len(self._buf) >= 6 and bytes(self._buf[:6]) == _XZ_STREAM_MAGIC:
+                self._fail_at_header()
                 self.truncated = True
                 return b"", []
             if near_stream_magic(bytes(self._buf), _XZ_STREAM_MAGIC):
+                self._fail_at_header()
                 raise damaged_stream_error(self._header_offset())
             self._end_at(bytes(self._buf))
             return b"", []
@@ -1333,8 +1521,24 @@ class _XzState:
                 )
                 if not isinstance(failure, CorruptionError):
                     raise failure from e
+        self._fail_in_stream()
         self.truncated = True
         return out, units
+
+    def _fail_at_header(self) -> None:
+        """Name the stream header awaited as the unit that failed."""
+        self.failed = FailedUnit(self._header_offset(), self._out_before_stream, None)
+
+    def _fail_in_stream(self) -> None:
+        """Name the block of the current stream that failed (:func:`_failed_block`)."""
+        walker = self._walker
+        if walker is None or walker.gave_up:
+            self.failed = None
+            return
+        base = self._stream_offset + self._padding_before_stream
+        self.failed = _failed_block(
+            walker, self._stream_decomp_bytes, STREAM_HEADER_SIZE, walker.check
+        ).moved(base, self._out_before_stream)
 
     def _note_block_head(self, chunk: bytes) -> None:
         """Collect the stream's first block header from ``chunk``, the next bytes
@@ -1392,14 +1596,19 @@ class _XzState:
                 header = bytes(self._buf[:STREAM_HEADER_SIZE])
                 if header[:6] != _XZ_STREAM_MAGIC:
                     if self._streams_seen == 0:
+                        self._fail_at_header()
                         raise CorruptionError(
                             f"Not valid XZ data: expected magic {_XZ_STREAM_MAGIC!r}, "
                             f"got {quoted(header[:6].decode('ascii', 'surrogateescape'))}"
                         )
                     if near_stream_magic(header, _XZ_STREAM_MAGIC):
+                        self._fail_at_header()
                         raise damaged_stream_error(self._header_offset())
                     self._end_at(bytes(self._buf))
                     break
+                failed_header = FailedUnit(
+                    self._header_offset(), self._out_before_stream, None
+                )
                 del self._buf[:STREAM_HEADER_SIZE]
                 try:
                     self._dec = new_capped_decompressor(
@@ -1408,18 +1617,19 @@ class _XzState:
                     remaining = max_length - len(output) if max_length >= 0 else -1
                     plain = self._dec.decompress(header, remaining)
                 except lzma.LZMAError as e:
+                    self.failed = failed_header
                     raise lzma_error_to_archivey(
                         e, "XZ stream header error", self._limits
                     ) from e
                 # liblzma accepted the header, so its CRC holds and byte 6 is zero.
                 check = header[7] & 0x0F
                 self._on_check(check)
-                if self._walk_blocks or _runs_check(check):
-                    # Walked for block points, or to tell which output each block
-                    # check covers (``_note_checked``).
-                    self._walker = _XzBlockWalker(check)
-                    self._walker.checks_only = not self._walk_blocks
-                    self._walk_checks = _runs_check(check)
+                # Walked for block points, to tell which output each block check
+                # covers (``_note_checked``), and to name the block that fails
+                # (``_fail_in_stream``).
+                self._walker = _XzBlockWalker(check)
+                self._walker.checks_only = not self._walk_blocks
+                self._walk_checks = _runs_check(check)
                 if self._filters_off:
                     self._guard = _XzFilterGuard(
                         self._filters_off, check, pos=STREAM_HEADER_SIZE
@@ -1454,11 +1664,15 @@ class _XzState:
                     remaining = max_length - len(output) if max_length >= 0 else -1
                     plain = self._dec.decompress(chunk, remaining)
                 except lzma.LZMAError as e:
+                    self._fail_in_stream()
                     raise lzma_error_to_archivey(
                         e, "XZ decompression error", self._limits
                     ) from e
                 if self._walker is not None and not self._dec.eof:
                     self._walker.feed(chunk)
+                    _prune_block_ends(
+                        self._walker, self._stream_decomp_bytes + len(plain)
+                    )
                 self._bytes_fed += len(chunk)
                 self._stream_decomp_bytes += len(plain)
                 output.extend(plain)
@@ -1584,6 +1798,13 @@ class _XzBlockResume:
         self._to_output = start.stream_decompressed_end - start.decompressed_start
         self._finished = False
         self.truncated = False
+        # Names the block that fails (``failed``); a block starts at a multiple of
+        # four from its stream's header, as the walk counts from offset 12.
+        self._walker = _XzBlockWalker(start.check)
+        self._walker.checks_only = True
+        self._start = start.compressed_start
+        self._out = 0
+        self.failed: FailedUnit | None = None
         inner.seek(start.compressed_start)
         self._dec = new_capped_decompressor(limits, natives=natives)
         stream_flags = bytes([0x00, start.check])
@@ -1618,19 +1839,25 @@ class _XzBlockResume:
         try:
             plain = self._dec.decompress(chunk, max_length)
         except lzma.LZMAError as e:
+            self._fail()
             raise lzma_error_to_archivey(
                 e, "XZ block decompression error", self._limits
             ) from e
         self._to_output -= len(plain)
+        self._out += len(plain)
+        self._walker.feed(chunk)
+        _prune_block_ends(self._walker, self._out)
         if self._stopped is not None:
             # The blocks' end checks no longer apply: the refusal is raised instead.
             return plain, []
         if self._to_output < 0:
+            self._fail()
             raise CorruptionError(
                 "XZ blocks decode to more than the stream index declares"
             )
         if self._to_feed == 0 and self._dec.needs_input:
             if self._to_output:
+                self._fail()
                 raise CorruptionError(
                     "XZ blocks end where the stream index starts, "
                     f"{self._to_output} bytes short of the size it declares"
@@ -1641,8 +1868,250 @@ class _XzBlockResume:
     def flush(self) -> tuple[bytes, list[_StreamUnit]]:
         out, units = self.feed(b"")
         if not self._finished:
+            self._fail()
             self.truncated = True
         return out, units
+
+    def _fail(self) -> None:
+        """Name the block that failed (:func:`_failed_block`), in source offsets."""
+        walker = self._walker
+        if walker.gave_up:
+            self.failed = None
+            return
+        self.failed = _failed_block(
+            walker, self._out, STREAM_HEADER_SIZE, walker.check
+        ).moved(self._start - STREAM_HEADER_SIZE, 0)
+
+    def is_finished(self) -> bool:
+        return self._finished
+
+    @property
+    def needs_input(self) -> bool:
+        return self._finished or self._dec.needs_input
+
+
+@dataclass(frozen=True, slots=True)
+class XzBlockStart:
+    """The resume state of an xz block found by salvage, with no index to say where
+    its stream's blocks end (``codecs.segments``): only its stream's check ID.
+    :class:`_XzSegmentResume` decodes from it."""
+
+    check: int
+
+
+# The index after a salvaged segment's blocks is read this many bytes at a time.
+_SEGMENT_INDEX_READ = 64 << 10
+
+
+def _index_end(read_at: Callable[[int, int], bytes], at: int, check: int) -> int | None:
+    """Where the stream whose index starts at ``at`` ends: just past its footer, when
+    the index parses, matches its CRC32, and the footer after it passes and declares
+    that index's size and ``check``. ``None`` otherwise.
+
+    The index lists blocks a salvaged segment never decoded, so its records are not
+    compared with the blocks; it only says where the stream ends."""
+
+    def data() -> Iterator[int]:
+        pos = at
+        while True:
+            chunk = read_at(pos, _SEGMENT_INDEX_READ)
+            if not chunk:
+                return
+            pos += len(chunk)
+            yield from chunk
+
+    try:
+        it = data()
+        if next(it, None) != 0x00:
+            return None
+        length = 1
+        count, n = _decode_mbi(it, "index")
+        length += n
+        for _ in range(2 * count):
+            length += _decode_mbi(it, "index")[1]
+    except CorruptionError:
+        return None
+    padded = _round_up_4(length)
+    body = read_at(at, padded + 4)
+    if len(body) < padded + 4 or any(body[length:padded]):
+        return None
+    if zlib.crc32(body[:padded]) != struct.unpack_from("<I", body, padded)[0]:
+        return None
+    footer = read_at(at + padded + 4, _STREAM_FOOTER_SIZE)
+    try:
+        footer_check, backward = _parse_xz_footer(footer)
+    except CorruptionError:
+        return None
+    if backward != padded + 4 or footer_check != check:
+        return None
+    return at + padded + 4 + _STREAM_FOOTER_SIZE
+
+
+class _XzSegmentResume:
+    """Decode an xz stream from a block salvage found (:class:`XzBlockStart`) to the
+    end of that stream's blocks, with no index to say where they end.
+
+    As ``_XzBlockResume``, liblzma is given a synthetic stream header and then the
+    stream's bytes, and checks each block's header and check. Where the blocks end
+    comes from a walk of the bytes ahead of liblzma (:class:`_XzBlockWalker`): it
+    finds the index indicator where liblzma would, and liblzma is fed nothing past
+    it, since the index lists blocks before the segment too. The index and footer
+    then say where the stream ends (:func:`_index_end`), and ``XzDecoder`` goes on
+    with any later stream. An index that does not parse fails the segment there.
+
+    Each block that passes is a seek point (``take_points``) and, when the check is
+    one liblzma runs, a checked span (``take_checked``)."""
+
+    def __init__(
+        self,
+        offset: int,
+        token: XzBlockStart,
+        inner: BinaryIO,
+        limits: DecoderLimits,
+        on_check: Callable[[int], None],
+        natives: Natives = IN_PROCESS,
+        filters_off: frozenset[int] = _NO_FILTERS_OFF,
+    ) -> None:
+        check = token.check
+        self._limits = limits
+        self._inner = inner
+        self._start = offset
+        self._check = check
+        self._runs = _runs_check(check)
+        self._guard = _XzFilterGuard(filters_off, check, pos=0) if filters_off else None
+        self._stopped: ArchiveyError | None = None
+        # Never gives up: it is what says where the blocks end.
+        self._walker = _XzBlockWalker(check)
+        self._at_index = False
+        # An index that does not parse, raised on the call after the one that
+        # handed out the last block's bytes (and reported its check).
+        self._index_error: CorruptionError | None = None
+        self._finished = False
+        self.truncated = False
+        self.failed: FailedUnit | None = None
+        # Where the stream ends, once its index has been read.
+        self.handoff: int | None = None
+        self.output = 0
+        self._verified_to = STREAM_HEADER_SIZE
+        self._verified_out = 0
+        self._points: list[tuple[int, int]] = []
+        self._checked: list[tuple[int, int]] = []
+        inner.seek(offset)
+        self._dec = new_capped_decompressor(limits, natives=natives)
+        try:
+            self._dec.decompress(synthetic_stream_header(check))
+        except lzma.LZMAError as e:
+            raise lzma_error_to_archivey(e, "XZ synthetic header error", limits) from e
+        on_check(check)
+
+    def _source(self, pos: int) -> int:
+        """The source offset of walk offset ``pos``."""
+        return self._start + pos - STREAM_HEADER_SIZE
+
+    def feed(
+        self, data: bytes, max_length: int = -1
+    ) -> tuple[bytes, list[_StreamUnit]]:
+        if self._finished:
+            return b"", []
+        if self._index_error is not None:
+            raise self._index_error
+        if self._stopped is not None and self._dec.needs_input:
+            raise self._stopped
+        chunk = b"" if self._at_index else data
+        if chunk:
+            walker = self._walker
+            before = walker._pos
+            walker.feed(chunk)
+            if walker.index_at is not None:
+                chunk = chunk[: walker.index_at - before]
+                self._at_index = True
+        guard = self._guard
+        if guard is not None and chunk:
+            allowed = guard.feed(chunk)
+            if guard.error is not None:
+                chunk = chunk[:allowed]
+                self._stopped = guard.error
+        try:
+            plain = self._dec.decompress(chunk, max_length)
+        except lzma.LZMAError as e:
+            self._fail()
+            raise lzma_error_to_archivey(
+                e, "XZ block decompression error", self._limits
+            ) from e
+        self.output += len(plain)
+        self._verify(self.output)
+        if (
+            self._at_index
+            and self._dec.needs_input
+            and self._stopped is None
+            and self._index_error is None
+        ):
+            self._end_blocks()
+        return plain, []
+
+    def _verify(self, out: int) -> None:
+        """Note the walked blocks liblzma has passed: those whose output ends before
+        ``out``."""
+        for start, end, decoded_end, _data_end in self._walker.block_ends:
+            if decoded_end >= out:
+                break
+            if end <= self._verified_to:
+                continue
+            if start != STREAM_HEADER_SIZE:
+                self._points.append((self._verified_out, self._source(start)))
+            if self._runs and decoded_end > self._verified_out:
+                self._checked.append((self._verified_out, decoded_end))
+            self._verified_to, self._verified_out = end, decoded_end
+        _prune_block_ends(self._walker, out)
+
+    def _end_blocks(self) -> None:
+        """liblzma has decoded every block up to the index: read where the stream
+        ends."""
+        # Every block before the index passed: liblzma read its check.
+        self._verify(self.output + 1)
+        index_at = self._walker.index_at
+        assert index_at is not None
+        inner = self._inner
+
+        def read_at(offset: int, size: int) -> bytes:
+            inner.seek(offset)
+            return inner.read(size)
+
+        end = _index_end(read_at, self._source(index_at), self._check)
+        if end is None:
+            self.failed = FailedUnit(self._source(index_at), self.output, self._check)
+            self._index_error = CorruptionError(
+                "XZ index after the salvaged blocks does not parse, or its footer "
+                "does not match it"
+            )
+            return
+        self.handoff = end
+        self._finished = True
+
+    def flush(self) -> tuple[bytes, list[_StreamUnit]]:
+        out, units = self.feed(b"")
+        if not self._finished:
+            self._fail()
+            self.truncated = True
+        return out, units
+
+    def _fail(self) -> None:
+        if self._index_error is not None:
+            # Every block passed: the index is what failed (``_end_blocks``).
+            return
+        self.failed = _failed_block(
+            self._walker, self.output, STREAM_HEADER_SIZE, self._check
+        ).moved(self._start - STREAM_HEADER_SIZE, 0)
+
+    def take_points(self) -> list[tuple[int, int]]:
+        """Blocks passed since the last call, as ``(decoded, source offset)`` from
+        this engine's first output byte."""
+        points, self._points = self._points, []
+        return points
+
+    def take_checked(self) -> list[tuple[int, int]]:
+        checked, self._checked = self._checked, []
+        return checked
 
     def is_finished(self) -> bool:
         return self._finished
@@ -1688,7 +2157,7 @@ class XzDecoder(BaseDecoder):
 
     def __init__(
         self,
-        engine: _XzState | _XzBlockResume,
+        engine: _XzState | _XzBlockResume | _XzSegmentResume,
         *,
         inner: BinaryIO,
         comp_cursor: int,
@@ -1705,8 +2174,15 @@ class XzDecoder(BaseDecoder):
         usage: ResourceUsageRecorder | None = None,
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
         origin: int = 0,
+        segment_start: XzBlockStart | None = None,
     ) -> None:
         self._engine = engine
+        self._segment_start = segment_start
+        # A decode raised on damage (``damaged_unit_bit``); the unit named, once
+        # resolved.
+        self._failed = False
+        self._failed_unit: FailedUnit | None = None
+        self._resolved = False
         self._filters_off = filters_off
         # Where the source starts in the file, added to offsets errors name.
         self._origin = origin
@@ -1743,6 +2219,7 @@ class XzDecoder(BaseDecoder):
         usage: ResourceUsageRecorder | None = None,
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
         origin: int = 0,
+        segment_start: XzBlockStart | None = None,
     ) -> XzDecoder:
         """``reported_checks`` is shared by every decoder of one file (see
         :func:`_report_unverifiable_check`). ``walk_blocks``: make block points from
@@ -1751,17 +2228,27 @@ class XzDecoder(BaseDecoder):
         stream's dictionary (:meth:`_XzState._note_block_head`); a block resume notes
         none. ``filters_off``: xz filter IDs a block may not run, on both engines
         (:class:`_XzFilterGuard`). ``origin`` is where ``inner`` starts in the file
-        (``StreamConfig.source_origin``), added to every offset an error names."""
+        (``StreamConfig.source_origin``), added to every offset an error names.
+        ``segment_start``: ``inner`` starts with a block salvage found
+        (``codecs.segments``), not a stream header, so a decode from offset 0
+        resumes there."""
 
         frame_checks = FrameChecks()
+        if (
+            segment_start is not None
+            and point.state is None
+            and point.decompressed_offset == 0
+        ):
+            point = SeekPoint(0, point.compressed_offset, state=segment_start)
 
         def on_check(check: int) -> None:
             _note_check(check, frame_checks)
             _report_unverifiable_check(check, reported_checks, collector)
 
         handoff: SeekPoint | None = None
+        engine: _XzState | _XzBlockResume | _XzSegmentResume
         if point.state is None:
-            engine: _XzState | _XzBlockResume = _XzState(
+            engine = _XzState(
                 limits,
                 on_check,
                 start_offset=origin + point.compressed_offset,
@@ -1769,6 +2256,16 @@ class XzDecoder(BaseDecoder):
                 walk_blocks=walk_blocks,
                 usage=usage,
                 filters_off=filters_off,
+            )
+        elif isinstance(point.state, XzBlockStart):
+            engine = _XzSegmentResume(
+                point.compressed_offset,
+                point.state,
+                inner,
+                limits,
+                on_check,
+                natives,
+                filters_off,
             )
         else:
             start: _XzBlockBounds = point.state
@@ -1795,6 +2292,7 @@ class XzDecoder(BaseDecoder):
             usage=usage,
             filters_off=filters_off,
             origin=origin,
+            segment_start=segment_start,
         )
 
     def recreate(self, point: SeekPoint, inner: BinaryIO) -> XzDecoder:
@@ -1811,27 +2309,49 @@ class XzDecoder(BaseDecoder):
             usage=self._usage,
             filters_off=self._filters_off,
             origin=self._origin,
+            segment_start=self._segment_start,
         )
 
     def feed(self, chunk: bytes, max_length: int = -1) -> DecodeOut:
-        data, units = self._engine.feed(chunk, max_length=max_length)
-        points = self._points_for_units(units)
+        try:
+            data, units = self._engine.feed(chunk, max_length=max_length)
+        except CorruptionError:
+            self._failed = True
+            raise
+        points = self._points_for_units(units) + self._segment_points()
         checked = self._take_checked()
         self._hand_off_if_resume_done()
         return DecodeOut(data, points, checked)
 
+    def _segment_points(self) -> list[SeekPoint]:
+        """The blocks a salvaged segment's engine has passed, as seek points."""
+        engine = self._engine
+        if not isinstance(engine, _XzSegmentResume):
+            return []
+        state = XzBlockStart(engine._check)
+        origin = self._engine_origin
+        return [
+            SeekPoint(origin + decoded, offset, state=state)
+            for decoded, offset in engine.take_points()
+        ]
+
     def _take_checked(self) -> list[tuple[int, int]]:
         """The output ranges whose block checks passed in the last engine call, at
-        their offsets in the whole output. A block resume reports none."""
-        engine = self._engine
-        if not isinstance(engine, _XzState):
+        their offsets in the whole output. An index block resume reports none."""
+        take = getattr(self._engine, "take_checked", None)
+        if take is None:
             return []
         origin = self._engine_origin
-        return [(origin + a, origin + b) for a, b in engine.take_checked()]
+        return [(origin + a, origin + b) for a, b in take()]
 
     def flush(self) -> DecodeOut:
-        data, units = self._engine.flush()
+        try:
+            data, units = self._engine.flush()
+        except CorruptionError:
+            self._failed = True
+            raise
         if getattr(self._engine, "truncated", False):
+            self._failed = True
             self._pending_error = TruncatedError("XZ data is truncated")
         elif self._handoff is not None and self._engine.is_finished():
             # A guard, not a path DecompressorStream reaches today: feed() hands off as
@@ -1849,6 +2369,15 @@ class XzDecoder(BaseDecoder):
         A finished resume has already dropped the rest of the chunk it was fed, so
         moving ``inner`` here cannot hand ``feed`` bytes it is still consuming.
         """
+        engine = self._engine
+        if (
+            self._handoff is None
+            and isinstance(engine, _XzSegmentResume)
+            and engine.handoff is not None
+        ):
+            self._handoff = SeekPoint(
+                self._engine_origin + engine.output, engine.handoff
+            )
         if self._handoff is None or not self._engine.is_finished():
             return
         point = self._handoff
@@ -1875,6 +2404,71 @@ class XzDecoder(BaseDecoder):
         self._comp_cursor = point.compressed_offset
         self._decomp_cursor = point.decompressed_offset
         self._engine_origin = point.decompressed_offset
+
+    @property
+    def damaged_unit_bit(self) -> int | None:
+        """Once a decode raised on damage, the source bit where the xz unit that
+        failed starts: the block (or stream header) liblzma refused, found from the
+        blocks walked ahead of it (:func:`_failed_block`). ``None`` before any
+        damage, and when the walk gave up. Salvage searches for the next segment
+        from there (``codecs.segments``)."""
+        unit = self._resolve_failed()
+        return None if unit is None else 8 * unit.offset
+
+    @property
+    def damaged_unit_offset(self) -> int | None:
+        """The decoded offset where the unit :attr:`damaged_unit_bit` names starts,
+        in this decoder's output offsets."""
+        unit = self._resolve_failed()
+        return None if unit is None else unit.decoded
+
+    def _resolve_failed(self) -> FailedUnit | None:
+        if not self._failed:
+            return None
+        if self._resolved:
+            return self._failed_unit
+        self._resolved = True
+        unit: FailedUnit | None = getattr(self._engine, "failed", None)
+        if unit is None:
+            return None
+        if isinstance(self._engine, _XzState):
+            # Its offsets count from the file, ``origin`` included.
+            unit = unit.moved(-self._origin, 0)
+        unit = unit.moved(0, self._engine_origin)
+        if unit.pending and unit.check is not None:
+            unit = self._settle(unit)
+        self._failed_unit = unit
+        return unit
+
+    def _settle(self, unit: FailedUnit) -> FailedUnit:
+        """Decode the blocks ``unit.pending`` names alone, in order: the first that
+        fails is the unit that failed; when all pass, what follows the last does."""
+        check = unit.check
+        assert check is not None
+        inner = self._inner
+        saved = inner.tell()
+
+        def read_at(offset: int, size: int) -> bytes:
+            inner.seek(offset)
+            return inner.read(size)
+
+        offset, decoded = unit.offset, unit.decoded
+        try:
+            for start, data_end, end, decoded_end in unit.pending:
+                verdict, _fed, _out = decode_one_block(
+                    read_at,
+                    start,
+                    data_end,
+                    check,
+                    limits=self._limits,
+                    natives=self._natives,
+                )
+                if verdict != "pass":
+                    break
+                offset, decoded = end, decoded_end
+        finally:
+            inner.seek(saved)
+        return FailedUnit(offset, decoded, check)
 
     @property
     def finished(self) -> bool:

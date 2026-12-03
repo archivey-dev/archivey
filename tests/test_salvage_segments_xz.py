@@ -1,0 +1,696 @@
+"""Salvage step 6, stream segments over xz (``archivey.internal.streams.codecs.segments``):
+past a damaged xz block, the next block whose header and check pass starts a new
+segment; the stream's index, when intact, says where it is and what decoded offset it
+starts at.
+
+OpenSpec change ``salvage-stream-segments``, design §2 to §4 and tasks 1.4a and 4.
+"""
+
+from __future__ import annotations
+
+import functools
+import io
+import lzma
+import random
+import shutil
+import struct
+import subprocess
+import zlib
+from typing import Any, cast
+
+import pytest
+
+from archivey import DiagnosticCode
+from archivey.config import ProcessIsolation, SalvageLimits
+from archivey.diagnostics import RegionSkippedContext
+from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.internal.config import StreamConfig
+from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.salvage import SalvageState
+from archivey.internal.streams.codecs import Codec, open_codec_stream
+from archivey.internal.streams.codecs.segments import (
+    XZ_SEGMENTS,
+    StreamSegment,
+    find_next_segment,
+    open_segment,
+)
+from archivey.internal.streams.codecs.xz_decoder import _read_xz_index_backwards
+from archivey.internal.streams.decompressor_stream import DecompressorStream
+
+_MAGIC = b"\xfd7zXZ\x00"
+_CHECK_SIZE = {
+    lzma.CHECK_NONE: 0,
+    lzma.CHECK_CRC32: 4,
+    lzma.CHECK_CRC64: 8,
+    lzma.CHECK_SHA256: 32,
+}
+
+
+def _text(size: int, seed: int) -> bytes:
+    rng = random.Random(seed)
+    words = [
+        bytes(rng.choice(b"abcdefghijklmnop") for _ in range(rng.randint(2, 9)))
+        for _ in range(3000)
+    ]
+    out = bytearray()
+    while len(out) < size:
+        out += rng.choice(words) + b" "
+    return bytes(out[:size])
+
+
+DATA = _text(600_000, 5)
+_BLOCK = 60_000
+
+
+def _mbi(value: int) -> bytes:
+    out = bytearray()
+    while value >= 0x80:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def _block(piece: bytes, check: int, sizes: bool) -> tuple[bytes, int]:
+    """One xz block holding ``piece``, and its unpadded size. Python's encoder stores
+    no sizes in a block header; ``sizes`` rebuilds the header with both, as
+    ``xz -T`` writes it."""
+    stream = lzma.compress(
+        piece,
+        format=lzma.FORMAT_XZ,
+        check=check,
+        filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 20}],
+    )
+    index_size = (struct.unpack("<I", stream[-8:-4])[0] + 1) * 4
+    block = stream[12 : len(stream) - 12 - index_size]
+    head_size = (block[0] + 1) * 4
+    head = block[:head_size]
+    check_size = _CHECK_SIZE[check]
+    lz = block[head_size : head_size + _lzma2_length(block[head_size:])]
+    check_bytes = block[len(block) - check_size :] if check_size else b""
+    if sizes:
+        # The one LZMA2 filter's flags: ID 0x21, one property byte, the dictionary.
+        fields = bytes([0xC0]) + _mbi(len(lz)) + _mbi(len(piece)) + head[2:5]
+        size = -(-(1 + len(fields) + 4) // 4) * 4
+        body = bytes([size // 4 - 1]) + fields
+        body += bytes(size - 4 - len(body))
+        head = body + struct.pack("<I", zlib.crc32(body))
+    pad = bytes(-(len(head) + len(lz)) % 4)
+    return head + lz + pad + check_bytes, len(head) + len(lz) + check_size
+
+
+def _lzma2_length(data: bytes) -> int:
+    """Where the LZMA2 chunks of ``data`` end (after their 0x00 end marker)."""
+    pos = 0
+    while True:
+        control = data[pos]
+        if control == 0:
+            return pos + 1
+        if control in (1, 2):
+            pos += 3 + int.from_bytes(data[pos + 1 : pos + 3], "big") + 1
+        else:
+            header = 6 if control >= 0xC0 else 5
+            pos += header + int.from_bytes(data[pos + 3 : pos + 5], "big") + 1
+
+
+def _stream(
+    data: bytes, check: int = lzma.CHECK_CRC64, sizes: bool = True, block: int = _BLOCK
+) -> tuple[bytes, list[tuple[int, int]]]:
+    """A multi-block xz stream of ``data``, and each block's compressed start and
+    decoded start."""
+    flags = bytes([0, check])
+    out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
+    records = []
+    starts = []
+    for at in range(0, len(data), block):
+        piece = data[at : at + block]
+        raw, unpadded = _block(piece, check, sizes)
+        starts.append((len(out), at))
+        out += raw
+        records.append((unpadded, len(piece)))
+    index = bytearray(b"\x00" + _mbi(len(records)))
+    for unpadded, size in records:
+        index += _mbi(unpadded) + _mbi(size)
+    index += bytes(-len(index) % 4)
+    index += struct.pack("<I", zlib.crc32(index))
+    out += index
+    backward = struct.pack("<I", len(index) // 4 - 1)
+    out += struct.pack("<I", zlib.crc32(backward + flags)) + backward + flags + b"YZ"
+    return bytes(out), starts
+
+
+@functools.cache
+def _xz(
+    check: int = lzma.CHECK_CRC64, sizes: bool = True
+) -> tuple[bytes, list[tuple[int, int]]]:
+    blob, starts = _stream(DATA, check, sizes)
+    assert lzma.decompress(blob) == DATA
+    return blob, starts
+
+
+def _config(**kwargs: Any) -> StreamConfig:
+    return StreamConfig(**kwargs)
+
+
+def _state() -> tuple[SalvageState, DiagnosticCollector]:
+    collector = DiagnosticCollector()
+    state = SalvageState(
+        requested=True,
+        enabled=True,
+        limits=SalvageLimits(),
+        collector=collector,
+        archive_name="data.xz",
+        format_name="xz",
+    )
+    return state, collector
+
+
+def _reader(blob: bytes) -> Any:
+    def read_at(offset: int, size: int) -> bytes:
+        return blob[offset : offset + size]
+
+    return read_at
+
+
+def _engine(stream: Any) -> DecompressorStream:
+    inner = stream
+    while not isinstance(inner, DecompressorStream):
+        inner = inner._inner
+    return inner
+
+
+def _read_to_error(stream: Any, size: int = 1 << 16) -> tuple[bytes, Exception | None]:
+    got = bytearray()
+    try:
+        while piece := stream.read(size):
+            got += piece
+    except ArchiveyError as exc:
+        return bytes(got), exc
+    return bytes(got), None
+
+
+def _salvage(
+    blob: bytes,
+    state: SalvageState | None = None,
+    *,
+    first: bool = True,
+) -> list[tuple[StreamSegment | None, bytes]]:
+    """Every segment of ``blob``: segment 1 through the default open, each later one
+    through :func:`find_next_segment` and :func:`open_segment`, with its bytes. Each
+    search is given where the failed block's output starts, when known."""
+    if state is None:
+        state, _ = _state()
+    config = _config()
+    out: list[tuple[StreamSegment | None, bytes]] = []
+    failed: int | None
+    if first:
+        with open_codec_stream(Codec.XZ, io.BytesIO(blob), config=config) as stream:
+            data, error = _read_to_error(stream)
+            engine = _engine(stream)
+            failed = engine.damaged_unit_bit() if error else None
+            decoded = engine.damaged_unit_offset() if error else None
+        out.append((None, data))
+    else:
+        error, failed, decoded = CorruptionError("lost start"), -1, None
+    number = 1
+    while error is not None:
+        assert failed is not None, error
+        segment = find_next_segment(
+            state,
+            XZ_SEGMENTS,
+            _reader(blob),
+            after_bit=failed,
+            number=number + 1,
+            failed_decoded=decoded,
+        )
+        if segment is None:
+            break
+        number = segment.number
+        with open_segment(XZ_SEGMENTS, io.BytesIO(blob), segment, config) as seg:
+            data, error = _read_to_error(seg)
+            engine = _engine(seg)
+            failed = engine.damaged_unit_bit() if error else None
+            local = engine.damaged_unit_offset() if error else None
+        if failed is not None:
+            failed += 8 * segment.compressed_start
+        decoded = (
+            None
+            if local is None or segment.decoded_start is None
+            else segment.decoded_start + local
+        )
+        out.append((segment, data))
+    return out
+
+
+def _regions(collector: DiagnosticCollector) -> list[RegionSkippedContext]:
+    return [
+        cast(RegionSkippedContext, d.context)
+        for d in collector.snapshot().retained
+        if d.code is DiagnosticCode.ARCHIVE_REGION_SKIPPED
+    ]
+
+
+def _block_of(starts: list[tuple[int, int]], byte: int) -> int:
+    return max(i for i, (start, _d) in enumerate(starts) if start <= byte)
+
+
+def _expect(
+    starts: list[tuple[int, int]], lost: set[int], data: bytes = DATA
+) -> list[bytes]:
+    """The output of each run of intact blocks, the blocks in ``lost`` left out."""
+    bounds = [d for _s, d in starts] + [len(data)]
+    runs: list[bytes] = []
+    run: list[int] = []
+    for i in range(len(starts)):
+        if i in lost:
+            if run or not runs:
+                runs.append(data[bounds[run[0]] : bounds[run[-1] + 1]] if run else b"")
+            run = []
+        else:
+            run.append(i)
+    if run:
+        runs.append(data[bounds[run[0]] : bounds[run[-1] + 1]])
+    return runs
+
+
+def _assert_runs(
+    segments: list[tuple[StreamSegment | None, bytes]],
+    starts: list[tuple[int, int]],
+    lost: set[int],
+    data: bytes = DATA,
+) -> None:
+    """Each segment starts with its run of intact blocks. A segment that ends at a
+    failed block may go on with bytes of that block, which liblzma hands out before
+    its check runs (design §1); the last segment is exactly its run."""
+    want = _expect(starts, lost, data)
+    assert len(segments) == len(want)
+    for (_segment, piece), run in zip(segments[:-1], want[:-1], strict=True):
+        assert piece.startswith(run)
+    assert segments[-1][1] == want[-1]
+
+
+def _flipped(blob: bytes, *offsets: int) -> bytes:
+    out = bytearray(blob)
+    for at in offsets:
+        out[at] ^= 0x55
+    return bytes(out)
+
+
+def _zeroed(blob: bytes, at: int, count: int) -> bytes:
+    out = bytearray(blob)
+    out[at : at + count] = bytes(count)
+    return bytes(out)
+
+
+def _no_index(blob: bytes) -> bytes:
+    """``blob`` with its index's CRC32 broken: no structure step, as on a cut file."""
+    out = bytearray(blob)
+    out[-13] ^= 0xFF
+    return bytes(out)
+
+
+# -- the failed unit ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("index", [True, False])
+@pytest.mark.parametrize("where", [100, 5000])
+def test_the_damaged_unit_is_the_block_that_failed(index: bool, where: int) -> None:
+    """The stream names the bit where the failed block starts and the decoded offset
+    of its first byte: where the search starts (design §2), with or without the seek
+    points the index gives."""
+    blob, starts = _xz()
+    start, decoded = starts[3]
+    damaged = _flipped(blob, start + where)
+    if not index:
+        damaged = _no_index(damaged)
+    with open_codec_stream(Codec.XZ, io.BytesIO(damaged), config=_config()) as s:
+        data, error = _read_to_error(s)
+        assert isinstance(error, CorruptionError)
+        # liblzma hands out the failed block's bytes as it decodes them, before its
+        # check runs: only the blocks before it are known to match.
+        assert data[:decoded] == DATA[:decoded]
+        assert _engine(s).damaged_unit_bit() == 8 * start
+        assert _engine(s).damaged_unit_offset() == decoded
+
+
+def test_a_failed_check_names_its_own_block() -> None:
+    """A block whose check fails has handed out all its bytes: it is still the block
+    that failed, not the one after it."""
+    blob, starts = _xz(lzma.CHECK_CRC32)
+    start, _decoded = starts[4]
+    next_start = starts[5][0]
+    damaged = _flipped(blob, next_start - 1)  # the last byte of block 4's check
+    with open_codec_stream(Codec.XZ, io.BytesIO(damaged), config=_config()) as s:
+        data, error = _read_to_error(s)
+        assert isinstance(error, CorruptionError)
+        assert data[: starts[4][1]] == DATA[: starts[4][1]]
+        assert _engine(s).damaged_unit_bit() == 8 * start
+
+
+def test_a_damaged_header_names_its_own_block_not_the_one_before() -> None:
+    blob, starts = _xz()
+    start, _decoded = starts[4]
+    damaged = _flipped(blob, start + 2)
+    with open_codec_stream(Codec.XZ, io.BytesIO(damaged), config=_config()) as s:
+        data, error = _read_to_error(s)
+        assert isinstance(error, CorruptionError)
+        assert DATA.startswith(data)
+        assert _engine(s).damaged_unit_bit() == 8 * start
+
+
+def test_an_intact_stream_names_no_damaged_unit() -> None:
+    blob, _starts = _xz()
+    with open_codec_stream(Codec.XZ, io.BytesIO(blob), config=_config()) as s:
+        assert s.read() == DATA
+        assert _engine(s).damaged_unit_bit() is None
+        assert _engine(s).damaged_unit_offset() is None
+
+
+# -- the damage matrix ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("index", [True, False])
+@pytest.mark.parametrize("sizes", [True, False])
+def test_a_zeroed_range_splits_the_stream(index: bool, sizes: bool) -> None:
+    blob, starts = _xz(sizes=sizes)
+    at = int(len(blob) * 0.3)
+    damaged = _zeroed(blob, at, 4096)
+    if not index:
+        damaged = _no_index(damaged)
+    lost = {_block_of(starts, at), _block_of(starts, at + 4095)}
+    state, collector = _state()
+    segments = _salvage(damaged, state)
+    _assert_runs(segments, starts, lost)
+    second = segments[1][0]
+    assert second is not None
+    assert second.number == 2
+    assert second.compressed_start == starts[max(lost) + 1][0]
+    assert second.every_unit_checked and second.sizes_stored == sizes
+    # The index, or the failed block's sizes landing on the next block, says where
+    # the segment's output starts; with neither, it is not known.
+    if index or (sizes and len(lost) == 1):
+        assert second.decoded_start == starts[max(lost) + 1][1]
+    else:
+        assert second.decoded_start is None
+    region, *rest = _regions(collector)
+    # With the index damaged, the segment's stream ends in it: one more region.
+    assert len(rest) == (0 if index else 1)
+    assert region.reason == "undecodable"
+    assert region.format == "xz"
+    assert region.offset == starts[min(lost)][0]
+    assert region.length == starts[max(lost) + 1][0] - region.offset
+
+
+@pytest.mark.parametrize("gap", [65_539, 7, 1, 3])
+def test_an_odd_length_gap_still_finds_the_next_block(gap: int) -> None:
+    """Deleted bytes move every later block off its 4-byte step: the finder looks at
+    every byte (design §3)."""
+    blob, starts = _xz()
+    at = int(len(blob) * 0.5)
+    damaged = blob[:at] + blob[at + gap :]
+    lost = set(range(_block_of(starts, at), _block_of(starts, at + gap - 1) + 1))
+    segments = _salvage(damaged)
+    _assert_runs(segments, starts, lost)
+    second = segments[1][0]
+    assert second is not None
+    # The index's offsets no longer fit the file, and the bytes lost have no size.
+    assert second.decoded_start is None
+
+
+def test_a_region_deleted_just_before_a_block_header() -> None:
+    blob, starts = _xz()
+    header = starts[6][0]
+    damaged = blob[: header - 50] + blob[header - 3 :]
+    segments = _salvage(damaged)
+    _assert_runs(segments, starts, {5})
+
+
+def test_two_flips_make_three_segments() -> None:
+    blob, starts = _xz()
+    first, second = starts[2][0] + 3000, starts[6][0] + 3000
+    state, collector = _state()
+    segments = _salvage(_flipped(blob, first, second), state)
+    _assert_runs(segments, starts, {2, 6})
+    assert [s.number for s, _d in segments[1:] if s is not None] == [2, 3]
+    assert [s.decoded_start for s, _d in segments[1:] if s is not None] == [
+        starts[3][1],
+        starts[7][1],
+    ]
+    assert len(_regions(collector)) == 2
+
+
+def test_a_cut_stream_has_no_later_segment() -> None:
+    blob, starts = _xz()
+    cut = starts[7][0] + 2000
+    state, collector = _state()
+    segments = _salvage(blob[:cut], state)
+    assert len(segments) == 1
+    assert segments[0][1].startswith(DATA[: starts[6][1]])
+    [region] = _regions(collector)
+    assert region.offset == starts[7][0]
+    assert region.length == cut - region.offset
+
+
+def test_a_damaged_last_block_ends_with_a_region_to_the_index() -> None:
+    """No block after the last one: the search finds nothing (the index and footer
+    start no segment), and the region runs to the end."""
+    blob, starts = _xz()
+    state, collector = _state()
+    segments = _salvage(_flipped(blob, starts[-1][0] + 1000), state)
+    assert len(segments) == 1
+    assert segments[0][1].startswith(DATA[: starts[-1][1]])
+    [region] = _regions(collector)
+    assert region.offset == starts[-1][0]
+    assert region.length == len(blob) - region.offset
+
+
+def test_a_damaged_index_after_intact_blocks_names_the_index() -> None:
+    """Every block passed; the index is what failed. No data is lost and no region
+    covers a block that decoded."""
+    blob, starts = _xz()
+    damaged = _flipped(blob, len(blob) - 20)
+    with open_codec_stream(Codec.XZ, io.BytesIO(damaged), config=_config()) as s:
+        data, error = _read_to_error(s)
+    assert DATA.startswith(data)
+    assert len(data) >= starts[-1][1]
+    if error is not None:
+        failed = _engine(s).damaged_unit_bit()
+        assert failed is None or failed // 8 > starts[-1][0]
+
+
+def test_a_lost_start_is_searched_from_the_first_byte() -> None:
+    """The stream header and the first block are gone: the check type comes from the
+    distance to the next block header, and every later block reads."""
+    blob, starts = _xz()
+    cut = starts[1][0] - 40
+    segments = _salvage(blob[cut:], first=False)
+    assert [data for _s, data in segments] == [DATA[starts[1][1] :]]
+    second = segments[0][0]
+    assert second is not None
+    assert second.compressed_start == starts[1][0] - cut
+
+
+@pytest.mark.parametrize(
+    "check", [lzma.CHECK_NONE, lzma.CHECK_CRC32, lzma.CHECK_SHA256]
+)
+def test_each_check_type_resumes(check: int) -> None:
+    blob, starts = _xz(check)
+    damaged = _flipped(blob, starts[3][0] + 3000)
+    segments = _salvage(damaged)
+    _assert_runs(segments, starts, {3})
+    second = segments[1][0]
+    assert second is not None
+    assert second.every_unit_checked == (check != lzma.CHECK_NONE)
+
+
+def test_a_single_block_xz_gains_nothing() -> None:
+    blob = lzma.compress(DATA[:100_000])
+    damaged = _flipped(blob, 3000)
+    state, collector = _state()
+    segments = _salvage(damaged, state)
+    assert len(segments) == 1
+    [region] = _regions(collector)
+    assert region.offset == 12
+
+
+def test_a_false_block_header_in_the_gap_is_passed_over() -> None:
+    """A planted block header whose CRC-32 passes but whose block does not decode
+    starts nothing: the search goes on to the real block after it."""
+    blob, starts = _xz()
+    start = starts[4][0]
+    fake_body = bytes([2, 0x00]) + b"\x21\x01\x10" + bytes(3)
+    fake = fake_body + struct.pack("<I", zlib.crc32(fake_body)) + b"\xc0\x01\x02"
+    damaged = bytearray(blob)
+    damaged[start + 4000 : start + 4000 + len(fake)] = fake
+    segments = _salvage(bytes(damaged))
+    _assert_runs(segments, starts, {4})
+
+
+# -- concatenated streams ---------------------------------------------------------------
+
+
+def test_a_segment_runs_on_into_the_next_stream() -> None:
+    first, starts = _xz()
+    second, _ = _stream(DATA[:100_000], lzma.CHECK_CRC32)
+    blob = first + second
+    damaged = _flipped(blob, starts[3][0] + 3000)
+    segments = _salvage(damaged)
+    assert segments[0][1].startswith(DATA[: starts[3][1]])
+    assert [data for _s, data in segments[1:]] == [
+        DATA[starts[4][1] :] + DATA[:100_000]
+    ]
+
+
+def test_a_segment_at_a_stream_header_starts_there() -> None:
+    """A damaged last block of stream 1: the next segment is stream 2, from its
+    header, with its own check type."""
+    first, starts = _xz()
+    second, _ = _stream(DATA[:100_000], lzma.CHECK_SHA256)
+    blob = first + second
+    damaged = _flipped(blob, starts[-1][0] + 3000)
+    segments = _salvage(damaged)
+    assert segments[0][1].startswith(DATA[: starts[-1][1]])
+    assert [data for _s, data in segments[1:]] == [DATA[:100_000]]
+    segment = segments[1][0]
+    assert segment is not None
+    assert segment.compressed_start == len(first)
+    # Stream 1's index is intact, so stream 2 starts at a known offset.
+    assert segment.decoded_start == len(DATA)
+
+
+@pytest.mark.parametrize(
+    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
+)
+def test_a_segment_counts_from_its_first_byte_and_seeks_inside_itself(
+    isolation: ProcessIsolation,
+) -> None:
+    blob, starts = _xz()
+    damaged = _no_index(_flipped(blob, starts[2][0] + 3000))
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[2][0], number=2
+    )
+    assert segment is not None
+    want = DATA[starts[3][1] :]
+    config = _config(process_isolation=isolation, restart_points=True)
+    with open_segment(XZ_SEGMENTS, io.BytesIO(damaged), segment, config) as seg:
+        data, error = _read_to_error(seg)
+        # The damaged index ends the segment's stream after its last block.
+        assert data == want
+        assert isinstance(error, CorruptionError)
+        assert seg.seek(150_000) == 150_000
+        assert seg.read(1000) == want[150_000:151_000]
+        assert seg.seek(10) == 10
+        assert seg.read(1000) == want[10:1010]
+        # Every byte handed out passed a block check.
+        assert _engine(seg).checked_spans.covers(0, len(want))
+
+
+@pytest.mark.parametrize("index", [True, False])
+def test_the_index_says_where_the_next_block_is(index: bool) -> None:
+    """With the index intact, the block after the failed one is found from it: no
+    byte is searched, and its decoded offset is known (design §2, step 1)."""
+    blob, starts = _xz(sizes=False)
+    damaged = _flipped(blob, starts[3][0] + 3000)
+    if not index:
+        damaged = _no_index(damaged)
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[3][0], number=2
+    )
+    assert segment is not None
+    assert segment.compressed_start == starts[4][0]
+    if index:
+        assert state.segment_scanned == 0
+        assert segment.decoded_start == starts[4][1]
+    else:
+        assert state.segment_scanned > 0
+        assert segment.decoded_start is None
+
+
+def test_the_search_stops_at_max_search_bytes() -> None:
+    blob, starts = _xz()
+    damaged = _no_index(_zeroed(blob, starts[3][0] + 10, 30_000))
+    collector = DiagnosticCollector()
+    state = SalvageState(
+        requested=True,
+        enabled=True,
+        limits=SalvageLimits(max_search_bytes=5_000),
+        collector=collector,
+        archive_name="data.xz",
+        format_name="xz",
+    )
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[3][0], number=2
+    )
+    assert segment is None
+    assert state.limit_reached
+    assert [r.reason for r in _regions(collector)] == ["search_limit"]
+
+
+def test_trial_output_is_drawn_from_the_decode_budget() -> None:
+    blob, starts = _xz()
+    damaged = _no_index(_flipped(blob, starts[3][0] + 3000))
+    drawn: list[int] = []
+    state, _ = _state()
+    segment = find_next_segment(
+        state,
+        XZ_SEGMENTS,
+        _reader(damaged),
+        after_bit=8 * starts[3][0],
+        number=2,
+        draw=drawn.append,
+    )
+    assert segment is not None
+    assert drawn == [_BLOCK]
+
+    def refuse(_size: int) -> None:
+        raise ResourceLimitError("max_decoded_bytes")
+
+    state, _ = _state()
+    with pytest.raises(ResourceLimitError):
+        find_next_segment(
+            state,
+            XZ_SEGMENTS,
+            _reader(damaged),
+            after_bit=8 * starts[3][0],
+            number=2,
+            draw=refuse,
+        )
+
+
+# -- xz-utils fixtures ------------------------------------------------------------------
+
+
+@pytest.mark.skipif(shutil.which("xz") is None, reason="needs the xz command")
+@pytest.mark.parametrize("damage", ["zeroed", "gap", "flips"])
+def test_xz_utils_multi_threaded_blocks(damage: str) -> None:
+    """``xz -T2 --block-size=128KiB``, as the design measured: its block headers store
+    both sizes, and every block after the damage reads."""
+    data = _text(1_500_000, 9)
+    blob = subprocess.run(
+        ["xz", "-T2", "--block-size=128KiB", "-c"],
+        input=data,
+        capture_output=True,
+        check=True,
+    ).stdout
+    blocks = _read_xz_index_backwards(io.BytesIO(blob), len(blob))
+    starts = [(b.compressed_start, b.decompressed_start) for b in blocks]
+    at = len(blob) // 2
+    if damage == "zeroed":
+        damaged = _zeroed(blob, at, 4096)
+        lost = {_block_of(starts, at), _block_of(starts, at + 4095)}
+    elif damage == "gap":
+        damaged = blob[:at] + blob[at + 65_539 :]
+        lost = set(range(_block_of(starts, at), _block_of(starts, at + 65_538) + 1))
+    else:
+        flips = (len(blob) // 5, (len(blob) * 3) // 5)
+        damaged = _flipped(blob, *flips)
+        lost = {_block_of(starts, f) for f in flips}
+    segments = _salvage(damaged)
+    _assert_runs(segments, starts, lost, data)
+    for segment, _piece in segments[1:]:
+        assert segment is not None
+        assert segment.sizes_stored
+        known = damage != "gap"
+        assert (segment.decoded_start is not None) == known
