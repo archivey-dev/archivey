@@ -471,7 +471,10 @@ class WinZipAesCodecEnd(DelegatingStream):
     finds the end of the decoded data: one that returns nothing, or a ``read(-1)``,
     which reads to the end. The member verifier's read past the declared size is
     such a read, so a member read to its end gets the verdict before that read
-    returns, and a partial read then ``close()`` gets none.
+    returns, and a partial read then ``close()`` gets none. A codec read that
+    raises, at any position, also runs the check first: a mismatch replaces the
+    codec's error (chained from it), and a match lets the codec's error through. The
+    check reads the ciphertext the codec has not yet pulled.
 
     Owns both: ``close`` closes the codec stream, then the stage, which the codec
     borrows. The stage's own ``close`` returns at once when it is already closed, so
@@ -500,10 +503,10 @@ class WinZipAesCodecEnd(DelegatingStream):
         try:
             data = read_blocking(self._inner, n)
         except ArchiveyError as exc:
-            # A codec can also raise at its end (its own stream cut short, a declared
-            # size it checks). The read fails either way, so the HMAC verdict comes
-            # first: a mismatch is the stronger finding, and a match lets the
-            # codec's error through.
+            # A codec read can also raise, at its end or before it (its own stream cut
+            # short, a declared size it checks). The read fails either way, so the HMAC
+            # verdict comes first: a mismatch is the stronger finding, and a match lets
+            # the codec's error through.
             try:
                 self._stage.authenticate()
             except CorruptionError as mismatch:
