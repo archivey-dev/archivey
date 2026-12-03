@@ -41,7 +41,10 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     resolve_seek,
 )
-from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.binaryio import (
+    ask_resume_offset,
+    read_blocking,
+)
 from archivey.internal.streams.verification import VerificationProofs
 from archivey.types import OptionalLibrary
 
@@ -469,8 +472,9 @@ class WinZipAesCodecEnd(DelegatingStream):
     such a read, so a member read to its end gets the verdict before that read
     returns, and a partial read then ``close()`` gets none.
 
-    ``close`` closes the codec stream, which leaves the stage to its owner (the codec
-    borrows it).
+    Owns both: ``close`` closes the codec stream, then the stage, which the codec
+    borrows. The stage's own ``close`` returns at once when it is already closed, so
+    another owner closing it too is harmless.
     """
 
     # The stage's HMAC match is the proof; it changes no byte.
@@ -479,9 +483,14 @@ class WinZipAesCodecEnd(DelegatingStream):
     readinto_passthrough = False
 
     def __init__(self, decoded: BinaryIO, stage: WinZipAesDecryptStream) -> None:
-        stage.defer_verdict()
+        # Before anything that can raise, so close() can read it.
         self._stage = stage
+        stage.defer_verdict()
         super().__init__(decoded)
+
+    def nearest_resume_offset(self, target: int) -> int | None:
+        # The codec stream's offsets: this layer changes no byte.
+        return ask_resume_offset(self._inner, target)
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
@@ -491,6 +500,18 @@ class WinZipAesCodecEnd(DelegatingStream):
         if n < 0 or (n and not data):
             self._stage.authenticate()
         return data
+
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            super().close()
+        finally:
+            # Unset only when the constructor was never run.
+            stage = getattr(self, "_stage", None)
+            if stage is not None:
+                stage.close()
 
 
 class WinZipAesForwardStream(ReadOnlyIOStream):
