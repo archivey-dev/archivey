@@ -44,7 +44,9 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  # Write, for the second models' `ok:` labels: adding a label to a pull request through
+  # the issues API needs it, and `issues: write` alone gets HTTP 403.
+  pull-requests: write
   issues: write
   checks: read
   statuses: write
