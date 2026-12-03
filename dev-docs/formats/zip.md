@@ -219,6 +219,10 @@ each member from its entry in offset order, freeing the entry as it goes. The te
 holds (names, extra fields and comments) is weighed against
 `ListingLimits.max_metadata_bytes` as it arrives, as the pipe weighs the directory it
 holds: an extra field the listing does not keep still costs memory while it is held.
+The index pass stops at the same entry, so `member_count` is unknown after that stop
+whichever is read first, and the members before it keep the same bounds. When the walk
+stops early on a directory out of data order (a limit reached while the members are
+listed), a copy of a name the listing never kept supersedes none of the kept ones.
 
 The walk records each entry's local-header offset for the overlap guard (§4) and counts
 the entries for `member_count`. Every member open comes after that walk has ended: a

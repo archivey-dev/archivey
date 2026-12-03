@@ -2237,8 +2237,34 @@ class ZipReader(BaseArchiveReader):
             if member_id < len(names) and last[names[member_id]] != member_id:
                 member.is_current = False
             members.append(member)
-            yield member
+            try:
+                yield member
+            except GeneratorExit:
+                # The walk stopped here, at a listing limit or a failure while this
+                # member was listed: it and the members after it are not kept.
+                self._keep_current_in(members[:member_id], names, last)
+                raise
         self._emit_name_duplicates(sorted(members, key=_directory_position))
+
+    @staticmethod
+    def _keep_current_in(
+        kept: list[ArchiveMember], names: list[str], last: dict[str, int]
+    ) -> None:
+        """Mark again the members ``kept`` before a walk that stopped early
+        (``_reordered_members``): a copy the listing never kept supersedes nothing.
+        Of the kept copies of a name whose current copy was not kept, the one the
+        directory lists last is current, as when the directory is in data order."""
+        orphans: dict[str, ArchiveMember] = {}
+        for member_id, member in enumerate(kept):
+            name = names[member_id] if member_id < len(names) else None
+            if name is None or last[name] < len(kept):
+                continue
+            member.is_current = False
+            held = orphans.get(name)
+            if held is None or _directory_position(member) > _directory_position(held):
+                orphans[name] = member
+        for member in orphans.values():
+            member.is_current = True
 
     def _charge_held_directory(self, held: int) -> None:
         """Stop holding directory entries: their text passed ``max_metadata_bytes``.
@@ -2587,7 +2613,10 @@ class ZipReader(BaseArchiveReader):
 
         Called under ``_index_lock``.
         """
-        max_members = self._config.listing_limits.max_members
+        limits = self._config.listing_limits
+        max_members = limits.max_members
+        max_meta = limits.max_metadata_bytes
+        held = 0
         walk = self._directory_walk()
         offsets: array[int] = array("q")
         try:
@@ -2595,6 +2624,12 @@ class ZipReader(BaseArchiveReader):
                 if max_members is not None and entry.index >= max_members:
                     # The listing raises the limit itself, at the same entry.
                     break
+                if max_meta is not None:
+                    held += len(entry.name) + len(entry.extra) + len(entry.comment)
+                    if held > max_meta:
+                        # So does the text the listing holds
+                        # (``_charge_held_directory``).
+                        break
                 offsets.append(_bound_offset(entry.header_offset))
             else:
                 self._bounds = _DataBounds(offsets, cd_start=self._end.cd_start)

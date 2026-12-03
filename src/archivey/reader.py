@@ -931,8 +931,10 @@ class ArchiveReader(ForwardArchiveReader):
         This is the name-lookup entry point; :meth:`open`/:meth:`read` also accept a
         name directly. May trigger a scan; on a streaming reader raises
         ``ArchiveyUsageError``, as does a ``name`` that is not a ``str`` (a ``bytes``
-        name or an ``ArchiveMember``). With duplicate member names, returns the last
-        (the one a sequential extraction would leave on disk).
+        name or an ``ArchiveMember``). With duplicate member names, returns the current
+        one (``is_current``, the one extraction writes): the last listed, except in a
+        ZIP whose central directory lists the copies in another order than their data,
+        where the directory decides.
 
         Raises:
             ArchiveyUsageError: The reader is closed or streaming, or ``name`` is not a

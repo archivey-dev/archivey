@@ -728,13 +728,14 @@ def get(self, name: str, default=None) -> ArchiveMember | None: ...
 def __contains__(self, member: ArchiveMember) -> bool: ...  # identity, O(1), any mode
 ```
 
-`get()` looks up by normalized name; duplicates → **last** (sequential extraction
-winner). On `streaming=True` SHALL raise `ArchiveyUsageError` regardless of
-loaded index. A `name` that is not a `str` (a `bytes` name, an `ArchiveMember`)
-SHALL raise `ArchiveyUsageError`: answering `default` for it would report a member
-that exists as absent. `open()` refuses a `bytes` name the same way; it accepts an
-`ArchiveMember`, which `get()` does not, because `get()` looks up by name. For a
-no-scan peek use `members_report_if_available()`.
+`get()` looks up by normalized name; duplicates → the **current** copy (`is_current`,
+the sequential extraction winner): the last listed, except where a format's index
+decides otherwise (`format-zip`, "List ZIP members in data order"). On `streaming=True`
+SHALL raise `ArchiveyUsageError` regardless of loaded index. A `name` that is not a
+`str` (a `bytes` name, an `ArchiveMember`) SHALL raise `ArchiveyUsageError`: answering
+`default` for it would report a member that exists as absent. `open()` refuses a `bytes`
+name the same way; it accepts an `ArchiveMember`, which `get()` does not, because
+`get()` looks up by name. For a no-scan peek use `members_report_if_available()`.
 
 `member in reader` is identity membership (yielded by this reader), O(1), any mode.
 Non-`ArchiveMember` (notably a name string) SHALL raise `TypeError` pointing to
@@ -967,7 +968,8 @@ member (extraction recovers — see `format-tar`); streaming cannot resolve forw
 and fails per `OnError`. Modes SHALL agree on hardlink resolution for the same
 archive.
 
-**Symlinks:** RA → last matching target overall; streaming → latest seen so far
+**Symlinks:** RA → the current matching target (the last overall, except where
+`get()` says otherwise); streaming → latest seen so far
 (forward stays `link_target_member is None`). Forward-visibility difference is
 inherent to a single pass.
 
@@ -1022,7 +1024,7 @@ that one `open()` operation.
 | Hardlink `/b` → `/a`, archive holds `/a` | Resolves to the `/a` member |
 | Hardlink → `../a` or `/../a`, archive holds a member of that name | Resolves to that member |
 | Duplicate names, hardlink | Most recent occurrence strictly before the link |
-| Duplicate names, symlink (RA) | Last occurrence overall |
+| Duplicate names, symlink (RA) | The current occurrence (the last overall, except as for `get()`) |
 | Hardlink source only later | No target in either mode, in every format (`LinkTargetNotFoundError`): a hardlink refers to an earlier member, as `tar(1)` and `unrar` treat it (`format-tar`, `format-rar`) |
 | Two distinct same-named members on one chain | Not a cycle (id-based tracking) |
 

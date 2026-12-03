@@ -168,7 +168,9 @@ version that's safe to show.
 An archive can hold several members with the same name. Some tools update an archive by adding the
 new version of a file at its end and leaving the old one in place, as `tar --append` does, and RAR
 and ISO can keep old versions on purpose. All of them are listed. The last one is the current
-version: its `member.is_current` is `True`, and the earlier ones have `False`. `get`, `open` and
+version: its `member.is_current` is `True`, and the earlier ones have `False`. A ZIP is the
+exception when its central directory lists the copies in another order than their data: members are
+listed in data order, and the copy the directory lists last is the current one. `get`, `open` and
 `read` with a name use the current version, since that's the file the archive's own tool would give
 you. `extract_all` writes only the current version and reports the others as
 `ExtractionStatus.SUPERSEDED`.

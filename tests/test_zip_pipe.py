@@ -12,7 +12,9 @@ import contextlib
 import dataclasses
 import io
 import random
+import stat
 import struct
+import warnings
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
@@ -1683,6 +1685,99 @@ def test_a_refused_member_ends_the_listing_after_the_members_before_it(
         for member, _stream in reader.stream_members():
             names.append(member.name)
     assert names == ["a.txt", "b.txt"]
+
+
+@pytest.mark.parametrize("directory", [(0, 2, 1), (0, 1, 2)], ids=["out", "in"])
+def test_a_copy_past_the_listing_limit_supersedes_no_kept_copy(
+    directory: tuple[int, ...],
+) -> None:
+    """The directory makes the second copy of ``same`` current, but the listing limit
+    stops the pass before it is kept: the first copy, the only one kept, stays
+    current, as when the directory is in data order."""
+    hand = _Hand()
+    hand.local(b"same", b"first")
+    hand.local(b"same", b"second")
+    hand.local(b"b", b"x")
+    config = archivey.ArchiveyConfig(
+        listing_limits=ListingLimits(max_metadata_bytes=12)
+    )
+    yielded = []
+    with (
+        archivey.open_archive(
+            io.BytesIO(hand.directory(*directory)), streaming=True, config=config
+        ) as reader,
+        pytest.raises(ResourceLimitError, match="max_metadata_bytes"),
+    ):
+        for member, _stream in reader.stream_members():
+            yielded.append(member)
+    assert [(m.name, m.size, m.is_current) for m in yielded] == [("same", 5, True)]
+
+
+@pytest.mark.parametrize("info_first", [True, False], ids=["info-first", "list-first"])
+def test_the_held_text_stop_is_the_same_for_the_count_and_the_listing(
+    info_first: bool,
+) -> None:
+    """Three entries whose held text passes ``max_metadata_bytes`` at the third: the
+    count is unknown whether ``info`` is read before the listing or after it, and
+    the members listed before the stop read."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in "xyz":
+            info = zipfile.ZipInfo(name)
+            info.extra = b"UT" + struct.pack("<HBI", 5, 1, 1577836800)
+            zf.writestr(info, name.encode())
+    config = archivey.ArchiveyConfig(
+        listing_limits=ListingLimits(max_metadata_bytes=25)
+    )
+    read = {}
+    with archivey.open_archive(
+        io.BytesIO(buf.getvalue()), streaming=True, config=config
+    ) as reader:
+        counts = [reader.info.member_count] if info_first else []
+        with pytest.raises(ResourceLimitError, match="max_metadata_bytes"):
+            for member, stream in reader.stream_members():
+                assert stream is not None
+                read[member.name] = stream.read()
+        counts.append(reader.info.member_count)
+    assert set(counts) == {None}
+    assert read == {"x": b"x", "y": b"y"}
+
+
+def _with_directory_reversed(data: bytes) -> bytes:
+    """``data``, a ZIP with no comment, its central directory records in reverse."""
+    eocd = data.rindex(b"PK\x05\x06")
+    cd_size, cd_offset = struct.unpack_from("<II", data, eocd + 12)
+    records = []
+    at = cd_offset
+    while at < cd_offset + cd_size:
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", data, at + 28)
+        end = at + 46 + name_len + extra_len + comment_len
+        records.append(data[at:end])
+        at = end
+    return data[:cd_offset] + b"".join(reversed(records)) + data[eocd:]
+
+
+def test_a_symlink_to_a_repeated_name_reads_the_current_copy() -> None:
+    """``dup``, a symlink to it, then ``dup`` again, the directory in reverse: the
+    directory makes the first copy current, and a lookup by name and the symlink
+    both read it, though it is listed first."""
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # zipfile: duplicate name
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("dup", b"first")
+            link = zipfile.ZipInfo("link")
+            link.create_system = 3
+            link.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(link, b"dup")
+            zf.writestr("dup", b"last")
+    with archivey.open_archive(
+        io.BytesIO(_with_directory_reversed(buf.getvalue()))
+    ) as reader:
+        listed = [(m.name, m.is_current) for m in reader.members()]
+        assert listed == [("dup", True), ("link", True), ("dup", False)]
+        assert reader.read("dup") == b"first"
+        assert reader.read("link") == b"first"
 
 
 @pytest.mark.parametrize("read", _READS)

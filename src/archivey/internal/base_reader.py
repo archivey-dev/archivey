@@ -4251,7 +4251,8 @@ class BaseArchiveReader(ArchiveReader):
         directory members carry a trailing ``/`` in their names, so both forms are
         tried. With ``before_id``, only members listed before that id count.
 
-        A symlink takes the last entry of the bare name, then of the ``/`` spelling.
+        A symlink takes the current entry of the bare name (``_last_by_exact_name``),
+        then of the ``/`` spelling.
 
         A hard link is always bounded by its own id, so a caller passes no other
         ``before_id`` for one. It takes the latest entry listed before itself, across
