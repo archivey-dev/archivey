@@ -14,10 +14,11 @@ window that the callback's own calls open (a reader the callback opens) still wo
 
 The module also says whose refusal an exception is, for code that recovers from
 archivey's own limits (:func:`is_own_refusal`): :func:`own_refusal` stamps a refusal of
-archivey's shared listing and decoder limits with the nest of readers whose limits
-made it. Marks on an exception (:func:`set_mark`) are kept in its own ``__dict__``, read
-and written without any attribute hook of its type, so a caller's exception
-propagates as itself (review C14, C17 on #1889).
+archivey's shared listing and decoder limits with the refusal stamp of the reader
+whose limits made it (``NestDraws.refusal_stamp``: one per reader the caller opens,
+shared with the readers archivey opens inside it). Marks on an exception
+(:func:`set_mark`) are kept in its own ``__dict__``, read and written without any
+attribute hook of its type, so a caller's exception propagates as itself (review C14, C17 on #1889).
 """
 
 from __future__ import annotations

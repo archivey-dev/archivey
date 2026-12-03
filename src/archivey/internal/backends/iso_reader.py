@@ -204,7 +204,7 @@ class _ParseBudget:
 
     def __init__(self, limits: ListingLimits, stamp: object | None) -> None:
         self._limits = limits
-        # What its refusals are stamped with: the reader's nest's refusal stamp
+        # What its refusals are stamped with: the reader's refusal stamp
         # (``callback_scope.own_refusal``).
         self._stamp = stamp
         # Members per tree: ``iso9660.PRIMARY_TREE``, ``JOLIET_TREE`` or ``_UDF_TREE``.

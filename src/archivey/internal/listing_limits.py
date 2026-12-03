@@ -483,7 +483,8 @@ def check_metadata_budget(
 
     ``None`` disables the check. ``detail`` names what was weighed; it goes in the
     parentheses after the limit, so every refusal of this limit reads the same way.
-    ``owner`` is the nest the refusal is stamped with (:func:`metadata_limit_error`).
+    ``owner`` is the reader's refusal stamp the refusal carries
+    (``NestDraws.refusal_stamp``, :func:`metadata_limit_error`).
     """
     check_metadata_bytes(limits.max_metadata_bytes, nbytes, detail=detail, owner=owner)
 

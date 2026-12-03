@@ -103,8 +103,8 @@ def refuse_past_archive_ratio(
 ) -> None:
     """Raise :class:`AlwaysStopResourceLimitError` when ``total`` decoded bytes break
     the archive-wide ratio (:func:`archive_ratio_refusal`, with ``limits``' fields),
-    stamped with ``owner``, the account of the reader's nest
-    (``callback_scope.own_refusal``).
+    stamped with ``owner``, the reader's refusal stamp
+    (``NestDraws.refusal_stamp``, ``callback_scope.own_refusal``).
 
     ``counted`` says what ``total`` counts, for the message. One place for the step the
     archive-wide guards share: a compressed container's decode, member reads, and a
@@ -171,7 +171,8 @@ class BombTracker:
         )
         # The reader's draws on its nest, which counts this extraction as one pass.
         self._nest = getattr(source, "_nest", None)
-        # What its refusals are stamped with: the nest's account (``own_refusal``).
+        # What its refusals are stamped with: the reader's refusal stamp
+        # (``NestDraws.refusal_stamp``, ``own_refusal``).
         self._owner = None if self._nest is None else self._nest.refusal_stamp
         self._max_entries = max_entries
         self._entry_count = 0
