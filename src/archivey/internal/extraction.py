@@ -1596,7 +1596,8 @@ class ExtractionCoordinator:
         member as its local header names it (``_check_local_name``). A member they
         refuse is not staged; the refusal stops the run at once where ``abort_on``
         or ``OnError.STOP`` stops on it, and waits for placement otherwise; the data
-        of a refused empty FILE is still read (``_verify_unstaged``). A FILE, empty or
+        of a refused FILE that may be empty (size 0, or not known yet) is still
+        checked (``_verify_unstaged``). A FILE, empty or
         not (an empty file's data still has a CRC and a decoder to verify), is then
         written to the staging directory, counted toward the bomb limits as any write
         is. A failure while it is written stops an ``OnError.STOP`` run at once, and
