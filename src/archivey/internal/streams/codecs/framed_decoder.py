@@ -8,6 +8,7 @@ data by its start (:data:`StreamStart`).
 
 from __future__ import annotations
 
+import math
 import os
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -173,9 +174,9 @@ def _magic_state(data: bytes, magic: StreamMagic) -> bool | None:
 MAX_HELD_BLOCKS = 64
 
 # The most memory a plugin codec's block state may take
-# (``plugin_block_state_problem``). The seek table keeps at most ``MAX_SEEK_POINTS``
-# points, so a state's size bounds what the table can hold for a codec's states,
-# whatever the data.
+# (``plugin_block_state_problem``). The seek table also charges the states it holds
+# against ``MAX_BLOCK_STATE_BYTES`` in total, so what it keeps for a codec's states
+# stays bounded whatever the data.
 MAX_PLUGIN_BLOCK_STATE_BYTES = 256
 # What CPython (64-bit) spends on each kind of value, before its contents; ``None``
 # and the bools are shared objects and cost only the slot that holds them. Constants,
@@ -192,17 +193,27 @@ _FLOAT_BYTES = 24
 
 
 def plugin_block_state_problem(state: object) -> str | None:
-    """Why a plugin codec's ``BlockStart.state`` is refused, or ``None``.
+    """Why a plugin codec's ``BlockStart.state`` is refused, or ``None``
+    (:func:`weigh_plugin_block_state`)."""
+    problem = weigh_plugin_block_state(state)
+    return problem if isinstance(problem, str) else None
+
+
+def weigh_plugin_block_state(state: object) -> int | str:
+    """The memory a plugin codec's ``BlockStart.state`` is charged, or why it is
+    refused.
 
     The state must be ``None``, a ``bool``, ``int``, ``float``, ``str`` or ``bytes``, or
     a tuple of those (nested tuples too), taking at most
     :data:`MAX_PLUGIN_BLOCK_STATE_BYTES` of memory, charged at least as CPython spends
     it: a tuple 40 bytes and 8 a slot, an ASCII ``str`` 49 plus its length, any other
     ``str`` 80 plus 4 a character, a ``bytes`` 33 plus its length, an ``int`` 28 plus 4
-    per 30 bits, a ``float`` 24, ``None`` and the bools nothing. A tuple's slots are
+    per 30 bits, a ``float`` 24, ``None`` and the bools nothing. A NaN ``float`` is
+    refused, since it is not equal to itself. A tuple's slots are
     charged before its items are looked at, so a long one is refused at once. Plain
     values pickle and copy, as ``CodecCall`` must, and the bound keeps what core retains
-    for a plugin's blocks small, since the seek table cannot see inside a state.
+    for a plugin's blocks small, since the seek table cannot see inside a state. The
+    seek table charges the weight against ``MAX_BLOCK_STATE_BYTES`` too.
     """
     weight = 0
     pending = [state]
@@ -227,6 +238,10 @@ def plugin_block_state_problem(state: object) -> str | None:
         elif isinstance(value, int) and kind is int:
             weight += _INT_BYTES + 4 * -(-value.bit_length() // 30)
         elif isinstance(value, float) and kind is float:
+            # A NaN is not equal to itself, so two decodes of one block would
+            # disagree and the seek table would call an honest file corrupt.
+            if math.isnan(value):
+                return "state must not hold a NaN float"
             weight += _FLOAT_BYTES
         else:
             return (
@@ -238,7 +253,7 @@ def plugin_block_state_problem(state: object) -> str | None:
                 f"state must take at most {MAX_PLUGIN_BLOCK_STATE_BYTES} bytes of "
                 "memory"
             )
-    return None
+    return weight
 
 
 class FramedDecoder(BaseDecoder):
@@ -584,8 +599,9 @@ class FramedDecoder(BaseDecoder):
             return []
         # Drained even without an index, so a read that keeps no points holds none.
         starts: list[BlockStart] = report()
+        charges = []
         for block in starts:
-            self._check_block(block)
+            charges.append(self._check_block(block))
             self._reported_end = max(
                 self._reported_end, self._stream_dec + block.output_offset
             )
@@ -593,11 +609,11 @@ class FramedDecoder(BaseDecoder):
             return []
         points: list[SeekPoint] = []
         held = self._held_blocks
-        for block in starts:
+        for block, charge in zip(starts, charges, strict=True):
             point = SeekPoint(
                 self._stream_dec + block.output_offset,
                 self._stream_comp + block.input_offset,
-                BlockState(block.state),
+                BlockState(block.state, charge),
             )
             if point.decompressed_offset <= self._start_dec:
                 continue
@@ -636,13 +652,15 @@ class FramedDecoder(BaseDecoder):
             )
         self._held_blocks.clear()
 
-    def _check_block(self, block: BlockStart) -> None:
+    def _check_block(self, block: BlockStart) -> int:
         """Refuse a reported block whose input offset is not in the input fed so far,
         whose output offset is not a non-negative ``int`` (a block may start past the
         output a capped call returned), or, for a plugin codec, whose state is not a
-        small plain value."""
+        small plain value. Returns what the seek table charges for the state: its
+        weight for a plugin codec, else 0."""
         fed = self._fed_end - self._stream_comp
         problem = None
+        charge = 0
         # Only the field and the rule go in the message: a rejected value's repr may
         # be long, or raise.
         if type(block) is not BlockStart:
@@ -655,11 +673,16 @@ class FramedDecoder(BaseDecoder):
         elif type(block.output_offset) is not int or block.output_offset < 0:
             problem = "output_offset must be a non-negative int"
         elif self._plugin_states:
-            problem = plugin_block_state_problem(block.state)
+            weight = weigh_plugin_block_state(block.state)
+            if isinstance(weight, str):
+                problem = weight
+            else:
+                charge = weight
         if problem is not None:
             raise ArchiveyUsageError(
                 f"{self._codec_name}: block_starts() reported a bad block: {problem}"
             )
+        return charge
 
     def _end_input(self) -> None:
         """Tell the decompressor, when it has an ``end_input()``, that the input ended.

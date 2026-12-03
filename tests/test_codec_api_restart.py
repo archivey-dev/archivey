@@ -309,6 +309,8 @@ class _BadReportHandler(BlockHandler):
         {"state": _NoRepr()},
         {"state": "\U0001f600" * 60},
         {"state": (1, ("x" * 300,))},
+        {"state": float("nan")},
+        {"state": (1, (float("nan"),))},
     ],
     ids=[
         "negative input",
@@ -324,6 +326,8 @@ class _BadReportHandler(BlockHandler):
         "state that fails to print",
         "non-BMP str state",
         "long nested state",
+        "NaN state",
+        "nested NaN state",
     ],
 )
 @pytest.mark.parametrize("seekable", [True, False], ids=["seekable", "forward"])

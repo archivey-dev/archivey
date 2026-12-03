@@ -338,9 +338,17 @@ class BlockState:
     from. It tells a block, whose state may be ``None``, from the start of a further
     stream, which needs no restart. Defined here, beside the seek table that compares
     two decoded block points (``_resolve_same_offset_collision``); a codec imports it
-    from ``framed_decoder``."""
+    from ``framed_decoder``. ``charge`` is the memory a plugin codec's state is charged
+    against :data:`MAX_BLOCK_STATE_BYTES` (0 for core's own codecs); it is not part of
+    the state, and two points compare equal whatever their charges."""
 
     state: Hashable
+    charge: int = field(default=0, compare=False)
+
+
+def _state_charge(state: object) -> int:
+    """The memory a point's state is charged as a plugin block state; 0 for any other."""
+    return state.charge if isinstance(state, BlockState) else 0
 
 
 def _same_state(a: object, b: object) -> bool:
@@ -779,6 +787,14 @@ MAX_SEEK_POINTS = 1 << 18
 # offered. 32 MiB holds about 800 snapshots, one per MiB of output up to about 800 MiB.
 MAX_SNAPSHOT_BYTES = 32 << 20
 
+# The most memory the seek table holds in plugin codecs' block states
+# (:attr:`BlockState.charge`). Each state is small (``framed_decoder``'s
+# ``MAX_PLUGIN_BLOCK_STATE_BYTES``), but one per block across ``MAX_SEEK_POINTS`` points
+# could still double what the table holds. Passing it thins those blocks alone, doubling
+# their spacing until their states hold half of it, and later blocks keep that spacing.
+# 16 MiB holds 65,536 of the largest states, or about 500,000 small ints.
+MAX_BLOCK_STATE_BYTES = 16 << 20
+
 
 class SnapshotState(Protocol):
     """A :class:`SeekPoint` state that is a copy of a decoder's whole state.
@@ -1159,6 +1175,9 @@ class DecompressorStream(ReadOnlyIOStream):
         # kept between snapshots once they passed MAX_SNAPSHOT_BYTES (_thin_snapshots).
         self._snapshot_bytes = 0
         self._snapshot_spacing = 0
+        # The same for plugin block states (MAX_BLOCK_STATE_BYTES, _thin_block_states).
+        self._block_state_bytes = 0
+        self._block_state_spacing = 0
         # The table's points by compressed offset, kept while the table holds index
         # points, to find where the index and the decode disagree (_contradicts). It
         # holds only points the table holds (_note_kept), so it is bounded like the
@@ -1325,6 +1344,12 @@ class DecompressorStream(ReadOnlyIOStream):
                 point, max(point.state.min_gap, self._snapshot_spacing)
             ):
                 continue
+            if (
+                self._block_state_spacing
+                and _state_charge(point.state)
+                and self._too_close(point, self._block_state_spacing)
+            ):
+                continue
             if point < self._seek_points[-1]:
                 i = bisect.bisect_left(self._seek_points, point)
                 if i < len(self._seek_points) and self._seek_points[i] == point:
@@ -1342,6 +1367,8 @@ class DecompressorStream(ReadOnlyIOStream):
                 self._thin_seek_table()
             if self._snapshot_bytes > MAX_SNAPSHOT_BYTES:
                 self._thin_snapshots()
+            if self._block_state_bytes > MAX_BLOCK_STATE_BYTES:
+                self._thin_block_states()
 
     def _contradicts(self, point: SeekPoint) -> SeekPoint | None:
         """The table's point that ``point`` proves the index wrong against, if any.
@@ -1366,10 +1393,13 @@ class DecompressorStream(ReadOnlyIOStream):
         return None
 
     def _note_kept(self, old: SeekPoint | None, new: SeekPoint) -> None:
-        """Keep ``_claims`` and ``_snapshot_bytes`` in step with the table: ``new`` was
-        added, in place of ``old`` when one is given."""
+        """Keep ``_claims``, ``_snapshot_bytes`` and ``_block_state_bytes`` in step with
+        the table: ``new`` was added, in place of ``old`` when one is given."""
         self._snapshot_bytes += _held_bytes(new.state) - (
             _held_bytes(old.state) if old is not None else 0
+        )
+        self._block_state_bytes += _state_charge(new.state) - (
+            _state_charge(old.state) if old is not None else 0
         )
         claims = self._claims
         if claims is None:
@@ -1453,10 +1483,14 @@ class DecompressorStream(ReadOnlyIOStream):
             self._seek_points, lambda p: p.decompressed_offset, self._min_spacing
         )
         self._recount_after_thinning()
-        message = (
+        self._report_thinned(
             f"{self._codec_name} seek table passed {MAX_SEEK_POINTS} entries; kept "
             "a spaced subset, so seeks may decode further"
         )
+
+    def _report_thinned(self, message: str) -> None:
+        """Report that the table dropped points the file offered: emitted once per
+        stream, while the policy applies to every thinning."""
         context = SeekIndexContext(
             codec=self._codec_name, scan="seek_table", error_type=SEEK_TABLE_THINNED
         )
@@ -1478,11 +1512,13 @@ class DecompressorStream(ReadOnlyIOStream):
         )
 
     def _recount_after_thinning(self) -> None:
-        """Bring ``_claims`` and ``_snapshot_bytes`` back in step with a thinned table."""
+        """Bring ``_claims``, ``_snapshot_bytes`` and ``_block_state_bytes`` back in
+        step with a thinned table."""
         if self._claims is not None:
             # The points the table dropped are no longer compared (_contradicts).
             self._claims = {p.compressed_offset: p for p in self._seek_points}
         self._snapshot_bytes = sum(_held_bytes(p.state) for p in self._seek_points)
+        self._block_state_bytes = sum(_state_charge(p.state) for p in self._seek_points)
 
     def _thin_snapshots(self) -> None:
         """Bring the table's snapshots past :data:`MAX_SNAPSHOT_BYTES` down to half of it.
@@ -1492,17 +1528,40 @@ class DecompressorStream(ReadOnlyIOStream):
         snapshots keep it (``add_seek_points``). Every other point stays, and every
         point resumes on its own, so any subset is safe.
         """
+        self._snapshot_spacing = self._thin_charged(
+            _held_bytes, MAX_SNAPSHOT_BYTES, self._snapshot_spacing
+        )
+
+    def _thin_block_states(self) -> None:
+        """Bring the table's plugin block states past :data:`MAX_BLOCK_STATE_BYTES`
+        down to half of it, as :meth:`_thin_snapshots` does for snapshots, and report
+        it like the entry cap: these are points the file offered."""
+        self._block_state_spacing = self._thin_charged(
+            _state_charge, MAX_BLOCK_STATE_BYTES, self._block_state_spacing
+        )
+        self._report_thinned(
+            f"{self._codec_name} seek table passed {MAX_BLOCK_STATE_BYTES} bytes of "
+            "block states; kept a spaced subset, so seeks may decode further"
+        )
+
+    def _thin_charged(
+        self, charge: Callable[[object], int], cap: int, spacing: int
+    ) -> int:
+        """Drop points with a ``charge`` until their charges total at most half of
+        ``cap``: each is kept when it is at least a spacing past the last one kept,
+        and the spacing doubles until they fit. Points without a charge stay. Returns
+        the spacing, which later charged points keep."""
         points = self._seek_points
-        snapshots = [p for p in points if _held_bytes(p.state)]
-        spacing = max(self._snapshot_spacing, 1)
-        kept = snapshots
-        while sum(_held_bytes(p.state) for p in kept) > MAX_SNAPSHOT_BYTES // 2:
+        charged = [p for p in points if charge(p.state)]
+        spacing = max(spacing, 1)
+        kept = charged
+        while sum(charge(p.state) for p in kept) > cap // 2:
             spacing *= 2
-            kept = spaced_subset(snapshots, lambda p: p.decompressed_offset, spacing)
-        self._snapshot_spacing = spacing
+            kept = spaced_subset(charged, lambda p: p.decompressed_offset, spacing)
         keep = {id(p) for p in kept}
-        points[:] = [p for p in points if not _held_bytes(p.state) or id(p) in keep]
+        points[:] = [p for p in points if not charge(p.state) or id(p) in keep]
         self._recount_after_thinning()
+        return spacing
 
     def _resolve_same_offset_collision(self, index: int, point: SeekPoint) -> None:
         """Skip duplicates; allow forward refinement / richer-state merge; else error.
@@ -1568,11 +1627,21 @@ class DecompressorStream(ReadOnlyIOStream):
 
     def _raise_disagreement(self, existing: SeekPoint, point: SeekPoint) -> NoReturn:
         """Raise for two seek points at one output offset that cannot both hold."""
+        where = (
+            f"starts at compressed offset "
+            f"{self._source_origin + existing.compressed_offset}"
+        )
+        if point.compressed_offset != existing.compressed_offset:
+            where += (
+                " and also at compressed offset "
+                f"{self._source_origin + point.compressed_offset}"
+            )
+        else:
+            # Same offsets: the states differ.
+            where += " with one state and also with another state"
         raise CorruptionError(
             f"The {self._index_source()} and the data do not agree. Output offset "
-            f"{point.decompressed_offset} starts at compressed offset "
-            f"{self._source_origin + existing.compressed_offset} and also at "
-            f"compressed offset {self._source_origin + point.compressed_offset}. "
+            f"{point.decompressed_offset} {where}. "
             "The file is damaged or was made to mislead a seek. "
             f"Seek points: {existing!r} and {point!r}"
         )

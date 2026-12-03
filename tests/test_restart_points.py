@@ -18,6 +18,7 @@ import pytest
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
+from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
 from archivey.internal.streams.codecs.framed_decoder import (
     MAX_HELD_BLOCKS,
@@ -383,3 +384,60 @@ def test_blocks_whose_output_came_in_the_same_call_are_not_capped() -> None:
     out = decoder.feed(_blocks(*parts))
     assert out.data == b"".join(parts)
     assert [p.decompressed_offset for p in out.points] == list(range(1, len(parts)))
+
+
+class _RenumberingDecompressor(_BlockDecompressor):
+    """Numbers its blocks from 100 on every decode after the first: the same blocks,
+    at the same offsets, with other states."""
+
+    decodes: ClassVar[int] = 0
+
+    def __init__(self, restart: BlockStart | None, **kwargs: Any) -> None:
+        super().__init__(restart, **kwargs)
+        type(self).decodes += 1
+        if type(self).decodes > 1:
+            self._number += 100
+
+
+class _RenumberingCodec(_ToyCodec):
+    @override
+    def decompressor(self, params: CodecParams, config: StreamConfig) -> Any:
+        del config
+        return _RenumberingDecompressor(params.restart)
+
+
+def test_two_decodes_that_give_a_block_another_state_say_so() -> None:
+    """A block that a second decode reports at the same offsets with another state
+    raises, and the message names the state, not the offsets, as what differs."""
+    raw = _blocks(b"abc", b"defg", b"hi")
+    _RenumberingDecompressor.decodes = 0
+    with _open(_RenumberingCodec(), raw) as stream:
+        assert stream.read() == b"abcdefghi"
+        stream.seek(0)
+        with pytest.raises(CorruptionError, match="another state") as caught:
+            stream.read()
+    assert "also at compressed offset" not in str(caught.value)
+
+
+class _PluginStateCodec(_ToyCodec):
+    """The toy codec with its block states checked and charged as a plugin's are."""
+
+    plugin_block_states = True
+
+
+def test_plugin_block_states_in_the_seek_table_stay_within_a_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The seek table charges a plugin's block states against a fixed total, keeps a
+    spaced subset of their blocks past it, and seeks still give the right bytes."""
+    monkeypatch.setattr(decompressor_stream, "MAX_BLOCK_STATE_BYTES", 20 * 32)
+    parts = [bytes([65 + i % 26]) for i in range(200)]
+    expected = b"".join(parts)
+    with _open(_PluginStateCodec(), _blocks(*parts)) as stream:
+        assert stream.read() == expected
+        charged = [p.state for p in stream._seek_points if p.state is not None]
+        assert sum(s.charge for s in charged) <= 20 * 32
+        assert 0 < len(charged) < len(parts) - 1
+        for pos in (199, 150, 7, 120, 0, 63):
+            stream.seek(pos)
+            assert stream.read(5) == expected[pos : pos + 5]
