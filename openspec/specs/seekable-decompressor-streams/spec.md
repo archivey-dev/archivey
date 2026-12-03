@@ -609,9 +609,15 @@ decoded point is kept (an empty lzip member makes such a pair in an honest file)
 ### Requirement: Unix-compress uses CLEAR seek points
 
 When seekability is declared and the compressed source is seekable, the system
-SHALL register `SeekPoint`s at stream start (after the 3-byte `.Z` header) and at
-each LZW CLEAR realignment. A seek SHALL resume from the nearest preceding
-seek point with an empty dictionary and MUST NOT emit
+SHALL register a `SeekPoint` at each LZW CLEAR realignment, as a block the `.Z`
+codec reports (`RestartableDecompressor`) with the header's maximum code width and
+block mode as its state. A seek before the first CLEAR SHALL decode from the start of
+the stream. In a 9-bit stream the state SHALL also carry the layout the table took
+when it first filled, since a decoder restarted after that fill cannot probe it again,
+and every decode reports the same state for a block: a CLEAR passed before that layout
+is known SHALL be held, at most 64 at a time, and reported once it is known, or at the
+end with no layout when the table never fills. A seek SHALL resume from the nearest
+preceding seek point with an empty dictionary and MUST NOT emit
 `STREAM_REWIND_REDECOMPRESSES`.
 
 Forward decode SHALL NOT call `seek` on the compressed source: CLEAR bit-block
@@ -640,6 +646,7 @@ Unknown reserved header flag bits (`0x60` in the third header byte) SHALL raise
 | --- | --- |
 | Seekable `.Z`, `seekable=True`, seek backward across a CLEAR | Resumes from CLEAR/`SeekPoint`; no rewind diagnostic |
 | Seekable `.Z`, `seekable=False` | Forward-only; no CLEAR table retained |
+| 9-bit `.Z` with CLEARs before and after its table first fills, read in any chunk sizes, seek backward | The same CLEAR seek points, each with the same state, whatever the chunks; a seek resumes at one |
 | Non-seekable `.Z` pipe, forward read | Decompresses; `seekable()` false |
 | Truncated `.Z` with nonzero leftover bits | Yields available bytes; next `read()` raises `TruncatedError` |
 | Truncated `.Z` cut inside the padding after a CLEAR | Yields available bytes; next `read()` raises `TruncatedError` |
