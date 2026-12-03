@@ -21,14 +21,17 @@ failed unit to the next segment are one ``ARCHIVE_REGION_SKIPPED`` with
 the input ends, that record runs to the end.
 
 **What it costs** (design §7). The codec's input is searched once per layer, forward
-only: the search position of the input's layer is ``SalvageState``'s, so a second
-search starts where the first one stopped. The bytes the finder examines and the input
-each trial decode reads count against ``SalvageLimits.max_search_bytes``; a trial that
-fails late is the one place a byte can count twice (the maintainer's ruling on Open
-question 2). The trial's output counts toward the listing's decoded bytes through
-``draw``, the caller's tally: a limit error there ends the search with that error, as
-any limit ends a listing. A trial decodes a segment's first unit, which the segment's
-read decodes again: a decoder's state cannot be kept or copied.
+only: the search position of the input's layer is ``SalvageState``'s, so a second search
+starts where the first one stopped. The bytes the finder examines and the input each
+trial decode is fed count against ``SalvageLimits.max_search_bytes`` (the maintainer's
+ruling on Open question 2). So a byte the finder examined counts again in each trial
+that is fed it: a trial is fed 4 KiB first and twice as much each call after (64 KiB at
+most), so one that fails in its first bytes, as a false candidate usually does, charges
+a few KiB, and one that fails late charges what it decoded. The trial's output counts
+toward the listing's decoded bytes through ``draw``, the caller's tally: a limit error
+there ends the search with that error, as any limit ends a listing. A trial decodes a
+segment's first unit, which the segment's read decodes again: a decoder's state cannot
+be kept or copied.
 
 **Decoders** (design §11). Segments and trials use archivey's own decode of the codec
 (bzip2 one block at a time), never an accelerator, which decodes a whole stream from
@@ -86,7 +89,10 @@ __all__ = [
 # unit after a damaged one is usually close: a bzip2 block is at most about 1 MB of
 # input.
 _FIRST_WINDOW = 64 << 10
-# The input one trial decode call is fed.
+# The input a trial decode is fed first, and the most one call is fed: each call
+# after the first doubles it. A false candidate usually fails in its first bytes
+# (``bz2`` refuses its tables), so a trial charges the search budget little for it.
+_TRIAL_FIRST_CHUNK = 4 << 10
 _TRIAL_CHUNK = 64 << 10
 
 
@@ -341,6 +347,7 @@ class _Bzip2Segments:
             restart=restart,
         )
         fed = 0
+        chunk_size = _TRIAL_FIRST_CHUNK
         ended = False
         try:
             while True:
@@ -348,10 +355,11 @@ class _Bzip2Segments:
                 if decomp.needs_input:
                     if ended:
                         return Trial(None, fed)
-                    room = _TRIAL_CHUNK if max_input is None else max_input - fed
+                    room = chunk_size if max_input is None else max_input - fed
                     if room <= 0:
                         return Trial(None, fed, limit_reached=True)
-                    chunk = read_at(start + fed, min(_TRIAL_CHUNK, room))
+                    chunk = read_at(start + fed, min(chunk_size, room))
+                    chunk_size = min(2 * chunk_size, _TRIAL_CHUNK)
                     fed += len(chunk)
                     if not chunk:
                         decomp.end_input()

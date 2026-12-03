@@ -230,7 +230,8 @@ class Bzip2BlockDecompressor:
         # The start of the last block begun, a block that failed included, until the
         # stream ends cleanly (``unit_start``).
         self._unit_bit: int | None = None
-        # A bit at or before the end of the block ``_recover_block`` decoded last.
+        # A bit before the end of the block ``_recover_block`` decoded last: where
+        # the byte, or the slice, that completed it starts (``unit_start``).
         self._recovered_end = 0
         # Output checked and not handed out yet.
         self._ready = memoryview(b"")
@@ -270,10 +271,11 @@ class Bzip2BlockDecompressor:
     def unit_start(self) -> int | None:
         """Where the unit being decoded starts, as a bit counted as the input positions
         are: after a call raised, the unit that failed. That is the last block begun,
-        or, for a damaged marker after a whole block, the first bit of the byte that
-        block ends in (the marker starts there or after). ``None`` before the first
-        block marker (a damaged stream header) and once the stream ended cleanly.
-        Salvage searches for the next segment after it
+        or, for a damaged marker after a whole block, a bit before that marker: at most
+        8 bits before it when ``_recover_block`` fed the block's end a byte at a time,
+        at most one ``_RECOVER_SLICE`` before it when a slice ended it. ``None`` before
+        the first block marker (a damaged stream header) and once the stream ended
+        cleanly. Salvage searches for the next segment after it
         (``FramedDecoder.damaged_unit_bit``)."""
         return self._unit_bit
 
@@ -469,8 +471,8 @@ class Bzip2BlockDecompressor:
             if out is None:
                 raise
             self._end_block(out)
-            # The unit that failed is the damaged marker after the block, at or after
-            # the first bit of the byte the block ends in (``_recover_block``).
+            # The unit that failed is the damaged marker after the block, which starts
+            # after ``_recovered_end`` (``_recover_block``, ``unit_start``).
             self._unit_bit = self._recovered_end
             raise
 

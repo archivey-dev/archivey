@@ -168,14 +168,15 @@ lost start, §10).
 | LZ4 | frame | magic `04 22 4d 18`, version `01`, the header checksum byte | block checksums, the content checksum, when the frame has them | none |
 | LZ4 | independent block | (inside a frame whose flags set block independence) | its block checksum, when the frame has them | the failed block's size field |
 
-- **bzip2.** A resumed segment uses `Bzip2BlockStart(bit, 9, combined=None,
-  unchecked_end=True)`: level 9 accepts every block size, and the block CRC is the
-  check. A block right after a byte-aligned `BZh` header starts its segment at that
-  header instead, decoded as a stream from its start, whose combined CRC is checked
-  (a concatenated file's next stream). At the end of a resumed stream the combined CRC
-  cannot be checked, since it folds in the lost blocks. The decode goes on into the next stream of
-  a concatenated file (pbzip2), whose combined CRC is checked as usual. The output of a
-  block whose CRC fails is dropped, as today.
+- **bzip2.** A resumed segment uses
+  `Bzip2BlockStart(bit, 9, combined=None, unchecked_end=True)`: level 9 accepts every
+  block size, and the block CRC is the check. A block right after a byte-aligned `BZh`
+  header starts its segment at that header instead, decoded as a stream from its start,
+  whose combined CRC is checked (a concatenated file's next stream). At the end of a
+  resumed stream the combined CRC cannot be checked, since it folds in the lost blocks.
+  The decode goes on into the next stream of a concatenated file (pbzip2), whose
+  combined CRC is checked as usual. The output of a block whose CRC fails is dropped, as
+  today.
 - **xz block finder: any byte, not 4-byte steps.** LZMA2 is the last filter of every
   xz block liblzma writes or reads, so its three filter-flag bytes end the header's
   filter list. The header's size byte puts its end at the next 4-byte boundary after
@@ -402,8 +403,10 @@ under it as follows:
   finder examines count once against `max_search_bytes`.
 - **Trial decodes.** The input fed to a trial decode counts against `max_search_bytes`.
   A trial that passes is the next segment's first unit and claims it. A trial that
-  fails late feeds bytes that the finder then examines again after the candidate: the
-  one place a byte can be counted twice (Open question 2). Each candidate has passed a
+  fails feeds bytes that the finder then examines again after the candidate, so a byte
+  counts once more for each trial fed it (Open question 2). The first call of a trial
+  is fed a few KiB and each later one twice as much, so a candidate that fails in its
+  first bytes charges little. Each candidate has passed a
   header check of at least 27 bits first (gzip; 32 to 48 bits for the others), so on
   real data a false trial is rare.
 - **Decoded layer.** Segments do not overlap, and the container's search cursor in a

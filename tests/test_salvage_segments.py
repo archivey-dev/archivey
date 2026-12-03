@@ -564,3 +564,49 @@ def test_the_contexts_take_the_segment_fields() -> None:
     assert SalvageScanContext().decoded_offset_known
     assert RegionSkippedContext().segment is None
     assert RegionSkippedContext().decoded_offset_known
+
+
+# -- damaged markers and stream headers ------------------------------------------------
+
+
+@pytest.mark.parametrize("at, value", [(0, ord("X")), (3, 0)])
+def test_a_damaged_later_stream_header_is_searched_past(at: int, value: int) -> None:
+    """Review K1: a damaged ``BZh`` header of a concatenated file's second stream
+    fails between streams; the search starts at the bytes after stream 1, so the
+    second stream's blocks are a segment."""
+    blob = _bz2()
+    damaged = bytearray(blob + blob)
+    damaged[len(blob) + at] = value
+    state, collector = _state()
+    segments = _salvage(bytes(damaged), state)
+    assert [data for _s, data in segments] == [DATA, DATA]
+    [region] = _regions(collector)
+    assert region.offset == len(blob)
+    assert region.offset + cast(int, region.length) == len(blob) + 4
+
+
+def test_a_damaged_block_marker_after_a_whole_block_names_the_byte_it_ends_in() -> None:
+    """Review K2: block 3's magic damaged. Block 2 still comes out (it is whole), and
+    the failed unit starts at most 8 bits before the damaged marker: the region runs
+    from there to block 4."""
+    blob = _bz2()
+    marker = _blocks()[3][0]
+    state, collector = _state()
+    segments = _salvage(_flipped(blob, marker // 8 + 2), state)
+    assert [data for _s, data in segments] == _expect({3})
+    [region] = _regions(collector)
+    assert (marker - 8) // 8 <= region.offset <= marker // 8
+    assert region.offset + cast(int, region.length) == _blocks()[4][0] // 8
+
+
+def test_a_false_candidate_charges_little_input() -> None:
+    """Review K3: a trial feeds a small first chunk and grows it, so a candidate that
+    ``bz2`` refuses in its first bytes charges little of the search budget."""
+    fake = (
+        BLOCK_MAGIC.to_bytes(6, "big") + b"\x12\x34\x56\x78" + bytes(range(256)) * 512
+    )
+    trial = BZIP2_SEGMENTS.trial(
+        _reader(fake), 0, max_input=None, draw=None, config=_config()
+    )
+    assert trial.start is None
+    assert trial.fed <= 4096
