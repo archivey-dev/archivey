@@ -27,7 +27,12 @@ from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitErr
 from archivey.internal.config import StreamConfig
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState
-from archivey.internal.streams.codecs import Codec, open_codec_stream
+from archivey.internal.streams.codecs import (
+    Codec,
+    open_codec_stream,
+    segments as segments_module,
+    xz_decoder,
+)
 from archivey.internal.streams.codecs.segments import (
     XZ_SEGMENTS,
     StreamSegment,
@@ -694,3 +699,185 @@ def test_xz_utils_multi_threaded_blocks(damage: str) -> None:
         assert segment.sizes_stored
         known = damage != "gap"
         assert (segment.decoded_start is not None) == known
+
+
+# -- bounds (review round 1: K1 to K3) -------------------------------------------------
+
+
+def _empty_block(check: int = lzma.CHECK_CRC64) -> bytes:
+    """A block that decodes to nothing: a header, the LZMA2 end marker, padding and
+    the check of no bytes."""
+    head = _block(b"x", check, False)[0]
+    header = head[: (head[0] + 1) * 4]
+    size = _CHECK_SIZE[check]
+    empty_check = lzma.compress(b"", format=lzma.FORMAT_XZ, check=check)
+    del empty_check
+    check_bytes = {
+        lzma.CHECK_NONE: b"",
+        lzma.CHECK_CRC32: struct.pack("<I", zlib.crc32(b"")),
+        lzma.CHECK_CRC64: bytes(8),
+    }[check]
+    assert len(check_bytes) == size
+    lz = b"\x00"
+    return header + lz + bytes(-(len(header) + 1) % 4) + check_bytes
+
+
+def _with_empty_blocks(count: int) -> tuple[bytes, list[tuple[int, int]], int]:
+    """A stream: two data blocks, ``count`` empty blocks, two data blocks. Returns
+    it, the data blocks' starts, and where the empty run starts."""
+    check = lzma.CHECK_CRC64
+    flags = bytes([0, check])
+    out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
+    records = []
+    starts = []
+    empty = _empty_block(check)
+    empty_unpadded = len(empty) - (-(len(empty) - 8) % 4 and 0)
+    run_at = 0
+    for i, piece in enumerate(
+        [
+            DATA[:_BLOCK],
+            DATA[_BLOCK : 2 * _BLOCK],
+            None,
+            DATA[2 * _BLOCK : 3 * _BLOCK],
+            DATA[3 * _BLOCK : 4 * _BLOCK],
+        ]
+    ):
+        if piece is None:
+            run_at = len(out)
+            header_size = (empty[0] + 1) * 4
+            for _ in range(count):
+                out += empty
+                records.append((header_size + 1 + 8, 0))
+            continue
+        raw, unpadded = _block(piece, check, False)
+        starts.append((len(out), sum(r[1] for r in records)))
+        out += raw
+        records.append((unpadded, len(piece)))
+        del i
+    del empty_unpadded
+    index = bytearray(b"\x00" + _mbi(len(records)))
+    for unpadded, size in records:
+        index += _mbi(unpadded) + _mbi(size)
+    index += bytes(-len(index) % 4)
+    index += struct.pack("<I", zlib.crc32(index))
+    out += index
+    backward = struct.pack("<I", len(index) // 4 - 1)
+    out += struct.pack("<I", zlib.crc32(backward + flags)) + backward + flags + b"YZ"
+    blob = bytes(out)
+    assert lzma.decompress(blob) == DATA[: 4 * _BLOCK]
+    return blob, starts, run_at
+
+
+def test_empty_blocks_keep_the_walk_bounded() -> None:
+    """K1: blocks that decode to nothing all end at the same decoded offset, so the
+    walk keeps at most a fixed number of them, however many there are."""
+    blob, _starts, _run = _with_empty_blocks(5000)
+    walker = xz_decoder._XzBlockWalker(lzma.CHECK_CRC64)
+    walker.feed(blob[12:])
+    assert walker._count == 5004
+    assert len(walker.block_ends) <= 4 * xz_decoder._SETTLE_BLOCKS
+
+
+def test_a_damaged_block_after_empty_blocks_is_still_named() -> None:
+    blob, starts, _run = _with_empty_blocks(5000)
+    damaged = _no_index(_flipped(blob, starts[2][0] + 3000))
+    with open_codec_stream(
+        Codec.XZ, io.BytesIO(damaged), config=_config(restart_points=True)
+    ) as s:
+        _data, error = _read_to_error(s)
+        assert isinstance(error, CorruptionError)
+        assert _engine(s).damaged_unit_bit() == 8 * starts[2][0]
+
+
+def test_a_segment_over_empty_blocks_keeps_its_walk_bounded() -> None:
+    """K1: the segment reader's walk keeps no per-block list that nothing reads."""
+    blob, starts, _run = _with_empty_blocks(5000)
+    damaged = _no_index(_flipped(blob, starts[0][0] + 3000))
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[0][0], number=2
+    )
+    assert segment is not None
+    with open_segment(XZ_SEGMENTS, io.BytesIO(damaged), segment, _config()) as seg:
+        _read_to_error(seg)
+        walker = _engine(seg)._decoder._engine._walker
+        assert not walker.ended
+        assert len(walker.block_ends) <= 4 * xz_decoder._SETTLE_BLOCKS
+
+
+def test_a_failing_trial_draws_its_output_as_it_decodes() -> None:
+    """K2: a candidate that decodes to much output and then fails its check is
+    charged to the decode budget as it decodes, so the budget stops it."""
+    check = lzma.CHECK_CRC64
+    zeros = bytes(8 << 20)
+    flags = bytes([0, check])
+    out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
+    first, _ = _block(DATA[:_BLOCK], check, False)
+    big, _ = _block(zeros, check, False)
+    last, _ = _block(DATA[_BLOCK : 2 * _BLOCK], check, False)
+    out += first
+    big_at = len(out)
+    out += big[:-1] + bytes([big[-1] ^ 0xFF])  # its check fails
+    out += last
+    blob = bytes(out) + b"\x00" * 8  # no index: the end of the input
+    damaged = _flipped(blob, 12 + 3000)
+    del big_at
+    drawn = [0]
+
+    def draw(size: int) -> None:
+        drawn[0] += size
+        if drawn[0] > 1 << 20:
+            raise ResourceLimitError("max_decoded_bytes")
+
+    state, _ = _state()
+    with pytest.raises(ResourceLimitError):
+        find_next_segment(
+            state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * 12, number=2, draw=draw
+        )
+
+
+def test_a_failing_trial_is_decoded_once_when_the_distance_names_its_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """K2: the next block header right after the check names the check type; the
+    other types are not tried, so a block that fails is decoded once."""
+    blob, starts = _xz()
+    # Block 4's data decodes; the last byte of its check is wrong.
+    damaged = _no_index(_flipped(blob, starts[3][0] + 3000, starts[5][0] - 1))
+    calls: list[int] = []
+    real = segments_module.decode_one_block
+
+    def counted(*args: Any, **kwargs: Any) -> tuple[str, int, int]:
+        calls.append(args[1])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(segments_module, "decode_one_block", counted)
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[3][0], number=2
+    )
+    assert segment is not None and segment.compressed_start == starts[5][0]
+    assert calls.count(starts[4][0]) == 1
+
+
+def test_the_index_is_read_once_per_search_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """K3: the searches of one layer read its index once, not once per search."""
+    blob, starts = _xz()
+    damaged = _flipped(blob, starts[2][0] + 3000, starts[6][0] + 3000)
+    calls: list[int] = []
+    real = segments_module._read_xz_index_backwards
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(segments_module, "_read_xz_index_backwards", counted)
+    state, _ = _state()
+    for failed, number in ((starts[2][0], 2), (starts[6][0], 3)):
+        segment = find_next_segment(
+            state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * failed, number=number
+        )
+        assert segment is not None and segment.decoded_start is not None
+    assert len(calls) == 1

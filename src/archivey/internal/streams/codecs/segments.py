@@ -240,10 +240,13 @@ class StructuredCodec(SegmentCodec, Protocol):
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        memo: dict[str, Any],
     ) -> tuple[Trial, int | None] | None:
         """The trial of the unit the stream's structure puts after the unit that
         failed at ``failed_byte``, and the decoded offset the structure gives it;
-        ``None`` when the structure does not say."""
+        ``None`` when the structure does not say. ``memo`` is kept for the input's
+        layer across its searches (``SalvageState.structures``): the structure is
+        read once there, not once per search."""
         ...
 
     def decoded_start(
@@ -253,6 +256,7 @@ class StructuredCodec(SegmentCodec, Protocol):
         failed_decoded: int | None,
         found_start: int,
         token: Hashable,
+        memo: dict[str, Any],
     ) -> int | None:
         """The decoded offset of a segment found at ``found_start`` by the search,
         when a field a check covers gives it (design §4); else ``None``."""
@@ -351,7 +355,7 @@ def find_next_segment(
         skipped(compressed_start)
         if decoded is None and isinstance(codec, StructuredCodec) and after_bit >= 0:
             decoded = codec.decoded_start(
-                read_at, failed_byte, failed_decoded, compressed_start, token
+                read_at, failed_byte, failed_decoded, compressed_start, token, memo
             )
         checked, sizes = codec.every_unit_checked, codec.sizes_stored
         if isinstance(codec, StructuredCodec):
@@ -365,6 +369,7 @@ def find_next_segment(
             sizes_stored=sizes,
         )
 
+    memo = state.structures.setdefault((layer, volume_index), {})
     if state.limit_reached:
         return None
     if isinstance(codec, StructuredCodec) and after_bit >= 0:
@@ -374,6 +379,7 @@ def find_next_segment(
             max_input=state.remaining_bytes(),
             draw=draw,
             config=config,
+            memo=memo,
         )
         if jumped is not None:
             trial, decoded = jumped
@@ -829,7 +835,7 @@ class _XzSegments:
             need = padded + _check_size(kind) - start
             if max_input is not None and fed + need > max_input:
                 return Trial(None, fed, limit_reached=True, work=work)
-            verdict, used, out = decode_one_block(
+            verdict, used, _out = decode_one_block(
                 read_at,
                 block,
                 data_end,
@@ -837,12 +843,11 @@ class _XzSegments:
                 limits=config.decoder_limits,
                 natives=config.natives,
                 head=head,
+                draw=draw,
             )
             fed += used
             work += used + decoder_work
             if verdict == "pass":
-                if draw is not None:
-                    draw(out)
                 token = None if head is not None else XzBlockStart(kind)
                 return Trial((start, token), fed, work=work)
             if verdict == "data":
@@ -857,8 +862,9 @@ class _XzSegments:
         max_input: int | None,
         draw: Callable[[int], None] | None,
         config: StreamConfig,
+        memo: dict[str, Any],
     ) -> tuple[Trial, int | None] | None:
-        blocks = _xz_index(read_at)
+        blocks = _xz_index(read_at, memo)
         if not blocks:
             return None
         target = _index_next(blocks, failed_byte)
@@ -877,12 +883,13 @@ class _XzSegments:
         failed_decoded: int | None,
         found_start: int,
         token: Hashable,
+        memo: dict[str, Any],
     ) -> int | None:
         """From the index, when it puts a block (or a stream's first block) where the
         segment starts; else from the failed block's header, when it passes its
         CRC-32, stores both sizes, and its compressed size lands on the segment's
         start (design §4, "xz, index lost")."""
-        blocks = _xz_index(read_at)
+        blocks = _xz_index(read_at, memo)
         if blocks:
             first_block = found_start + (STREAM_HEADER_SIZE if token is None else 0)
             for block in blocks:
@@ -1071,9 +1078,11 @@ def _lzma2_end(
 
 def _xz_check_order(read_at: Callable[[int, int], bytes], padded: int) -> list[int]:
     """The check types to try for a block whose data (with its padding) ends at
-    ``padded``, when no stream header gives it: first each type whose check size
-    puts a block header that passes its CRC-32, or an index that parses, right after
-    it; then the file's first stream header's type; then CRC-64, CRC-32 and SHA-256.
+    ``padded``, when no stream header gives it: each type whose check size puts a
+    block header that passes its CRC-32, or an index that parses, right after it.
+    Only when none does (the next header is damaged or lost), the file's first
+    stream header's type, then CRC-64, CRC-32 and SHA-256: each type tried decodes
+    the block again, so the fallback types are tried only without that evidence.
     ``CHECK_NONE`` only when a header or index follows at distance 0: it verifies
     nothing, so the distance is its only evidence (design §3)."""
     order: list[int] = []
@@ -1083,6 +1092,8 @@ def _xz_check_order(read_at: Callable[[int, int], bytes], padded: int) -> list[i
             read_at(at, 1) == b"\x00" and _index_end(read_at, at, kind) is not None
         ):
             order.append(kind)
+    if order:
+        return order
     first = _stream_header_check(read_at(0, STREAM_HEADER_SIZE))
     for kind in (first, *_XZ_CHECKS_TRIED):
         if kind is not None and kind != lzma.CHECK_NONE and kind not in order:
@@ -1148,16 +1159,24 @@ class _ReadAtIO(io.RawIOBase):
         return len(data)
 
 
-def _xz_index(read_at: Callable[[int, int], bytes]) -> list[_XzBlockBounds] | None:
+def _xz_index(
+    read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+) -> list[_XzBlockBounds] | None:
     """Every block the input's xz indexes list, walked back from its end, or ``None``
     when a footer, index or header on the way does not pass (the bytes moved or the
     structure is damaged): an index whose CRC-32 passes and whose stream header lies
-    where its sizes put it."""
+    where its sizes put it. Read once per layer and kept in ``memo``."""
+    if "xz_index" in memo:
+        return memo["xz_index"]
     size = _input_size(read_at)
     try:
-        return _read_xz_index_backwards(cast(BinaryIO, _ReadAtIO(read_at, size)), size)
+        blocks = _read_xz_index_backwards(
+            cast(BinaryIO, _ReadAtIO(read_at, size)), size
+        )
     except ArchiveyError:
-        return None
+        blocks = None
+    memo["xz_index"] = blocks
+    return blocks
 
 
 def _index_next(

@@ -824,8 +824,13 @@ class _XzBlockWalker:
         # output each block check covers, which gives up on tiny chunks (``_chunk``).
         self.chunks = 0
         self.checks_only = False
+        # Whether ``ended`` is kept: only ``_XzState`` takes it (``_note_checked``).
+        self.keep_ended = True
         # The walk stopped on purpose (tiny chunks), not on bytes it cannot follow.
         self.gave_up = False
+        # ``(end, decoded end)`` of the last block dropped from ``block_ends`` to
+        # keep it at ``_BLOCK_ENDS_KEPT`` entries, before the engine pruned it.
+        self.dropped: tuple[int, int] | None = None
         # Each block walked, as ``(start, end, decoded end, data end)``: where its
         # header starts, where its check ends, the decoded size up to its end, and
         # where its LZMA2 data ends (before its padding), until
@@ -935,7 +940,8 @@ class _XzBlockWalker:
         self._records.update(record)
         self._records_len += len(record)
         self._count += 1
-        self.ended.append((self._out, self._out + self._block_out))
+        if self.keep_ended:
+            self.ended.append((self._out, self._out + self._block_out))
         self._out += self._block_out
         padding = -self._pos % 4
         self.block_ends.append(
@@ -946,6 +952,12 @@ class _XzBlockWalker:
                 self._pos,
             )
         )
+        if len(self.block_ends) > _BLOCK_ENDS_KEPT:
+            # Blocks that decode to nothing all end at the same decoded offset, so
+            # the engine's prune keeps them all: a stream of them would grow the
+            # list with the block count.
+            _start, end, decoded_end, _data_end = self.block_ends.popleft()
+            self.dropped = (end, decoded_end)
         self._expect(1, self._block_start, skip=padding + self._check_size)
 
     def _index_count(self, field: bytes) -> None:
@@ -980,6 +992,9 @@ class _XzBlockWalker:
 
 # The most blocks :meth:`XzDecoder._settle` decodes alone to find the one that failed.
 _SETTLE_BLOCKS = 16
+# The most blocks a walk keeps in ``block_ends``: the last that passed and the
+# pending ones :func:`_failed_block` reads, with room for the walk to run ahead.
+_BLOCK_ENDS_KEPT = 4 * _SETTLE_BLOCKS
 
 
 @dataclass(slots=True, frozen=True)
@@ -1024,7 +1039,7 @@ def _prune_block_ends(walker: _XzBlockWalker, out: int) -> None:
 
 def _failed_block(
     walker: _XzBlockWalker, out: int, first: int, check: int
-) -> FailedUnit:
+) -> FailedUnit | None:
     """The block that failed, in the walker's offsets, from the blocks ``walker``
     walked and ``out``, the decoded bytes liblzma handed out before it raised.
     ``first`` is where the walk's first block starts.
@@ -1033,17 +1048,25 @@ def _failed_block(
     next block. So a walked block whose output ends before ``out`` passed, and the
     unit that failed is the block after the last such one, or one of the walked
     blocks after it (``FailedUnit.pending``). The walk follows the structure liblzma
-    follows, so the blocks it ended before ``out`` are the blocks liblzma ended."""
+    follows, so the blocks it ended before ``out`` are the blocks liblzma ended.
+
+    A pending block is one liblzma began to hand out (its output starts at or
+    before ``out``): decoding it alone costs no more than the default decode did.
+    ``None`` when the walk dropped a block liblzma had not passed
+    (``_BLOCK_ENDS_KEPT``): the failed unit is then not known."""
     start, decoded = first, 0
+    if walker.dropped is not None:
+        start, decoded = walker.dropped
+        if decoded >= out:
+            return None
     pending: list[tuple[int, int, int, int]] = []
     for block_start, end, decoded_end, data_end in walker.block_ends:
         if decoded_end < out and not pending:
             start, decoded = end, decoded_end
             continue
-        if len(pending) == _SETTLE_BLOCKS:
-            break
+        begins = pending[-1][3] if pending else decoded
         expected = pending[-1][2] if pending else start
-        if block_start != expected:
+        if len(pending) == _SETTLE_BLOCKS or begins > out or block_start != expected:
             break
         pending.append((block_start, data_end, end, decoded_end))
     return FailedUnit(start, decoded, check, tuple(pending))
@@ -1070,6 +1093,7 @@ def decode_one_block(
     limits: DecoderLimits,
     natives: Natives = IN_PROCESS,
     head: bytes | None = None,
+    draw: Callable[[int], None] | None = None,
 ) -> tuple[str, int, int]:
     """Decode the one block whose header starts at ``start`` and whose LZMA2 data
     ends at ``data_end``, then its padding and its check, behind a stream header for
@@ -1081,21 +1105,28 @@ def decode_one_block(
     input read and the bytes decoded.
 
     Only liblzma's verdict on the data counts: a memory cap refusal or an option
-    liblzma does not know raises, as from the default decode."""
+    liblzma does not know raises, as from the default decode. ``draw`` is given the
+    size of each piece of output as liblzma hands it out, pass or fail, and may raise
+    a limit error, which stops the decode and raises."""
     dec = new_capped_decompressor(limits, natives=natives)
     fed = 0
     out = 0
     padded_end = data_end + (-(data_end - start) % 4)
     try:
 
-        def run(data: bytes) -> None:
+        def take(piece: bytes) -> None:
             nonlocal out
-            out += len(dec.decompress(data, _ONE_BLOCK_CHUNK))
+            out += len(piece)
+            if draw is not None and piece:
+                draw(len(piece))
+
+        def run(data: bytes) -> None:
+            take(dec.decompress(data, _ONE_BLOCK_CHUNK))
             while not dec.needs_input and not dec.eof:
                 piece = dec.decompress(b"", _ONE_BLOCK_CHUNK)
                 if not piece:
                     break
-                out += len(piece)
+                take(piece)
 
         def verdict(exc: lzma.LZMAError) -> None:
             failure = lzma_error_to_archivey(exc, "XZ block", limits)
@@ -1536,9 +1567,12 @@ class _XzState:
             self.failed = None
             return
         base = self._stream_offset + self._padding_before_stream
-        self.failed = _failed_block(
+        unit = _failed_block(
             walker, self._stream_decomp_bytes, STREAM_HEADER_SIZE, walker.check
-        ).moved(base, self._out_before_stream)
+        )
+        self.failed = (
+            None if unit is None else unit.moved(base, self._out_before_stream)
+        )
 
     def _note_block_head(self, chunk: bytes) -> None:
         """Collect the stream's first block header from ``chunk``, the next bytes
@@ -1802,6 +1836,7 @@ class _XzBlockResume:
         # four from its stream's header, as the walk counts from offset 12.
         self._walker = _XzBlockWalker(start.check)
         self._walker.checks_only = True
+        self._walker.keep_ended = False
         self._start = start.compressed_start
         self._out = 0
         self.failed: FailedUnit | None = None
@@ -1878,9 +1913,10 @@ class _XzBlockResume:
         if walker.gave_up:
             self.failed = None
             return
-        self.failed = _failed_block(
-            walker, self._out, STREAM_HEADER_SIZE, walker.check
-        ).moved(self._start - STREAM_HEADER_SIZE, 0)
+        unit = _failed_block(walker, self._out, STREAM_HEADER_SIZE, walker.check)
+        self.failed = (
+            None if unit is None else unit.moved(self._start - STREAM_HEADER_SIZE, 0)
+        )
 
     def is_finished(self) -> bool:
         return self._finished
@@ -1982,6 +2018,7 @@ class _XzSegmentResume:
         self._stopped: ArchiveyError | None = None
         # Never gives up: it is what says where the blocks end.
         self._walker = _XzBlockWalker(check)
+        self._walker.keep_ended = False
         self._at_index = False
         # An index that does not parse, raised on the call after the one that
         # handed out the last block's bytes (and reported its check).
@@ -2099,9 +2136,10 @@ class _XzSegmentResume:
         if self._index_error is not None:
             # Every block passed: the index is what failed (``_end_blocks``).
             return
-        self.failed = _failed_block(
-            self._walker, self.output, STREAM_HEADER_SIZE, self._check
-        ).moved(self._start - STREAM_HEADER_SIZE, 0)
+        unit = _failed_block(self._walker, self.output, STREAM_HEADER_SIZE, self._check)
+        self.failed = (
+            None if unit is None else unit.moved(self._start - STREAM_HEADER_SIZE, 0)
+        )
 
     def take_points(self) -> list[tuple[int, int]]:
         """Blocks passed since the last call, as ``(decoded, source offset)`` from
