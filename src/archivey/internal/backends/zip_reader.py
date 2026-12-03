@@ -225,6 +225,7 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
+from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
 from archivey.internal.streams.verify import VerifyingStream, ask_digest_intact
 from archivey.internal.timestamps import (
     TimestampIssue,
@@ -754,6 +755,39 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
         ):
             raise unverified_data_error(_UNCONFIRMED_PASSWORD_FAILURE) from exc
         raise exc
+
+
+class _ClosesPayload(DelegatingStream):
+    """A codec stream that also owns the body it decodes.
+
+    A codec borrows a stream source: closing its stream leaves the source open. The
+    body (an unencrypted member's payload view, or an encrypted member's decrypt
+    stage) is the member's own, so this closes it after the codec stream. It changes
+    no byte and adds nothing on a read.
+    """
+
+    forwards_verification = True
+
+    def __init__(self, decoded: BinaryIO, payload: BinaryIO) -> None:
+        # Before the base constructor, so close() can read it if that raises.
+        self._payload = payload
+        super().__init__(decoded)
+
+    def nearest_resume_offset(self, target: int) -> int | None:
+        # The codec stream's offsets: this layer changes no byte.
+        return ask_resume_offset(self._inner, target)
+
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            super().close()
+        finally:
+            # Unset only when the constructor was never run.
+            payload = getattr(self, "_payload", None)
+            if payload is not None:
+                payload.close()
 
 
 def _zip_timestamps(
@@ -3855,6 +3889,23 @@ class ZipReader(BaseArchiveReader):
         ``keyed_settings`` marks codec settings a ZipCrypto key decrypted
         (:attr:`_ZipCipher.keyed_settings`).
         """
+
+        def open_codec(config: StreamConfig, params: CodecParams) -> ArchiveStreamImpl:
+            stream = open_codec_stream(
+                codec,
+                body,
+                config=config,
+                params=params,
+                seekable=self._stream_config.seekable,
+                collector=self._diagnostics_collector,
+            )
+            # The codec borrows ``body``, the member's own decrypt stage or payload
+            # view: it closes with the codec's stream. A wrap of the inner stream,
+            # not ``on_close``, so it stays with that stream when a candidate's
+            # handle collapses into the member's.
+            stream._hold_inner(lambda inner: _ClosesPayload(inner, body))
+            return stream
+
         return self._open_decoder(
             loc,
             member,
@@ -3863,14 +3914,7 @@ class ZipReader(BaseArchiveReader):
             codec=codec,
             sequential_body=sequential_body,
             keyed_settings=keyed_settings,
-            open_codec=lambda config, params: open_codec_stream(
-                codec,
-                body,
-                config=config,
-                params=params,
-                seekable=self._stream_config.seekable,
-                collector=self._diagnostics_collector,
-            ),
+            open_codec=open_codec,
         )
 
     def _open_decoder(
@@ -4084,18 +4128,22 @@ class ZipReader(BaseArchiveReader):
                 codec, body, config=config, params=params
             ),
         )
+        # The codec borrows ``body``; a stored codec hands it back as its stream.
+        decoded = (
+            opened.stream
+            if opened.stream is body
+            else _ClosesPayload(opened.stream, body)
+        )
         # What the codec's own stream, built with ``seekable=`` the config's seek
         # demand, would have answered: seekable only with that demand set and a
         # decoder that can seek, and with a rewind warning only under that demand.
         seek_demand = self._stream_config.seekable
         return self._verified_member_parts(
-            opened.stream,
+            decoded,
             member,
             translate=opened.translate,
             rewind_warning=opened.rewind_warning if seek_demand else None,
-            seekable=(
-                self._seek_declared() and seek_demand and is_seekable(opened.stream)
-            ),
+            seekable=(self._seek_declared() and seek_demand and is_seekable(decoded)),
         )
 
     def _payload_is_complete(self, loc: _ZipLocator, member: ArchiveMember) -> bool:
