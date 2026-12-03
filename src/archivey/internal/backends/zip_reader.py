@@ -2244,7 +2244,7 @@ class ZipReader(BaseArchiveReader):
                 # member was listed: it and the members after it are not kept.
                 self._keep_current_in(members[:member_id], names, last)
                 raise
-        self._emit_name_duplicates(sorted(members, key=_directory_position))
+        self._emit_name_duplicates(sorted(self._listed, key=_directory_position))
 
     @staticmethod
     def _keep_current_in(

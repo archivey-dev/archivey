@@ -1660,6 +1660,34 @@ def test_a_walk_started_over_keeps_each_members_reports(
     assert DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING in codes["\xc7c.txt"]
 
 
+def test_a_walk_started_over_keeps_the_duplicate_reports_of_earlier_copies() -> None:
+    """The directory lists ``x\u202e`` first and the copies of ``dup`` out of data
+    order. The first listing stops at ``x\u202e``, after the first copy was listed;
+    the second listing replays that copy, whose duplicate report the end of the walk
+    makes, so it must still carry MEMBER_NAME_DUPLICATE."""
+    hand = _Hand()
+    hand.local(b"dup", b"one")
+    hand.local(b"dup", b"two")
+    hand.local("x\u202e".encode(), b"three")
+    hand.local(b"dup", b"four")
+    data = hand.directory(2, 1, 0, 3)
+    raised = []
+
+    def once(diagnostic: archivey.diagnostics.Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_BIDI_CONTROL and not raised:
+            raised.append(diagnostic)
+            raise RuntimeError("callback")
+
+    with archivey.open_archive(io.BytesIO(data), on_diagnostic=once) as reader:
+        with pytest.raises(RuntimeError, match="callback"):
+            reader.members()
+        members = reader.members()
+    first = members[0]
+    assert (first.name, first.is_current) == ("dup", False)
+    codes = [d.code for d in first._diagnostics]  # type: ignore[attr-defined]
+    assert DiagnosticCode.MEMBER_NAME_DUPLICATE in codes
+
+
 @pytest.mark.parametrize("directory", [(0, 1, 2), (1, 0, 2)], ids=["in", "out"])
 def test_a_refused_member_ends_the_listing_after_the_members_before_it(
     directory: tuple[int, ...],

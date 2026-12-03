@@ -440,7 +440,9 @@ local headers found past a damaged directory SHALL take their place by offset. O
 members with one name, the one the directory lists last SHALL be current, set before
 the first member is listed, and a lookup by name SHALL return it;
 `MEMBER_NAME_DUPLICATE` SHALL be reported on the member the directory lists later,
-naming the other.
+naming the other. When the walk stops, at a listing limit or a failure, before the
+directory's current copy is kept, that copy SHALL supersede none of the kept copies: of
+the kept copies, the one the directory lists last SHALL be current.
 
 #### Scenario: ZIP directory out of file order
 
@@ -448,6 +450,7 @@ naming the other.
 | --- | --- |
 | Local entries `a`, `b`, `c`; directory `c`, `a`, `b` | Every read, from a file or a pipe, lists `a`, `b`, `c` with ids 0, 1, 2 |
 | Local entries `dup` ("first"), `other`, `dup` ("second"); directory lists the second `dup` first | Listed in file order; the first `dup` is current, `open("dup")` reads "first", extraction writes "first" (streaming too); `MEMBER_NAME_DUPLICATE` on the first `dup`, naming the second |
+| Local entries `same` ("first"), `same` ("second"), `b`; directory `same` ("first"), `b`, `same` ("second"); `max_metadata_bytes` stops `stream_members()` before the second `same` is kept | The first `same` is yielded with `is_current=True`, then `ResourceLimitError` |
 | A directory in file order | Listed as before |
 
 ### Requirement: Join split and spanned ZIP sets

@@ -1792,7 +1792,10 @@ Last-entry-wins `is_current` SHALL be stamped once per reader, when the member w
 The walk ends when it completes or when it stops on terminal archive damage
 (`CorruptionError` / `TruncatedError`). On terminal damage the stamp SHALL cover the
 recovered prefix that the incomplete report holds. Every member yielded or returned after
-that point SHALL carry its final value.
+that point SHALL carry its final value. A ZIP read from a file whose directory lists two
+copies of a name out of data order is the exception: it SHALL set `is_current` before the
+first member is listed, from the directory (see "List ZIP members in data order" in the
+ZIP format spec).
 
 #### Scenario: is_current stamping matrix
 
