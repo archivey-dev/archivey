@@ -260,19 +260,41 @@ multi-model PR in the week to 2026-11-25 (evidence, with the PR list behind each
    Opus approved, including #1889's metadata-cap read that took a Codex round to find,
    at about $2.20 a pull request ([`review-eval/results.md`](review-eval/results.md)).
    It saves the second models' scarce credit for what it misses.
-3. **Then the second models together, on one head.** Codex and Antigravity (or whichever
-   of Codex, Cursor and Antigravity have quota) each read the whole PR cold, on the same
-   commit. The first cold read is where they pay off: on 6 of
-   8 implementation PRs Codex found a real bug that Opus had approved past.
-4. **The implementer fixes everything from both**, and fixes the class, not the instance
+3. **Then one second model, cold.** One of Codex, Antigravity or Cursor (Codex when it
+   has quota; the maintainer's rule of 2026-11-28) reads the whole pull request cold, at
+   the commit Opus approved. The first cold read is where it pays off: on 6 of 8
+   implementation PRs Codex found a real bug that Opus had approved past. Codex declines
+   security work, so its prompt leaves security out; a pull request whose risk is mostly
+   hostile input goes to Antigravity.
+4. **The implementer fixes everything it found**, and fixes the class, not the instance
    ([`address-review-findings`](../.claude/skills/address-review-findings/SKILL.md) §2).
 5. **Opus reviews the fixes** in the label loop until it approves again. About 20 of the
    findings after round 1 were bugs that an earlier fix or merge introduced; an Opus fix
    round catches those sooner and cheaper than another external round.
-6. **One external recheck**, by the model that had blocking findings (Codex if both
-   did). Do not alternate models round by round.
+6. **One external recheck**, by the same model, if it had blocking findings. Do not
+   alternate models round by round.
 7. **At most two external rechecks per model.** After that, a finding that still turns
    up goes to the maintainer as a decision or a follow-up issue, not another round.
+
+### Running them in a batch
+
+Step 3 runs by hand, on the maintainer's machine, where the Codex CLI or the
+Antigravity CLI is signed in. `scripts/review/batch_cold_review.py` runs it for many
+pull requests in one command, one after another:
+
+    python3 scripts/review/batch_cold_review.py codex --auto --dry-run   # what it would pick
+    python3 scripts/review/batch_cold_review.py codex --auto
+    python3 scripts/review/batch_cold_review.py antigravity 1906 1917
+
+Each pull request gets its own git worktree at its head and a new non-interactive agent
+process (`codex exec --ephemeral`, `agy -p`), so no review sees another's context. The
+agent reads [`scripts/review/cold_review_prompt.md`](../scripts/review/cold_review_prompt.md)
+and writes its findings to a file; the script posts the review, with one inline comment
+per finding, in the shape the PR dashboard reads, so the `ok:` label follows. A run
+that fails, usually a spent quota, stops the batch; the reviews already posted stay, and
+the same command run later skips them, since each review names the model and commit it
+read. `--auto` picks deep pull requests with `ok:opus` and a proof pass, no second
+model's label, and no `review` or `needs-decision` label, oldest first.
 
 Do not ask for an external review of code whose design still waits on a maintainer
 decision: reviews of code that was later cut or redesigned were the largest waste that
@@ -346,8 +368,9 @@ the three `risk:` labels.
   merges after the Opus pass and its security pass. Only the files that decide whether a
   round runs and approves, and who merges, stay with the maintainer, and so does an edit
   that talks about merging in the prose the merging agent follows (`MERGE_RULE_FILES`).
-- **The workflow asks no second model.** Codex and Antigravity are asked by hand, on
-  one head, after the Opus loop approves ("Second-model reviews" above). Until
+- **The workflow asks no second model.** One of Codex and Antigravity is asked by hand,
+  after the Opus loop and the proof pass, with `batch_cold_review.py` ("Second-model
+  reviews" above). Until
   2026-11-25 the workflow posted an `@cursoragent` request at every Opus round of a deep
   pull request. That reviewed heads still in the Opus loop, and once Cursor ran out of
   spend each request only drew an out-of-spend reply. The `CURSOR_TRIGGER_TOKEN` secret
