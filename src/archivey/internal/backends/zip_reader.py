@@ -711,31 +711,78 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
     same ambiguity: as an ``EncryptionError`` that names both causes. The inner stream
     is the decoded member with its CRC verifier, so both arrive as ``ArchiveyError``
     (see :func:`_is_candidate_integrity_failure`).
+
+    ``confirmed_after`` is where the multi-password path's confirm would have stopped
+    and accepted the password: :data:`PASSWORD_CONFIRM_PREFIX_BYTES` for a member
+    over that size whose codec rejects a wrong key, else ``None`` (only the CRC can
+    tell). Once reads from the start have decoded that far without an error, the
+    password is as confirmed as that path's, and a later failure raises as it is:
+    damage, as for an unencrypted member.
     """
 
     # Translates errors and changes no byte: the verification level looks through.
     forwards_verification = True
 
     def __init__(
-        self, inner: BinaryIO, *, payload_complete: Callable[[], bool]
+        self,
+        inner: BinaryIO,
+        *,
+        payload_complete: Callable[[], bool],
+        confirmed_after: int | None,
     ) -> None:
         self._payload_complete = payload_complete
+        self._confirmed_after = confirmed_after
+        self._pos = 0
+        # How far reads from the start have decoded with no gap: a seek forward may
+        # skip decoding (a seek index), so only bytes a read returned count.
+        self._decoded_from_start = 0
         super().__init__(inner)
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        need = self._to_confirm()
+        if not need or 0 <= n <= need:
+            return self._read_part(n)
+        # Decode up to the confirm point on its own, so a failure further on, in the
+        # same call, is known to come after it.
+        parts: list[bytes] = []
+        while need:
+            part = self._read_part(need)
+            if not part:
+                return b"".join(parts)
+            parts.append(part)
+            need = self._to_confirm()
+        taken = sum(len(part) for part in parts)
+        parts.append(self._read_part(n - taken if n >= 0 else -1))
+        return b"".join(parts)
+
+    def _read_part(self, n: int) -> bytes:
         try:
-            return super().read(n)
+            data = super().read(n)
         except Exception as exc:  # noqa: BLE001 - classified, then re-raised
             self._reraise(exc)
+        self._advance(len(data))
+        return data
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         # Overridden too, so the zero-copy passthrough stays on and still translates.
+        need = self._to_confirm()
+        view = memoryview(b).cast("B")
         try:
-            return super().readinto(b)
+            # A short read up to the confirm point, for the reason ``read`` gives.
+            got = super().readinto(view[:need] if 0 < need < len(view) else view)
         except Exception as exc:  # noqa: BLE001 - classified, then re-raised
             self._reraise(exc)
+        self._advance(got)
+        return got
+
+    def _to_confirm(self) -> int:
+        """How many more bytes a read from here decodes before the confirm point; 0
+        when there is none, it is passed, or the read would not count."""
+        if self._confirmed_after is None or self._pos != self._decoded_from_start:
+            return 0
+        return max(0, self._confirmed_after - self._decoded_from_start)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
@@ -744,16 +791,28 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
         # the size decodes to the end), a seek of a stored member (decryption), and a
         # report the collector escalates.
         try:
-            return super().seek(offset, whence)
+            self._pos = super().seek(offset, whence)
         except Exception as exc:  # noqa: BLE001 - classified, then re-raised
             self._reraise(exc)
+        return self._pos
+
+    def _advance(self, got: int) -> None:
+        if self._pos <= self._decoded_from_start:
+            self._decoded_from_start = max(self._decoded_from_start, self._pos + got)
+        self._pos += got
+
+    def _password_confirmed(self) -> bool:
+        return (
+            self._confirmed_after is not None
+            and self._decoded_from_start >= self._confirmed_after
+        )
 
     def _digest_intact(self) -> bool | None:
         # The password watch above asks after a seek whether the CRC can still run.
         return ask_digest_intact(self._inner)
 
     def _reraise(self, exc: Exception) -> NoReturn:
-        if _is_candidate_integrity_failure(
+        if not self._password_confirmed() and _is_candidate_integrity_failure(
             exc, payload_complete=self._payload_complete
         ):
             raise unverified_data_error(_UNCONFIRMED_PASSWORD_FAILURE) from exc
@@ -4398,6 +4457,13 @@ class ZipReader(BaseArchiveReader):
                     archive_name=self._archive_name,
                 ),
                 payload_complete=payload_complete,
+                confirmed_after=(
+                    PASSWORD_CONFIRM_PREFIX_BYTES
+                    if cipher.method in _ZIP_REJECTING_METHODS
+                    and size is not None
+                    and size > PASSWORD_CONFIRM_PREFIX_BYTES
+                    else None
+                ),
             )
 
         stream = self._finish_password_attempt(
