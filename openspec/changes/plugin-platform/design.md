@@ -1392,6 +1392,11 @@ For the next rounds of this plan. None blocks the start of step 0.
     and could skip the lock, so SquashFS, xar, CAB, LHA, ARJ and DMG would decode
     members in parallel as ZIP does. A speed-up, not a contract change: it comes after
     the concurrency cut and after the moves.
-11. The public names and exact shape of the richer decoder of R15, and the wording
-    of its rule that every pass offers the same restart points. Settled by the first
-    port that uses it (`.Z`), in step 0.
+11. ~~The public names and exact shape of the richer decoder of R15, and the wording
+    of its rule that every pass offers the same restart points.~~ Settled in step 0,
+    before `.Z`: `archivey.formats` has `BlockStart`, `RestartableDecompressor`
+    (`block_starts()`), `CodecCall.restart` and the `CodecHandler` flags
+    `restart_points` and `holds_back_errors`; core's five block codecs use them. The
+    rule is in the format-plugins spec ("A codec whose stream is a run of blocks
+    restarts a seek at a block"): of two blocks at one output offset the later is the
+    seek point, on every pass.

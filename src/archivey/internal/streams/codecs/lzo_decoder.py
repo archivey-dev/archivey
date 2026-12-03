@@ -42,7 +42,6 @@ from archivey.exceptions import (
 )
 from archivey.internal import kernels
 from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.decoder_child import DecoderChildImportError
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.decompressor_stream import (
@@ -51,7 +50,7 @@ from archivey.internal.streams.decompressor_stream import (
     Decoder,
     SeekPoint,
 )
-from archivey.types import OptionalLibrary
+from archivey.types import BlockStart, OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.internal.resource_usage import ResourceUsageRecorder

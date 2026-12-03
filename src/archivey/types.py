@@ -12,7 +12,7 @@ used by archivey's own readers and detector, not by callers.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from enum import Enum, Flag, IntEnum, StrEnum, auto
@@ -2603,6 +2603,34 @@ class ExtractionResult:
 
     ``None`` otherwise. Such a directory keeps its times too, so ``None`` does not mean
     the member's times were applied."""
+
+
+# Public as ``archivey.formats.BlockStart``, defined here for the reason given for
+# ``PasswordConfirmVerdict`` below: archivey's own codecs under ``archivey.internal``
+# report it, and ``archivey.formats`` imports them.
+@dataclass(frozen=True)
+class BlockStart:
+    """A block a codec's decompressor began, or the block a new one starts at
+    (:class:`archivey.formats.RestartableDecompressor`).
+
+    In a report (``block_starts()``), the offsets count from the reporting
+    decompressor's first input byte and first output byte, a decompressor built at a
+    block included. As :attr:`archivey.formats.CodecCall.restart`, they are the block's
+    offsets in the whole data, and the decompressor's first input byte is the block's
+    first byte. ``state`` is what a decompressor needs to start at the block that the
+    block's own bytes do not hold (lzop: the file's header; ``None`` when nothing is
+    needed). Two reports of one block, from any two decodes, carry equal states. A
+    plugin codec's state is ``None``, a ``bool``, ``int``, ``float``, ``str`` or
+    ``bytes``, or a tuple of those, taking at most 256 bytes of memory by a fixed charge
+    at least what CPython spends (a ``bytes`` of up to 223, an ASCII ``str`` of up to
+    207, another ``str`` of up to 44 characters) and holding no NaN ``float`` (it is not
+    equal to itself), so that it pickles with its :class:`~archivey.formats.CodecCall`
+    and archivey can keep one per block.
+    """
+
+    input_offset: int
+    output_offset: int
+    state: Hashable = None
 
 
 # Public as ``archivey.formats.PasswordConfirmVerdict``. It is defined here, in a

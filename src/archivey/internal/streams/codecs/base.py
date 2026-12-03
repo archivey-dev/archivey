@@ -47,7 +47,6 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
 )
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
-from archivey.internal.streams.codecs.block_start import BlockStart
 from archivey.internal.streams.codecs.framed_decoder import (
     BLOCKS_ONLY,
     FrameCheck,
@@ -66,6 +65,7 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     BackendKindStr,
+    BlockStart,
     ContainerFormat,
     MagicSignature,
     MissingComponent,
@@ -455,7 +455,7 @@ class StreamCodec:
     # compress, or a format no installer writes). Wrap it in ``staticmethod``.
     script_payload_check: ClassVar[HitValidator | None] = None
     # Whether the codec's stream is a run of blocks a decompressor can start at: its
-    # :meth:`decompressor` returns a :class:`RestartableDecompressor`, built at
+    # :meth:`decompressor` returns a ``RestartableDecompressor``, built at
     # ``params.restart`` when that is set, and every block it reports is a seek point
     # once the stream keeps them (default :meth:`stream_index`). Not
     # ``StreamConfig.restart_points``, which asks the stream to keep its points: this
@@ -467,6 +467,10 @@ class StreamCodec:
     # decompressor may not hold back errors (bzip2's): a probe stream never decodes
     # again to find the bytes before an error.
     holds_back_errors: ClassVar[bool] = False
+    # A plugin's codec (``codec_adapter.PluginCodec``): its block states are checked
+    # to be small plain values (``framed_decoder.weigh_plugin_block_state``). Core's
+    # own codecs report their internal records.
+    plugin_block_states: ClassVar[bool] = False
 
     @property
     def stream_name(self) -> str:
@@ -533,6 +537,7 @@ class StreamCodec:
             frame_check=self.frame_check(),
             restart_points=self.restart_points,
             holds_back_errors=self.holds_back_errors,
+            plugin_states=self.plugin_block_states,
             # The file's own index (a zstd seek table, a bzip3 header walk) only on
             # declared seek demand; restart points alone keep the points a decode finds.
             file_index=config.seekable,

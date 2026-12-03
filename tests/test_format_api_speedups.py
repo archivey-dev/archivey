@@ -408,7 +408,7 @@ def test_codec_call_stays_a_plain_record() -> None:
     assert pickle.loads(pickle.dumps(call)) == call
     # The documented fields only. archivey's state for ``speedup()`` is an init-only
     # argument, which ``dataclasses.replace`` still carries over.
-    names = {"size", "properties", "limits", "probe_bound"}
+    names = {"size", "properties", "limits", "probe_bound", "restart"}
     assert {f.name for f in dataclasses.fields(CodecCall)} == names
     assert set(dataclasses.asdict(call)) == names
     get_type_hints(CodecCall)
@@ -635,7 +635,7 @@ def test_a_real_call_converts_to_json() -> None:
             assert stream.read() == b"hello"
     (call,) = _CapturingToyHandler.calls[-1:]
     as_dict = dataclasses.asdict(call)
-    assert set(as_dict) == {"size", "properties", "limits", "probe_bound"}
+    assert set(as_dict) == {"size", "properties", "limits", "probe_bound", "restart"}
     json.dumps(as_dict)
 
 
