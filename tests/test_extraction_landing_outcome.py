@@ -288,3 +288,76 @@ def test_failure_after_a_placeholder_replaced_a_file_overwrites_it(
     assert by_name["h"].status is ExtractionStatus.FAILED
     assert by_name["h"].collided_with == dest / "x"
     assert list(dest.iterdir()) == []
+
+
+def _relinked_placeholder_archive(tmp_path: Path) -> Path:
+    """``source``, then two hardlinks to it, ``link`` (mode 0644) and ``link2``
+    (mode 0600). The filter in the tests below names ``link2`` ``link``."""
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "source", b"data")
+        for name, mode, mtime in (
+            ("link", 0o644, 1_000_000),
+            ("link2", 0o600, 2_000_000),
+        ):
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.LNKTYPE
+            info.linkname = "source"
+            info.mode = mode
+            info.mtime = mtime
+            tar.addfile(info)
+    return archive
+
+
+def _extract_relinked(archive: Path, dest: Path):
+    def rename(member):
+        return member.replace(name="link") if member.name == "link2" else member
+
+    report = open_and_extract(
+        archive,
+        dest,
+        members=["link", "link2"],
+        filter=rename,
+        overwrite="replace",
+        on_problem="continue",
+    )
+    return {result.member.name: result for result in report.results}
+
+
+def test_a_link_replacing_a_placeholder_of_its_source_takes_it_over(
+    tmp_path: Path,
+) -> None:
+    """Under REPLACE a second held link to the same source lands on the first one's
+    placeholder. The first link is OVERWRITTEN, and the second pass fills the name
+    with the second link's metadata."""
+    dest = tmp_path / "out"
+    by_name = _extract_relinked(_relinked_placeholder_archive(tmp_path), dest)
+    assert by_name["link"].status is ExtractionStatus.OVERWRITTEN
+    assert by_name["link2"].status is ExtractionStatus.EXTRACTED
+    assert (dest / "link").read_bytes() == b"data"
+    st = (dest / "link").stat()
+    assert st.st_mtime == 2_000_000
+    if os.name != "nt":
+        assert st.st_mode & 0o777 == 0o600
+
+
+def test_a_taken_over_placeholder_stays_out_of_its_sources_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the source then fails in the second pass, only the link that owns the
+    name fails with it; the overwritten link keeps its result."""
+    write = ExtractionCoordinator._write_file_atomic
+
+    def fail_source(self, stream, path, member, **kwargs):
+        copy_begins = kwargs.get("copy_begins")
+        if copy_begins is None:
+            return write(self, stream, path, member, **kwargs)
+        copy_begins()
+        raise OSError(errno.EIO, "injected source read failure")
+
+    monkeypatch.setattr(ExtractionCoordinator, "_write_file_atomic", fail_source)
+    dest = tmp_path / "out"
+    by_name = _extract_relinked(_relinked_placeholder_archive(tmp_path), dest)
+    assert by_name["link"].status is ExtractionStatus.OVERWRITTEN
+    assert by_name["link2"].status is ExtractionStatus.FAILED
+    assert by_name["link2"].failure_group_size == 1

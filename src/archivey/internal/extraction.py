@@ -5139,7 +5139,11 @@ class ExtractionCoordinator:
             # ``_make_room`` ran with ``atomic=True``, which leaves an existing file
             # for the swap, so the file is still in place and there is nothing to
             # link. It counts only while it is still the recorded file: one a member
-            # replaced under another spelling holds that member's bytes.
+            # replaced under another spelling holds that member's bytes. The link
+            # still takes the name over with no filesystem call, so the old entry's
+            # records go as for a swap: a held link's placeholder there now belongs
+            # to this link, and the earlier link's is no longer live.
+            self._old_entry_gone(new_path, _OldEntry.REPLACED)
             self._record_source_path(source_id, new_path)
             return new_path
         # Each path was a regular file this run wrote. ``_forget_source_path`` drops
