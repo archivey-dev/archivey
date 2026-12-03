@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import io
 import pickle
-import tracemalloc
 from collections.abc import Iterator
 from typing import ClassVar
 
@@ -27,6 +26,7 @@ from archivey.formats import (
 )
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import PluginStream
+from tests.memory_util import traced_peak
 
 _MAGIC = b"BLK1"
 _END = 0xFF
@@ -389,13 +389,8 @@ def test_a_long_tuple_state_is_refused_before_its_items_are_walked() -> None:
     )
 
     state = (None,) * 1_000_000
-    tracemalloc.start()
-    try:
-        assert plugin_block_state_problem(state) is not None
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert peak < 100_000
+    assert plugin_block_state_problem(state) is not None
+    assert traced_peak(lambda: plugin_block_state_problem(state)) < 100_000
 
 
 @pytest.mark.parametrize(
