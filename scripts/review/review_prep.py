@@ -432,6 +432,7 @@ PROCESS_FILES = (
     ".github/workflows/",
     "scripts/release/release.py",
     ".github/review-loop-prompt.md",
+    ".github/proof-pass-prompt.md",
     ".claude/skills/code-review-skill/",
     "scripts/review/review_loop_close.sh",
     "scripts/review/review_loop_gate.py",
