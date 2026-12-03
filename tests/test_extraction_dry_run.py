@@ -32,7 +32,7 @@ from archivey.exceptions import ExtractionError, NameCollisionError
 from archivey.internal import dry_run as dry_run_module
 from archivey.terminal import display_path
 from archivey.types import AbortOn, ExtractionStatus, OverwritePolicy
-from tests.conftest import CPYTHON
+from tests.conftest import CPYTHON, case_sensitive
 from tests.create_adversarial import adversarial_archives
 from tests.extract_util import lock_directories_at_once, open_and_extract
 from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runnable
@@ -1742,6 +1742,7 @@ def test_a_name_win32_trims_is_copied_in_under_the_name_dest_holds(
         assert os.listdir(dry.scratch) == ["a"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows trims `a.` to `a`: no twin")
 def test_a_case_variant_is_copied_in_as_the_entry_it_names_beside_a_trimmed_twin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1774,6 +1775,8 @@ def test_a_trimmed_name_finds_its_exact_spelling_before_a_case_variant(
     # A Windows directory with case sensitivity on trims `a.` to `a` and finds the
     # file `a`, not the directory `A`. Such a filesystem is simulated: dest's
     # lookups trim and compare case exactly.
+    if not case_sensitive(tmp_path):
+        pytest.skip("the filesystem cannot hold both `a` and `A`")
     dest = tmp_path / "out"
     _put(dest, {"a": b"mine", "A": None})
     real_lexists = os.path.lexists
