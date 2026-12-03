@@ -333,7 +333,9 @@ class SegmentedStream(ReadOnlyIOStream):
 
     @override
     def close(self) -> None:
-        later, self._streams[1:] = self._streams[1:], []
+        # ``__init__`` may have raised before it assigned ``_streams``.
+        streams = getattr(self, "_streams", [])
+        later, streams[1:] = streams[1:], []
         try:
             for stream in later:
                 if stream is not None:
