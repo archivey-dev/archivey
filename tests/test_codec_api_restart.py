@@ -311,6 +311,7 @@ class _BadReportHandler(BlockHandler):
         {"state": (1, ("x" * 300,))},
         {"state": float("nan")},
         {"state": (1, (float("nan"),))},
+        {"input_offset": 0},
     ],
     ids=[
         "negative input",
@@ -328,6 +329,7 @@ class _BadReportHandler(BlockHandler):
         "long nested state",
         "NaN state",
         "nested NaN state",
+        "input going back",
     ],
 )
 @pytest.mark.parametrize("seekable", [True, False], ids=["seekable", "forward"])
@@ -389,12 +391,12 @@ def test_a_seek_into_the_first_block_starts_from_the_stream_start(blk: None) -> 
 def test_a_long_tuple_state_is_refused_before_its_items_are_walked() -> None:
     """A tuple whose slots alone pass the limit is refused without copying them."""
     from archivey.internal.streams.codecs.framed_decoder import (
-        plugin_block_state_problem,
+        weigh_plugin_block_state,
     )
 
     state = (None,) * 1_000_000
-    assert plugin_block_state_problem(state) is not None
-    assert traced_peak(lambda: plugin_block_state_problem(state)) < 100_000
+    assert isinstance(weigh_plugin_block_state(state), str)
+    assert traced_peak(lambda: weigh_plugin_block_state(state)) < 100_000
 
 
 @pytest.mark.parametrize(
@@ -418,10 +420,10 @@ def test_a_str_state_is_weighed_by_its_widest_storage(
     state: object, fits: bool
 ) -> None:
     from archivey.internal.streams.codecs.framed_decoder import (
-        plugin_block_state_problem,
+        weigh_plugin_block_state,
     )
 
-    assert (plugin_block_state_problem(state) is None) is fits
+    assert isinstance(weigh_plugin_block_state(state), int) is fits
 
 
 class _NotBlockStartDecompressor(BlockDecompressor):
@@ -440,6 +442,38 @@ def test_a_report_that_is_not_a_block_start_is_refused() -> None:
         with (
             pytest.raises(ArchiveyUsageError, match="tuple, not a BlockStart"),
             open_stream(io.BytesIO(blk_compress(*_BLOCKS)), format="blk") as stream,
+        ):
+            stream.read()
+
+
+class _BackwardDecompressor(BlockDecompressor):
+    """Reports its third block at output offset 1: before the second block's."""
+
+    def block_starts(self) -> list[BlockStart]:
+        return [
+            BlockStart(s.input_offset, 1, s.state) if s.state == 2 else s
+            for s in super().block_starts()
+        ]
+
+
+class _BackwardHandler(BlockHandler):
+    def decompressor(self, call: CodecCall) -> RestartableDecompressor:
+        return _BackwardDecompressor(call.restart)
+
+
+@pytest.mark.parametrize("seekable", [True, False], ids=["seekable", "forward"])
+def test_a_block_reported_before_the_last_in_the_output_is_refused(
+    seekable: bool,
+) -> None:
+    """Blocks come in order: one whose output offset goes back is the codec's bug,
+    refused rather than held out of order."""
+    with registration_scope():
+        register_codec(_BackwardHandler)
+        with (
+            pytest.raises(ArchiveyUsageError, match="blocks must come in order"),
+            open_stream(
+                io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=seekable
+            ) as stream,
         ):
             stream.read()
 

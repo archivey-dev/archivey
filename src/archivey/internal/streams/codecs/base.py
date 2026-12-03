@@ -468,7 +468,7 @@ class StreamCodec:
     # again to find the bytes before an error.
     holds_back_errors: ClassVar[bool] = False
     # A plugin's codec (``codec_adapter.PluginCodec``): its block states are checked
-    # to be small plain values (``framed_decoder.plugin_block_state_problem``). Core's
+    # to be small plain values (``framed_decoder.weigh_plugin_block_state``). Core's
     # own codecs report their internal records.
     plugin_block_states: ClassVar[bool] = False
 

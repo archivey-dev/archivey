@@ -544,10 +544,11 @@ its entry cap (262,144) or its total for plugin block states (16 MiB), reporting
 stream's output, after the point the decompressor started from. A decompressor that does
 not match its handler's `restart_points` SHALL raise `ArchiveyUsageError`, except during
 a detection probe, and so SHALL a `BlockStart` whose offsets are not non-negative
-`int`s, whose `input_offset` is past the input fed so far, or whose `state` breaks that
-rule, whether or not the stream keeps it. A seek SHALL start at the nearest kept block
-at or before its target, or at the stream's start. A decode that reports another input
-offset or state for a block archivey keeps SHALL raise `CorruptionError`.
+`int`s, whose `input_offset` is past the input fed so far or not past the stream's
+previous block's, whose `output_offset` is before the previous block's, or whose `state`
+breaks that rule, whether or not the stream keeps it. A seek SHALL start at the nearest
+kept block at or before its target, or at the stream's start. A decode that reports
+another input offset or state for a block archivey keeps SHALL raise `CorruptionError`.
 `holds_back_errors = True` SHALL tell archivey that the decompressor returns every good
 byte before damage before it raises, so archivey does not decode that part again. The
 built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declarations.

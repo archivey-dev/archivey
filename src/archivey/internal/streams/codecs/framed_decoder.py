@@ -174,7 +174,7 @@ def _magic_state(data: bytes, magic: StreamMagic) -> bool | None:
 MAX_HELD_BLOCKS = 64
 
 # The most memory a plugin codec's block state may take
-# (``plugin_block_state_problem``). The seek table also charges the states it holds
+# (``weigh_plugin_block_state``). The seek table also charges the states it holds
 # against ``MAX_BLOCK_STATE_BYTES`` in total, so what it keeps for a codec's states
 # stays bounded whatever the data.
 MAX_PLUGIN_BLOCK_STATE_BYTES = 256
@@ -190,13 +190,6 @@ _WIDE_STR_BYTES = 80
 _BYTES_BYTES = 33
 _INT_BYTES = 28
 _FLOAT_BYTES = 24
-
-
-def plugin_block_state_problem(state: object) -> str | None:
-    """Why a plugin codec's ``BlockStart.state`` is refused, or ``None``
-    (:func:`weigh_plugin_block_state`)."""
-    problem = weigh_plugin_block_state(state)
-    return problem if isinstance(problem, str) else None
 
 
 def weigh_plugin_block_state(state: object) -> int | str:
@@ -352,6 +345,9 @@ class FramedDecoder(BaseDecoder):
         # The furthest output offset a block of the current stream was reported at,
         # kept or not: past the stream's output at its end, the report was wrong.
         self._reported_end = 0
+        # The offsets of the current stream's last reported block: a later report
+        # must start further in the input, and not earlier in the output.
+        self._last_block: tuple[int, int] | None = None
         # The magic-based codecs only (not LZMA Alone): they also judge a short run of
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
@@ -589,7 +585,7 @@ class FramedDecoder(BaseDecoder):
         started from is not offered again. Every report is checked, kept or not: a block
         whose offsets are not ``int`` offsets in what this decompressor was fed, or, for
         a plugin codec, whose state is not a small plain value
-        (:func:`plugin_block_state_problem`), is the codec's bug, and raises
+        (:func:`weigh_plugin_block_state`), is the codec's bug, and raises
         ``ArchiveyUsageError`` here rather than a confusing error at a later seek.
         """
         # A detection probe's decompressor may report none
@@ -622,9 +618,9 @@ class FramedDecoder(BaseDecoder):
             )
             if point.decompressed_offset <= self._start_dec:
                 continue
-            if held and held[-1].decompressed_offset >= point.decompressed_offset:
+            if held and held[-1].decompressed_offset == point.decompressed_offset:
                 # The same output offset (reports come in input order, and output
-                # offsets do not go back): the later block wins.
+                # offsets do not go back: _check_block): the later block wins.
                 held[-1] = point
                 continue
             # A held block that output has passed, before this one's offset, can no
@@ -650,6 +646,7 @@ class FramedDecoder(BaseDecoder):
         blocks, lies outside any output this stream gave: a report the codec got
         wrong, refused here."""
         reported_end, self._reported_end = self._reported_end, 0
+        self._last_block = None
         if reported_end > stream_end:
             raise ArchiveyUsageError(
                 f"{self._codec_name}: block_starts() reported a bad block: "
@@ -660,8 +657,10 @@ class FramedDecoder(BaseDecoder):
     def _check_block(self, block: BlockStart) -> int:
         """Refuse a reported block whose input offset is not in the input fed so far,
         whose output offset is not a non-negative ``int`` (a block may start past the
-        output a capped call returned), or, for a plugin codec, whose state is not a
-        small plain value. Returns what the seek table charges for the state: its
+        output a capped call returned), that is out of order (its input offset not past
+        the last block's, or its output offset before it), or, for a plugin codec, whose
+        state is not a small plain value. Returns what the seek table charges for the
+        state: its
         weight for a plugin codec, else 0."""
         fed = self._fed_end - self._stream_comp
         problem = None
@@ -677,6 +676,14 @@ class FramedDecoder(BaseDecoder):
             )
         elif type(block.output_offset) is not int or block.output_offset < 0:
             problem = "output_offset must be a non-negative int"
+        elif self._last_block is not None and (
+            block.input_offset <= self._last_block[0]
+            or block.output_offset < self._last_block[1]
+        ):
+            problem = (
+                "blocks must come in order: each input_offset past the last block's, "
+                "and each output_offset at or past it"
+            )
         elif self._plugin_states:
             weight = weigh_plugin_block_state(block.state)
             if isinstance(weight, str):
@@ -687,6 +694,7 @@ class FramedDecoder(BaseDecoder):
             raise ArchiveyUsageError(
                 f"{self._codec_name}: block_starts() reported a bad block: {problem}"
             )
+        self._last_block = (block.input_offset, block.output_offset)
         return charge
 
     def _end_input(self) -> None:
