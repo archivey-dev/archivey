@@ -463,15 +463,14 @@ class WinZipAesCodecEnd(DelegatingStream):
     such a read, so a member read to its end gets the verdict before that read
     returns, and a partial read then ``close()`` gets none.
 
-    Owns both: ``close`` closes the codec stream, then the stage, which the codec
-    borrows.
+    ``close`` closes the codec stream, which leaves the stage to its owner (the codec
+    borrows it).
     """
 
     # The stage's HMAC match is the proof; it changes no byte.
     forwards_verification = True
     # ``readinto`` must run ``read``, or a read to the end would skip the check.
     readinto_passthrough = False
-    _SUBCLASS_CLOSES_INNER = True
 
     def __init__(self, decoded: BinaryIO, stage: WinZipAesDecryptStream) -> None:
         stage.defer_verdict()
@@ -486,18 +485,6 @@ class WinZipAesCodecEnd(DelegatingStream):
         if n < 0 or (n and not data):
             self._stage.authenticate()
         return data
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            self._inner.close()
-        finally:
-            try:
-                self._stage.close()
-            finally:
-                super().close()
 
 
 class WinZipAesForwardStream(ReadOnlyIOStream):
