@@ -498,6 +498,7 @@ class FramedDecoder(BaseDecoder):
             points += self._block_points(self._produced + len(output))
             data = b""
             if self._decomp.eof:
+                self._end_held_blocks(self._produced + len(output))
                 # lz4 reports no leftover as None rather than b"".
                 data = self._decomp.unused_data or b""
                 self._between = True
@@ -535,6 +536,7 @@ class FramedDecoder(BaseDecoder):
         points = self._block_points(self._produced + len(output))
         self._draining = False
         if self._decomp.eof:
+            self._end_held_blocks(self._produced + len(output))
             # A stream with no end mark ended with its input, so no stream follows
             # it: any byte it did not use is after its end.
             self._past_end(self._decomp.unused_data or b"")
@@ -597,6 +599,18 @@ class FramedDecoder(BaseDecoder):
         points = held[:ready]
         del held[:ready]
         return points
+
+    def _end_held_blocks(self, stream_end: int) -> None:
+        """At a stream's end, drop the blocks still held: one at ``stream_end`` is
+        where the next stream or the end of the output starts, and gets no point.
+        One past it lies outside any output this stream gave, a report the codec got
+        wrong, refused here rather than held for the stream's life."""
+        if any(p.decompressed_offset > stream_end for p in self._held_blocks):
+            raise ArchiveyUsageError(
+                f"{self._codec_name}: block_starts() reported a bad block: "
+                "output_offset is past the stream's output"
+            )
+        self._held_blocks.clear()
 
     def _check_block(self, block: BlockStart) -> None:
         """Refuse a reported block whose input offset is not in the input fed so far,

@@ -443,3 +443,32 @@ def test_a_report_that_is_not_a_block_start_is_refused() -> None:
             open_stream(io.BytesIO(blk_compress(*_BLOCKS)), format="blk") as stream,
         ):
             stream.read()
+
+
+class _FarAheadDecompressor(BlockDecompressor):
+    """Reports every block's output offset 10**9 too far: past any output."""
+
+    def block_starts(self) -> list[BlockStart]:
+        return [
+            BlockStart(s.input_offset, s.output_offset + 10**9, s.state)
+            for s in super().block_starts()
+        ]
+
+
+class _FarAheadHandler(BlockHandler):
+    def decompressor(self, call: CodecCall) -> RestartableDecompressor:
+        return _FarAheadDecompressor(call.restart)
+
+
+def test_a_block_past_the_streams_output_is_refused_at_its_end() -> None:
+    """A block held for output that the stream never produces is the codec's bug,
+    found when the stream ends, not kept for the stream's life."""
+    with registration_scope():
+        register_codec(_FarAheadHandler)
+        with (
+            pytest.raises(ArchiveyUsageError, match="past the stream's output"),
+            open_stream(
+                io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=True
+            ) as stream,
+        ):
+            stream.read()
