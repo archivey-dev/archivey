@@ -1766,3 +1766,29 @@ def test_a_case_variant_is_copied_in_as_the_entry_it_names_beside_a_trimmed_twin
         dry._bring(dry.scratch, "A")
         monkeypatch.undo()
         assert os.listdir(dry.scratch) == ["a"]
+
+
+@pytest.mark.xfail(strict=True, reason="S78-A4 round 2 K5")
+def test_a_trimmed_name_finds_its_exact_spelling_before_a_case_variant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Windows directory with case sensitivity on trims `a.` to `a` and finds the
+    # file `a`, not the directory `A`. Such a filesystem is simulated: dest's
+    # lookups trim and compare case exactly.
+    dest = tmp_path / "out"
+    _put(dest, {"a": b"mine", "A": None})
+    real_lexists = os.path.lexists
+
+    def lexists(path) -> bool:
+        if real_lexists(path):
+            return True
+        path = Path(path)
+        if path.parent != dest:
+            return False
+        return path.name.rstrip(". ") in os.listdir(dest)
+
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(os.path, "lexists", lexists)
+        dry._bring(dry.scratch, "a.")
+        monkeypatch.undo()
+        assert os.listdir(dry.scratch) == ["a"]
