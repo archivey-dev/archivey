@@ -62,10 +62,10 @@ walks come in PR 2b, with a codec to test them on.
 - [x] 2.1 TAR: move to the next segment on codec damage, where `_salvage_next` now ends
   the search (`SegmentedStream`: one offset space, each later segment from an origin
   of its own). Unknown offset: search from the segment start at every byte offset for
-  a header with magic, realign at the first header that makes a member. **Known or
-  hinted offset** (go on at `H`, search from the segment start when the header there
-  fails; a hint becomes known when that header is confirmed): PR 2b, with xz's known
-  offsets (PR 4) to test it on.
+  a header with magic, realign at a header that makes a member, for its chain.
+  **Known or hinted offset** (go on at `H`, search from the segment start when the
+  header there fails; a hint becomes known when that header is confirmed): PR 2b, with
+  xz's known offsets (PR 4) to test it on.
 - [x] 2.1a #1774's two passes over segments: gaps, `known`, `clean_end` and
   `clean_span` in the walk's one offset space, so per segment; pass 2 revisits a gap
   in its segment's search position, and its rewind is a seek in that segment; the
@@ -75,8 +75,9 @@ walks come in PR 2b, with a codec to test them on.
   resumes at the found header); `g` by #1774's rule.
 - [ ] 2.2 The phase rule for layers that are not count-exact (DEFLATE, LZMA1, zstd,
   LZ4): unaligned search at any damage in such a layer. PR 2b. In bzip2's segments
-  the phase is the first header that makes a member (2.1); v7 headers are searched
-  only at that phase.
+  the phase is that of the header that started the chain the walk is on (2.1); every
+  search in a later segment is unaligned, so v7 headers there are found only by
+  walking to them.
 - [x] 2.3 A member's segment comes from its offset in the walk's offset space
   (`SegmentedStream.segment_at`; no `TarSpan` field needed); member reads from their
   segment; a member across a gap reads to the hole and raises.

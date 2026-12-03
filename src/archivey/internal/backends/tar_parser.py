@@ -1508,8 +1508,8 @@ class SearchSpace:
     blocks fall, as an offset from the origin modulo 512, or ``None`` while it is not
     proven: the bytes lost before a later segment have no known size, so its first
     search runs at every byte offset (:func:`tar_unaligned_header_search`) and the
-    walk realigns to the first header that makes a member. A stream with one segment
-    has the default space: origin 0, phase 0."""
+    walk realigns to a header that makes a member, for the chain it starts. A stream
+    with one segment has the default space: origin 0, phase 0."""
 
     origin: int = 0
     segment: int | None = None

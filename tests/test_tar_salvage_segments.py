@@ -4,10 +4,10 @@
 Where a damaged bzip2 block ends the default walk of a ``.tar.bz2``, the walk moves to
 the next segment: the next block that passes its CRC (PR 1's segment search). The
 decoded bytes lost before it have no known size, so the TAR search in a later segment
-runs at every byte offset for a header with ``ustar`` magic, and realigns to 512 from
-the first header that makes a member. Each member found there is flagged
-``MEMBER_FOUND_BY_SCAN`` with the segment it is in and an offset that counts from the
-segment's first byte, and reads from that segment.
+runs at every byte offset for a header with ``ustar`` magic, and the walk realigns to
+512 from a header that makes a member, for the chain it starts. Each member found there
+is flagged ``MEMBER_FOUND_BY_SCAN`` with the segment it is in and an offset that counts
+from the segment's first byte, and reads from that segment.
 """
 
 from __future__ import annotations
@@ -463,8 +463,7 @@ def _header_damaged_tar() -> tuple[bytes, str]:
 
 def test_a_damaged_header_in_a_later_segment_is_searched_past() -> None:
     """Inside a later segment the walk meets TAR damage as on main: the search from
-    there runs at the phase the segment's first header proved, and finds the next
-    member."""
+    there finds the next member."""
     data, damaged = _header_damaged_tar()
     tar = _tar()
     names, _error = _listing(data, salvage=True)
@@ -517,6 +516,47 @@ def test_extended_headers_after_a_gap_apply_to_their_member_only() -> None:
             with reader.open(listed[name]) as stream:
                 assert stream.read() == contents[name]
     assert set(full) <= set(by_name)
+
+
+def _tar_with_inner_tar() -> tuple[bytes, list[str]]:
+    """A ``.tar.bz2`` whose first member holds an uncompressed tar at an offset that
+    is not a multiple of 512, followed by 20 more members, with its first bzip2
+    block damaged: segment 2 starts inside the first member, before the inner tar.
+    Returns the blob and the names of the members after the first."""
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for index in range(3):
+            data = _text(3000, 50 + index)
+            info = tarfile.TarInfo(f"inner{index}.txt")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    head = _text(130_037, 60)
+    payload = head + inner.getvalue() + _text(180_000 - 130_037, 61)
+    outer = io.BytesIO()
+    after = [f"after{index:02d}.txt" for index in range(20)]
+    with tarfile.open(fileobj=outer, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        info = tarfile.TarInfo("A")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+        for index, name in enumerate(after):
+            data = _text(4000, 70 + index)
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    blob = bytearray(bz2.compress(outer.getvalue(), 1))
+    starts = _block_starts(bytes(blob))
+    middle = (starts[0] + starts[1]) // 2
+    blob[middle : middle + 64] = bytes(64)
+    return bytes(blob), after
+
+
+def test_a_tar_inside_a_member_does_not_hide_the_members_after_it() -> None:
+    # The inner tar's headers are found first and make members, at a phase that is
+    # not the outer tar's. That phase holds only for their chain: the search after
+    # it runs at every byte again and finds the outer members.
+    data, after = _tar_with_inner_tar()
+    names, _error = _listing(data, salvage=True, format=ArchiveFormat.TAR_BZ2)
+    assert set(after) <= set(names)
 
 
 def test_the_unaligned_search_finds_a_header_with_magic_at_any_byte() -> None:

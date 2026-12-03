@@ -1624,6 +1624,7 @@ class TarReader(BaseArchiveReader):
             salvage.search_starts(walker)
             if end is not None and start >= end:
                 return None
+            self._forget_phase(walker, start)
             try:
                 with self._translated_errors(), self._walk_guard():
                     result = walker.salvage_search(
@@ -1700,7 +1701,7 @@ class TarReader(BaseArchiveReader):
     def _space_of(self, offset: int) -> SearchSpace:
         """The search space of ``offset`` (``TarWalker.spaces``): segment 1 is the
         decoded stream's own offsets; a later segment counts from its origin, and
-        its phase is the first header found there that made a member."""
+        its phase is that of the header that started the chain the walk is on."""
         segments = self._segments
         assert segments is not None
         number = segments.segment_at(offset)
@@ -1828,11 +1829,21 @@ class TarReader(BaseArchiveReader):
 
     def _realign(self, walker: TarWalker, found: int) -> None:
         """A header found where the walk's phase is not proven made a member: the
-        rest of its segment is walked and searched at its phase (design §5, "a
-        header found by an unaligned search")."""
+        chain it starts is walked at its phase (design §5, "a header found by an
+        unaligned search"), until the walk falls back to a search
+        (:meth:`_forget_phase`)."""
         space = walker.space(found)
         if space.segment is not None and space.phase is None:
             self._phases[space.segment] = (found - space.origin) % BLOCKSIZE
+
+    def _forget_phase(self, walker: TarWalker, start: int) -> None:
+        """A search from ``start`` in a later segment runs at every byte offset
+        again: the phase a found header proved holds only for its own chain. A tar
+        stored in a member at an offset that is not a multiple of 512 makes a chain
+        at its own phase, and the outer tar's headers after it are at another."""
+        space = walker.space(start)
+        if space.segment is not None:
+            self._phases.pop(space.segment, None)
 
     def _in_later_segment(self, member: ArchiveMember) -> bool:
         """Whether ``member``'s data lies in a segment after the first."""
