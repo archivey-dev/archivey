@@ -766,7 +766,7 @@ def test_empty_blocks_keep_the_walk_bounded() -> None:
     walker = xz_decoder._XzBlockWalker(lzma.CHECK_CRC64)
     walker.feed(blob[12:])
     assert walker._count == 5004
-    assert len(walker.block_ends) <= 4 * xz_decoder._SETTLE_BLOCKS
+    assert len(walker.block_ends) <= 64
 
 
 def test_a_damaged_block_after_empty_blocks_is_still_named() -> None:
@@ -793,7 +793,7 @@ def test_a_segment_over_empty_blocks_keeps_its_walk_bounded() -> None:
         _read_to_error(seg)
         walker = _engine(seg)._decoder._engine._walker
         assert not walker.ended
-        assert len(walker.block_ends) <= 4 * xz_decoder._SETTLE_BLOCKS
+        assert len(walker.block_ends) <= 64
 
 
 def test_a_failing_trial_draws_its_output_as_it_decodes() -> None:
@@ -870,3 +870,129 @@ def test_the_index_is_read_once_per_search_layer(
         )
         assert segment is not None and segment.decoded_start is not None
     assert len(calls) == 1
+
+
+# -- proof pass (P1 to P3) -------------------------------------------------------------
+
+
+def test_a_huge_index_after_a_candidate_is_read_within_the_search_budget() -> None:
+    """P1: an index that declares about 2**62 records right after a candidate block:
+    reading it to decide the check type stays within ``max_search_bytes``, and what
+    it reads is counted as searched."""
+    check = lzma.CHECK_CRC64
+    flags = bytes([0, check])
+    out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
+    first, _ = _block(DATA[:_BLOCK], check, False)
+    second, _ = _block(DATA[_BLOCK : 2 * _BLOCK], check, False)
+    out += first
+    at = len(out)
+    out += second
+    out += b"\x00" + _mbi(1 << 62) + b"\x01" * (16 << 20)
+    damaged = _flipped(bytes(out), 12 + 3000)
+    read = [0]
+
+    def read_at(offset: int, size: int) -> bytes:
+        data = damaged[offset : offset + size]
+        read[0] += len(data)
+        return data
+
+    # Room for the jump's index walk, which reads the last MiB looking for a footer.
+    budget = 2 << 20
+    collector = DiagnosticCollector()
+    state = SalvageState(
+        requested=True,
+        enabled=True,
+        limits=SalvageLimits(max_search_bytes=budget),
+        collector=collector,
+        archive_name="data.xz",
+        format_name="xz",
+    )
+    find_next_segment(state, XZ_SEGMENTS, read_at, after_bit=8 * 12, number=2)
+    assert at > 12
+    # The search's own reads, and one read past the budget at most for each of the
+    # jump and the trial.
+    assert read[0] < 2 * budget
+    assert state.searched_bytes <= budget
+
+
+def test_an_unbounded_search_stops_an_index_at_its_largest_size() -> None:
+    """P1: with no search budget, an index is still read no further than the
+    largest an xz footer can declare."""
+    data = b"\x00" + _mbi(1 << 62)
+    reads = [0]
+
+    def read_at(offset: int, size: int) -> bytes:
+        reads[0] += 1
+        if offset >= 8 << 20:
+            return b""  # the test's end: an unbounded walk reads all of it
+        if offset >= len(data):
+            return b"\x01" * size
+        return data[offset : offset + size]
+
+    original = xz_decoder._MAX_INDEX_SIZE
+    xz_decoder._MAX_INDEX_SIZE = 1 << 20
+    try:
+        assert xz_decoder._index_end(read_at, 0, lzma.CHECK_CRC64) is None
+    finally:
+        xz_decoder._MAX_INDEX_SIZE = original
+    assert reads[0] <= (1 << 20) // (64 << 10) + 2
+
+
+def test_reading_the_index_counts_as_searched() -> None:
+    """P1: the backward index walk the jump reads is counted as searched."""
+    blob, starts = _xz()
+    damaged = _flipped(blob, starts[3][0] + 3000)
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[3][0], number=2
+    )
+    assert segment is not None
+    index_size = (
+        len(blob)
+        - xz_decoder._read_xz_index_backwards(io.BytesIO(blob), len(blob))[
+            -1
+        ].blocks_end
+    )
+    block_size = starts[5][0] - starts[4][0]
+    assert state.searched_bytes >= block_size + index_size
+
+
+def test_segment_flags_describe_the_stream_it_starts_in() -> None:
+    """P2: a segment that runs on into a later stream with no check keeps the flags
+    of the stream it starts in; the later stream's bytes are not in its checked
+    spans."""
+    first, starts = _xz()
+    second, _ = _stream(DATA[:100_000], lzma.CHECK_NONE)
+    blob = first + second
+    damaged = _flipped(blob, starts[3][0] + 3000)
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[3][0], number=2
+    )
+    assert segment is not None
+    assert segment.every_unit_checked
+    with open_segment(XZ_SEGMENTS, io.BytesIO(damaged), segment, _config()) as seg:
+        data, error = _read_to_error(seg)
+        assert error is None
+        first_part = len(DATA) - starts[4][1]
+        assert data == DATA[starts[4][1] :] + DATA[:100_000]
+        spans = _engine(seg).checked_spans
+        assert spans.covers(0, first_part)
+        assert not spans.covers(first_part, len(data))
+
+
+@pytest.mark.parametrize("index", [True, False])
+def test_empty_blocks_before_a_damaged_block_are_not_named(index: bool) -> None:
+    """P3: liblzma holds back a block's last byte, so blocks that decode to nothing
+    after it begin past what it handed out. They are settled like the block before
+    them, and the block that failed is the one named."""
+    blob, starts = _with_empty_blocks(20)
+    damaged = _flipped(blob, starts[2][0] + 4)
+    if not index:
+        damaged = _no_index(damaged)
+    state, collector = _state()
+    segments = _salvage(damaged, state)
+    regions = [(r.offset, r.reason) for r in _regions(collector)]
+    assert regions[0] == (starts[2][0], "undecodable")
+    assert all(offset >= starts[2][0] for offset, _r in regions)
+    assert all(data for _s, data in segments[1:])

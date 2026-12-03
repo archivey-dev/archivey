@@ -60,7 +60,7 @@ import lzma
 import struct
 import zlib
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, cast, runtime_checkable
 
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
@@ -161,8 +161,12 @@ class StreamSegment:
     and decodes as a stream from its start. ``decoded_start``: the offset of its first
     byte in the decoded stream, or ``None`` when the decoded size of the bytes lost
     before it is not known (always, for bzip2: block sizes are not stored).
-    ``every_unit_checked``: each of its units carries a data check.
-    ``sizes_stored``: each of its units stores its decoded size."""
+    ``every_unit_checked``: each of its units in the stream it starts in carries a
+    data check. ``sizes_stored``: its first unit stores its decoded size (where a
+    later unit's size is needed, it is read from that unit's own header). A segment
+    runs on into the streams after that one, which the search did not read:
+    the flags say nothing of them, and the segment's ``CheckedSpans`` (its
+    ``DecompressorStream.checked_spans``) cover only the output a check passed."""
 
     number: int
     compressed_start: int
@@ -798,36 +802,35 @@ class _XzSegments:
         """Decode the unit at byte ``start`` (a stream header and its first block, or
         a block) to the end of its first block. ``check``: the check type the
         structure gives; else the order :func:`_xz_check_order` gives, each tried
-        until one verifies (design §3, "xz check type")."""
-        looked = 0
+        until one verifies (design §3, "xz check type").
 
-        def counted(offset: int, size: int) -> bytes:
-            nonlocal looked
-            data = read_at(offset, size)
-            looked += len(data)
-            return data
-
-        head: bytes | None = None
-        block = start
-        stream_check = _stream_header_check(counted(start, STREAM_HEADER_SIZE))
-        if stream_check is not None:
-            head = read_at(start, STREAM_HEADER_SIZE)
-            block = start + STREAM_HEADER_SIZE
-            check = stream_check
-        parsed = _read_block_header(counted, block)
-        if parsed is None:
-            return Trial(None, 0, work=looked)
-        header_size, compressed, _uncompressed = parsed
-        if compressed is not None:
-            data_end = block + header_size + compressed
-        else:
-            data_end = _lzma2_end(counted, block + header_size, max_input)
-            if data_end is None:
-                return Trial(None, 0, work=looked)
-        padded = data_end + (-(data_end - block) % 4)
-        order = [check] if check is not None else _xz_check_order(counted, padded)
-        fed = 0
-        work = looked
+        What the header check and the check-type evidence read counts in ``fed``, as
+        the block's own input does, and stops at ``max_input``."""
+        counted = _CountedReads(read_at, max_input)
+        try:
+            head: bytes | None = None
+            block = start
+            stream_check = _stream_header_check(counted(start, STREAM_HEADER_SIZE))
+            if stream_check is not None:
+                head = read_at(start, STREAM_HEADER_SIZE)
+                block = start + STREAM_HEADER_SIZE
+                check = stream_check
+            parsed = _read_block_header(counted, block)
+            if parsed is None:
+                return Trial(None, counted.used, work=counted.used)
+            header_size, compressed, _uncompressed = parsed
+            if compressed is not None:
+                data_end = block + header_size + compressed
+            else:
+                data_end = _lzma2_end(counted, block + header_size, max_input)
+                if data_end is None:
+                    return Trial(None, counted.used, work=counted.used)
+            padded = data_end + (-(data_end - block) % 4)
+            order = [check] if check is not None else _xz_check_order(counted, padded)
+        except _ReadBudgetSpent:
+            return Trial(None, counted.used, limit_reached=True, work=counted.used)
+        fed = counted.used
+        work = fed
         decoder_work = (
             _ISOLATED_DECODER_WORK if config.natives.isolated else _DECODER_WORK
         )
@@ -864,17 +867,22 @@ class _XzSegments:
         config: StreamConfig,
         memo: dict[str, Any],
     ) -> tuple[Trial, int | None] | None:
-        blocks = _xz_index(read_at, memo)
-        if not blocks:
-            return None
-        target = _index_next(blocks, failed_byte)
+        # The index walk reads the input's end once per layer; it counts as searched
+        # and stops at the budget, as a trial's reads do.
+        counted = _CountedReads(read_at, max_input)
+        try:
+            blocks = _xz_index(counted, memo)
+        except _ReadBudgetSpent:
+            return Trial(None, counted.used, limit_reached=True), None
+        target = _index_next(blocks, failed_byte) if blocks else None
         if target is None:
-            return None
+            return (Trial(None, counted.used), None) if counted.used else None
         start, check, decoded = target
+        left = None if max_input is None else max_input - counted.used
         trial = self._try(
-            read_at, start, check, max_input=max_input, draw=draw, config=config
+            read_at, start, check, max_input=left, draw=draw, config=config
         )
-        return trial, decoded
+        return replace(trial, fed=trial.fed + counted.used), decoded
 
     def decoded_start(
         self,
@@ -910,8 +918,9 @@ class _XzSegments:
     def segment_flags(
         self, read_at: Callable[[int, int], bytes], start: int, token: Hashable
     ) -> tuple[bool, bool]:
-        """Checked: the segment's check type is one liblzma runs. Sizes: its first
-        block's header stores both sizes."""
+        """Checked: the check type of the stream the segment starts in is one
+        liblzma runs. Sizes: its first block's header stores both sizes. Later
+        streams the segment runs on into are not read here (:class:`StreamSegment`)."""
         block = start
         if isinstance(token, XzBlockStart):
             check = token.check
@@ -979,6 +988,28 @@ class _XzSegments:
             checks_content=codec.checks_content,
             repeat_verdict=repeat_verdict,
         )
+
+
+class _ReadBudgetSpent(Exception):
+    """A :class:`_CountedReads` read past its budget."""
+
+
+class _CountedReads:
+    """``read_at`` that counts the bytes it returns (``used``) and raises
+    :class:`_ReadBudgetSpent` on a read once ``limit`` bytes have been returned:
+    a search's structure reads stop at most one read past the search budget."""
+
+    def __init__(self, read_at: Callable[[int, int], bytes], limit: int | None) -> None:
+        self._read_at = read_at
+        self._limit = limit
+        self.used = 0
+
+    def __call__(self, offset: int, size: int) -> bytes:
+        if self._limit is not None and self.used >= self._limit:
+            raise _ReadBudgetSpent
+        data = self._read_at(offset, size)
+        self.used += len(data)
+        return data
 
 
 def _stream_header_check(data: bytes) -> int | None:

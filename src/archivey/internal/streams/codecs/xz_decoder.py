@@ -990,11 +990,9 @@ class _XzBlockWalker:
         )
 
 
-# The most blocks :meth:`XzDecoder._settle` decodes alone to find the one that failed.
-_SETTLE_BLOCKS = 16
 # The most blocks a walk keeps in ``block_ends``: the last that passed and the
 # pending ones :func:`_failed_block` reads, with room for the walk to run ahead.
-_BLOCK_ENDS_KEPT = 4 * _SETTLE_BLOCKS
+_BLOCK_ENDS_KEPT = 64
 
 
 @dataclass(slots=True, frozen=True)
@@ -1051,9 +1049,12 @@ def _failed_block(
     follows, so the blocks it ended before ``out`` are the blocks liblzma ended.
 
     A pending block is one liblzma began to hand out (its output starts at or
-    before ``out``): decoding it alone costs no more than the default decode did.
-    ``None`` when the walk dropped a block liblzma had not passed
-    (``_BLOCK_ENDS_KEPT``): the failed unit is then not known."""
+    before ``out``), or one that decodes to nothing right after a pending block: as
+    liblzma can hold back a block's last byte, such a block begins past ``out``
+    although liblzma may have reached it. Decoding a pending block alone costs no
+    more than the default decode did, or one header for an empty one; the walk keeps
+    at most ``_BLOCK_ENDS_KEPT`` blocks, which bounds them. ``None`` when the walk
+    dropped a block liblzma had not passed: the failed unit is then not known."""
     start, decoded = first, 0
     if walker.dropped is not None:
         start, decoded = walker.dropped
@@ -1066,7 +1067,8 @@ def _failed_block(
             continue
         begins = pending[-1][3] if pending else decoded
         expected = pending[-1][2] if pending else start
-        if len(pending) == _SETTLE_BLOCKS or begins > out or block_start != expected:
+        empty = decoded_end == begins
+        if block_start != expected or (begins > out and not (empty and pending)):
             break
         pending.append((block_start, data_end, end, decoded_end))
     return FailedUnit(start, decoded, check, tuple(pending))
@@ -1937,6 +1939,9 @@ class XzBlockStart:
 
 # The index after a salvaged segment's blocks is read this many bytes at a time.
 _SEGMENT_INDEX_READ = 64 << 10
+# The largest index a stream footer can declare: its backward size field is 32 bits
+# of 4-byte units.
+_MAX_INDEX_SIZE = 4 << 32
 
 
 def _index_end(read_at: Callable[[int, int], bytes], at: int, check: int) -> int | None:
@@ -1945,7 +1950,9 @@ def _index_end(read_at: Callable[[int, int], bytes], at: int, check: int) -> int
     that index's size and ``check``. ``None`` otherwise.
 
     The index lists blocks a salvaged segment never decoded, so its records are not
-    compared with the blocks; it only says where the stream ends."""
+    compared with the blocks; it only says where the stream ends. Its record count
+    comes from the input, so the walk stops past the largest index a footer can
+    declare (``_MAX_INDEX_SIZE``); a caller with a smaller budget bounds ``read_at``."""
 
     def data() -> Iterator[int]:
         pos = at
@@ -1965,6 +1972,8 @@ def _index_end(read_at: Callable[[int, int], bytes], at: int, check: int) -> int
         length += n
         for _ in range(2 * count):
             length += _decode_mbi(it, "index")[1]
+            if length > _MAX_INDEX_SIZE:
+                return None
     except CorruptionError:
         return None
     padded = _round_up_4(length)

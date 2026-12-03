@@ -91,8 +91,9 @@ class StreamSegment:                 # internal/streams/codecs/segments.py, inte
     start: object                    # the codec's resume token for that unit
     decoded_start: int | None        # its first byte's offset in the decoded stream;
                                      # None when the bytes lost before it have no known size
-    every_unit_checked: bool         # each of its units carries a data check
-    sizes_stored: bool               # each of its units stores its decoded size
+    every_unit_checked: bool         # each of its units in the stream it starts in
+                                     # carries a data check
+    sizes_stored: bool               # its first unit stores its decoded size
 ```
 
 - Segment 1 is the default decode, accelerators included. Its bytes, its error and its
