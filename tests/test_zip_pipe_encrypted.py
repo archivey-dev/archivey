@@ -627,6 +627,28 @@ def test_a_bit3_aes_member_past_the_kept_window_reads_as_from_a_file(
     assert _pipe_read(data, _PASSWORD) == expected
 
 
+@requires("cryptography")
+@pytest.mark.parametrize("recorded", [100, 4096], ids=["tiny", "short"])
+def test_a_bit3_aes_descriptor_size_short_of_what_the_codec_read_is_corruption(
+    recorded: int,
+) -> None:
+    """A damaged descriptor whose compressed size ends the data before the bytes
+    the codec already decoded. The signature, CRC-32 and uncompressed size still
+    match, so the walk accepts the descriptor; the size is the archive's claim, and
+    a wrong one is ``CorruptionError``, never an ``AssertionError``."""
+    from tests.zip_aes_fixture import build_aes_zip
+
+    payload = random.Random(0).randbytes(5 << 20)
+    data = bytearray(
+        _bit3(build_aes_zip([(b"a.txt", payload)], password=_PASSWORD, method=8))
+    )
+    struct.pack_into("<I", data, data.index(b"PK\x07\x08") + 8, recorded)
+    result = _pipe_read(bytes(data), _PASSWORD)
+    failure = result.get("a.txt", result.get(_WALK_ENDED))
+    assert isinstance(failure, tuple)
+    assert failure[0] is CorruptionError
+
+
 def _bit3(data: bytes) -> bytes:
     """``data``'s one member written as a pipe writer would: bit 3, zero CRC and
     sizes in the local header, a signed descriptor after the data."""
