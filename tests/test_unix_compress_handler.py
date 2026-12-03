@@ -163,6 +163,18 @@ def test_a_bad_code_raises_after_the_bytes_before_it(config: ArchiveyConfig) -> 
     assert got and (b"abcabcabd" * 200).startswith(bytes(got))
 
 
+def _all_clears(raw: bytes, make: object) -> list[tuple[int, int]]:
+    """Every CLEAR the decoder passes, as (input, output) offsets."""
+    d = make()  # type: ignore[operator]
+    clears = []
+    d.decompress(raw)
+    clears += d.clear_offsets
+    while not d.eof:
+        d.flush()
+        clears += d.clear_offsets
+    return clears
+
+
 def _blocks(raw: bytes, chunk: int, make: object) -> tuple[bytes, list[BlockStart]]:
     decoder = UnixCompressDecompressor(make, None)  # type: ignore[arg-type]
     out = bytearray()
@@ -187,11 +199,12 @@ def _blocks(raw: bytes, chunk: int, make: object) -> tuple[bytes, list[BlockStar
     # after the first fill, and CLEARs well past it.
     [(100, None), (300, True), (700, True)],
 )
-def test_a_nine_bit_stream_reports_every_clear_with_its_layout(
+def test_a_nine_bit_stream_reports_its_clears_with_its_layout(
     twin: bool, clear_every: int, widens: bool | None
 ) -> None:
     """A CLEAR passed before the layout is known is held and reported once it is,
-    so no CLEAR is lost whatever the input chunks, and each has the same state."""
+    the same blocks with the same state whatever the input chunks. Past a fill, no
+    CLEAR is lost; a stream that never fills reports its first 64 (the cap)."""
     if not twin and not deps.archivey_speedups.available():
         pytest.skip("needs archivey-speedups")
     make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
@@ -205,6 +218,11 @@ def test_a_nine_bit_stream_reports_every_clear_with_its_layout(
     results = [_blocks(raw, chunk, make) for chunk in (1, 997, len(raw))]
     assert all(out == data for out, _ in results)
     first = results[0][1]
-    assert len(first) >= 5
+    every = _all_clears(raw, make)
+    if widens is None:
+        assert len(every) > 64
+        assert [(b.input_offset, b.output_offset) for b in first] == every[:64]
+    else:
+        assert [(b.input_offset, b.output_offset) for b in first] == every
     assert {b.state for b in first} == {(9, True, widens)}
     assert all(blocks == first for _, blocks in results)
