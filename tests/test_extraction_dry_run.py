@@ -815,6 +815,32 @@ def test_existing_contents_meet_the_overwrite_policy_alike(
     _run_existing_case(held, members, overwrite, streaming, tmp_path)
 
 
+# RENAME numbers a file before its last suffix: a suffix that itself looks numbered
+# must not hide the names RENAME tries, held in dest.
+_NUMBERED_SUFFIX_CASES: dict[
+    str, tuple[dict[str, object], list[tuple[str, str, object]]]
+] = {
+    "rename-past-a-numbered-suffix": (
+        {"invoice.rev (2)": b"mine", "invoice (1).rev (2)": b"mine too"},
+        [("invoice.rev (2)", "file", b"theirs")],
+    ),
+    "rename-inside-a-directory-past-a-numbered-suffix": (
+        {"d/v.tar (3)": b"mine", "d/v (1).tar (3)": b"mine", "d/v (2).tar (3)": b"m"},
+        [("d/v.tar (3)", "file", b"theirs"), ("d/v.tar (3)", "file", b"again")],
+    ),
+}
+
+
+@pytest.mark.xfail(strict=True, reason="S78-C8")
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize("case", _existing_case_params(_NUMBERED_SUFFIX_CASES))
+def test_rename_past_a_numbered_suffix_is_met_alike(
+    case: str, streaming: bool, tmp_path: Path
+) -> None:
+    held, members = _NUMBERED_SUFFIX_CASES[case]
+    _run_existing_case(held, members, OverwritePolicy.RENAME, streaming, tmp_path)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
 @pytest.mark.parametrize("overwrite", list(OverwritePolicy))
