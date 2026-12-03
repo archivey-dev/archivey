@@ -399,9 +399,13 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     limits that a callback, a logging handler or record factory, the caller's stream,
     a volume list or an fsspec file system passes on (review C11, C13, C18, C21, C23,
     C24). Nothing depends on marking each place where archivey calls the caller's
-    code. One consequence: a refusal of the reader's own nest that leaves through a
-    callback and comes back in (a callback that reads the same nest) is recovered
-    from, as it is the nest's own limit.
+    code, with one exception: an exception that leaves a caller's callback
+    (`on_diagnostic`, a password, progress or extraction callback) is marked and never recovered
+    from, even a refusal of the reader's own nest, because an exception out of a
+    callback stops the operation (review C25). A refusal of the reader's own nest
+    that comes back through a logging handler or the caller's stream is still
+    recovered from, as it is the nest's own limit. A shallow `copy.copy` of a refusal
+    keeps the stamp; a pickled or deep-copied one does not (review C26).
     The two passes' own bookkeeping takes room under the cap too: each found offset
     counts 64 bytes and each held member its estimate at hold time. Under a tight
     `max_metadata_bytes` (about 1 KiB or less), a listing can therefore end in the
