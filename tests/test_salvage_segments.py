@@ -732,3 +732,170 @@ def test_a_decoder_is_charged_where_it_runs(
     assert segment is None
     assert state.limit_reached
     assert len(built) <= (4 * len(dense) + (1 << 20)) // weight + 1
+
+
+# -- second-model review C1 to C6 ----------------------------------------------------------
+
+
+def test_a_trial_that_fails_its_crc_still_draws_its_output() -> None:
+    """Review C1: a block whose stored CRC is wrong decodes all its output before
+    ``bz2`` refuses it; that work counts toward the listing's decoded bytes too."""
+    blob = bytearray(_bz2())
+    lost = 2
+    blob[_blocks()[lost][0] // 8 + 300] ^= 0x55
+    crc_bit = _blocks()[lost + 1][0] + 48 + 5
+    blob[crc_bit // 8] ^= 0x80 >> (crc_bit % 8)
+    drawn: list[int] = []
+    state, _ = _state()
+    segment = find_next_segment(
+        state,
+        BZIP2_SEGMENTS,
+        _reader(bytes(blob)),
+        after_bit=_blocks()[lost][0],
+        number=2,
+        draw=drawn.append,
+    )
+    assert segment is not None
+    assert segment.compressed_start == _blocks()[lost + 2][0] // 8
+    refused = _blocks()[lost + 2][1] - _blocks()[lost + 1][1]
+    passed = _blocks()[lost + 3][1] - _blocks()[lost + 2][1]
+    assert sum(drawn) >= refused + passed
+
+
+def test_a_segment_keeps_its_block_seek_points_by_default() -> None:
+    """Review C2: a segment's stream is seekable, so its blocks are seek points with
+    the default config, not only when restart points are asked for."""
+    blob = _bz2()
+    lost = 2
+    damaged = _flipped(blob, _blocks()[lost][0] // 8 + 300)
+    state, _ = _state()
+    segment = find_next_segment(
+        state, BZIP2_SEGMENTS, _reader(damaged), after_bit=_blocks()[lost][0], number=2
+    )
+    assert segment is not None
+    with open_segment(BZIP2_SEGMENTS, io.BytesIO(damaged), segment, _config()) as s:
+        s.read()
+        assert _engine(s).nearest_resume_offset(150_000) > 0
+
+
+def test_records_past_the_cap_keep_the_segment_and_its_offset_basis() -> None:
+    """Review C3: the ``report_limit`` record and a search's own records name the
+    segment and whether its offsets count from the decoded stream's start."""
+    from archivey.internal.salvage import HeaderSearch, search_forward
+
+    collector = DiagnosticCollector()
+    state = SalvageState(
+        requested=True,
+        enabled=True,
+        limits=SalvageLimits(max_reported_regions=0),
+        collector=collector,
+        archive_name="data.bz2",
+        format_name="bzip2",
+    )
+    state.record_region(
+        layer="bzip2", offset=20, length=5, segment=2, decoded_offset_known=False
+    )
+    state.finish()
+    [capped] = _regions(collector)
+    assert capped.reason == "report_limit"
+    assert (capped.offset, capped.segment, capped.decoded_offset_known) == (
+        20,
+        2,
+        False,
+    )
+
+    collector = DiagnosticCollector()
+    state = SalvageState(
+        requested=True,
+        enabled=True,
+        limits=SalvageLimits(),
+        collector=collector,
+        archive_name="data.bz2",
+        format_name="bzip2",
+    )
+    nothing = HeaderSearch(find_header=lambda w, s, e: None, step=1, max_header_size=1)
+    search_forward(
+        state,
+        _reader(b"\x00" * 64),
+        nothing,
+        start=0,
+        layer="bzip2",
+        segment=2,
+        decoded_offset_known=False,
+    )
+    [skipped] = _regions(collector)
+    assert skipped.reason == "no_header"
+    assert (skipped.segment, skipped.decoded_offset_known) == (2, False)
+
+
+def test_a_segment_keeps_the_trailing_data_rules() -> None:
+    """Review C4: a segment's stream reports bytes after its end, or refuses them, as
+    the codec's own stream does with the same config."""
+    from archivey.internal.streams.decompressor_stream import DataAfterEndError
+
+    blob = _bz2()
+    lost = 2
+    damaged = _flipped(blob, _blocks()[lost][0] // 8 + 300) + b"a trailing note\n"
+    state, _ = _state()
+    segment = find_next_segment(
+        state, BZIP2_SEGMENTS, _reader(damaged), after_bit=_blocks()[lost][0], number=2
+    )
+    assert segment is not None
+    collector = DiagnosticCollector()
+    config = _config(report_trailing_data=True, collector=collector)
+    with open_segment(BZIP2_SEGMENTS, io.BytesIO(damaged), segment, config) as s:
+        s.read()
+    codes = {d.code for d in collector.snapshot().retained}
+    assert DiagnosticCode.ARCHIVE_TRAILING_DATA in codes
+    config = _config(refuse_input_after_end=True)
+    with (
+        open_segment(BZIP2_SEGMENTS, io.BytesIO(damaged), segment, config) as s,
+        pytest.raises(DataAfterEndError),
+    ):
+        s.read()
+
+
+def test_a_cut_end_marker_does_not_skip_the_whole_last_block() -> None:
+    """Review C5: a stream cut inside its end-of-stream marker hands out its whole
+    last block; the unit that failed is the cut marker, not that block."""
+    data = DATA[:140]
+    blob = bz2.compress(data, 9)[:-3]
+    with open_codec_stream(Codec.BZIP2, io.BytesIO(blob), config=_config()) as s:
+        got, error = _read_to_error(s)
+        failed = _engine(s).damaged_unit_bit()
+    assert got == data
+    assert error is not None
+    assert failed is not None
+    assert failed >= 8 * len(blob) - 80
+    state, collector = _state()
+    assert (
+        find_next_segment(
+            state, BZIP2_SEGMENTS, _reader(blob), after_bit=failed, number=2
+        )
+        is None
+    )
+    [region] = _regions(collector)
+    assert region.offset >= len(blob) - 10
+
+
+def test_an_exact_search_budget_finds_a_final_block_with_a_cut_end_marker() -> None:
+    """Review C6: a final block whose end-of-stream marker is cut short is released
+    at the input's end, which the trial knows without a read the budget pays for."""
+    blob = bz2.compress(DATA[:200], 9)[:-3]
+
+    def search(budget: int | None) -> tuple[StreamSegment | None, SalvageState]:
+        state, _ = _state(max_search_bytes=budget)
+        found = find_next_segment(
+            state, BZIP2_SEGMENTS, _reader(blob), after_bit=-1, number=2
+        )
+        return found, state
+
+    found, state = search(None)
+    assert found is not None
+    spent = state.searched_bytes
+    found, state = search(spent)
+    assert found is not None
+    assert state.searched_bytes == spent
+    found, state = search(spent - 1)
+    assert found is None
+    assert state.limit_reached
