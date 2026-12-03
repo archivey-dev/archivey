@@ -7669,20 +7669,30 @@ _THROUGH_RUN_LINK_SHAPES = {
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX")
+@pytest.mark.parametrize("spelling", ["out", "."])
 @pytest.mark.parametrize("mode", ["random", "streaming", "dry-run"])
 @pytest.mark.parametrize("shape", list(_THROUGH_RUN_LINK_SHAPES))
 def test_no_member_is_written_through_a_symlink_the_run_created(
-    tmp_path: Path, shape: str, mode: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    mode: str,
+    spelling: str,
 ) -> None:
+    # `.` as the destination too: the walk up from a member's parent once stopped
+    # on the length of the destination's spelling, which `.` made one character.
     specs, kwargs, callers, expected = _THROUGH_RUN_LINK_SHAPES[shape]
     dest = tmp_path / "out"
+    dest.mkdir()
     if callers is not None:
         _callers_symlink(dest, *callers)
+    if spelling == ".":
+        monkeypatch.chdir(dest)
     with open_archive(
         io.BytesIO(_tar_bytes(specs)), streaming=mode == "streaming"
     ) as reader:
         report = reader.extract_all(
-            dest,
+            dest if spelling == "out" else ".",
             on_problem="continue",
             dry_run=mode == "dry-run",
             **kwargs,
