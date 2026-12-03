@@ -1430,3 +1430,26 @@ def test_an_unmatched_entry_under_raise_places_nothing(tmp_path: Path) -> None:
             tmp_path, members=["a.txt", "typo.txt"], on_problem="continue"
         )
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.xfail(strict=True, reason="S78-C3")
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_an_empty_member_is_verified_from_a_pipe_as_from_a_file(
+    tmp_path: Path, method: int
+) -> None:
+    # An empty member still has a stored CRC (and, deflated, a decoder): both
+    # headers here record CRC 1, which no empty data has.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=method) as zf:
+        zf.writestr(_entry("empty"), b"")
+        zf.writestr(_entry("after"), b"data")
+    data = bytearray(buf.getvalue())
+    central = data.index(b"PK\x01\x02")
+    struct.pack_into("<I", data, 14, 1)  # The first local header's CRC
+    struct.pack_into("<I", data, central + 16, 1)  # Its central entry's CRC
+    results, _ = _both(bytes(data), tmp_path)
+    assert [r[:2] for r in results] == [
+        ("empty", ExtractionStatus.FAILED),
+        ("after", ExtractionStatus.EXTRACTED),
+    ]
+    assert not (tmp_path / "pipe" / "empty").exists()
