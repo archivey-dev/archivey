@@ -41,6 +41,7 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     resolve_seek,
 )
+from archivey.internal.streams.streamtools.binaryio import read_blocking
 from archivey.internal.streams.verification import VerificationProofs
 from archivey.types import OptionalLibrary
 
@@ -311,6 +312,10 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
             else None
         )
         try:
+            if resume is not None and self._hashed >= self._cipher_len:
+                # Hashed to the end, then seeked back: the MAC is not at the read
+                # position.
+                self._source.seek(self._origin + self._cipher_len)
             self._authenticate()
         finally:
             if resume is not None:
@@ -349,9 +354,10 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
     def _authenticate(self) -> None:
         """Complete the HMAC over the whole ciphertext and compare it with the MAC.
 
-        Runs once, from a read at the ciphertext end. The source is then at the MAC.
-        When seeks left part of the ciphertext unhashed, that part is read from the
-        source again first; the source ends at the MAC either way.
+        Runs once, from a read at the ciphertext end or from :meth:`authenticate`. The
+        source must be at the MAC, or anywhere when part of the ciphertext is still
+        unhashed: that part is then read from the source again first. The source ends
+        after the MAC either way.
         """
         if self._authenticated:
             return
@@ -481,7 +487,7 @@ class WinZipAesCodecEnd(DelegatingStream):
     def read(self, n: int | None = -1, /) -> bytes:
         if n is None:
             n = -1
-        data = self._inner.read(n)
+        data = read_blocking(self._inner, n)
         if n < 0 or (n and not data):
             self._stage.authenticate()
         return data

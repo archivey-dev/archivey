@@ -1006,8 +1006,8 @@ surfaces and verifies `crc32` alongside the HMAC; AE-2 surfaces neither. Under
 `seekable_members=True` an AES member seeks by restarting CTR at the target's block. A
 seek that jumps gives up the AE-1 CRC once a read passes it, but never the HMAC: the
 read that checks it reads the ciphertext the seeks skipped (no decryption) and completes
-the HMAC. From a pipe, a sized codec member still checks its HMAC when the codec reads
-the stage's last byte; that fix follows this one (tracked internally).
+the HMAC. From a pipe, a sized codec member still checks its HMAC on the codec's read of
+the stage's last byte, which can be the first read (tracked internally).
 
 An unknown method id lists fine and raises `UnsupportedFeatureError` on read — never
 guessed output. A missing optional package raises `PackageNotInstalledError` naming the

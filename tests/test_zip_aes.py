@@ -342,6 +342,41 @@ def test_aes_stage_deferred_verdict_checks_only_when_asked(tamper: bool) -> None
         assert head + stage.read() + stage.read() == payload
 
 
+def _seekable_aes_stage(payload: bytes) -> WinZipAesDecryptStream:
+    data = _build_aes_zip(
+        payload=payload,
+        password=_PASSWORD,
+        vendor_version=2,
+        strength=3,
+        method=zipfile.ZIP_STORED,
+    )
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        info = zf.infolist()[0]
+        aes = parse_winzip_aes_extra(info.extra)
+        assert aes is not None
+        (name_len, extra_len) = struct.unpack_from("<HH", data, info.header_offset + 26)
+        start = info.header_offset + 30 + name_len + extra_len
+    raw = io.BytesIO(data[start : start + info.compress_size])
+    stage = open_winzip_aes_member(
+        raw, aes=aes, password=_PASSWORD, compress_size=info.compress_size
+    )
+    assert isinstance(stage, WinZipAesDecryptStream)
+    return stage
+
+
+def test_aes_stage_deferred_verdict_after_a_seek_back_reads_the_mac() -> None:
+    """A deferred stage read to its end, then seeked back, still finds its MAC:
+    ``authenticate()`` must not take ciphertext at the read position for it."""
+    payload = random.Random(6).randbytes(150_000)
+    stage = _seekable_aes_stage(payload)
+    stage.defer_verdict()
+    assert stage.read() == payload  # every byte hashed, no verdict yet
+    stage.seek(0)
+    head = stage.read(7)
+    stage.authenticate()
+    assert head + stage.read() == payload
+
+
 @pytest.mark.parametrize("mode", [AcceleratorMode.AUTO, AcceleratorMode.ON])
 @pytest.mark.parametrize("passwords", [[_PASSWORD], [b"other", _PASSWORD]])
 @requires("cryptography", "rapidgzip")
