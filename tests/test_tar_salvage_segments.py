@@ -125,14 +125,9 @@ def _readable(name: str, lost: list[tuple[int, int]]) -> bool:
 
 
 def _open(data: bytes, seen: list[Diagnostic] | None = None, **kwargs: Any) -> Any:
-    config = kwargs.pop("config", None) or ArchiveyConfig()
     if seen is not None:
-        config = ArchiveyConfig(
-            on_diagnostic=seen.append,
-            listing_limits=config.listing_limits,
-            salvage_limits=config.salvage_limits,
-        )
-    return open_archive(io.BytesIO(data), config=config, **kwargs)
+        kwargs["on_diagnostic"] = seen.append
+    return open_archive(io.BytesIO(data), **kwargs)
 
 
 def _found(seen: list[Diagnostic]) -> list[SalvageScanContext]:
