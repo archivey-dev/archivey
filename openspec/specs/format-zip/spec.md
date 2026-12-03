@@ -662,7 +662,10 @@ and SHALL report a code with `LocalHeaderContext`:
   two headers disagree on the encryption. So SHALL method 99 in both headers when the
   two AES records differ in any field (version, strength, real method) or one side's is
   missing or unparseable: the pass would decode by the local record and a file read by
-  the directory's.
+  the directory's. So SHALL data encrypted in one header only (bit 0, or method 99):
+  a file read refuses it when it opens the member, and the pass at the end, unless
+  the local header alone says encrypted and the pass fails on the password first
+  (the scenarios below).
 - **A CRC-32 of 0** (`MEMBER_LOCAL_CRC_USED`, which `STRICT` reads: the data is still
   checked; maintainer ruling 2026-10-15). The directory stores 0 for a file or link of
   one byte or more, not WinZip AE-2 (whose HMAC checks the data, above), and the local
@@ -696,6 +699,8 @@ SHALL behave as a file read: the same members, data, reports and files on disk.
 | Directory method 99 (WinZip AES), local method 8 | `CorruptionError` from a file; from a pipe the local header says ZipCrypto, so `EncryptionError` |
 | Local method 99 (WinZip AES), directory method 8 | `CorruptionError` from a file, and from a pipe at the end of the pass |
 | Method 99 in both, local AES record naming stored, the directory's deflate | `CorruptionError` from a file, and from a pipe at the end of the pass |
+| Bit 0 (encrypted) in the directory only, over stored data | `CorruptionError` from a file, with or without a password, and from a pipe at the end of the pass |
+| Bit 0 in the local header only, over stored data | `CorruptionError` from a file; from a pipe the local header says ZipCrypto, so `EncryptionError` |
 | Directory names stored over a deflated body the local header names | `compression` and `extra["zip.compress_type"]` say stored; the data reads deflated |
 
 ### Requirement: Report bytes after the end of a ZIP archive
