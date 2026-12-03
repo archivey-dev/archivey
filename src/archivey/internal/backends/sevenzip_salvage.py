@@ -177,7 +177,7 @@ class TailBudget:
     from ``end`` as the budget reaches. Bytes already claimed are not counted again.
     :meth:`paid` says how many bytes of a range are claimed, and :meth:`unpaid` and
     :meth:`reach` let a search through the shared driver examine them uncounted, as
-    it reaches them (``PaidBytes``; reviews C2 and K13). When the budget fell short,
+    it reaches them (``PaidBytes``). When the budget fell short,
     :meth:`stopped` records the ``search_limit`` region.
     """
 

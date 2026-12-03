@@ -612,8 +612,8 @@ class ForwardStream:
         left = taken.end - self._offset
         taken.ended = True
         if isinstance(taken, _TakenView):
-            # Nothing reads a view once the walk is past its bytes (review A2 on
-            # #1774), also when the inner reader stopped before its own close.
+            # Nothing reads a view once the walk is past its bytes, also when the inner
+            # reader stopped before its own close.
             taken.close()
         if left:
             self._skip_fn(self._offset, left)
@@ -757,7 +757,7 @@ class _TakenView(io.BufferedIOBase):
         # The view's length, which ``_view_fn`` checked the source holds: the
         # inner reader's source takes it as a fact (``ArchiveSource.for_stream``),
         # so a plain TAR's salvage walk seeks past data it does not need, as on a
-        # file of its own (review C3 on #1889).
+        # file of its own.
         self.size = size
         # Set once the walk moved past these bytes: a read then is a bug.
         self.ended = False

@@ -116,7 +116,7 @@ def _stricter_ratio(a: float | None, b: float | None) -> float | None:
 def refusal_stamp_of(context: ReaderContext) -> object | None:
     """The refusal stamp of the reader a format reader's ``context`` belongs to
     (:attr:`NestDraws.refusal_stamp`), for a limit the format checks itself:
-    ``None`` for a context no reader built (review K17 on #1889)."""
+    ``None`` for a context no reader built."""
     nest = context._nest
     return None if nest is None else nest.refusal_stamp
 
@@ -126,8 +126,7 @@ def _nest_error(message: str, stamp: object) -> Exception:
     extraction, as the archive-wide ratio does, rather than failing one member. It
     is one of archivey's shared limits, stamped with ``stamp``, that of the reader
     whose draw refused (``NestDraws.refusal_stamp``, ``callback_scope.own_refusal``),
-    which a salvage walk of that reader recovers from like the listing limits
-    (review K14 on #1889)."""
+    which a salvage walk of that reader recovers from like the listing limits."""
     # Imported here: ``bomb_tracker`` imports the config's limits.
     from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
     from archivey.internal.callback_scope import own_refusal
@@ -250,13 +249,12 @@ class NestDraws:
         self._mark = 0  # this reader's one-pass high-water mark
         # What a refusal this reader's limits make is stamped with
         # (``callback_scope.own_refusal``, which says which copies keep it): a bare
-        # token, so a stamped refusal pickles and copies (review K16 on #1889). Not
+        # token, so a stamped refusal pickles and copies. Not
         # one per nest: a refusal of a reader the caller joined with ``parent=``
-        # that the caller's code passes on is not this reader's (review C27). A
+        # that the caller's code passes on is not this reader's. A
         # reader ``open_nested`` builds passes its outer reader's ``stamp``: the
         # outer levels refuse on its behalf while it reads (their decode count, the
-        # nest totals their member stream draws), so those refusals are its own
-        # (review K19).
+        # nest totals their member stream draws), so those refusals are its own.
         self._stamp = object() if stamp is None else stamp
 
     @property

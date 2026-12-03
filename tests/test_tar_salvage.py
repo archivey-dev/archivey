@@ -2481,6 +2481,66 @@ def test_a_rewalk_whose_reached_chain_drops_the_held_tail_lists_a_prefix(
 
 
 @pytest.mark.parametrize("codec", [None, "gzip"])
+def test_a_refusal_at_a_reached_chain_past_the_held_entries_keeps_the_confirmed(
+    codec: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing limit that refuses while the re-walk reads the chain where its last
+    confirmed member's data ends, past every held entry, keeps that member and the
+    ones before it: the listing stops at the chain, not at the gap's start (review
+    A1 on #1889: the cutoff fell back to the gap's start and dropped every member
+    the re-walk had confirmed). The refusal is made here at that read, since no
+    archive built for the review reaches it."""
+    from archivey.internal.backends.tar_reader import TarReader
+    from archivey.internal.callback_scope import own_refusal
+
+    # The global header in the gap changes every member after it, so the re-walk
+    # goes on to the end, where no held entry is left past the last member.
+    data = _gap_then_members({"uname": "mid"}, compress=codec == "gzip")
+    unlimited = _limited_listing(data, ListingLimits())[0]
+
+    original_rewalk = TarReader._rewalk
+    original_reread = TarReader._reread_reached_chain
+    held_lists: list[Any] = []
+    confirmed: list[str] = []
+
+    def rewalk(self: Any, walker: Any, salvage: Any, held: Any, *args: Any) -> Any:
+        held_lists.append(held)
+        try:
+            return original_rewalk(self, walker, salvage, held, *args)
+        finally:
+            held_lists.pop()
+
+    def reread(self: Any, walker: Any, offset: int) -> bool:
+        held = held_lists[-1]
+        if not confirmed and held and held[-1].found.offset < offset:
+            confirmed.extend(
+                item.entry.name.decode()
+                for item in held
+                if item.entry.data_end <= offset
+            )
+            raise own_refusal(
+                ResourceLimitError("the test's refusal"), self._nest.refusal_stamp
+            )
+        return original_reread(self, walker, offset)
+
+    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
+    monkeypatch.setattr(TarReader, "_reread_reached_chain", reread)
+    config = ArchiveyConfig(
+        listing_limits=ListingLimits(max_metadata_bytes=1 << 20),
+        decoder_limits=DecoderLimits(max_ratio=None),
+    )
+    limited: list[str] = []
+    with (
+        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        limited.extend(member.name for member, _ in reader.stream_members())
+    assert confirmed
+    assert limited == unlimited[: len(limited)]
+    assert set(confirmed) <= set(limited)
+
+
+@pytest.mark.parametrize("codec", [None, "gzip"])
 @pytest.mark.parametrize("cap", [40, 64, 100, 200])
 def test_a_first_pass_refusal_before_any_held_member_still_searches_the_gap(
     codec: str | None, cap: int

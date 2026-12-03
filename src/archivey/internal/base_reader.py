@@ -1106,7 +1106,7 @@ class BaseArchiveReader(ArchiveReader):
             own=self._config,
             judges_ratio=self._nest_outer is None,
             # One refusal stamp across the readers archivey opens inside each other
-            # (``NestDraws``; review C27, K19).
+            # (``NestDraws``).
             stamp=(
                 None
                 if self._nest_outer is None

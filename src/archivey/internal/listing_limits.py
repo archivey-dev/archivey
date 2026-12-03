@@ -507,7 +507,7 @@ def metadata_limit_error(
     (``NestDraws.refusal_stamp``, ``callback_scope.own_refusal``). Every caller
     names it: ``None`` only where no recovery point can see the refusal, outside
     any reader or in a format's own header walk, which no salvage walk runs
-    inside (RAR, 7z; review K17 on #1889)."""
+    inside (RAR, 7z)."""
     return own_refusal(
         ResourceLimitError(
             f"Listing limit reached: max_metadata_bytes={max_meta} ({detail})"

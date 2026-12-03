@@ -1517,8 +1517,8 @@ class TarWalker:
     ) -> None:
         self._stream = stream
         self._seekable = seekable
-        # What a member's header budget stamps its refusal with: the reader's nest's
-        # account (``callback_scope.own_refusal``).
+        # What a member's header budget stamps its refusal with: the reader's
+        # refusal stamp (``NestDraws.refusal_stamp``, ``callback_scope.own_refusal``).
         self._owner = owner
         # Why a forward-only walk could not check the header after a damaged member:
         # a source that can seek is read past the damage without streaming=True, any
@@ -1597,7 +1597,7 @@ class TarWalker:
         # random-access walk): its window then keeps the last hold before the block.
         self.looked_far = False
         # The bytes the second pass's look counted up to and through the header
-        # it found, free to the search that goes on from it (review C8 on #1889).
+        # it found, free to the search that goes on from it.
         self._look_paid: PaidRange | None = None
         # A forward-only walk: the furthest offset of the bytes the data of members
         # nothing confirms has handed out (open_held_data), which each count once.
@@ -1967,19 +1967,19 @@ class TarWalker:
         confirm the member. No later pass searches the bytes the look decodes
         past, so the look checks them as the search would, and stops at the
         first header among them: the member is then not confirmed, and the
-        search finds that header (review K14 on #1774). A header inside a real
+        search finds that header. A header inside a real
         member's data, which the one pass skips, is listed then: recall first.
         ``stops``, sorted, replaces that check where the bytes are outside every
         gap (the re-walk after one): the look stops only at one of these offsets,
         where the first pass found a header, so a block the one pass skipped
-        inside the member's data does not decide it (review K15).
+        inside the member's data does not decide it.
 
         The bytes the look checks count against ``SalvageLimits.max_search_bytes``
         in ``budget``, the walk's search state, on every walk: a plain file seeks
         past them otherwise, and a codec stream counts them the same so the two
-        list the same (review C2 on #1889). The look examines each byte of the
+        list the same. The look examines each byte of the
         member's data it passes once, and the search after a hit examines again at
-        most the hold before it (review K17). When the budget runs out inside the
+        most the hold before it. When the budget runs out inside the
         look, the search stops there as a search does (``layer`` names it in the
         ``"search_limit"`` record), and the answer is that the member is not
         confirmed.
@@ -2022,7 +2022,7 @@ class TarWalker:
             return False
         # After a far look, the clean tail is read forward from the block, which
         # the walk decodes from next anyway: its hold counts from there, not from
-        # the window's start before it (review K13 on #1774).
+        # the window's start before it.
         self._hold_from = pos if self.looked_far else None
         try:
             return self.zeros_to_end(pos + BLOCKSIZE)
@@ -3343,7 +3343,7 @@ class _Window:
         self._max_end = max(self._max_end, self.end)
         # Nothing is kept past what ``keep`` asks for, held bytes included: those
         # it covers stay, so a skip just past them, or past the stream's end, gives
-        # none back that the window already had (review A1 on #1774).
+        # none back that the window already had.
         self._drop_before(keep)
         while self.end < offset:
             data = self._inner.read(min(offset - self.end, 1 << 20))
@@ -3450,13 +3450,13 @@ class _FileSpan:
     The last :data:`_FILE_SLICES` slices read stay in memory, and a slice that
     starts inside one reads only what lies past it: a search that starts again just
     after a found header reads again the window the search before read, and a codec
-    window serves that from its buffer (review K1 on #1889: a flood of found
-    headers read the file once per header). More than one, because the look at the
+    window serves that from its buffer, so a flood of found headers does not read
+    the file once per header. More than one, because the look at the
     block after each found member's data reads elsewhere between two searches. Each
     slice is one asked for: a search's window, a look's step or a header. A slice
     longer than :data:`_FILE_SLICE_MAX`, such as a long PAX header's, is not kept,
     and one the window has moved past is dropped, so the window keeps at most
-    :data:`_FILE_SLICES` times that (review C5 on #1889)."""
+    :data:`_FILE_SLICES` times that."""
 
     def __init__(self, inner: BinaryIO, start: int, length: int = 0) -> None:
         self._inner = inner
@@ -3497,7 +3497,7 @@ class _FileSpan:
 
     def _read(self, first: int, stop: int) -> bytes:
         """The file's bytes from ``first`` to ``stop``, fewer only where it ends: a
-        read that comes back short is read on (review K2 on #1889)."""
+        read that comes back short is read on."""
         inner = self._inner
         inner.seek(first)
         out = bytearray()

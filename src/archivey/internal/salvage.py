@@ -536,7 +536,7 @@ class PaidBytes(Protocol):
 class PaidRange:
     """One range of a layer, from ``low`` to ``high``, whose bytes a check counted
     already: the :class:`PaidBytes` of the search that goes on from a header the
-    check found there (TAR's second-pass look, review C8 on #1889)."""
+    check found there (TAR's second-pass look)."""
 
     low: int
     high: int
@@ -617,7 +617,7 @@ def search_forward(
 
     ``paid``, when given, names bytes of the layer another search counted already:
     the search examines them without counting them, and the budget reaches past them
-    (7z's tail searches, review K13). A byte counts as paid only where the search
+    (7z's tail searches). A byte counts as paid only where the search
     examines it, so the bytes it examines and counts stay within the budget.
     """
     if not state.enabled:
