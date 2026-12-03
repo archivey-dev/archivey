@@ -4384,6 +4384,84 @@ def test_a_plain_tar_from_a_short_reading_source_lists_the_same() -> None:
     assert "inside" in names
 
 
+@pytest.mark.parametrize("seed", range(40))
+def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -> None:
+    """The TAR header search returns the first block from ``start`` and before
+    ``stop`` that has the ``ustar`` magic or a text checksum field and passes the
+    search's checks, whatever stretch of the window it lies in: the scans go a
+    stretch at a time and stop at the first hit (C5 follow-up to #1889). Checked
+    against a block-by-block scan over windows of headers (ustar, v7, and ustar
+    with a base-256 checksum, which only the ustar scan finds), text and random
+    blocks. Fails with the ustar scan disabled (``_ustar_at`` returning ``None``;
+    review K2 on #1893)."""
+    from archivey.internal.backends.tar_parser import (
+        passes_header_search,
+        tar_header_search,
+    )
+
+    rng = random.Random(seed)
+    blocks = []
+    dense = rng.choice([0.002, 0.02, 0.1])
+    for i in range(rng.randrange(1, 400)):
+        roll = rng.random()
+        if roll < dense:
+            blocks.append(_header(f"u{i}", rng.randrange(0, 1 << 20)))
+        elif roll < 2 * dense:
+            blocks.append(_as_v7(_header(f"v{i}", rng.randrange(0, 1 << 20))))
+        elif roll < 3 * dense:
+            # Only the ustar scan finds it: a base-256 checksum is no text.
+            block = bytearray(_header(f"b{i}", 7)[:BLOCKSIZE])
+            block[148:156] = b" " * 8
+            block[148:156] = b"\x80" + sum(block).to_bytes(7, "big")
+            blocks.append(bytes(block))
+        elif roll < 0.5:
+            blocks.append(bytes(rng.choice(b" 01234567\0") for _ in range(BLOCKSIZE)))
+        else:
+            blocks.append(rng.randbytes(BLOCKSIZE))
+    window = b"".join(blocks) + rng.randbytes(rng.randrange(0, BLOCKSIZE))
+    find = tar_header_search().find_header
+
+    def reference(start: int, stop: int) -> int | None:
+        for at in range(start, min(stop, len(window) - BLOCKSIZE + 1), BLOCKSIZE):
+            if passes_header_search(window[at : at + BLOCKSIZE]):
+                return at
+        return None
+
+    for _ in range(20):
+        start = rng.randrange(0, len(blocks)) * BLOCKSIZE
+        stop = rng.randrange(start, len(window) + 2 * BLOCKSIZE)
+        assert find(window, start, stop) == reference(start, stop), (start, stop)
+
+
+@pytest.mark.parametrize("kind", ["ustar", "v7"])
+def test_a_header_near_the_search_start_scans_one_stretch(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A header a few blocks past where a search starts, in a full 1 MiB window, is
+    found by scanning one stretch of the window, not all of it: the two scans are
+    given at most 64 blocks of candidates each (review C1 on #1893: the result
+    and read-count tests passed with a whole-window stretch)."""
+    scanned: list[int] = []
+    for name in ("_ustar_at", "_checksum_text_at"):
+        scan = getattr(tar_parser, name)
+
+        def counted(window: bytes, start: int, last: int, scan: Any = scan) -> Any:
+            scanned.append(last - start + BLOCKSIZE)
+            return scan(window, start, last)
+
+        monkeypatch.setattr(tar_parser, name, counted)
+    header = _header("near", 7)[:BLOCKSIZE]
+    if kind == "v7":
+        header = _as_v7(header)
+    rng = random.Random(5)
+    window = rng.randbytes(3 * BLOCKSIZE) + header + rng.randbytes(WINDOW_SIZE)
+    find = tar_parser.tar_header_search().find_header
+    assert find(window, 0, len(window)) == 3 * BLOCKSIZE
+    # Both scans over one 64-block stretch at most, whatever the window holds past it.
+    assert scanned
+    assert sum(scanned) <= 2 * 64 * BLOCKSIZE
+
+
 def test_a_flood_of_found_headers_reads_a_plain_file_about_once() -> None:
     """2000 back-to-back headers after a damaged block, each claiming a size that
     ends in random data: each starts a search just after itself. A plain file's

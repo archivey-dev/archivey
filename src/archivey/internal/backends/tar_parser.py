@@ -3370,8 +3370,7 @@ class _Window:
             # The read position stays; a read past the held bytes seeks to it.
             self._pos = pos
         self._fill(offset + count)
-        at = offset - self._start
-        return bytes(self._buf[at : at + count])
+        return _take(self._buf, offset - self._start, count)
 
     def _note_end(self) -> None:
         """A read of the inner came back empty at :attr:`end`: that is the stream's
@@ -3401,8 +3400,7 @@ class _Window:
             if self._pos > self.end:
                 # The stream ended before the read position.
                 return b""
-        at = self._pos - self._start
-        out = bytes(self._buf[at : at + size])
+        out = _take(self._buf, self._pos - self._start, size)
         if len(out) < size:
             # One read of the inner for the rest, as a full-count stream does.
             data = self._inner.read(size - len(out))
@@ -3424,6 +3422,19 @@ class _Window:
         if drop > 0 and drop >= max(len(self._buf) // 4, 1 << 16):
             del self._buf[:drop]
             self._start += drop
+
+
+def _take(buf: bytearray | _FileSpan, at: int, count: int) -> bytes:
+    """``count`` bytes of ``buf`` from index ``at``, fewer where it ends, copied
+    once: a ``bytearray`` slice then ``bytes`` would copy them twice, and a
+    search's window is 1 MiB."""
+    if isinstance(buf, _FileSpan):
+        return buf[at : at + count]
+    # Both views are released here, the slice too: a view still open when the
+    # window grows or trims ``buf`` makes that resize fail, and PyPy frees an
+    # unreleased one only at a later collection.
+    with memoryview(buf) as view, view[at : at + count] as part:
+        return bytes(part)
 
 
 # How many slices a plain file's window keeps (_FileSpan).
@@ -3461,13 +3472,18 @@ class _FileSpan:
         slices = self._slices
         for i, (at, held) in enumerate(slices):
             if at <= first < at + len(held):
-                head = held[first - at : stop - at]
-                if first + len(head) == stop:
+                if stop <= at + len(held):
                     if i:
                         slices.insert(0, slices.pop(i))
-                    return head
+                    if first == at and stop == at + len(held):
+                        return held
+                    return held[first - at : stop - at]
                 del slices[i]
-                out = head + self._read(at + len(held), stop)
+                # One copy: the held tail through a view, then what lies past it.
+                with memoryview(held) as view:
+                    out = b"".join(
+                        (view[first - at :], self._read(at + len(held), stop))
+                    )
                 break
         else:
             out = self._read(first, stop)
@@ -3565,8 +3581,7 @@ class _FileWindow(_Window):
             if self._pos > self.end:
                 return b""
         self._fill(self._pos + size)
-        at = self._pos - self._start
-        out = bytes(self._buf[at : at + size])
+        out = _take(self._buf, self._pos - self._start, size)
         self._pos += len(out)
         self._trim()
         return out
@@ -3676,6 +3691,30 @@ def _plausible_v7(block: bytes) -> int | None:
     return stored
 
 
+# How many bytes of a search's window the header scans take at a time
+# (tar_header_search). Small enough that a header near the search's start ends the
+# scan early (a flood of found headers), and large enough that the text-checksum
+# scan's setup per stretch stays small next to the scan itself.
+_FIND_STRETCH = 64 * BLOCKSIZE
+
+
+def _ustar_at(window: bytes, start: int, last: int) -> int | None:
+    """The first block start from ``start`` to ``last`` (both block starts in
+    ``window``) whose block has the ``ustar`` magic and passes
+    :func:`passes_header_search`; ``None`` if none. It jumps from one ``ustar`` to
+    the next: most blocks hold none. The end bound lets a match start only at a
+    candidate's magic up to ``last``."""
+    look = start + 257
+    while True:
+        hit = window.find(b"ustar", look, last + 257 + 5)
+        at = hit - 257
+        if hit < 0 or at > last:
+            return None
+        if at % BLOCKSIZE == 0 and passes_header_search(window[at : at + BLOCKSIZE]):
+            return at
+        look = (at // BLOCKSIZE + 1) * BLOCKSIZE + 257
+
+
 def _checksum_text_at(window: bytes, start: int, last: int) -> int | None:
     """The first block start from ``start`` to ``last`` (both block starts in
     ``window``, ``start`` <= ``last``) whose checksum field holds only octal digits,
@@ -3729,22 +3768,23 @@ def tar_header_search() -> HeaderSearch:
         last = min(len(window) - BLOCKSIZE, stop - 1)
         if last < start:
             return None
-        v7_hit = _checksum_text_at(window, start, last - (last - start) % BLOCKSIZE)
-        if v7_hit is not None:
-            last = v7_hit - 1
-        # Jump from one "ustar" to the next: most blocks hold none. The end bound
-        # lets a match start only at a candidate's magic up to ``last``.
-        look = start + 257
-        while True:
-            hit = window.find(b"ustar", look, last + 257 + 5)
-            at = hit - 257
-            if hit < 0 or at > last:
-                return v7_hit
-            if at % BLOCKSIZE == 0 and passes_header_search(
-                window[at : at + BLOCKSIZE]
-            ):
-                return at
-            look = (at // BLOCKSIZE + 1) * BLOCKSIZE + 257
+        last -= (last - start) % BLOCKSIZE
+        # Both scans run over one stretch of the window at a time, so a search
+        # that finds a header near its start, as each of a run of headers does,
+        # scans that stretch and not the whole window.
+        lo = start
+        while lo <= last:
+            hi = min(last, lo + _FIND_STRETCH - BLOCKSIZE)
+            ustar_hit = _ustar_at(window, lo, hi)
+            before = hi if ustar_hit is None else ustar_hit - BLOCKSIZE
+            if before >= lo:
+                v7_hit = _checksum_text_at(window, lo, before)
+                if v7_hit is not None:
+                    return v7_hit
+            if ustar_hit is not None:
+                return ustar_hit
+            lo = hi + BLOCKSIZE
+        return None
 
     return HeaderSearch(find_header, step=BLOCKSIZE, max_header_size=BLOCKSIZE)
 
