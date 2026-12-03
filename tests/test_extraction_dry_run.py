@@ -1713,3 +1713,31 @@ def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
         dry._copy_in(dest / "j", dry.scratch / "j")
         monkeypatch.setattr(os, "lstat", real_lstat)
         assert copied == ["j"]
+
+
+@pytest.mark.xfail(strict=True, reason="S78-A4 round 1 K1")
+@pytest.mark.parametrize("looked_for", ["a.", "a ", "A. "])
+def test_a_name_win32_trims_is_copied_in_under_the_name_dest_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, looked_for: str
+) -> None:
+    # Win32 trims a trailing dot or space, so the real run's `a.` meets dest's `a`.
+    # The dry run copies `a` in when the pass looks for `a.`. Such a filesystem is
+    # simulated: dest's lookups trim and fold names as Win32 on NTFS does.
+    dest = tmp_path / "out"
+    _put(dest, {"a": b"mine"})
+    real_lexists = os.path.lexists
+
+    def lexists(path) -> bool:
+        if real_lexists(path):
+            return True
+        path = Path(path)
+        if path.parent != dest:
+            return False
+        key = path.name.rstrip(". ").casefold()
+        return any(n.casefold() == key for n in os.listdir(dest))
+
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(os.path, "lexists", lexists)
+        dry._bring(dry.scratch, looked_for)
+        monkeypatch.undo()
+        assert os.listdir(dry.scratch) == ["a"]
