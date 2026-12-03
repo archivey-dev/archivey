@@ -43,7 +43,7 @@ from archivey.internal.backends.zip_forward_reader import (
     ZipForwardReader,
 )
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
-from archivey.types import ArchiveMember, ExtractionStatus, MemberType
+from archivey.types import ArchiveMember, ExtractionStatus, MemberType, Verification
 from tests.conftest import importorskip
 from tests.memory_util import traced_peak
 from tests.sample_archives import (
@@ -386,6 +386,9 @@ def test_one_damaged_byte_in_a_bit3_member_fails_it_alone(
         # The descriptor agrees with the directory.
         assert not failed_at_end
         assert (read["bad.bin"] == _DAMAGED_PAYLOAD) == file_ok
+        if field == "signature":
+            # Fails nothing, from a file as from a pipe (zip.md §2.2.2).
+            assert file_ok
     else:
         assert failed_at_end
     if field == "csize":
@@ -439,7 +442,7 @@ def test_a_deflated_member_whose_descriptor_crc_differs_fails_when_read() -> Non
         pass_ = reader.stream_members()
         _member, stream = next(pass_)
         assert stream is not None
-        with pytest.raises(CorruptionError, match="CRC"):
+        with pytest.raises(CorruptionError, match="crc32"):
             stream.read()
         # The directory then contradicts the descriptor, as the end of the pass finds.
         with pytest.raises(CorruptionError, match="data descriptor after its data"):
@@ -2386,3 +2389,79 @@ def test_an_end_record_whose_locator_place_was_dropped_is_a_limit() -> None:
         pytest.raises(ResourceLimitError, match="end of central directory record"),
     ):
         reader.members_report()
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+@pytest.mark.parametrize("count", [3, -1], ids=["exact-size", "read-all"])
+def test_sized_crc_failure_matches_file_read(
+    tmp_path: Path, method: int, count: int
+) -> None:
+    """A sized member whose CRC fails raises on the read that reaches its size, as
+    from a file, and in the file read's words: a read of exactly the declared size
+    returns no bytes the CRC disproved."""
+    raw = bytearray(_zip([("data", b"one"), ("next", b"two")], method=method))
+    central = raw.index(b"PK\x01\x02")
+    for offset in (14, central + 16):
+        raw[offset] ^= 1
+    path = tmp_path / "crc.zip"
+    path.write_bytes(raw)
+
+    def read_error(source: Path | NonSeekableBytesIO, *, pipe: bool) -> str:
+        with (
+            archivey.open_archive(source, pipe=pipe) as reader,
+            reader.stream_members() as members,
+        ):
+            _, stream = next(members)
+            assert stream is not None
+            with pytest.raises(archivey.CorruptionError) as raised:
+                stream.read(count)
+            return raised.value.message
+
+    expected = read_error(path, pipe=False)
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        actual = read_error(pipe, pipe=True)
+    assert actual == expected, (actual, expected)
+
+
+@pytest.mark.parametrize("how", ["exact", "exact-then-more", "all"])
+def test_an_overrun_under_a_crc_of_the_declared_bytes_never_verifies(
+    tmp_path: Path, how: str
+) -> None:
+    """A DEFLATE member that decodes one byte past its declared size, under the CRC
+    of the declared bytes: the bytes past the size were dropped, so the member never
+    counts as checksum-verified, from a pipe as from a file, whatever the reads."""
+    raw = bytearray(_zip([("data", b"hello!"), ("next", b"two")]))
+    central = raw.index(b"PK\x01\x02")
+    crc = zlib.crc32(b"hello")
+    for at in (14, central + 16):
+        struct.pack_into("<I", raw, at, crc)
+    for at in (22, central + 24):
+        struct.pack_into("<I", raw, at, 5)
+    path = tmp_path / "overrun.zip"
+    path.write_bytes(raw)
+
+    def outcome(source: Path | NonSeekableBytesIO, *, pipe: bool) -> tuple[object, ...]:
+        with archivey.open_archive(source, pipe=pipe) as reader:
+            error: type[Exception] | None = None
+            with reader.stream_members() as members:
+                for member, stream in members:
+                    if member.name != "data":
+                        continue
+                    assert stream is not None
+                    try:
+                        if how == "all":
+                            stream.read()
+                        else:
+                            stream.read(5)
+                            if how == "exact-then-more":
+                                stream.read()
+                    except CorruptionError as exc:
+                        error = type(exc)
+            report = reader.members_report()
+            (data,) = [m for m in report.members if m.name == "data"]
+            return error, data.verified
+
+    expected = outcome(path, pipe=False)
+    assert expected[1] is not Verification.CHECKSUM
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        assert outcome(pipe, pipe=True) == expected

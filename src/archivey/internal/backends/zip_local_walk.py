@@ -379,9 +379,12 @@ def match_damaged_descriptor(
     ``crc``, its uncompressed size ``file_size``; an unknown one never agrees). One
     with its signature is taken when its compressed size agrees, or two of the
     fields do; and with its signature damaged, when all three do. So one damaged
-    byte, in the data or in the descriptor, still ends the member where it ends, and
-    the member fails alone: the caller checks the CRC and size it read against the
-    descriptor's, and the directory checks the descriptor at the end of the pass.
+    byte, in the data or in the descriptor, still ends the member where it ends.
+    Damage in the data or in a descriptor field fails that member alone: the caller
+    checks the CRC and size it read against the descriptor's, and the directory
+    checks the descriptor at the end of the pass. A damaged signature whose three
+    fields all agree fails nothing, as the file read, which does not read the
+    descriptor, reads the member cleanly too (DR-5).
 
     The thresholds keep the same amount of evidence for each shape. The signature is
     itself a 32-bit match, so with it one agreeing field places the shape; that arm
