@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from archivey.internal import extraction as extraction_module
 from archivey.internal.extraction import ExtractionCoordinator
 from archivey.types import ExtractionStatus
 from tests.extract_util import open_and_extract
@@ -190,3 +191,100 @@ def test_held_link_own_failure_keeps_collision(
     assert link.path is None
     assert link.collided_with == dest / "A"
     assert link.requested_path == dest / "a"
+
+
+def test_held_link_linked_in_second_pass_keeps_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held link that the second pass links to the filled file, not fills, keeps
+    the collision and the requested path its first pass recorded when that link
+    fails."""
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "0_src", b"secret")
+        _add_file(tar, "1_A", b"hello")
+        _add_hardlink(tar, "2_b", "0_src")
+        _add_hardlink(tar, "3_a", "0_src")
+
+    calls: list[str] = []
+    place = ExtractionCoordinator._place_link
+
+    def fail_second_link(self, source_id, path, *args, **kwargs):
+        # `a`, renamed `a (1)`, is linked to the placeholder at `b` in the first
+        # pass, and to the filled file in the second.
+        calls.append(path.name)
+        if path.name == "a (1)" and calls.count("a (1)") == 2:
+            raise OSError(errno.EIO, "injected link failure")
+        return place(self, source_id, path, *args, **kwargs)
+
+    monkeypatch.setattr(ExtractionCoordinator, "_place_link", fail_second_link)
+
+    def rename(member):
+        if member.name == "1_A":
+            return member.replace(name="A")
+        if member.name == "3_a":
+            return member.replace(name="a")
+        return member.replace(name=member.name[2:])
+
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        archive,
+        dest,
+        members=["1_A", "2_b", "3_a"],
+        filter=rename,
+        policy="standard",
+        overwrite="rename",
+        on_problem="continue",
+    )
+    by_name = {result.member.name: result for result in report.results}
+    assert calls.count("a (1)") == 2
+    assert by_name["2_b"].status is ExtractionStatus.EXTRACTED
+    link = by_name["3_a"]
+    assert link.status is ExtractionStatus.FAILED
+    assert link.failure_group_id is None
+    assert link.path is None
+    assert link.collided_with == dest / "A"
+    assert link.requested_path == dest / "a"
+
+
+def test_failure_after_a_placeholder_replaced_a_file_overwrites_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under REPLACE a held link's placeholder lands over an earlier member's file,
+    and the link then fails. The earlier file is gone, so its result is OVERWRITTEN,
+    as when a write removes the file first and then fails."""
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "s", b"src")
+        _add_file(tar, "x", b"old")
+        _add_hardlink(tar, "h", "s")
+
+    hold = ExtractionCoordinator._hold
+
+    def failing_hold(self, *args):
+        def lstat(path, *a, **kw):
+            raise OSError(errno.EIO, "injected")
+
+        with monkeypatch.context() as m:
+            m.setattr(extraction_module.os, "lstat", lstat)
+            return hold(self, *args)
+
+    monkeypatch.setattr(ExtractionCoordinator, "_hold", failing_hold)
+
+    def rename(member):
+        return member.replace(name="x") if member.name == "h" else member
+
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        archive,
+        dest,
+        members=["x", "h"],
+        filter=rename,
+        overwrite="replace",
+        on_problem="continue",
+    )
+    by_name = {result.member.name: result for result in report.results}
+    assert by_name["x"].status is ExtractionStatus.OVERWRITTEN
+    assert by_name["h"].status is ExtractionStatus.FAILED
+    assert by_name["h"].collided_with == dest / "x"
+    assert list(dest.iterdir()) == []

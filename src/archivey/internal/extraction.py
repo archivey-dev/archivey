@@ -859,11 +859,11 @@ class _MemberState:
     spelled_from: ArchiveMember | None = None
     # What the landing did to the entry at the member's destination, as the writers
     # report it (``_OldEntry``, ``_old_entry_gone``). Only the non-atomic landings
-    # (DIRECTORY, SYMLINK) and a directory in the way remove an entry up front
-    # (``REMOVED``); a FILE or HARDLINK lands by a rename or a link
-    # (``_swap_into_place``) and replaces it only then (``REPLACED``). So a failure
-    # before that leaves the old content (``KEPT``), and a failure after one of the
-    # other two has taken it.
+    # (DIRECTORY, SYMLINK), a directory in the way and, on Windows, a directory link
+    # in the way remove an entry up front (``REMOVED``); a FILE or HARDLINK lands by
+    # a rename or a link (``_swap_into_place``) and replaces it only then
+    # (``REPLACED``). So a failure before that leaves the old content (``KEPT``),
+    # and a failure after one of the other two has taken it.
     old_entry: _OldEntry = _OldEntry.NONE
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
@@ -1958,20 +1958,19 @@ class ExtractionCoordinator:
         earlier result is dropped with it: random access never tried that copy.
         """
         self._take_back_written(index)
-        # Only the name rewrite stays: random access never tried to place this copy,
-        # so it asked for no path and collided with nothing.
+        prior = self._state.results[index]
+        # Built new, not derived with ``copy_with``: only the name rewrite stays, as
+        # random access never tried to place this copy, and a field added to
+        # ``ExtractionResult`` later is left out here by default.
         self._set_result(
             index,
-            copy_with(
-                self._state.results[index],
-                path=None,
-                status=ExtractionStatus.SUPERSEDED,
-                error=None,
-                requested_path=None,
-                collided_with=None,
-                failure_group_id=None,
-                failure_group_size=None,
-                kept_mode=None,
+            ExtractionResult(
+                prior.member,
+                None,
+                ExtractionStatus.SUPERSEDED,
+                None,
+                presented_name=prior.presented_name,
+                rewrites=prior.rewrites,
             ),
         )
 
@@ -4328,10 +4327,12 @@ class ExtractionCoordinator:
             # One other name is enough to put the attribute back, as it belongs to
             # the file. The run's other names of this file are links to the same
             # source, so only that source's paths are looked at, newest first; a path
-            # of another device's copy has another identity and is passed. A replaced
-            # path and a superseded copy are forgotten before they are cleared, so
-            # for them it is the source they held when forgotten. Only a path never
-            # recorded as a source looks at every recorded path.
+            # of another device's copy has another identity and is passed. A path
+            # removed before its landing (a non-atomic one) and a superseded copy are
+            # forgotten before they are cleared, so for them it is the source they
+            # held when forgotten; a path an atomic landing replaces is still
+            # recorded under its source. Only a path never recorded as a source looks
+            # at every recorded path.
             identity = (st.st_dev, st.st_ino)
             source_id = state.source_of.get(path)
             if source_id is None:
