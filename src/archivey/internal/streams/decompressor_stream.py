@@ -1577,6 +1577,14 @@ class DecompressorStream(ReadOnlyIOStream):
             frame_unchecked=self._frames_unchecked_now(),
         )
 
+    def damaged_unit_bit(self) -> int | None:
+        """After a decode raised on damage, the bit of this stream's source where the
+        codec unit that failed starts, when the decoder knows it (bzip2 one block at a
+        time, ``FramedDecoder.damaged_unit_bit``); ``None`` otherwise, and before any
+        damage. Salvage searches for the next segment from there
+        (``streams.segments``)."""
+        return getattr(self._decoder, "damaged_unit_bit", None)
+
     def _frames_unchecked_now(self) -> bool:
         """Whether a frame seen so far carries no check (``find_frame_watch``)."""
         if self._frame_checks.unchecked:

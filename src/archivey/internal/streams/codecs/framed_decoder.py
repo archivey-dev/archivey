@@ -549,6 +549,19 @@ class FramedDecoder(BaseDecoder):
         return self._draining
 
     @property
+    def damaged_unit_bit(self) -> int | None:
+        """Once a decode raised, the source bit where the unit that failed starts, for
+        a decompressor that knows it (``unit_start``: bzip2 one block at a time);
+        else ``None``, as once the stream ended cleanly. Salvage starts its search for
+        the next segment there (``streams.segments``)."""
+        if self._between or self._done:
+            return None
+        unit = getattr(self._decomp, "unit_start", None)
+        if unit is None:
+            return None
+        return 8 * self._stream_comp + unit
+
+    @property
     def checks_every_byte(self) -> bool:
         """Whether every byte this decoder hands out has passed a block check: its
         decompressor says so (``checks_output``: bzip2 one block at a time, bzip3)."""

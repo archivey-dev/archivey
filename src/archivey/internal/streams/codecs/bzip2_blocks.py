@@ -106,12 +106,18 @@ class Bzip2BlockStart:
     lists, not from blocks this decoder checked. Should a block be missing from that
     index, the end-of-stream CRC fails for a reason the resumed decode cannot see, so a
     mismatch hands back to a decode from the start (``ResumeReachedStreamEnd``), which
-    gives the verdict."""
+    gives the verdict.
+
+    ``unchecked_end``: the point starts a salvage segment (``streams.segments``), after
+    blocks that were lost. Its stream's combined CRC folds those blocks in, so it cannot
+    be checked: the stream ends at its end-of-stream marker unchecked, and the decode
+    goes on into a further stream, whose own combined CRC is checked."""
 
     bit: int
     level: int
     combined: int | None
     from_index: bool = False
+    unchecked_end: bool = False
 
 
 def rotate_combined(combined: int, block_crc: int) -> int:
@@ -220,6 +226,12 @@ class Bzip2BlockDecompressor:
         self._combined: int | None = 0
         self._resumed = False
         self._from_index = False
+        self._unchecked_end = False
+        # The start of the last block begun, a block that failed included, until the
+        # stream ends cleanly (``unit_start``).
+        self._unit_bit: int | None = None
+        # A bit at or before the end of the block ``_recover_block`` decoded last.
+        self._recovered_end = 0
         # Output checked and not handed out yet.
         self._ready = memoryview(b"")
         # Output bytes checked so far, from where this decompressor started.
@@ -251,7 +263,19 @@ class Bzip2BlockDecompressor:
         self._level = state.level
         self._combined = state.combined
         self._from_index = state.from_index
+        self._unchecked_end = state.unchecked_end
         self._prefix = STREAM_HEADER + str(state.level).encode()
+
+    @property
+    def unit_start(self) -> int | None:
+        """Where the unit being decoded starts, as a bit counted as the input positions
+        are: after a call raised, the unit that failed. That is the last block begun,
+        or, for a damaged marker after a whole block, the first bit of the byte that
+        block ends in (the marker starts there or after). ``None`` before the first
+        block marker (a damaged stream header) and once the stream ended cleanly.
+        Salvage searches for the next segment after it
+        (``FramedDecoder.damaged_unit_bit``)."""
+        return self._unit_bit
 
     def block_starts(self) -> list[BlockStart]:
         """The blocks checked since the last call: each block's compressed and output
@@ -290,6 +314,12 @@ class Bzip2BlockDecompressor:
             room = len(self._ready) if max_length < 0 else max_length - len(out)
             out += self._ready[:room]
             self._ready = self._ready[room:]
+
+    @property
+    def checked_bytes(self) -> int:
+        """The output bytes whose blocks have passed their CRC so far, handed out or
+        not: a salvage trial decode's output (``streams.segments``)."""
+        return self._decoded
 
     @property
     def eof(self) -> bool:
@@ -361,6 +391,7 @@ class Bzip2BlockDecompressor:
         magic, crc = marker
         self._first_marker = None
         self._scanned = first + MARKER_BITS
+        self._unit_bit = first
         if magic == BLOCK_MAGIC:
             self._block = (first, crc)
             return True
@@ -393,6 +424,7 @@ class Bzip2BlockDecompressor:
         if not out:
             return  # inside the block: not a block start
         self._block_checked(out)
+        self._unit_bit = bit
         if magic == BLOCK_MAGIC:
             self._block = (bit, crc)
             return
@@ -437,6 +469,9 @@ class Bzip2BlockDecompressor:
             if out is None:
                 raise
             self._end_block(out)
+            # The unit that failed is the damaged marker after the block, at or after
+            # the first bit of the byte the block ends in (``_recover_block``).
+            self._unit_bit = self._recovered_end
             raise
 
     def _end_block(self, out: bytearray) -> None:
@@ -477,6 +512,7 @@ class Bzip2BlockDecompressor:
                 except Exception:  # noqa: BLE001 - the slice the block ends in
                     break
                 if out:
+                    self._recovered_end = start + 8 * max(0, at - len(header))
                     return out
             else:
                 return None
@@ -487,6 +523,7 @@ class Bzip2BlockDecompressor:
             for i in range(at, min(at + _RECOVER_SLICE, len(data))):
                 out = self._drain(decomp, data[i : i + 1])
                 if out:
+                    self._recovered_end = start + 8 * max(0, i - len(header))
                     return out
         except ResourceLimitError:
             raise
@@ -584,7 +621,12 @@ class Bzip2BlockDecompressor:
                 BlockStart(
                     start // 8,
                     self._decoded,
-                    Bzip2BlockStart(start % 8, self._level, self._combined),
+                    Bzip2BlockStart(
+                        start % 8,
+                        self._level,
+                        self._combined,
+                        unchecked_end=self._unchecked_end,
+                    ),
                 )
             )
             if self._combined is not None:
@@ -598,7 +640,11 @@ class Bzip2BlockDecompressor:
     def _end_stream(self, bit: int, crc: int) -> None:
         """The end-of-stream marker at ``bit``: check its combined CRC, and keep what
         follows its last byte as ``unused_data``."""
-        if self._combined is None:
+        if self._combined is None and self._unchecked_end:
+            # A salvage segment: the blocks before its start are lost, so the
+            # combined CRC cannot be checked (``Bzip2BlockStart.unchecked_end``).
+            pass
+        elif self._combined is None:
             if self._resumed:
                 # The blocks before this decode's start are not known: the caller
                 # decodes from the start, which checks the CRC.
@@ -607,7 +653,7 @@ class Bzip2BlockDecompressor:
                 "bzip2 stream is corrupt: a block before its end-of-stream marker "
                 "does not start with a block header"
             )
-        if crc != self._combined:
+        elif crc != self._combined:
             if self._from_index:
                 raise ResumeReachedStreamEnd
             raise CorruptionError(
@@ -616,6 +662,7 @@ class Bzip2BlockDecompressor:
                 f"{self._combined:#010x}"
             )
         end = -(-(bit + MARKER_BITS) // 8) * 8
+        self._unit_bit = None
         self.unused_data = bytes(self._input[(end - self._input_bit) // 8 :])
         self._ended = True
         self._input.clear()
