@@ -377,8 +377,8 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     archive order win, as in a one-pass walk: pass 1 stops there, and pass 2 still lists
     what it finds in the gaps before it, dropping what pass 1 keeps furthest in the
     archive to make room for each (a held member, or the offset of a header its search
-    found, `_drop_furthest`); the listing then ends in the limit's error (review C4,
-    K5, K7, C15 on #1889). A header pass 2 parses is held to what is left of
+    found, `_drop_furthest`); the listing then ends in the limit's error (review C4, K5,
+    K7, C15 on #1889). A header pass 2 parses is held to what is left of
     `max_metadata_bytes`, everything pass 1 keeps counted: where its extended header or
     sparse map does not fit, what pass 1 keeps past the header is dropped, furthest
     first, before those bytes are read, so the total never passes the cap (review C12).
@@ -386,43 +386,41 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     confirms, ends the listing before it, in the limit's error: a dropped offset may
     have confirmed it (review K13). A refusal in pass 2 that dropping cannot make room
     for ends it as in pass 1, and nothing past where pass 2 stood is listed (review C9,
-    K9). Only a refusal of the reader's own shared limits is recovered from: the
-    listing limits, the decoder bomb guard, the nest totals, a member's header budget
-    (review K14). Each of these is stamped where it is raised with the refusal stamp
-    of the reader whose limits refused (`callback_scope.own_refusal`;
-    `NestDraws.refusal_stamp`, also for a nest total that reader's draw crossed).
-    A reader archivey opens inside another (`open_nested`) shares its outer
-    reader's token, as the outer levels refuse on its behalf while it reads (their
-    `max_decoded_bytes` count, the nest totals their member stream draws; review
-    K19); a reader the caller joins with `open_archive(parent=)` has its own. A
-    recovery point takes only a refusal stamped with its own reader's
-    token (`is_own_refusal`). Any other exception, whatever its type and whatever
-    path it took, leaves the read at once: a `ResourceLimitError` the caller's code
-    or a plugin made, a limit a codec raises itself, and a real refusal of another
-    reader, of another nest or of the same one (a reader the caller opened with
-    `open_archive(parent=)`), that a callback, a logging handler or record factory,
-    the caller's stream, a volume list or an fsspec file system passes on (review
-    C11, C13, C18, C21, C23, C24, C27). Nothing depends on marking each place where
-    archivey calls the caller's code. An exception that leaves a caller's callback
-    (`on_diagnostic`, a password, progress or extraction callback) is marked too and
-    never recovered from, even a refusal of the reader's own limits, because an
-    exception out of a callback stops the operation (review C25). A shallow
+    K9). Only a refusal of the reader's own shared limits is recovered from: the listing
+    limits, the decoder bomb guard, the nest totals, a member's header budget (review
+    K14). Each of these is stamped where it is raised with the refusal stamp of the
+    reader whose limits refused (`callback_scope.own_refusal`;
+    `NestDraws.refusal_stamp`, also for a nest total that reader's draw crossed). A
+    reader archivey opens inside another (`open_nested`) shares its outer reader's
+    token, as the outer levels refuse on its behalf while it reads (their
+    `max_decoded_bytes` count, the nest totals their member stream draws; review K19); a
+    reader the caller joins with `open_archive(parent=)` has its own. A recovery point
+    takes only a refusal stamped with its own reader's token (`is_own_refusal`). Any
+    other exception, whatever its type and whatever path it took, leaves the read at
+    once: a `ResourceLimitError` the caller's code or a plugin made, a limit a codec
+    raises itself, and a real refusal of another reader, of another nest or of the same
+    one (a reader the caller opened with `open_archive(parent=)`), that a callback, a
+    logging handler or record factory, the caller's stream, a volume list or an fsspec
+    file system passes on (review C11, C13, C18, C21, C23, C24, C27). Nothing depends on
+    marking each place where archivey calls the caller's code. An exception that leaves
+    a caller's callback (`on_diagnostic`, a password, progress or extraction callback)
+    is marked too and never recovered from, even a refusal of the reader's own limits,
+    because an exception out of a callback stops the operation (review C25). A shallow
     `copy.copy` of a refusal keeps the stamp; a pickled or deep-copied one does not
-    (review C26).
-    The two passes' own bookkeeping takes room under the cap too: each found offset
-    counts 64 bytes and each held member its estimate at hold time. Under a tight
-    `max_metadata_bytes` (about 1 KiB or less), a listing can therefore end in the
+    (review C26). The two passes' own bookkeeping takes room under the cap too: each
+    found offset counts 64 bytes and each held member its estimate at hold time. Under a
+    tight `max_metadata_bytes` (about 1 KiB or less), a listing can therefore end in the
     limit's error a few members sooner than one pass would: in a sweep of 1,200 capped
     listings (300 generated archives, caps 16 to 1,200 bytes), 46 listed fewer members
     than the one-pass walk on `main`. The listing is still a prefix of the uncapped one
     and ends in the limit's error. The maintainer accepted this trade-off on 2026-12-02
-    (#1889) over making the bookkeeping give way to members entirely. The
-    search after a header the look found does not count the bytes the look counted
-    (review C8). Where `max_search_bytes` stops a search, nothing past that offset is
-    listed, a member pass 1 held there included, as the `search_limit` record says
-    (review C1 on #1889). Pass 2 starts each gap with the state a search from its start
-    has in a one-pass walk (the PAX global records), kept with the gap: a global header
-    pass 1 read later applies only to what follows it.
+    (#1889) over making the bookkeeping give way to members entirely. The search after a
+    header the look found does not count the bytes the look counted (review C8). Where
+    `max_search_bytes` stops a search, nothing past that offset is listed, a member pass
+    1 held there included, as the `search_limit` record says (review C1 on #1889). Pass
+    2 starts each gap with the state a search from its start has in a one-pass walk (the
+    PAX global records), kept with the gap: a global header pass 1 read later applies
+    only to what follows it.
   - **The re-walk after a gap** (maintainer ruling, review round 4 of PR 1774, K10;
     round 5, K12). Pass 2 learns two things pass 1 could not know, and both change how
     the one pass reads the held members. A global header inside a gap reaches only pass
