@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from archivey.exceptions import ArchiveyUsageError
-from archivey.internal.callback_scope import callback_depth
+from archivey.internal.callback_scope import callback_depth, has_mark, set_mark
 from archivey.types import MemberStreams
 
 if TYPE_CHECKING:
@@ -97,7 +97,7 @@ def _overlap_refused(message: str) -> ArchiveyUsageError:
     closed reader or a callback re-entry raises an unmarked one, which no collection
     clears."""
     exc = ArchiveyUsageError(message)
-    setattr(exc, _OVERLAP_MARK, True)
+    set_mark(exc, _OVERLAP_MARK)
     return exc
 
 
@@ -111,7 +111,7 @@ def closed_reader_error(op: str) -> ArchiveyUsageError:
     exc = ArchiveyUsageError(
         f"{op} is not available after the archive reader has been closed."
     )
-    setattr(exc, _CLOSED_MARK, True)
+    set_mark(exc, _CLOSED_MARK)
     return exc
 
 
@@ -120,12 +120,12 @@ def closed_stream_error() -> ValueError:
     it, marked as :func:`closed_reader_error` is, so a teardown failure on its way
     out becomes its ``__cause__``."""
     exc = ValueError("I/O operation on closed file.")
-    setattr(exc, _CLOSED_MARK, True)
+    set_mark(exc, _CLOSED_MARK)
     return exc
 
 
 def is_closed_reader_error(exc: BaseException) -> bool:
-    return getattr(exc, _CLOSED_MARK, False)
+    return has_mark(exc, _CLOSED_MARK)
 
 
 def _call_name(token: OperationToken) -> str:
@@ -154,7 +154,7 @@ def _retry_after_collecting(
     try:
         return attempt(*args, **kwargs)
     except ArchiveyUsageError as exc:
-        if not getattr(exc, _OVERLAP_MARK, False):
+        if not has_mark(exc, _OVERLAP_MARK):
             raise
     collect()
     return attempt(*args, **kwargs)

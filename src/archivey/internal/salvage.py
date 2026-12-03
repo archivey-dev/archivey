@@ -280,6 +280,8 @@ class SalvageState:
         self.searched_bytes = 0
         # Set once max_search_bytes stops a search; every later search stops at once.
         self.limit_reached = False
+        # Where that search stopped: nothing at or after it is listed.
+        self.limit_at: int | None = None
         # Per layer, and per volume of a set, the first candidate position no
         # search has examined yet.
         self._positions: dict[tuple[str, int | None], int] = {}
@@ -320,6 +322,17 @@ class SalvageState:
         """Bytes the searches may still examine, or ``None`` for no cap."""
         cap = self.limits.max_search_bytes
         return None if cap is None else max(0, cap - self.searched_bytes)
+
+    def spend(self, count: int) -> int:
+        """Count up to ``count`` bytes as examined, within the budget, without moving
+        any layer's position, and return how many: for a check that examines bytes as
+        the search would where no search will (TAR's second-pass look through a found
+        member's data, ``TarWalker.salvage_confirms``)."""
+        left = self.remaining_bytes()
+        if left is not None:
+            count = min(count, left)
+        self.searched_bytes += count
+        return count
 
     def _examined(
         self, layer: str, start: int, stop: int, volume_index: int | None = None
@@ -380,7 +393,9 @@ class SalvageState:
         search that started at ``started_at`` and that ``max_search_bytes`` stopped at
         ``stopped_at``, having examined the bytes from ``examined_from``. It is made
         whatever the count of records, as ``report_limit`` is: it says why the listing
-        stops."""
+        stops. ``limit_at`` keeps ``stopped_at``: a format that found members past it
+        before (TAR's first pass) lists none of them."""
+        self.limit_at = stopped_at
         if stopped_at > examined_from:
             stop = f"stopped at offset {stopped_at}, after the bytes it examined"
         else:
@@ -517,6 +532,31 @@ class PaidBytes(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class PaidRange:
+    """One range of a layer, from ``low`` to ``high``, whose bytes a check counted
+    already: the :class:`PaidBytes` of the search that goes on from a header the
+    check found there (TAR's second-pass look)."""
+
+    low: int
+    high: int
+
+    def unpaid(self, low: int, high: int) -> int:
+        overlap = max(0, min(high, self.high) - max(low, self.low))
+        return high - low - overlap
+
+    def reach(self, low: int, budget: int) -> int:
+        at = low
+        if at < self.low:
+            step = min(budget, self.low - at)
+            at += step
+            budget -= step
+            if at < self.low:
+                return at
+        at = max(at, self.high)
+        return at + budget
+
+
 def search_forward(
     state: SalvageState,
     read_at: Callable[[int, int], bytes],
@@ -575,10 +615,10 @@ def search_forward(
     what lies after them (:class:`SearchLookahead`). Each byte of a layer is then read
     a bounded number of times, however close together its damage is.
 
-    ``paid``, when given, names bytes of the layer another search counted already:
-    the search examines them without counting them, and the budget reaches past them
-    (7z's tail searches, review K13). A byte counts as paid only where the search
-    examines it, so the bytes it examines and counts stay within the budget.
+    ``paid``, when given, names bytes of the layer another search counted already: the
+    search examines them without counting them, and the budget reaches past them (7z's
+    tail searches). A byte counts as paid only where the search examines it, so the
+    bytes it examines and counts stay within the budget.
     """
     if not state.enabled:
         raise AssertionError("search_forward called on a reader that does not salvage")

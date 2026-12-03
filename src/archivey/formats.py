@@ -100,6 +100,7 @@ from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    BlockStart,
     CompressionAlgorithm,
     MemberType,
     PasswordConfirmVerdict,
@@ -110,6 +111,7 @@ from archivey.types import (
 )
 
 __all__ = [
+    "BlockStart",
     "CodecCall",
     "CodecHandler",
     "Decompressor",
@@ -131,6 +133,7 @@ __all__ = [
     "ReaderArchiveInfo",
     "ReaderContext",
     "ReaderSource",
+    "RestartableDecompressor",
     "SequentialFormatHandler",
     "SequentialReader",
     "block_stream",
@@ -611,6 +614,10 @@ class ForwardStream:
         self._taken = None
         left = taken.end - self._offset
         taken.ended = True
+        if isinstance(taken, _TakenView):
+            # Nothing reads a view once the walk is past its bytes, also when the inner
+            # reader stopped before its own close.
+            taken.close()
         if left:
             self._skip_fn(self._offset, left)
             self._offset += left
@@ -735,16 +742,26 @@ class _TakenBytes(io.RawIOBase):
         return got
 
 
-class _TakenView(io.RawIOBase):
+class _TakenView(io.BufferedIOBase):
     """A seekable view of the bytes a :meth:`ForwardStream.take` stream holds, up to
-    ``end``, read at its own position (``_view_of_taken``). Internal."""
+    ``end``, read at its own position (``_view_of_taken``). Internal.
+
+    Its reads are full-count, as the shared view under it is over the archive's
+    source, so the inner reader's source takes it as it is: a ``BufferedReader``
+    in front would read a whole buffer (128 KiB from Python 3.15) at each of a
+    salvage walk's seeks (``_FileWindow``)."""
 
     # What close() reads, set before __init__ runs.
     _view: BinaryIO | None = None
 
-    def __init__(self, view: BinaryIO, end: int) -> None:
+    def __init__(self, view: BinaryIO, end: int, size: int) -> None:
         self._view = view
         self.end = end
+        # The view's length, which ``_view_fn`` checked the source holds: the
+        # inner reader's source takes it as a fact (``ArchiveSource.for_stream``),
+        # so a plain TAR's salvage walk seeks past data it does not need, as on a
+        # file of its own.
+        self.size = size
         # Set once the walk moved past these bytes: a read then is a bug.
         self.ended = False
 
@@ -776,6 +793,10 @@ class _TakenView(io.RawIOBase):
         self._check()
         assert self._view is not None
         return self._view.read(-1 if size is None else size)
+
+    @override
+    def read1(self, size: int = -1, /) -> bytes:
+        return self.read(size)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
@@ -817,7 +838,7 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     if view is None:
         return data
     data.ended = True
-    taken = forward._taken = _TakenView(view, data.end)
+    taken = forward._taken = _TakenView(view, data.end, data.end - data.start)
     return cast(BinaryIO, taken)
 
 
@@ -1744,6 +1765,41 @@ class Decompressor(Protocol):
         ...
 
 
+class RestartableDecompressor(Decompressor, Protocol):
+    """A :class:`Decompressor` that a new decode can start inside its stream, at the
+    start of a block, as a seek does: what a handler with
+    :attr:`CodecHandler.restart_points` returns.
+
+    archivey asks it for the blocks it began after each call that decodes, and keeps
+    them as places a seek can start from when the caller wants seeking. A seek then
+    builds a new decompressor at the block (:attr:`CodecCall.restart`) and feeds it the
+    input from the block's first byte, so it decodes from that block rather than from
+    the start of the stream. The rules:
+
+    - A decompressor built at a block gives the same bytes from there as a decode from
+      the start, and raises at the same output offset on damaged data.
+    - Every decode reports an equal :class:`BlockStart` for a block: the same offsets
+      once counted from the start of the data, and an equal ``state``. Of two blocks at
+      one output offset (a block with no output, then the next), archivey keeps the
+      later. A decode that reports, at an output offset where archivey still keeps a
+      block, one with another input offset or state raises ``CorruptionError``.
+    """
+
+    def block_starts(self) -> list[BlockStart]:
+        r"""The blocks begun since the last call, in input order, each with its offsets
+        from this decompressor's first input and output byte. A block with no output may
+        be reported or left out, and a block may be reported before its output comes, or
+        past the output a call capped by ``max_length`` returned. Both offsets are
+        non-negative ``int`` values, ``input_offset`` no larger than the input fed so
+        far, and ``state`` a small plain value (:class:`BlockStart`); archivey raises
+        ``ArchiveyUsageError`` for any other, whether or not it keeps the
+        block. A block may be reported before its output; archivey holds at most 64
+        such blocks at once, and a block reported while 64 are held is not kept on
+        that pass. A block whose ``output_offset`` is past the output its stream ends
+        with raises ``ArchiveyUsageError`` when the stream ends."""
+        ...
+
+
 @dataclass(frozen=True)
 class CodecCall:
     """What archivey knows about the data one :meth:`CodecHandler.decompressor` call
@@ -1771,10 +1827,16 @@ class CodecCall:
     data declares may raise ``ResourceLimitError`` instead, which detection reads as
     "can't tell". ``None`` for every other read."""
 
+    restart: BlockStart | None = None
+    """For a handler with :attr:`CodecHandler.restart_points`: the block a seek starts
+    this decompressor at, inside a stream, with its offsets in the whole data and the
+    state it was reported with. The input then starts at the block's first byte.
+    ``None`` at the start of a stream."""
+
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
     # excluded libraries and isolation, and the lease of what it hands out. Internal.
     # An init-only argument, kept on the instance by ``__post_init__``: not a field,
-    # so ``fields()`` and ``asdict()`` show the documented four, while
+    # so ``fields()`` and ``asdict()`` show the documented five, while
     # ``dataclasses.replace`` still passes it on (it reads an init-only argument with
     # a default from the instance). A copied call asks with the caller's policy, and
     # what it hands out is given back with the stream.
@@ -1863,6 +1925,23 @@ class CodecHandler(ABC):
 
     install_hint: ClassVar[str | None] = None
     """What to install when a module in ``requires`` is missing."""
+
+    restart_points: ClassVar[bool] = False
+    """Whether the stream is a run of blocks a decode can start at (bzip2, lzop):
+    :meth:`decompressor` then returns a :class:`RestartableDecompressor`, built at
+    :attr:`CodecCall.restart` when that is set, and a seek backward decodes from the
+    nearest block archivey kept at or before the target, rather than from the start.
+    The first block, and any block archivey did not keep, decode from the stream's
+    start or from an earlier block. A decompressor that does not
+    match this setting raises ``ArchiveyUsageError``, except while detection probes
+    the data (:attr:`CodecCall.probe_bound`), when it may be a plain one."""
+
+    holds_back_errors: ClassVar[bool] = False
+    """Whether the decompressor, on bad data, first returns every good byte before
+    the damage and raises only on a later call. Otherwise, on a source that can seek,
+    archivey decodes that part again to find those bytes before it raises, unless
+    ``ArchiveyConfig.recover_partial_data`` is ``OFF`` for a stream. A detection
+    probe's decompressor need not hold back its errors."""
 
     @abstractmethod
     def decompressor(self, call: CodecCall) -> Decompressor:

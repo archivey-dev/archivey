@@ -543,8 +543,14 @@ class ArchiveSource(ReadOnlyIOStream):
         )
 
     @classmethod
-    def for_stream(cls, stream: BinaryIO, *, pipe: bool = False) -> ArchiveSource:
+    def for_stream(
+        cls, stream: BinaryIO, *, pipe: bool = False, length: int | None = None
+    ) -> ArchiveSource:
         """Borrow a caller's stream: full-count, never closed by archivey.
+
+        ``length``, from archivey's own code only, is the stream's length when it is
+        a fact that :func:`source_size_fact` cannot see: a view of an inner archive's
+        bytes that the outer source was checked to hold (``_view_of_taken``).
 
         Under ``pipe`` a seekable ``stream`` is read through a :class:`PipeView`,
         wrapped before anything here measures it: measuring would seek it to the end
@@ -563,7 +569,7 @@ class ArchiveSource(ReadOnlyIOStream):
         if isinstance(stream, ArchiveSource):
             return stream
         size = source_byte_size(stream)
-        fact = source_size_fact(stream)
+        fact = source_size_fact(stream) if length is None else length
         name = source_name(stream)
         seekable = is_seekable(stream)
         # Where the caller left it: the archive starts there (see

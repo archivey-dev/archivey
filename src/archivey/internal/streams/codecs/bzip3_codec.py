@@ -69,8 +69,7 @@ from archivey.internal.streams.codecs.base import (
     CodecParams,
     StreamCodec,
 )
-from archivey.internal.streams.codecs.block_start import BlockStart, BlockState
-from archivey.internal.streams.codecs.framed_decoder import StreamIndex
+from archivey.internal.streams.codecs.framed_decoder import BlockState, StreamIndex
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.internal.streams.decompressor_stream import (
     SeekPoint,
@@ -79,6 +78,7 @@ from archivey.internal.streams.decompressor_stream import (
 )
 from archivey.types import (
     ArchiveFormat,
+    BlockStart,
     MagicSignature,
     MissingComponent,
     OptionalLibrary,

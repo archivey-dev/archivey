@@ -270,7 +270,7 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
   confirmation keeps it. A member is confirmed only when the block after its data passes
   the search's own checks, or is the clean end. A member a forward-only walk trusts
   (below) is confirmed when the walk reads that block, on the same checks. The two-pass
-  walk on a codec stream keeps the rule: a gap is a search the first pass defers, so it
+  walk keeps the rule: a gap is a search the first pass defers, so it
   keeps the state that search would start from (before an unconfirmed member's chain),
   and pass 2 starts each gap from it; the re-walk after a gap carries a re-read chain's
   records to the next held member only when that member is confirmed or the walk reached
@@ -311,14 +311,27 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
   it read, so the search inside an unconfirmed member's data reads that data again and
   the walk goes back to the found header. Bytes it read past and no longer keeps (the
   damaged block itself, data read further than the span) read as zeros, which never
-  pass. A compressed TAR's walk reads its codec stream through the same window from the
-  first search on, because a seek back on a codec stream decodes again from a restart
-  point.
-- **Confirmation on a layer that is costly to go back on: the two-pass rule**
-  (maintainer ruling, 2026-11-22, project thread). A plain file seeks, so any size is
-  confirmed. A codec stream (`.tar.gz`, `.tar.xz`, ...) seeks back by decoding again
-  from a restart point, so a salvage walk there makes two passes, not one restart per
-  found member:
+  pass. Every random-access walk (a plain file, a codec stream, a deb's tar on a plain
+  file) reads through the same window from the first search on, and follows the
+  two-pass rule below.
+- **Confirmation on a random-access walk: the two-pass rule** (maintainer ruling,
+  2026-11-22, project thread, for codec streams; extended to every random-access walk on
+  2026-11-26: "simpler and less expensive in general"). A codec stream (`.tar.gz`,
+  `.tar.xz`, ...) seeks back by decoding again from a restart point, so a salvage walk
+  there makes two passes, not one restart per found member. A plain file could seek back
+  for each found member, but walks the same two passes, so a plain tar and the same tar
+  compressed list the same members by construction, and one path is tested instead of
+  two. On a plain file the window (`_FileWindow`) holds the same offsets a codec's
+  window holds, so the walk makes the same moves, but it reads only the bytes a look or
+  a search asks for, with a seek: pass 1 does not read the data it passes, and pass 2
+  seeks back to the first gap. Measured on three test shapes, a plain salvage listing
+  reads 0.04, 0.48 and 1.1 times the file (the last one's second pass checks the 10 MB
+  of a member it looks through, which the one pass skipped), where the one pass read
+  0.00 to 0.06 times it. A flood of found headers costs about one read of the file, not
+  one per header: 2000 of them read 1.0 times the file, 20000 read 6.3 times it (the one
+  pass 18 times, the same tar gzipped 1.4 times; review K1 on PR 1889). "The one pass"
+  below is the walk that seeks back to each found member at once, which the two passes
+  reproduce except for the limit named below:
   - **Pass 1** reads the layer forward once. It trusts each found member's size and
     looks for a header where the size points; reading forward always reaches that
     block, so the look costs nothing, and the walk reads it through its window,
@@ -340,10 +353,15 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     behind where it stands searches the 4 MiB window it keeps (option (b) of PR 1768),
     never a third pass. **Limit:** a header inside a real member's data, more than 4 MiB
     before its end and inside a gap, is listed (recall first), where the one pass skips
-    it with the member confirmed. The look's checks are not counted against
-    `max_search_bytes`: it examines each byte of the claim it decodes through once,
-    bytes it decodes anyway, and the search after a hit examines again at most the 4 MiB
-    before it (round 7, K17). Pass 1 keeps the offset of each header its searches find
+    it with the member confirmed; since every walk is two-pass, a plain tar lists it
+    too, as the same tar compressed does. The look's checks count against
+    `max_search_bytes` on every walk: a plain file seeks past those bytes otherwise, and
+    a codec stream counts them the same so the two list the same (review C2 on #1889;
+    before, K17 left them out because a codec decodes them anyway). The look examines
+    each byte of the claim it passes once, and the search after a hit examines again at
+    most the 4 MiB before it (round 7, K17). Where the cap runs out inside the look, the
+    search stops there with its `search_limit` record, and the member is not
+    confirmed. Pass 1 keeps the offset of each header its searches find
     past its first gap, for pass 2 to confirm from, and charges each to
     `max_metadata_bytes` (round 7, K16).
   - **The listing** keeps archive order: the members pass 1 lists after its first
@@ -352,10 +370,57 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
     pass 1's search position stepped over without examining it, and pass 2 searches
     it under `SalvageState.revisiting`. A held member counts against the listing
     limits from when it is held (`ListingLimitTracker.hold`, at least the metadata its
-    member keeps), so a listing that crosses a limit stops at that member, as a
-    one-pass walk does. Pass 2 starts each gap with the state a search from its start
-    has in a one-pass walk (the PAX global records), kept with the gap: a global header
-    pass 1 read later applies only to what follows it.
+    member keeps). Where a `ResourceLimitError` stops pass 1 while it holds members (a
+    listing limit on a held member or on a found header's offset, below, or a decoder's
+    archive-wide ratio refusal, after which pass 2 decodes only offsets the guard
+    already judged and a read past the refused one raises again), the members first in
+    archive order win, as in a one-pass walk: pass 1 stops there, and pass 2 still lists
+    what it finds in the gaps before it, dropping what pass 1 keeps furthest in the
+    archive to make room for each (a held member, or the offset of a header its search
+    found, `_drop_furthest`); the listing then ends in the limit's error (review C4, K5,
+    K7, C15 on #1889). A header pass 2 parses is held to what is left of
+    `max_metadata_bytes`, everything pass 1 keeps counted: where its extended header or
+    sparse map does not fit, what pass 1 keeps past the header is dropped, furthest
+    first, before those bytes are read, so the total never passes the cap (review C12).
+    A member whose data ends at or past the first dropped offset, and that nothing else
+    confirms, ends the listing before it, in the limit's error: a dropped offset may
+    have confirmed it (review K13). A refusal in pass 2 that dropping cannot make room
+    for ends it as in pass 1, and nothing past where pass 2 stood is listed (review C9,
+    K9). Only a refusal of the reader's own shared limits is recovered from: the listing
+    limits, the decoder bomb guard, the nest totals, a member's header budget (review
+    K14). Each of these is stamped where it is raised with the refusal stamp of the
+    reader whose limits refused (`callback_scope.own_refusal`;
+    `NestDraws.refusal_stamp`, also for a nest total that reader's draw crossed). A
+    reader archivey opens inside another (`open_nested`) shares its outer reader's
+    token, as the outer levels refuse on its behalf while it reads (their
+    `max_decoded_bytes` count, the nest totals their member stream draws; review K19); a
+    reader the caller joins with `open_archive(parent=)` has its own. A recovery point
+    takes only a refusal stamped with its own reader's token (`is_own_refusal`). Any
+    other exception, whatever its type and whatever path it took, leaves the read at
+    once: a `ResourceLimitError` the caller's code or a plugin made, a limit a codec
+    raises itself, and a real refusal of another reader, of another nest or of the same
+    one (a reader the caller opened with `open_archive(parent=)`), that a callback, a
+    logging handler or record factory, the caller's stream, a volume list or an fsspec
+    file system passes on (review C11, C13, C18, C21, C23, C24, C27). Nothing depends on
+    marking each place where archivey calls the caller's code. An exception that leaves
+    a caller's callback (`on_diagnostic`, a password, progress or extraction callback)
+    is marked too and never recovered from, even a refusal of the reader's own limits,
+    because an exception out of a callback stops the operation (review C25). A shallow
+    `copy.copy` of a refusal keeps the stamp; a pickled or deep-copied one does not
+    (review C26). The two passes' own bookkeeping takes room under the cap too: each
+    found offset counts 64 bytes and each held member its estimate at hold time. Under a
+    tight `max_metadata_bytes` (about 1 KiB or less), a listing can therefore end in the
+    limit's error a few members sooner than one pass would: in a sweep of 1,200 capped
+    listings (300 generated archives, caps 16 to 1,200 bytes), 46 listed fewer members
+    than the one-pass walk on `main`. The listing is still a prefix of the uncapped one
+    and ends in the limit's error. The maintainer accepted this trade-off on 2026-12-02
+    (#1889) over making the bookkeeping give way to members entirely. The search after a
+    header the look found does not count the bytes the look counted (review C8). Where
+    `max_search_bytes` stops a search, nothing past that offset is listed, a member pass
+    1 held there included, as the `search_limit` record says (review C1 on #1889). Pass
+    2 starts each gap with the state a search from its start has in a one-pass walk (the
+    PAX global records), kept with the gap: a global header pass 1 read later applies
+    only to what follows it.
   - **The re-walk after a gap** (maintainer ruling, review round 4 of PR 1774, K10;
     round 5, K12). Pass 2 learns two things pass 1 could not know, and both change how
     the one pass reads the held members. A global header inside a gap reaches only pass
@@ -408,12 +473,13 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
   the stream stands and the offset (`RestartPoints.jumps`, answered by
   `_DecodeThroughSkips` from the decoder's own `nearest_resume_offset`): the seek then
   skips decoding the bytes in between and keeps none of them. Otherwise a seek would
-  decode those bytes anyway, so the window reads through and keeps the 4 MiB hold. A
-  seek back to a gap's start is cheap, and pass 1 records no gap there, once a seek has
-  jumped a restart point (`_Window.indexed`) and the restart point the codec gives for
-  that offset (`RestartPoints.resume_before`) is at most 4 MiB before it
-  (`TarWalker.rewind_cheap`). The restart point is asked for each gap: the codec picks
-  one for each target, so one cheap seek says nothing of the next. Either move stops at
+  decode those bytes anyway, so the window reads through and keeps the 4 MiB hold,
+  counting the bytes it already held: a move a little past them, or past the stream's
+  end, keeps those it held (review A1 on PR 1774; it dropped them, so pass 2 lost
+  members inside the hold). An indexed codec records its gaps as any codec does: pass 1
+  no longer seeks back to a gap when the restart point before it is near
+  (`TarWalker.rewind_cheap`, removed 2026-12-02 with the two-pass rule for every walk),
+  and pass 2's moves between gaps jump restart points where it can. Either move stops at
   the stream's end: `_DecodeThroughSkips.seek` reads to the restart point's offset or
   through, and returns where the stream ended rather than seeking past it, since a seek
   past the end counts bytes no decoder produced and the ratio guard refuses them. The
@@ -433,26 +499,28 @@ Choices made while building PR 2, where decisions 6 and 9 left them open:
   `streaming=True`. The view is taken only when the file holds the bytes the ar header
   gives; a tar cut short is read through `take()`, which raises `TruncatedError` at the
   cut. A plain data.tar then confirms as the plain `.tar` does, so a deb's data.tar
-  lists exactly what the same tar lists; a compressed one follows the two-pass rule. The
-  inner reader's limits are the outer one's as before: its listing tracker charges
-  outward, its decoders share `max_decoder_memory` (`_nested_config`), its codec stages
-  charge `max_decoded_bytes`. The outer walk resumes after the view's bytes by its own
-  position (`_end_take` skips them), not by where the inner reader left the file. The
-  outer walk no longer drains such a member's data: the inner reader reads it by offset
-  when asked, as a `data_on_demand` reader's (`_NestedData.on_demand`). So a plain
-  data.tar's stored bytes are no longer drawn from `max_decoded_bytes` during the
-  listing, as for the same plain `.tar`. A forward-only walk keeps the 4 MiB hold
-  (option (b)): a deb read with `streaming=True` or nested in another reader, a makeself
-  payload (its bytes are hashed as they pass, so a view does not fit cheaply), a pkg
-  payload. Such a walk trusts a found member's size past the span, as GNU tar reads a
-  pipe: it is listed unconfirmed, its data reads in full through the walk, and the walk
-  goes on from where the size points. When the block there does not confirm it, or the
-  stream ends before it, the search goes back inside the member's data from the first
-  byte the walk's window still keeps. So a real member bigger than the span reads whole
-  and a tar stored in it is not listed, and a size that lies by more than the span loses
-  the members whose headers are in all but the last 4 MiB of the read. The clean-end
-  check reads each byte once per walk: an end more than the 1 MiB scan away answers
-  without a read, and the zeros before the end are scanned once.
+  lists exactly what the same tar lists: every random-access walk follows the two-pass
+  rule. The inner reader's limits are the outer one's as before: its listing tracker
+  charges outward, its decoders share `max_decoder_memory` (`_nested_config`), its codec
+  stages charge `max_decoded_bytes`. The outer walk resumes after the view's bytes by
+  its own position (`_end_take` skips them), not by where the inner reader left the
+  file. `_end_take` closes the view, and so does `_nested_spans` after the inner reader
+  closes (review A2 on PR 1774). The outer walk no longer drains such a member's data:
+  the inner reader reads it by offset when asked, as a `data_on_demand` reader's
+  (`_NestedData.on_demand`). So a plain data.tar's stored bytes are no longer drawn from
+  `max_decoded_bytes` during the listing, as for the same plain `.tar`. A forward-only
+  walk keeps the 4 MiB hold (option (b)): a deb read with `streaming=True` or nested in
+  another reader, a makeself payload (its bytes are hashed as they pass, so a view does
+  not fit cheaply), a pkg payload. Such a walk trusts a found member's size past the
+  span, as GNU tar reads a pipe: it is listed unconfirmed, its data reads in full
+  through the walk, and the walk goes on from where the size points. When the block
+  there does not confirm it, or the stream ends before it, the search goes back inside
+  the member's data from the first byte the walk's window still keeps. So a real member
+  bigger than the span reads whole and a tar stored in it is not listed, and a size that
+  lies by more than the span loses the members whose headers are in all but the last 4
+  MiB of the read. The clean-end check reads each byte once per walk: an end more than
+  the 1 MiB scan away answers without a read, and the zeros before the end are scanned
+  once.
 - **An unconfirmed found member's data, on a forward-only walk,** when the block
   after it is within the span and does not confirm it, is read from the window
   without moving the walk, and ends quietly where the stream ends: its size is not
@@ -520,9 +588,13 @@ Choices made while building PR 3, and where it departs from the decisions above:
   probe of a data end or of the next header reads forward only past what earlier
   probes read, and stops at the end once one reached it; each `search_forward` call
   starts with a 4 KiB window and doubles it up to 1 MiB, so a search started again
-  just after an unconfirmed member reads what it needs; and the skip past that
-  member's data waits for the walk's next read (`ForwardStream._skip_later`), which
-  the move back to search on drops.
+  just after an unconfirmed member reads what it needs (a TAR walk's search starts with
+  the full 1 MiB window, served again from the window's memory: a codec window's buffer,
+  or on a plain file the last few slices `_FileSpan` read (`_FILE_SLICES`), so a flood
+  of found headers reads the file a few times, not once per header, review K1 on PR
+  1889; it keeps no slice longer than a search window or a look's step, and none it
+  moved past, review C5); and the skip past that member's data waits for the walk's next
+  read (`ForwardStream._skip_later`), which the move back to search on drops.
 - **CPIO damage at the first header**: its magic still names the variant (detection
   needed it), so the search runs for that variant. Binary CPIO has no search.
 - **Lost start (reader side).** `SalvageRequest.lost_start` / `SalvageState.lost_start`

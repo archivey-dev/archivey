@@ -207,6 +207,11 @@ and missed a second kind of charge (C15). The cap was a step-4 guarantee: the co
 before C9's fix kept it. A spy on every claim, run over 900 generated archives and caps
 (step 6), finds that bug on the head with the C9 fix in seconds.
 
+**On a deep PR, a proof pass comes before the second models.** Once the loop approves,
+add the `proof` label once, work through its `P<n>` threads like any finding, and run
+the loop until Opus approves those fixes (`dev-docs/review-loop.md` §Second-model
+reviews, step 2).
+
 **After a second model's review, Opus checks your fixes first.** Fix everything from the
 Codex or Antigravity round, then run the `review` label loop until Opus approves the
 fixes, and only then ask that model for its recheck (`dev-docs/review-loop.md`

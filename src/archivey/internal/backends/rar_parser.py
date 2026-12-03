@@ -1552,8 +1552,12 @@ def _charge_metadata(
     """
     total = members.metadata_bytes + nbytes
     if total > max_metadata_bytes:
+        # Unstamped: the header walk refuses at open, where nothing that recovers
+        # from a reader's own refusal runs, as its ``max_members`` refusal is.
         raise metadata_limit_error(
-            max_metadata_bytes, f"RAR headers of {count} members hold {total} bytes"
+            max_metadata_bytes,
+            f"RAR headers of {count} members hold {total} bytes",
+            owner=None,
         )
     members.metadata_bytes = total
 
@@ -2023,7 +2027,10 @@ def _read_comment(
     same, as a compressed comment's packed bytes are weighed.
     """
     if max_metadata_bytes is not None and n > max_metadata_bytes:
-        raise metadata_limit_error(max_metadata_bytes, f"a RAR comment packs {n} bytes")
+        # Unstamped, as the header walk's refusals are (_charge_metadata).
+        raise metadata_limit_error(
+            max_metadata_bytes, f"a RAR comment packs {n} bytes", owner=None
+        )
     return _require_exact(stream, n, what)
 
 

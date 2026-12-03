@@ -39,6 +39,7 @@ import heapq
 import struct
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from archivey.exceptions import (
     CorruptionError,
@@ -316,22 +317,25 @@ def read_end_record(
     ) = _EOCD.unpack(record)
     zip64_damage = None
     records_start = eocd_offset
-    try:
-        zip64 = _read_zip64_records(read_at, eocd_offset, disk_starts)
-    except SpannedPartsError:
-        raise
-    except CorruptionError as exc:
-        # A damaged ZIP64 record or locator after a classic record that needs none of
-        # its fields: the classic record holds everything, as for a writer that adds
-        # the ZIP64 records whether they are needed or not.
-        start = (
-            None
-            if classic_record_saturated(record)
-            else _directory_end_before_zip64(read_at, eocd_offset, cd_size)
-        )
-        if start is None:
+    locator = _read_locator(read_at, eocd_offset)
+    zip64 = None
+    if locator is not None:
+        try:
+            zip64 = _read_zip64_records(read_at, locator, eocd_offset, disk_starts)
+        except SpannedPartsError:
             raise
-        zip64, zip64_damage, records_start = None, raw_message_of(exc), start
+        except CorruptionError as exc:
+            # A damaged ZIP64 record or locator after a classic record that needs
+            # none of its fields: the classic record holds everything, as for a
+            # writer that adds the ZIP64 records whether they are needed or not.
+            start = (
+                None
+                if classic_record_saturated(record)
+                else _directory_end_before_zip64(read_at, locator, cd_size)
+            )
+            if start is None:
+                raise
+            zip64_damage, records_start = raw_message_of(exc), start
     if zip64 is not None:
         # The ZIP64 record's disk fields replace the classic ones, as stdlib's do.
         records_start, this_disk, cd_start_disk, entries_total, cd_size, cd_offset = (
@@ -403,12 +407,9 @@ def spanned_disk_count(read_at: ReadAt, file_size: int) -> int:
             return 1
         eocd_offset, record, _comment = found
         this_disk = _EOCD.unpack(record)[1]
-        if eocd_offset >= ZIP64_LOCATOR_SIZE:
-            locator = read_at(eocd_offset - ZIP64_LOCATOR_SIZE, ZIP64_LOCATOR_SIZE)
-            if len(locator) == ZIP64_LOCATOR_SIZE:
-                sig, _disk_with_record, _offset, disks = _ZIP64_LOCATOR.unpack(locator)
-                if sig == ZIP64_LOCATOR_SIGNATURE:
-                    return max(disks, 1)
+        locator = _read_locator(read_at, eocd_offset)
+        if locator is not None:
+            return max(locator.disks, 1)
     except (CorruptionError, OSError):
         return 1
     if this_disk == _ZIP64_DISK_SENTINEL:
@@ -564,6 +565,32 @@ def step_over_directory(
     return None, pos
 
 
+class _Zip64Locator(NamedTuple):
+    """A ZIP64 end locator's fields as stored, read once (:func:`_read_locator`)."""
+
+    #: Where the locator starts, right before the classic record.
+    offset: int
+    disk_with_record: int
+    #: The ZIP64 record's offset as stored, from the start of its own part.
+    record_offset: int
+    disks: int
+
+
+def _read_locator(read_at: ReadAt, eocd_offset: int) -> _Zip64Locator | None:
+    """The ZIP64 locator right before the classic record at ``eocd_offset``, with its
+    signature checked and nothing else, or ``None`` when there is none."""
+    locator_offset = eocd_offset - ZIP64_LOCATOR_SIZE
+    if locator_offset < 0:
+        return None
+    locator = read_at(locator_offset, ZIP64_LOCATOR_SIZE)
+    if len(locator) != ZIP64_LOCATOR_SIZE:
+        return None
+    sig, disk_with_record, record_offset, disks = _ZIP64_LOCATOR.unpack(locator)
+    if sig != ZIP64_LOCATOR_SIGNATURE:
+        return None
+    return _Zip64Locator(locator_offset, disk_with_record, record_offset, disks)
+
+
 def read_zip64_locator(
     read_at: ReadAt, eocd_offset: int, disk_starts: Sequence[int] = ()
 ) -> tuple[int, int] | None:
@@ -576,15 +603,20 @@ def read_zip64_locator(
     past its own count, or a record past the place right before it, is corruption,
     raised before any record is read.
     """
-    locator_offset = eocd_offset - ZIP64_LOCATOR_SIZE
-    if locator_offset < 0:
+    locator = _read_locator(read_at, eocd_offset)
+    if locator is None:
         return None
-    locator = read_at(locator_offset, ZIP64_LOCATOR_SIZE)
-    if len(locator) != ZIP64_LOCATOR_SIZE:
-        return None
-    sig, disk_with_record, record_offset, disks = _ZIP64_LOCATOR.unpack(locator)
-    if sig != ZIP64_LOCATOR_SIGNATURE:
-        return None
+    return locator.offset, _locate_zip64_record(locator, eocd_offset, disk_starts)
+
+
+def _locate_zip64_record(
+    locator: _Zip64Locator, eocd_offset: int, disk_starts: Sequence[int]
+) -> int:
+    """Where ``locator`` places the ZIP64 record, in the join for a spanned set; the
+    checks :func:`read_zip64_locator` names."""
+    disks = locator.disks
+    disk_with_record = locator.disk_with_record
+    record_offset = locator.record_offset
     if disks > 1:
         spanned = _spanned_disk_starts(disks - 1, disk_starts, eocd_offset)
         if disk_with_record >= disks:
@@ -598,10 +630,10 @@ def read_zip64_locator(
             f"The ZIP64 end locator places the ZIP64 end record on disk "
             f"{disk_with_record + 1} of a single-disk archive"
         )
-    adjacent = locator_offset - ZIP64_EOCD_SIZE
+    adjacent = locator.offset - ZIP64_EOCD_SIZE
     if adjacent < 0 or record_offset > adjacent:
         raise CorruptionError("Corrupt ZIP64 end of central directory locator")
-    return locator_offset, record_offset
+    return record_offset
 
 
 def zip64_record_matches(
@@ -635,26 +667,28 @@ def zip64_record_matches(
 
 
 def _read_zip64_records(
-    read_at: ReadAt, eocd_offset: int, disk_starts: Sequence[int] = ()
-) -> tuple[int, int, int, int, int, int] | None:
-    """``(record_start, this_disk, cd_disk, entries, cd_size, cd_offset)``, or ``None``.
+    read_at: ReadAt,
+    locator: _Zip64Locator,
+    eocd_offset: int,
+    disk_starts: Sequence[int] = (),
+) -> tuple[int, int, int, int, int, int]:
+    """``(record_start, this_disk, cd_disk, entries, cd_size, cd_offset)`` from the
+    ZIP64 record ``locator`` names.
 
-    ``None`` when no locator sits right before the classic record. ``record_start`` is
-    where the ZIP64 end record (with any extensible data) starts, the position the stub
-    offset is measured from. The checks are stdlib 3.13's: the locator's record offset
-    must agree with the record's own size and directory span; when it does not but a
-    record sits right before the locator, prepended data moved everything and that
-    record is read instead (with no extensible data). The directory-span check is
-    against the locator's offset in both cases, as stdlib's is: with unadjusted offsets
-    behind a stub, the stored offsets all omit the stub. In a spanned set the
-    locator's offset is in the join (:func:`read_zip64_locator`), and the directory
-    offset returned is still the one stored, from the start of its own part.
+    ``record_start`` is where the ZIP64 end record (with any extensible data) starts,
+    the position the stub offset is measured from. The checks are stdlib 3.13's: the
+    locator's record offset must agree with the record's own size and directory span;
+    when it does not but a record sits right before the locator, prepended data moved
+    everything and that record is read instead (with no extensible data). The
+    directory-span check is against the locator's offset in both cases, as stdlib's is:
+    with unadjusted offsets behind a stub, the stored offsets all omit the stub. In a
+    spanned set the record offset the locator stores is moved into the join
+    (:func:`_locate_zip64_record`), and the directory offset returned is still the one
+    stored, from the start of its own part.
     """
-    located = read_zip64_locator(read_at, eocd_offset, disk_starts)
-    if located is None:
-        return None
-    locator_offset, record_offset = located
-    locator_disks = _locator_disks(read_at, locator_offset)
+    locator_offset = locator.offset
+    record_offset = _locate_zip64_record(locator, eocd_offset, disk_starts)
+    locator_disks = locator.disks
     record_disks = disk_starts if locator_disks > 1 else ()
     adjacent = locator_offset - ZIP64_EOCD_SIZE
     extensible = adjacent - record_offset
@@ -688,16 +722,8 @@ def _read_zip64_records(
     return adjacent - extensible, this_disk, cd_disk, entries_total, cd_size, cd_offset
 
 
-def _locator_disks(read_at: ReadAt, locator_offset: int) -> int:
-    """The disk count of the ZIP64 locator at ``locator_offset``, which
-    :func:`read_zip64_locator` has read whole."""
-    field = read_at(locator_offset + 16, 4)
-    assert len(field) == 4, "a whole ZIP64 locator was read before this"
-    return int.from_bytes(field, "little")
-
-
 def _directory_end_before_zip64(
-    read_at: ReadAt, eocd_offset: int, cd_size: int
+    read_at: ReadAt, locator: _Zip64Locator, cd_size: int
 ) -> int | None:
     """Where the directory ends, before ZIP64 records that cannot be read, or ``None``
     when no place fits.
@@ -708,16 +734,15 @@ def _directory_end_before_zip64(
     after a central header, ``cd_size`` bytes back, is taken; a directory with no
     entries takes the first.
 
-    Called only after :func:`read_zip64_locator` has read a whole locator, signature
-    checked, right before the classic record: every ``CorruptionError`` out of
-    :func:`_read_zip64_records` comes after that read.
+    ``locator`` is the one :func:`_read_zip64_records` refused, as stored. Its record
+    offset is not moved into the join here, because the move is one of the checks that
+    may have failed (a disk past the count). In a spanned set that first place is then
+    a position in its own part, which the central-header probe rejects unless a header
+    happens to sit there, so the place right before the locator is the one that fits.
     """
-    locator_offset = eocd_offset - ZIP64_LOCATOR_SIZE
-    field = read_at(locator_offset + 8, 8)
-    assert len(field) == 8, "a whole ZIP64 locator was read before this"
-    (record_offset,) = struct.unpack("<Q", field)
+    locator_offset = locator.offset
     places = (
-        record_offset,
+        locator.record_offset,
         locator_offset - ZIP64_EOCD_SIZE,
         locator_offset,
     )

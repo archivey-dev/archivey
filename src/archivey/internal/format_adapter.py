@@ -1168,14 +1168,43 @@ class _PluginAdapter(BaseArchiveReader):
         ``repeat`` builds the inner reader as one that reads again what the listing's
         inner reader reported: it salvages as that one did and records none of the
         salvage codes (``SalvageRequest.repeat``)."""
+        # A ``take()`` stream over a seekable source becomes a view of it
+        # (``_view_of_taken``): the inner reader reads it with random access. The
+        # reader does not own its source, so the view is closed here, however the
+        # read ends.
+        data = _view_of_taken(data)
+        try:
+            yield from self._spans_of_inner(
+                backend_cls,
+                data,
+                fmt,
+                first=first,
+                nest=nest,
+                muted=muted,
+                repeat=repeat,
+            )
+        finally:
+            if isinstance(data, _TakenView):
+                data.close()
+
+    def _spans_of_inner(
+        self,
+        backend_cls: type[ReadBackend],
+        data: BinaryIO,
+        fmt: ArchiveFormat,
+        *,
+        first: int,
+        nest: _Nest | None,
+        muted: bool,
+        repeat: bool,
+    ) -> Iterator[MemberSpan]:
+        """:meth:`_nested_spans`, once ``data`` is the stream the inner reader
+        reads."""
         collector = self._diagnostics_collector
         quiet = collector.muted if muted else nullcontext
         # The decoder that gives ``data`` may not have read its header yet (an xz,
         # zstd or LZMA Alone member from ``ReaderContext.decompress``): the first
         # byte makes it declare its working set, so the inner cap counts it.
-        # A ``take()`` stream over a seekable source becomes a view of it
-        # (``_view_of_taken``): the inner reader reads it with random access.
-        data = _view_of_taken(data)
         seekable = isinstance(data, _TakenView)
         with collector.member_ids_from(first), quiet():
             head = data.read(1) or b""
@@ -1208,7 +1237,9 @@ class _PluginAdapter(BaseArchiveReader):
                 ArchiveSource.for_stream(
                     cast(BinaryIO, _Primed(head, data))
                     if head and not seekable
-                    else data
+                    else data,
+                    # The view's length is a fact: the outer source holds its bytes.
+                    length=data.size if isinstance(data, _TakenView) else None,
                 ),
                 format=fmt,
                 streaming=not seekable,

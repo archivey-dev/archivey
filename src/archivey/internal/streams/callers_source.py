@@ -7,6 +7,8 @@ reporter (which marks what the caller's callback raises) all need it.
 
 from __future__ import annotations
 
+from archivey.internal.callback_scope import has_mark, set_mark
+
 _FROM_SOURCE = "_archivey_raised_by_callers_source"
 
 
@@ -18,15 +20,12 @@ def from_callers_source(exc: BaseException) -> bool:
     Such an exception is raised to the caller as itself, so a translator must leave it
     alone, including one whose types (``EOFError``) it would map for a decoder.
     """
-    return getattr(exc, _FROM_SOURCE, False) is True
+    return has_mark(exc, _FROM_SOURCE)
 
 
 def mark_callers_source(exc: BaseException) -> None:
     """Mark ``exc`` as raised by the caller's own source (see :func:`from_callers_source`)."""
-    try:
-        setattr(exc, _FROM_SOURCE, True)
-    except AttributeError:  # an exception type that refuses new attributes
-        pass
+    set_mark(exc, _FROM_SOURCE)
 
 
 _FROM_CALLBACK = "_archivey_raised_by_on_source_read"
@@ -41,13 +40,10 @@ def from_source_callback(exc: BaseException) -> bool:
     extraction's per-member handling raise it as itself. An exception the caller's
     source raised (a closed file) keeps the translation those boundaries give it.
     """
-    return getattr(exc, _FROM_CALLBACK, False) is True
+    return has_mark(exc, _FROM_CALLBACK)
 
 
 def mark_source_callback(exc: BaseException) -> None:
     """Mark ``exc`` as raised by ``on_source_read`` (see :func:`from_source_callback`)."""
     mark_callers_source(exc)
-    try:
-        setattr(exc, _FROM_CALLBACK, True)
-    except AttributeError:  # an exception type that refuses new attributes
-        pass
+    set_mark(exc, _FROM_CALLBACK)
