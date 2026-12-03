@@ -1740,3 +1740,30 @@ def test_a_name_win32_trims_is_copied_in_under_the_name_dest_holds(
         dry._bring(dry.scratch, looked_for)
         monkeypatch.undo()
         assert os.listdir(dry.scratch) == ["a"]
+
+
+@pytest.mark.xfail(strict=True, reason="S78-A4 proof P1")
+def test_a_case_variant_is_copied_in_as_the_entry_it_names_beside_a_trimmed_twin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On a filesystem that folds case but does not trim (APFS), `A` finds `a`, and
+    # `a.` is another entry. Folding the trailing dot as well must not make the
+    # dry run copy in `a.` for `A`. Such a filesystem is simulated: dest's lookups
+    # fold case.
+    dest = tmp_path / "out"
+    _put(dest, {"a": b"mine", "a.": None})
+    real_lexists = os.path.lexists
+
+    def lexists(path) -> bool:
+        if real_lexists(path):
+            return True
+        path = Path(path)
+        if path.parent != dest:
+            return False
+        return any(n.casefold() == path.name.casefold() for n in os.listdir(dest))
+
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(os.path, "lexists", lexists)
+        dry._bring(dry.scratch, "A")
+        monkeypatch.undo()
+        assert os.listdir(dry.scratch) == ["a"]
