@@ -9,6 +9,7 @@ data by its start (:data:`StreamStart`).
 from __future__ import annotations
 
 import os
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
@@ -165,6 +166,11 @@ def _magic_state(data: bytes, magic: StreamMagic) -> bool | None:
             raise damaged_stream_error()
     return None if undecided else False
 
+
+# The most blocks a decoder holds that output has not yet passed (``_block_points``).
+# A decoder may report blocks ahead of its output; past this many, a further block is
+# not held and is no seek point, so what core keeps does not grow with the reports.
+MAX_HELD_BLOCKS = 64
 
 # The most memory a plugin codec's block state may take
 # (``plugin_block_state_problem``). The seek table keeps at most ``MAX_SEEK_POINTS``
@@ -326,8 +332,8 @@ class FramedDecoder(BaseDecoder):
         # The blocks reported that output has not yet passed, in output order, one per
         # output offset: a later block at the same offset replaces the earlier one
         # (``_block_points``). More than one when a capped call reported blocks past
-        # the output it returned.
-        self._held_blocks: list[SeekPoint] = []
+        # the output it returned; at most ``MAX_HELD_BLOCKS``.
+        self._held_blocks: deque[SeekPoint] = deque()
         # The magic-based codecs only (not LZMA Alone): they also judge a short run of
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
@@ -558,7 +564,8 @@ class FramedDecoder(BaseDecoder):
 
         A block is a point once output passes its start: until then it is held, and a
         later block at the same output offset replaces it. A capped call may report
-        several blocks past the output it returned; each waits for its own output. Every
+        several blocks past the output it returned; each waits for its own output, up
+        to ``MAX_HELD_BLOCKS`` held at once, past which a block is no seek point. Every
         pass then offers the same point at an output offset, the later block, whichever
         call reported each (``DecodeOut``). A block at or before the point this decoder
         started from is not offered again. Every report is checked, kept or not: a block
@@ -591,13 +598,13 @@ class FramedDecoder(BaseDecoder):
                 # The same output offset (reports come in input order, and output
                 # offsets do not go back): the later block wins.
                 held[-1] = point
-            else:
+            elif len(held) < MAX_HELD_BLOCKS:
                 held.append(point)
-        ready = 0
-        while ready < len(held) and held[ready].decompressed_offset < output_end:
-            ready += 1
-        points = held[:ready]
-        del held[:ready]
+            # Else the block is not held: no seek point, which a later pass may
+            # still offer, as a missing point never disagrees with a kept one.
+        points: list[SeekPoint] = []
+        while held and held[0].decompressed_offset < output_end:
+            points.append(held.popleft())
         return points
 
     def _end_held_blocks(self, stream_end: int) -> None:

@@ -19,7 +19,11 @@ from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
-from archivey.internal.streams.codecs.framed_decoder import BlockState, FramedDecoder
+from archivey.internal.streams.codecs.framed_decoder import (
+    MAX_HELD_BLOCKS,
+    BlockState,
+    FramedDecoder,
+)
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.types import BlockStart
 
@@ -340,3 +344,27 @@ def test_a_block_reported_ahead_of_the_output_waits_for_it() -> None:
     second = decoder.feed(b"", 2)
     assert second.data == b"bc"
     assert [p.decompressed_offset for p in second.points] == [1, 2]
+
+
+def test_blocks_reported_far_ahead_of_the_output_are_held_up_to_a_bound() -> None:
+    """However many blocks a decoder reports ahead of its output, core holds a
+    bounded number of them; the rest are not seek points, and the bytes are right."""
+    parts = [bytes([65 + i % 26]) for i in range(5000)]
+    raw = _blocks(*parts)
+    decoder = FramedDecoder(
+        lambda restart: _BufferingDecompressor(restart),
+        magic=_ToyCodec().stream_start(CodecParams()),
+        index=_ToyCodec().stream_index(CodecParams(), StreamConfig(seekable=True)),
+        restart_points=True,
+    )
+    out = decoder.feed(raw, 1)
+    assert len(decoder._held_blocks) <= MAX_HELD_BLOCKS
+    data = bytearray(out.data)
+    offsets = []
+    while len(data) < len(parts):
+        step = decoder.feed(b"", 7)
+        data += step.data
+        offsets += [p.decompressed_offset for p in step.points]
+        assert len(decoder._held_blocks) <= MAX_HELD_BLOCKS
+    assert bytes(data) == b"".join(parts)
+    assert offsets == list(range(1, MAX_HELD_BLOCKS + 1))
