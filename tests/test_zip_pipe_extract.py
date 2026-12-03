@@ -1432,23 +1432,43 @@ def test_an_unmatched_entry_under_raise_places_nothing(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
-def _bad_empty_first(entries: list[tuple[zipfile.ZipInfo, bytes]]) -> bytearray:
-    """``entries`` zipped, with CRC 1 in both headers of the first member, which is
-    empty: no empty data has that CRC."""
-    data = bytearray(_zip(entries))
+def _bad_empty_first(
+    entries: list[tuple[zipfile.ZipInfo, bytes]], written: str = "sized"
+) -> bytearray:
+    """``entries`` zipped, with CRC 1 for the first member, which is empty: no empty
+    data has that CRC. ``written="streamed"`` gives each member bit 3 and a data
+    descriptor, so the local header has no size and the descriptor has the CRC."""
+    if written == "sized":
+        data = bytearray(_zip(entries))
+        struct.pack_into("<I", data, 14, 1)  # The first local header's CRC
+    else:
+        data = bytearray(_streamed(_zip(entries)))
+        descriptor = data.index(b"PK\x07\x08")  # The first member's
+        struct.pack_into("<I", data, descriptor + 4, 1)
     central = data.index(b"PK\x01\x02")
-    struct.pack_into("<I", data, 14, 1)  # The first local header's CRC
     struct.pack_into("<I", data, central + 16, 1)  # Its central entry's CRC
     return data
 
 
+_WRITTEN = [
+    "sized",
+    pytest.param(
+        "streamed",
+        marks=pytest.mark.xfail(strict=True, reason="S78-C3 round 2 K3"),
+    ),
+]
+
+
+@pytest.mark.parametrize("written", _WRITTEN)
 def test_an_empty_member_whose_local_name_is_refused_is_verified(
-    tmp_path: Path,
+    tmp_path: Path, written: str
 ) -> None:
     # The local header names it `../e`, which is refused, so the walk does not
     # stage it; the directory names it `okay`, which placement takes. Its data must
     # still be read and its CRC checked, as a read from a file does.
-    data = _bad_empty_first([(_entry("okay"), b""), (_entry("after"), b"data")])
+    data = _bad_empty_first(
+        [(_entry("okay"), b""), (_entry("after"), b"data")], written
+    )
     local_name = 30
     assert data[local_name : local_name + 4] == b"okay"
     data[local_name : local_name + 4] = b"../e"
@@ -1459,15 +1479,17 @@ def test_an_empty_member_whose_local_name_is_refused_is_verified(
     ]
 
 
+@pytest.mark.parametrize("written", _WRITTEN)
 def test_an_empty_member_selected_only_by_the_directory_is_verified(
-    tmp_path: Path,
+    tmp_path: Path, written: str
 ) -> None:
     # The selection asks for the mode, which only the directory gives: the walk
     # does not stage the member, and placement selects it. (A member with data
     # selected this way fails from a pipe, as its data was not kept; `n` is left
     # out.)
     data = _bad_empty_first(
-        [(_entry("m", mode=0o100600), b""), (_entry("n", mode=0o100644), b"data")]
+        [(_entry("m", mode=0o100600), b""), (_entry("n", mode=0o100644), b"data")],
+        written,
     )
 
     def wanted(member: ArchiveMember) -> bool:
