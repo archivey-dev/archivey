@@ -439,7 +439,7 @@ def test_a_deflated_member_whose_descriptor_crc_differs_fails_when_read() -> Non
         pass_ = reader.stream_members()
         _member, stream = next(pass_)
         assert stream is not None
-        with pytest.raises(CorruptionError, match="CRC"):
+        with pytest.raises(CorruptionError, match="crc32"):
             stream.read()
         # The directory then contradicts the descriptor, as the end of the pass finds.
         with pytest.raises(CorruptionError, match="data descriptor after its data"):
@@ -2259,3 +2259,35 @@ def test_a_bit3_link_the_pass_reads_past_keeps_its_target(read: bool) -> None:
         members = {m.name: m for m in reader.members_report().members}
     assert members["link"].type is MemberType.SYMLINK
     assert members["link"].link_target == "a.txt"
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+@pytest.mark.parametrize("count", [3, -1], ids=["exact-size", "read-all"])
+def test_sized_crc_failure_matches_file_read(
+    tmp_path: Path, method: int, count: int
+) -> None:
+    """A sized member whose CRC fails raises on the read that reaches its size, as
+    from a file, and in the file read's words: a read of exactly the declared size
+    returns no bytes the CRC disproved."""
+    raw = bytearray(_zip([("data", b"one"), ("next", b"two")], method=method))
+    central = raw.index(b"PK\x01\x02")
+    for offset in (14, central + 16):
+        raw[offset] ^= 1
+    path = tmp_path / "crc.zip"
+    path.write_bytes(raw)
+
+    def read_error(source: Path | NonSeekableBytesIO, *, pipe: bool) -> str:
+        with (
+            archivey.open_archive(source, pipe=pipe) as reader,
+            reader.stream_members() as members,
+        ):
+            _, stream = next(members)
+            assert stream is not None
+            with pytest.raises(archivey.CorruptionError) as raised:
+                stream.read(count)
+            return raised.value.message
+
+    expected = read_error(path, pipe=False)
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        actual = read_error(pipe, pipe=True)
+    assert actual == expected, (actual, expected)

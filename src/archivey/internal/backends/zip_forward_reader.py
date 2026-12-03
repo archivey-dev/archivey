@@ -139,6 +139,7 @@ from archivey.internal.streams.verification import (
     ask_verification_proofs,
     raise_member_level,
 )
+from archivey.internal.streams.verify import deferrable_failure, digest_mismatch_message
 from archivey.internal.trailing_scan import first_nonzero_offset
 from archivey.internal.windows_reparse import (
     REPARSE_HEADER_BYTES,
@@ -430,12 +431,13 @@ class _PassData:
     :data:`_MAX_REPARSE_PREFIX` and one byte.
     """
 
-    # The overrun found by the caller's read that returned the bytes up to the declared
-    # size (``_read_chunk(trim=True)``): the next read raises it.
-    _overrun: CorruptionError | None = None
-    # The same overrun, kept once the next read raised it: the bytes past the declared
-    # size were dropped, so the size and CRC counted on what is left must not pass
-    # (``_finish``).
+    # The failure found by the caller's read that returned its bytes anyway, at
+    # ``PartialDataRecovery.ALL``: an overrun past the declared size
+    # (``_read_chunk(trim=True)``) or the check at the end (``read``). The next read
+    # raises it.
+    _overrun: ArchiveyError | None = None
+    # An overrun a read found: the bytes past the declared size were dropped, so the
+    # size and CRC counted on what is left must not pass (``_finish``).
     _overran: CorruptionError | None = None
     # ``PartialDataRecovery.ALL`` on the caller's handle (``return_failed_chunks``).
     _returns_failed = False
@@ -1161,15 +1163,28 @@ class _PassData:
 
         The read that reaches the end raises ``CorruptionError`` when the data fails
         its CRC or size check, or for a ZipCrypto member the password may be wrong,
-        the ``EncryptionError`` that says so, as from a file."""
+        the ``EncryptionError`` that says so, as from a file. A member whose local
+        header states its size reaches the end with the read that reaches that size:
+        it probes one byte past it, so the bytes of that read are withheld when the
+        check fails (ADR 0014), or at ``PartialDataRecovery.ALL`` returned, with the
+        next read raising, as the file read's verifier does."""
         try:
             overrun = self._overrun
             if overrun is not None:
                 self._overrun = None
                 raise overrun
             chunk = self._read_chunk(n, trim=self._returns_failed)
-            if not chunk and not self.done:
-                self._finish(raise_mismatch=True)
+            if not self.done and (not chunk or self._reached_declared_size()):
+                try:
+                    if chunk:
+                        # The byte past the size: the codec's overrun check, and
+                        # where an AES stage checks its code.
+                        self._read_chunk(1)
+                    self._finish(raise_mismatch=True)
+                except ArchiveyError as exc:
+                    if not (chunk and self._returns_failed and deferrable_failure(exc)):
+                        raise
+                    self._overrun = exc.with_traceback(None)
         except ArchiveyError as exc:
             failure = self._as_read_failure(exc)
             if self._encrypted():
@@ -1178,6 +1193,15 @@ class _PassData:
                 raise
             raise failure from exc
         return chunk
+
+    def _reached_declared_size(self) -> bool:
+        """The data's local header states its size, and the reads reached it. A read
+        that ran past it (``_overrun``) has its error to raise first."""
+        return (
+            not self._deferred()
+            and self._overrun is None
+            and self._size >= self.entry.header.file_size
+        )
 
     def _encrypted(self) -> bool:
         header = self.entry.header
@@ -1230,9 +1254,12 @@ class _PassData:
                 f"Decompressed content exceeds its declared size of {declared} bytes."
             )
             chunk = chunk[: declared - self._size]
+            # What was counted stops at the declared size: it must not pass
+            # (``_finish``).
+            self._overran = error
             if not (trim and chunk):
                 raise error
-            self._overrun = self._overran = error
+            self._overrun = error
         if budget is not None:
             budget._draw_bytes(len(chunk))
         if chunk:
@@ -1315,10 +1342,7 @@ class _PassData:
                     f"{file_size} bytes."
                 )
         elif error is None and crc != self._crc and self._crc_is_digest(crc, file_size):
-            error = CorruptionError(
-                f"CRC-32 mismatch in ZIP member {quoted(member.name)}: stored "
-                f"{crc:08x}, computed {self._crc:08x}"
-            )
+            error = CorruptionError(digest_mismatch_message(HashAlgorithm.CRC32))
         if error is None:
             self.verified = True
             # A pass that decoded the data raises its member as a read would (design
@@ -2802,11 +2826,9 @@ class ZipForwardReader(ZipReader):
         if _is_encrypted_entry(header.flags, header.method):
             # Only a cheap check vouched for the password, unless a confirm settled
             # it: ``_PassData._check``, known once the first read picked it, so read
-            # at close. The
-            # pass runs the CRC or the HMAC on the read after the last byte, not on
-            # the one reaching the member's size, so no size is handed to the watch:
-            # only reaching the end counts. Seeks would forfeit the check, but
-            # nothing seeks a pass.
+            # at close. A bit-3 member's CRC or HMAC runs on the read after the last
+            # byte, so no size is handed to the watch: only reaching the end counts.
+            # Seeks would forfeit the check, but nothing seeks a pass.
             stream = self._watch_unverified_read(
                 stream,
                 member,

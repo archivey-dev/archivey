@@ -205,6 +205,15 @@ _VERIFIER_PROOFS = tuple(
 )
 
 
+def digest_mismatch_message(algorithm: HashAlgorithm | str) -> str:
+    """The message of a member's failed digest check, in one wording for every read
+    of it (the verifier's, a forward pass's)."""
+    return (
+        f"Digest mismatch for {str(algorithm)!r}: stored value does not match the "
+        "decompressed content."
+    )
+
+
 def deferrable_failure(exc: BaseException) -> bool:
     """Whether ``exc`` may wait for the next read at ``PartialDataRecovery.ALL``,
     behind the bytes of the read that met it: a verdict that the member's data is
@@ -501,10 +510,7 @@ class MemberVerifier:
             if transform is not None:
                 computed = transform(computed)
             if computed != expected:
-                message = (
-                    f"Digest mismatch for {algorithm!r}: stored value does not match the "
-                    f"decompressed content."
-                )
+                message = digest_mismatch_message(algorithm)
                 if self._digest_error is None:
                     raise CorruptionError(message)
                 # No local keeps the mismatch: the raised error's traceback holds this

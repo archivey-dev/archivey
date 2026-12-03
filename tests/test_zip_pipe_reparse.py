@@ -330,7 +330,7 @@ def test_a_reparse_buffer_that_is_all_the_data_has_its_crc_checked(
     assert from_file.link_target is piped.link_target is None
     assert len(_target_messages(io.BytesIO(data), streaming=False)) == 1
     (message,) = _target_messages(NonSeekableBytesIO(data), streaming=True)
-    assert "CRC" in message
+    assert "crc32" in message
     results = []
     for streaming in (False, True):
         source = NonSeekableBytesIO(data) if streaming else io.BytesIO(data)
