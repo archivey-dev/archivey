@@ -225,7 +225,10 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
-from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
+from archivey.internal.streams.streamtools.binaryio import (
+    ask_resume_offset,
+    decode_to,
+)
 from archivey.internal.streams.verify import VerifyingStream, ask_digest_intact
 from archivey.internal.timestamps import (
     TimestampIssue,
@@ -763,7 +766,9 @@ class _ClosesPayload(DelegatingStream):
     A codec borrows a stream source: closing its stream leaves the source open. The
     body (an unencrypted member's payload view, or an encrypted member's decrypt
     stage) is the member's own, so this closes it after the codec stream. It changes
-    no byte and adds nothing on a read.
+    no byte and adds nothing on a read, and it forwards the probes the member stream
+    asks of its inner: verification, ``nearest_resume_offset``, ``decode_to`` and
+    ``try_get_size``.
     """
 
     forwards_verification = True
@@ -776,6 +781,21 @@ class _ClosesPayload(DelegatingStream):
     def nearest_resume_offset(self, target: int) -> int | None:
         # The codec stream's offsets: this layer changes no byte.
         return ask_resume_offset(self._inner, target)
+
+    def decode_to(self, target: int) -> int:
+        # The codec stream's own move (a native one decodes without handing bytes
+        # over), which the member's ratio check and verifier ask for.
+        return decode_to(self._inner, target)
+
+    def try_get_size(self) -> int | None:
+        """The codec stream's cheap size, as ``ArchiveStreamImpl.size`` asks it."""
+        inner = self._inner
+        try_get_size = getattr(inner, "try_get_size", None)
+        if callable(try_get_size):
+            result = try_get_size()
+            return result if isinstance(result, int) else None
+        size = getattr(inner, "size", None)
+        return size if isinstance(size, int) and not isinstance(size, bool) else None
 
     @override
     def close(self) -> None:

@@ -17,7 +17,7 @@ import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -3329,3 +3329,28 @@ def test_closing_a_deflate_member_closes_its_payload_view(
         assert opened
         assert all(raw.closed for raw in opened)
         assert not source.closed
+
+
+def test_the_payload_closer_forwards_the_codec_stream_probes() -> None:
+    """The layer that closes a codec member's body sits between the member stream and
+    the codec stream, so the probes the member stream asks of its inner (a native
+    ``decode_to``, a cheap ``try_get_size``) still reach the codec stream."""
+    from archivey.internal.backends.zip_reader import _ClosesPayload
+    from archivey.internal.streams.streamtools import source_byte_size
+    from archivey.internal.streams.streamtools.binaryio import decode_to
+
+    asked: list[str] = []
+
+    class _Codec(io.BytesIO):
+        def decode_to(self, target: int) -> int:
+            asked.append("decode_to")
+            return min(target, 10)
+
+        def try_get_size(self) -> int | None:
+            asked.append("try_get_size")
+            return 10
+
+    closer = _ClosesPayload(cast(BinaryIO, _Codec(bytes(10))), io.BytesIO())
+    assert decode_to(closer, 4) == 4
+    assert source_byte_size(closer) == 10
+    assert asked == ["decode_to", "try_get_size"]
