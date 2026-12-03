@@ -4785,8 +4785,9 @@ class ZipReader(BaseArchiveReader):
         loc = self._with_local_method(loc, member)
         # Every member reads as raw payload -> decrypt stage (if encrypted) -> codec
         # layer -> fused CRC/size verify; a small unencrypted stored or deflated member
-        # is read and checked whole first (``_speculative_small_member``), with the
-        # codec layer as its fallback.
+        # is read whole and its size and stream end checked first
+        # (``_speculative_small_member``; its CRC is checked as it is read), with the
+        # codec layer as its fallback and the only path under ``use_rapidgzip=ON``.
         if _is_encrypted_entry(loc.flags, loc.method):
             return self._open_encrypted_member(loc, member)
         fast = self._speculative_small_member(loc, member)
@@ -4807,7 +4808,8 @@ class ZipReader(BaseArchiveReader):
         deflate stream that ends exactly at the payload's end and the declared size. The
         member stream then serves the bytes, through the same verifier (which checks the
         CRC) and ratio guard as any member. A DEFLATE member under ``use_rapidgzip=ON``
-        always takes the general path, which selects it. On any doubt this returns
+        always takes the general path, where the codec layer uses rapidgzip or raises
+        ``PackageNotInstalledError``. On any doubt this returns
         ``None`` and the general path opens the member from scratch, with its own
         result, error and diagnostics: nothing has reached the caller yet, so the
         outcome is the general path's in every case. A doubt costs one more read of at
