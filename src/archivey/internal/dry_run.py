@@ -727,11 +727,6 @@ class DryRun:
         listing = self._listing(directory)
         if listing is None:
             return
-        self._bring_held(directory, listing, name)
-
-    def _bring_held(self, directory: Path, listing: _Listing, name: str) -> None:
-        """Copy in the entry of ``listing`` that the caller's filesystem finds by
-        ``name``, under the name dest holds it by, if there is one."""
         held = name if name in listing.present else listing.folded.get(_fold(name))
         if held is not None and (
             held == name or os.path.lexists(long_path(listing.source / name))
