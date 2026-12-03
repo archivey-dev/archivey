@@ -538,7 +538,8 @@ a seek SHALL build a decompressor with `CodecCall.restart` set to the block, its
 counted from the start of the data, and feed it the input from the block's first byte.
 Of two blocks at one output offset, archivey SHALL keep the later. archivey MAY leave
 out a block reported while 64 blocks that output has not reached are held; it SHALL NOT
-leave out a block for any other reason. A decompressor that does not match its handler's
+leave out any other block that starts inside the stream's output, after the point the
+decompressor started from. A decompressor that does not match its handler's
 `restart_points` SHALL raise `ArchiveyUsageError`, except during a detection probe, and
 so SHALL a `BlockStart` whose offsets are not non-negative `int`s, whose `input_offset`
 is past the input fed so far, or whose `state` breaks that rule, whether or not the
