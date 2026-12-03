@@ -412,8 +412,9 @@ under it as follows:
   bytes, so two more steps keep the search linear (DR-9). A pure check of the unit's
   header past its magic (for bzip2: the start pointer, the byte map, the table and
   selector counts, the code lengths) refuses a candidate before a decoder is built.
-  The work of the trials that fail (header-check reads, input fed, a share for each
-  decoder built) stays within four times the bytes the finder examined, plus 1 MiB,
+  The work of the trials that fail (header-check reads, input fed, and 4 KiB for each
+  decoder built, 64 KiB under `process_isolation`, whose child costs about 60 ms a
+  decoder) stays within four times the bytes the finder examined, plus 1 MiB,
   with or without `max_search_bytes`; past that the search ends with a `search_limit`
   record. A trial that passes is outside this bound: its input is a real unit that no
   later search reads again.

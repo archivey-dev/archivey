@@ -29,13 +29,14 @@ that is fed it: a trial is fed 1 KiB first and twice as much each call after (64
 most), so one that fails in its first bytes charges little, and one that fails late
 charges what it decoded. Before a trial builds a decoder, a pure check of the block
 header (``_plausible_block``) refuses most false candidates. The work of the trials that
-fail is bounded by four times the bytes the finder examined, plus 1 MiB, with
-``max_search_bytes`` or without it: past that, the search ends with a ``search_limit``
-record, so its cost stays linear in the input (DR-9). The trial's output counts toward
-the listing's decoded bytes through ``draw``, the caller's tally: a limit error there
-ends the search with that error, as any limit ends a listing. A trial decodes a
-segment's first unit, which the segment's read decodes again: a decoder's state cannot
-be kept or copied.
+fail (each decoder built counts 4 KiB, or 64 KiB in a child process under
+``process_isolation``) is bounded by four times the bytes the finder examined, plus 1
+MiB, with ``max_search_bytes`` or without it: past that, the search ends with a
+``search_limit`` record, so its cost stays linear in the input (DR-9). The trial's
+output counts toward the listing's decoded bytes through ``draw``, the caller's tally: a
+limit error there ends the search with that error, as any limit ends a listing. A trial
+decodes a segment's first unit, which the segment's read decodes again: a decoder's
+state cannot be kept or copied.
 
 **Decoders** (design §11). Segments and trials use archivey's own decode of the codec
 (bzip2 one block at a time), never an accelerator, which decodes a whole stream from
@@ -103,13 +104,15 @@ _TRIAL_CHUNK = 64 << 10
 _HEADER_CHECK_FIRST = 32
 _HEADER_CHECK_MAX = 40 << 10
 # The bound on the work of trials that fail (proof pass P1, DR-9): the bytes their
-# header checks read, the input they are fed, and ``_DECODER_WORK`` for each decoder
-# built (a child process's round trips under ``process_isolation``) stay within
+# header checks read, the input they are fed, and a share for each decoder built
+# (``_DECODER_WORK`` in process, ``_ISOLATED_DECODER_WORK`` in a child process under
+# ``process_isolation``, whose round trips cost about 60 ms a decoder) stay within
 # ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder examined, plus
 # ``_TRIAL_WORK_ALLOWANCE`` (a damaged real block fed whole, before the finder walks
 # its bytes). A trial that passes starts a segment: its input is a real block, which
 # no later search reads again, and its output counts through ``draw``.
 _DECODER_WORK = 4 << 10
+_ISOLATED_DECODER_WORK = 64 << 10
 _TRIAL_WORK_PER_BYTE = 4
 _TRIAL_WORK_ALLOWANCE = 1 << 20
 _TRIAL_WORK_CAUSE = (
@@ -392,7 +395,9 @@ class _Bzip2Segments:
                 read_at, start, restart, room=room, draw=draw, config=config
             )
             fed += used
-            work += used + _DECODER_WORK
+            work += used + (
+                _ISOLATED_DECODER_WORK if config.natives.isolated else _DECODER_WORK
+            )
             if passed:
                 return Trial((start, start_token), fed, work=work)
             if limit_reached:

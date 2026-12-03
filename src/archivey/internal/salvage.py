@@ -386,8 +386,7 @@ class SalvageState:
         ``undecodable`` names the codec's unit (``"bzip2 block"``), with
         ``reason="undecodable"`` for compressed bytes from a unit that failed to the
         next one that passes (:mod:`~archivey.internal.streams.codecs.segments`). A
-        range
-        past the cap is counted for :meth:`finish` instead."""
+        range past the cap is counted for :meth:`finish` instead."""
         if self._reported_regions >= self.limits.max_reported_regions:
             if self._first_unreported is None:
                 self._first_unreported = (layer, offset, volume_index)
@@ -433,8 +432,7 @@ class SalvageState:
         names another bound that stopped it, in place of ``max_search_bytes``. It is
         made whatever the count of records, as ``report_limit`` is: it says why the
         listing stops. ``limit_at`` keeps ``stopped_at``: a format that found members
-        past it
-        before (TAR's first pass) lists none of them."""
+        past it before (TAR's first pass) lists none of them."""
         self.limit_at = stopped_at
         if stopped_at > examined_from:
             stop = f"stopped at offset {stopped_at}, after the bytes it examined"

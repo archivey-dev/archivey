@@ -696,3 +696,39 @@ def test_a_damaged_level_digit_still_finds_the_block_after_it() -> None:
     assert segment is not None
     assert segment.compressed_start == len(first) + 4
     assert segments[1][1] == DATA[350_000:]
+
+
+@pytest.mark.parametrize(
+    ("isolation", "weight"),
+    [
+        (ProcessIsolation.NONE, 4 << 10),
+        (ProcessIsolation.NATIVE_DECODERS, 64 << 10),
+    ],
+)
+def test_a_decoder_is_charged_where_it_runs(
+    isolation: ProcessIsolation, weight: int
+) -> None:
+    """Review K6: a decoder in a child process costs far more than one in process,
+    so the bound on failed trials' work charges it more, and fewer are built."""
+    dense = (BLOCK_MAGIC.to_bytes(6, "big") + b"\xff" * 4) * 4000
+    state, _ = _state()
+    built: list[int] = []
+
+    def fails(*_a: Any, **_k: Any) -> tuple[bool, int, bool]:
+        built.append(1)
+        return False, 0, False
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(segments_module, "_plausible_block", lambda *_a: True)
+        mp.setattr(segments_module, "_decode_first_block", fails)
+        segment = find_next_segment(
+            state,
+            BZIP2_SEGMENTS,
+            _reader(dense),
+            after_bit=-1,
+            number=2,
+            config=_config(process_isolation=isolation),
+        )
+    assert segment is None
+    assert state.limit_reached
+    assert len(built) <= (4 * len(dense) + (1 << 20)) // weight + 1

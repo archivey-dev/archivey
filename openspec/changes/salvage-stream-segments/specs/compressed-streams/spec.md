@@ -123,7 +123,10 @@ default. Each segment SHALL have its own forward search cursor in its decoded la
 (keyed by layer, volume and segment), and the budget SHALL be shared by all cursors. The
 input fed to each trial decode SHALL also count. Bytes a structure step jumps over SHALL
 NOT count. Decoding a segment SHALL NOT count against `max_search_bytes`. When the
-budget runs out, step 3's `search_limit` rule SHALL apply. Each lost compressed range
+budget runs out, step 3's `search_limit` rule SHALL apply. With any `max_search_bytes`,
+`None` included, the search SHALL also stop under that rule when the work of its trial
+decodes that failed exceeds four times the bytes the finder examined plus 1 MiB; the
+record's message SHALL name that bound. Each lost compressed range
 SHALL be one `ARCHIVE_REGION_SKIPPED` with `reason="undecodable"`, in the layer of the
 codec's input.
 
@@ -135,6 +138,7 @@ codec's input.
 | `.tar.bz2` with two damaged blocks | The TAR search in segment 3 starts at its offset 0 although segment 2's cursor is further on |
 | `.tar.xz` with the index intact | No byte searched; the index gives the next block |
 | `.tar.bz2` with one damaged block | One `ARCHIVE_REGION_SKIPPED(layer="archive", reason="undecodable")` |
+| Crafted false block headers after a damaged block, default limits | One `search_limit` record whose message names the trial-work bound |
 
 ### Requirement: Salvage finds a compressed stream whose start is lost
 
