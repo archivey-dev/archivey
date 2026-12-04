@@ -226,7 +226,9 @@ def fork_reason(pr: dict) -> str | None:
 
 def opus_approved_at(reviews: list[dict]) -> str:
     """When the loop's latest Opus round was posted, if it approved (conditional
-    included); else ``""``. The PR dashboard's `_opus_approved_at` reads the same."""
+    included); else ``""``. The PR dashboard's `_opus_approved_at` applies the same
+    rule but takes the time of the loop's closing comment, posted seconds after the
+    review, so a label put on inside that gap is ready here and removed there."""
     rounds = sorted(
         (r.get("submitted_at") or "", r.get("body") or "")
         for r in reviews

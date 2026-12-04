@@ -29,12 +29,13 @@ One row per pull request:
   `needs-decision` label, or a `merge: maintainer` pull request that is approved, green
   and mergeable.
 
-Before that it puts each second model's `ok:` label on or takes it off from that
-model's latest review (`label_changes`), so nobody adds those labels by hand. It also
-takes a `READY_LABEL` (`cold-review: <model>`) off once it is stale: after a push, after
-that model's review, once its `COLD_REVIEW_ROUNDS` are spent, or, on a recheck, when
-Opus had not approved since the model's review before it went on (`ready_label_removals`). The "Cold
-review queue" section lists the pull requests that carry one, per model.
+Before that it puts each second model's `ok:` label on or takes it off from that model's
+latest review (`label_changes`), so nobody adds those labels by hand. It also takes a
+`READY_LABEL` (`cold-review: <model>`) off once it is stale: after a push, after that
+model's review, once its `COLD_REVIEW_ROUNDS` are spent, or, on a recheck, when Opus had
+not approved after the model's review and before the label went on
+(`ready_label_removals`). The "Cold review queue" section lists the pull requests that
+carry one, per model.
 
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs (`approvals_status`), which branch protection can
