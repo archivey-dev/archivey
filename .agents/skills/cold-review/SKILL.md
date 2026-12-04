@@ -31,7 +31,10 @@ request's.
 - **Next, the default** (no numbers, "the next one", "automatically"): review the next
   one the script picks.
 - **All** ("all", "the whole queue"): review the next one, then the next, until the
-  script prints `nothing to review`.
+  script prints `nothing to review`. If `--post` prints a review instead of posting it
+  (step 3), stop after that pull request and tell the user the rest of the queue needs
+  `gh` or a GitHub tool that posts as the maintainer: nothing marks a pull request done
+  until its review is posted, so the next `--next` would pick it again.
 
 ## Reviewing one pull request
 

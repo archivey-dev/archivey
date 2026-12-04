@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import urllib.error
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -318,19 +321,13 @@ def test_a_second_next_is_refused_while_a_job_is_open(tmp_path):
 
 
 def test_a_failed_read_without_gh_ends_with_a_message(monkeypatch):
-    import urllib.error
-
     def refuse(*_a, **_k):
         raise urllib.error.HTTPError("u", 403, "rate limit exceeded", {}, None)
 
     monkeypatch.setattr(batch.shutil, "which", lambda _n: None)
     monkeypatch.setattr(batch.urllib.request, "urlopen", refuse)
-    try:
+    with pytest.raises(SystemExit, match="60 an hour"):
         batch.gh_json("repos/x/y/pulls/1")
-    except SystemExit as e:
-        assert "60 an hour" in str(e)
-    else:
-        raise AssertionError("no SystemExit")
 
 
 PREV = "c" * 40
