@@ -527,9 +527,9 @@ def open_archive(
     **Opt-ins.** By default a member stream is forward-only, one may be open at a time,
     and reader calls do not overlap.
 
-    - ``seekable_members=True``: ``seek()`` works on a stream from ``open()``. A
-      backward seek may decompress again from the start. A ``stream_members()``
-      stream never seeks.
+    - ``seekable_members=True``: ``seek()`` works on a stream from ``open()``;
+      without it ``seek()`` raises ``io.UnsupportedOperation``. A backward seek may
+      decompress again from the start. A ``stream_members()`` stream never seeks.
     - ``concurrent_operations=True``: any number of member streams may be open, and
       ``open()``, ``read()``, ``get()``, ``members()``, ``members_report()`` and
       iteration may run from several threads at once. Each member stream belongs to
@@ -539,7 +539,10 @@ def open_archive(
 
     In both modes ``stream_members()``, ``extract_all()`` and ``verify_all()`` have the
     reader to themselves: any other reading call during a pass raises
-    ``ArchiveyUsageError``, and so does a pass started beside one. ``close()`` never
+    ``ArchiveyUsageError``, and a pass raises when it starts if another call is running
+    or a stream from ``open()`` is still open. ``format``, ``info``, ``cost``,
+    ``diagnostics``, ``member in reader`` and ``members_report_if_available()`` stay
+    readable beside a pass. ``close()`` never
     waits for another thread: a running call raises ``ArchiveyUsageError`` at its next
     check, and the archive is released when the last call returns. The user docs
     ("Several members at once") give the full rules.
@@ -548,7 +551,8 @@ def open_archive(
     accelerators and encodings. ``None`` uses
     :data:`~archivey.config.DEFAULT_ARCHIVEY_CONFIG`. One config can serve every call.
     ``encoding`` is deprecated since 0.6.0 in favour of the config's
-    ``fallback_encoding``; it warns, applies to this call alone, and goes in 0.7.0.
+    ``fallback_encoding``; it warns, applies to this call alone, and goes in 0.7.0. A
+    format that does not read it records ``ENCODING_ARGUMENT_UNUSED``.
 
     **Callbacks.** ``on_diagnostic`` is called with each diagnostic the policy collects
     or raises, detection's included. ``on_source_read`` is called with a
@@ -571,7 +575,8 @@ def open_archive(
     outermost reader's config: ``ListingLimits.max_members``, ``DecoderLimits.max_ratio``
     times the outermost archive's size, and ``DecoderLimits.max_nest_decoded_bytes``.
     A child's config can tighten those totals, never loosen them; with no ``config``
-    the child uses its parent's. A chain holds at most nine archives.
+    the child uses its parent's. A chain holds at most nine archives; opening a tenth
+    raises :exc:`~archivey.exceptions.UnsupportedFeatureError`.
 
     ``salvage=True`` reads past damage that ends the default listing: it searches for
     the next header that passes the format's checks and adds the members found there,
