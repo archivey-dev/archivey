@@ -619,7 +619,7 @@ def _decode_first_block(
                 out = decomp.decompress(chunk, 1)
             except OutputCallbackError as exc:
                 # ``draw`` failed: its own exception, never a refusal of the data.
-                raise exc.error from None
+                raise exc.error from exc.error.__cause__
             except ResourceLimitError:
                 raise
             except (OSError, EOFError, CorruptionError) as exc:

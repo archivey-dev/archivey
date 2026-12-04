@@ -936,6 +936,8 @@ def test_an_error_from_the_output_callback_propagates_as_raised(
     type, and does not take the block for damage."""
     blob = bz2.compress(b"review check" * 100, 9)
     error = kind("the caller's tally failed")
+    root = ValueError("root cause")
+    error.__cause__ = root
 
     def draw(_count: int) -> None:
         raise error
@@ -946,3 +948,5 @@ def test_an_error_from_the_output_callback_propagates_as_raised(
             state, BZIP2_SEGMENTS, _reader(blob), after_bit=-1, number=2, draw=draw
         )
     assert raised.value is error
+    # Its own cause stays (review K11).
+    assert raised.value.__cause__ is root
