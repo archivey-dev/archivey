@@ -334,3 +334,46 @@ def test_a_restart_keeps_the_cap_on_clears_before_the_fill(
     assert last is not None
     # CLEAR 64, the last kept before the fill, ends era 64.
     assert last.output_offset == 50 * 64
+
+
+@pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
+def test_a_restart_keeps_the_later_clear_at_the_cap_across_calls(twin: bool) -> None:
+    """CLEARs 64 and 65 share an output offset. A decoder restarted with the layout
+    known, fed a byte at a time, reports CLEAR 64 in one call and CLEAR 65 in a
+    later one: it must still report CLEAR 65, as the first pass kept (Codex C4)."""
+    if not twin and not deps.archivey_speedups.available():
+        pytest.skip("needs archivey-speedups")
+    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
+    eras = [50] * 80
+    eras[64] = 0
+    raw = _nine_bit_eras(eras, bytes(range(200)) * 2)
+    _, first = _blocks(raw, len(raw), make)
+    kept = {b.output_offset: b for b in first}
+    start = first[2]
+    assert start.state[2] is not None  # type: ignore[index]
+    decoder = UnixCompressDecompressor(make, start)  # type: ignore[arg-type]
+    again: list[BlockStart] = []
+    for n in range(start.input_offset, len(raw)):
+        decoder.decompress(raw[n : n + 1])
+        again += decoder.block_starts()
+        while not decoder.needs_input:
+            decoder.decompress(b"")
+            again += decoder.block_starts()
+    decoder.end_input()
+    while not decoder.eof:
+        decoder.decompress(b"")
+        again += decoder.block_starts()
+    last = {
+        b.output_offset + start.output_offset: (
+            b.input_offset + start.input_offset,
+            b.state,
+        )
+        for b in again
+    }
+    for offset, (input_offset, state) in last.items():
+        if offset in kept:
+            assert (input_offset, state) == (
+                kept[offset].input_offset,
+                kept[offset].state,
+            )
+    assert 50 * 64 in last

@@ -91,6 +91,7 @@ class UnixCompressDecompressor:
         "_fed",
         "_filled",
         "_last_clear",
+        "_last_kept",
         "_pending",
         "_ready",
         "_unsettled",
@@ -102,6 +103,8 @@ class UnixCompressDecompressor:
         self._last_clear = _HEADER_SIZE
         self._filled = False
         self._before_fill = 0
+        # The output offset of the last CLEAR kept before the fill, reported or not.
+        self._last_kept: int | None = None
         if restart is None:
             self._d: LzwDecompressor = make()
         else:
@@ -115,6 +118,8 @@ class UnixCompressDecompressor:
             self._last_clear = 0
             self._filled = before_fill is None
             self._before_fill = before_fill or 0
+            if before_fill is not None:
+                self._last_kept = 0
         self._ended = False
         self._error: TruncatedError | None = None
         self._fed = 0
@@ -212,11 +217,16 @@ class UnixCompressDecompressor:
             unsettled.append((i, o, None))
         elif self._before_fill < _MAX_CLEARS_BEFORE_FILL:
             self._before_fill += 1
+            self._last_kept = o
             unsettled.append((i, o, self._before_fill))
-        elif unsettled and unsettled[-1][1] == o:
-            # Core keeps the later of two blocks at one output offset; so does every
-            # pass, wherever it starts.
-            unsettled[-1] = (i, o, self._before_fill)
+        elif o == self._last_kept:
+            # Core keeps the later of two blocks at one output offset, so every pass
+            # reports this one, wherever it starts and however its calls fall: in place
+            # of the last one held, or after it was reported.
+            if unsettled and unsettled[-1][1] == o:
+                unsettled[-1] = (i, o, self._before_fill)
+            else:
+                unsettled.append((i, o, self._before_fill))
 
 
 __all__ = ["UnixCompressDecompressor", "UnixCompressHandler"]
