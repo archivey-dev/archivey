@@ -490,6 +490,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # Each segment's own points, moved to the segment's origin.
         codecs.segmented.SegmentedStream,
         rar_reader._ClosesSyntheticFile,  # the member stream's offsets
+        zip_reader._ClosesPayload,  # the codec stream's offsets
         slice_mod.SlicingStream,  # translates remapped offset space; clamp at 0
         verify.VerifyingStream,
     }
@@ -755,6 +756,7 @@ def test_delegating_stream_close_inventory() -> None:
         password_confirm.UnverifiedPasswordReadWatch,
         rar_copy_sources._TeeBlock,
         rar_reader._ClosesSyntheticFile,
+        zip_reader._ClosesPayload,
         rar_forward_reader._ForwardMemberStream,
         sparse.SparseStream,
         readahead.ReadAheadStream,

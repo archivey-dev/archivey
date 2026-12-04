@@ -163,9 +163,10 @@ Codex rounds of narrower variants of one finding, and #1833, #1757 and #1767 eac
 fix reopened the same way. If no single guard exists, say so in the reply and fix the
 remaining cases here, or, for a 🟡/🔴, Split them into their own PR or escalate (§6).
 
-To find the class, do these five steps before you write the fix, and again on your own
-fix before you push it. The examples are from #1839, where `ArchiveyFileSystem.close()`
-must drop its garbage-collection finalizer once the reader's teardown is complete:
+To find the class, do these steps before you write the fix, and again on your own fix
+before you push it (step 6 is for your own fix only). The examples are from #1839, where
+`ArchiveyFileSystem.close()` must drop its garbage-collection finalizer once the
+reader's teardown is complete:
 
 1. **Write the invariant as one sentence** — the rule the finding broke, not the input
    that broke it ("the finalizer is registered exactly while teardown may still need a
@@ -186,10 +187,25 @@ must drop its garbage-collection finalizer once the reader's teardown is complet
    completed", "same context object" for "the collector raised it") misses the next
    path; hook the event itself, or give the code that decides a callback to run at that
    point.
+6. **When your fix adds a mechanism, check its invariant on many inputs before you
+   push.** A new hold, give-way, mark, hook or cutoff changes paths the finding never
+   reached. Make each rule it touches into a check the code can run: a spy at the point
+   where the rule must hold ("every passing metadata claim fits in what is left of the
+   cap"), or a property of the result ("a limited listing is the start of the
+   unlimited one"). Check two kinds of rule this way, over generated inputs and limits,
+   not only the finding's one input. The step-1 sentence must fail on the head before
+   your fix; if it does not, the check does not test the finding. Each guarantee from
+   step 4 that the new mechanism touches (a cap, an order) passes there, so break it on
+   purpose (remove the bound, skip the check) and watch the check fail.
 
 On #1839, Codex rounds 3 and 4 each reopened a fix built on a stand-in check
 (steps 2 and 5), and a self-audit with these steps found one more (step 4) before
-the next round.
+the next round. On #1889, the fix for Codex's C9 let held members give way to the
+budget of a header the second pass parses. The finding's test passed, but two rounds
+later Codex found that the fix let a read go past the metadata cap (C12, blocking)
+and missed a second kind of charge (C15). The cap was a step-4 guarantee: the code
+before C9's fix kept it. A spy on every claim, run over 900 generated archives and caps
+(step 6), finds that bug on the head with the C9 fix in seconds.
 
 **On a deep PR, a proof pass comes before the second models.** Once the loop approves,
 add the `proof` label once, work through its `P<n>` threads like any finding, and run
@@ -199,7 +215,7 @@ reviews, step 2).
 **After a second model's review, Opus checks your fixes first.** Fix everything from the
 Codex or Antigravity round, then run the `review` label loop until Opus approves the
 fixes, and only then ask that model for its recheck (`dev-docs/review-loop.md`
-§Second-model reviews).
+§Second-model reviews) by putting its ready label back on (§7).
 
 ---
 
@@ -491,7 +507,22 @@ merge of `main` with no conflict to resolve, a rename, docs or comments are not.
 puts `ok:opus` back with its next approving round, and a second model's label comes back
 by itself when its recheck approves. A label you take off stays off until then: the
 earlier approval does not put it back. Never add an `ok:` label yourself, and never
-`second-model: waived`, which is the maintainer's.
+`second-model: waived`, which is the maintainer's. `second-model: sweep` is yours to put
+on, after its proof pass, a deep pull request that `dev-docs/review-loop.md` ("Per pull
+request or at the sweep") leaves to a feature-end sweep: an opt-in feature still being
+built, or the fix for a sweep's finding. Name the sweep that owes the read in the Risk
+line; the label stays until that sweep has read it.
+
+**Queue the second model's round with its ready label.** On a deep pull request that
+gets its own second-model read, put `cold-review: codex` on (`cold-review: antigravity`
+when the risk is mostly hostile input, since Codex leaves security out) once Opus has
+approved and the proof pass is done and its fixes approved; Codex or Antigravity picks
+it up from there (`dev-docs/review-loop.md`, "The ready label"). After that model's
+review, fix its findings, run the loop until Opus approves the fixes, and put the same
+model's label on again for its recheck, only when it asked for changes. Put the label
+on after your last push: a new commit takes it off, and so does the model's review. Do
+not put it on once that model has posted three rounds: the PR dashboard shows `rounds`,
+and the maintainer decides.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a

@@ -290,6 +290,10 @@ _CLOSE_STATE_FIRST = {
         "assigns _synthetic, all close() reads beyond the base, before "
         "DelegatingStream.__init__"
     ),
+    "archivey.internal.backends.zip_reader._ClosesPayload": (
+        "assigns _payload, all close() reads beyond the base, before "
+        "DelegatingStream.__init__"
+    ),
     "archivey.internal.streams.streamtools.sparse.SparseStream": (
         "DelegatingStream.__init__ first; close() reads nothing assigned after it"
     ),

@@ -2753,8 +2753,9 @@ class ExtractionCoordinator:
             or parent == dest
             or os.path.isdir(long_path(parent))
         ):
-            # The common case: a directory this run made (``created_dirs`` drops
-            # one the run removes), else one stat.
+            # The common case: a directory this run made, else one stat.
+            # ``created_dirs`` keeps one the run made and later removed: whatever
+            # stands at that name now, the run put there, so it is not the caller's.
             return None
         try:
             parts = parent.relative_to(dest).parts

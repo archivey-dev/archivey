@@ -66,6 +66,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
     STREAM_HEADER,
     Bzip2BlockDecompressor,
     Bzip2BlockStart,
+    OutputCallbackError,
     find_markers,
 )
 from archivey.internal.streams.codecs.framed_decoder import (
@@ -602,7 +603,8 @@ def _decode_first_block(
     Only the decoder's refusal of the data fails the block: ``OSError`` and
     ``EOFError`` from ``bz2``, and archivey's ``CorruptionError``. Any other error,
     ``MemoryError`` included, propagates as from the default decode (proof pass P2),
-    and so do limit errors and errors from a caller's source."""
+    and so do limit errors and errors from a caller's source. What ``draw`` raises
+    propagates as that same exception, whatever its type (review C7)."""
     decomp = Bzip2BlockDecompressor(
         config.natives.bz2_decompressor,
         memory_cap=config.decoder_limits.max_decoder_memory,
@@ -637,16 +639,25 @@ def _decode_first_block(
                     fed += len(chunk)
                     at_end = len(chunk) < ask
                 at_end = at_end or (end is not None and start + fed >= end)
+            failed: Exception | None = None
+            out = b""
             try:
                 # One byte asked for: the call stops at the first block that passes,
                 # and holds the rest of its output.
                 out = decomp.decompress(chunk, 1)
+            except OutputCallbackError as exc:
+                # ``draw`` failed: its own exception, never a refusal of the data.
+                # Raised below, outside this handler, so its cause and context stay
+                # as ``draw`` left them (reviews K11, C8).
+                failed = exc.error
             except ResourceLimitError:
                 raise
             except (OSError, EOFError, CorruptionError) as exc:
                 if from_source_callback(exc):
                     raise
                 return False, fed, False
+            if failed is not None:
+                raise failed
             if out:
                 # The first block passed its CRC (``draw`` was told its output).
                 return True, fed, False

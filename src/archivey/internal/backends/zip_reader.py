@@ -225,6 +225,10 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
+from archivey.internal.streams.streamtools.binaryio import (
+    ask_resume_offset,
+    decode_to,
+)
 from archivey.internal.streams.verify import VerifyingStream, ask_digest_intact
 from archivey.internal.timestamps import (
     TimestampIssue,
@@ -707,31 +711,78 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
     same ambiguity: as an ``EncryptionError`` that names both causes. The inner stream
     is the decoded member with its CRC verifier, so both arrive as ``ArchiveyError``
     (see :func:`_is_candidate_integrity_failure`).
+
+    ``confirmed_after`` is where the multi-password path's confirm would have stopped
+    and accepted the password: :data:`PASSWORD_CONFIRM_PREFIX_BYTES` for a member
+    over that size whose codec rejects a wrong key, else ``None`` (only the CRC can
+    tell). Once reads from the start have decoded that far without an error, the
+    password is as confirmed as that path's, and a later failure raises as it is:
+    damage, as for an unencrypted member.
     """
 
     # Translates errors and changes no byte: the verification level looks through.
     forwards_verification = True
 
     def __init__(
-        self, inner: BinaryIO, *, payload_complete: Callable[[], bool]
+        self,
+        inner: BinaryIO,
+        *,
+        payload_complete: Callable[[], bool],
+        confirmed_after: int | None,
     ) -> None:
         self._payload_complete = payload_complete
+        self._confirmed_after = confirmed_after
+        self._pos = 0
+        # How far reads from the start have decoded with no gap: a seek forward may
+        # skip decoding (a seek index), so only bytes a read returned count.
+        self._decoded_from_start = 0
         super().__init__(inner)
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        need = self._to_confirm()
+        if not need or 0 <= n <= need:
+            return self._read_part(n)
+        # Decode up to the confirm point on its own, so a failure further on, in the
+        # same call, is known to come after it.
+        parts: list[bytes] = []
+        while need:
+            part = self._read_part(need)
+            if not part:
+                return b"".join(parts)
+            parts.append(part)
+            need = self._to_confirm()
+        taken = sum(len(part) for part in parts)
+        parts.append(self._read_part(n - taken if n >= 0 else -1))
+        return b"".join(parts)
+
+    def _read_part(self, n: int) -> bytes:
         try:
-            return super().read(n)
+            data = super().read(n)
         except Exception as exc:  # noqa: BLE001 - classified, then re-raised
             self._reraise(exc)
+        self._advance(len(data))
+        return data
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         # Overridden too, so the zero-copy passthrough stays on and still translates.
+        need = self._to_confirm()
+        view = memoryview(b).cast("B")
         try:
-            return super().readinto(b)
+            # A short read up to the confirm point, for the reason ``read`` gives.
+            got = super().readinto(view[:need] if 0 < need < len(view) else view)
         except Exception as exc:  # noqa: BLE001 - classified, then re-raised
             self._reraise(exc)
+        self._advance(got)
+        return got
+
+    def _to_confirm(self) -> int:
+        """How many more bytes a read from here decodes before the confirm point; 0
+        when there is none, it is passed, or the read would not count."""
+        if self._confirmed_after is None or self._pos != self._decoded_from_start:
+            return 0
+        return max(0, self._confirmed_after - self._decoded_from_start)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
@@ -740,20 +791,82 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
         # the size decodes to the end), a seek of a stored member (decryption), and a
         # report the collector escalates.
         try:
-            return super().seek(offset, whence)
+            self._pos = super().seek(offset, whence)
         except Exception as exc:  # noqa: BLE001 - classified, then re-raised
             self._reraise(exc)
+        return self._pos
+
+    def _advance(self, got: int) -> None:
+        if self._pos <= self._decoded_from_start:
+            self._decoded_from_start = max(self._decoded_from_start, self._pos + got)
+        self._pos += got
+
+    def _password_confirmed(self) -> bool:
+        return (
+            self._confirmed_after is not None
+            and self._decoded_from_start >= self._confirmed_after
+        )
 
     def _digest_intact(self) -> bool | None:
         # The password watch above asks after a seek whether the CRC can still run.
         return ask_digest_intact(self._inner)
 
     def _reraise(self, exc: Exception) -> NoReturn:
-        if _is_candidate_integrity_failure(
+        if not self._password_confirmed() and _is_candidate_integrity_failure(
             exc, payload_complete=self._payload_complete
         ):
             raise unverified_data_error(_UNCONFIRMED_PASSWORD_FAILURE) from exc
         raise exc
+
+
+class _ClosesPayload(DelegatingStream):
+    """A codec stream that also owns the body it decodes.
+
+    A codec borrows a stream source: closing its stream leaves the source open. The
+    body (an unencrypted member's payload view, or an encrypted member's decrypt
+    stage) is the member's own, so this closes it after the codec stream. It changes
+    no byte and adds nothing on a read, and it forwards the probes the member stream
+    asks of its inner: verification, ``nearest_resume_offset``, ``decode_to`` and
+    ``try_get_size``.
+    """
+
+    forwards_verification = True
+
+    def __init__(self, decoded: BinaryIO, payload: BinaryIO) -> None:
+        # Before the base constructor, so close() can read it if that raises.
+        self._payload = payload
+        super().__init__(decoded)
+
+    def nearest_resume_offset(self, target: int) -> int | None:
+        # The codec stream's offsets: this layer changes no byte.
+        return ask_resume_offset(self._inner, target)
+
+    def decode_to(self, target: int) -> int:
+        # The codec stream's own move (a native one decodes without handing bytes
+        # over), which the member's ratio check and verifier ask for.
+        return decode_to(self._inner, target)
+
+    def try_get_size(self) -> int | None:
+        """The codec stream's cheap size, as ``ArchiveStreamImpl.size`` asks it."""
+        inner = self._inner
+        try_get_size = getattr(inner, "try_get_size", None)
+        if callable(try_get_size):
+            result = try_get_size()
+            return result if isinstance(result, int) else None
+        size = getattr(inner, "size", None)
+        return size if isinstance(size, int) and not isinstance(size, bool) else None
+
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            super().close()
+        finally:
+            # Unset only when the constructor was never run.
+            payload = getattr(self, "_payload", None)
+            if payload is not None:
+                payload.close()
 
 
 def _zip_timestamps(
@@ -3632,13 +3745,10 @@ class ZipReader(BaseArchiveReader):
         having nothing else; a file read does the same, so both read the same bytes,
         which the CRC-32 still checks. A method that differs from the directory's is
         reported (``MEMBER_LOCAL_HEADER_DIFFERS``, which ``STRICT`` refuses: a tool that
-        trusts the directory decodes other bytes or fails). WinZip AES (method 99) on
-        one side only is refused: its record is read from the central extra field, so
-        the two headers disagree on how the data is encrypted. So is AES on both sides
-        when the two AES records differ in any field (version, strength or real
-        method), or one side's record is missing or unparseable
-        (``aes_record_differences``): the pass decodes by the local record, this read
-        by the central one.
+        trusts the directory decodes other bytes or fails). Headers that disagree on
+        the encryption are refused (:func:`encryption_differences`), as the pass
+        refuses them: the pass decrypts by the local header, this read by the central
+        one.
 
         The local header is read and checked here, ahead of the codec and password
         refusals in the open, on purpose: the check holds the overlap guard against a
@@ -3650,31 +3760,26 @@ class ZipReader(BaseArchiveReader):
         except _LOCAL_HEADER_ERRORS as exc:
             self._reraise_member_error(exc, member.name)
         local_method = header.method
-        if local_method == loc.method == _WINZIP_AES_METHOD:
-            differ = aes_record_differences(
-                parse_winzip_aes_extra(header.extra), loc.aes
-            )
-            if differ:
-                raise CorruptionError(
-                    f"ZIP member {quoted(member.name)}: its local header and its "
-                    "central directory entry disagree on its encryption "
-                    f"({', '.join(differ)}{local_first(differ)}), so the two headers describe "
-                    "different data",
-                    archive_name=self._archive_name,
-                    member_name=member.name,
-                    source_format=ArchiveFormat.ZIP,
-                )
-        if local_method == loc.method:
-            return copy_with(loc, data_start=header.data_start)
-        if _WINZIP_AES_METHOD in (local_method, loc.method):
+        differ = encryption_differences(
+            header.flags,
+            local_method,
+            parse_winzip_aes_extra(header.extra),
+            loc.flags,
+            loc.method,
+            loc.aes,
+        )
+        if differ:
             raise CorruptionError(
-                f"ZIP member {quoted(member.name)}: its local header names compression "
-                f"method {local_method} and its central directory entry method "
-                f"{loc.method}, so the two headers disagree on its encryption",
+                f"ZIP member {quoted(member.name)}: its local header and its "
+                "central directory entry disagree on its encryption "
+                f"({', '.join(differ)}{local_first(differ)}), so the two headers "
+                "describe different data",
                 archive_name=self._archive_name,
                 member_name=member.name,
                 source_format=ArchiveFormat.ZIP,
             )
+        if local_method == loc.method:
+            return copy_with(loc, data_start=header.data_start)
         self._report_local_method(loc, member, local_method)
         return copy_with(loc, method=local_method, data_start=header.data_start)
 
@@ -3855,6 +3960,23 @@ class ZipReader(BaseArchiveReader):
         ``keyed_settings`` marks codec settings a ZipCrypto key decrypted
         (:attr:`_ZipCipher.keyed_settings`).
         """
+
+        def open_codec(config: StreamConfig, params: CodecParams) -> ArchiveStreamImpl:
+            stream = open_codec_stream(
+                codec,
+                body,
+                config=config,
+                params=params,
+                seekable=self._stream_config.seekable,
+                collector=self._diagnostics_collector,
+            )
+            # The codec borrows ``body``, the member's own decrypt stage or payload
+            # view: it closes with the codec's stream. A wrap of the inner stream,
+            # not ``on_close``, so it stays with that stream when a candidate's
+            # handle collapses into the member's.
+            stream._hold_inner(lambda inner: _ClosesPayload(inner, body))
+            return stream
+
         return self._open_decoder(
             loc,
             member,
@@ -3863,14 +3985,7 @@ class ZipReader(BaseArchiveReader):
             codec=codec,
             sequential_body=sequential_body,
             keyed_settings=keyed_settings,
-            open_codec=lambda config, params: open_codec_stream(
-                codec,
-                body,
-                config=config,
-                params=params,
-                seekable=self._stream_config.seekable,
-                collector=self._diagnostics_collector,
-            ),
+            open_codec=open_codec,
         )
 
     def _open_decoder(
@@ -4084,18 +4199,22 @@ class ZipReader(BaseArchiveReader):
                 codec, body, config=config, params=params
             ),
         )
+        # The codec borrows ``body``; a stored codec hands it back as its stream.
+        decoded = (
+            opened.stream
+            if opened.stream is body
+            else _ClosesPayload(opened.stream, body)
+        )
         # What the codec's own stream, built with ``seekable=`` the config's seek
         # demand, would have answered: seekable only with that demand set and a
         # decoder that can seek, and with a rewind warning only under that demand.
         seek_demand = self._stream_config.seekable
         return self._verified_member_parts(
-            opened.stream,
+            decoded,
             member,
             translate=opened.translate,
             rewind_warning=opened.rewind_warning if seek_demand else None,
-            seekable=(
-                self._seek_declared() and seek_demand and is_seekable(opened.stream)
-            ),
+            seekable=(self._seek_declared() and seek_demand and is_seekable(decoded)),
         )
 
     def _payload_is_complete(self, loc: _ZipLocator, member: ArchiveMember) -> bool:
@@ -4338,6 +4457,13 @@ class ZipReader(BaseArchiveReader):
                     archive_name=self._archive_name,
                 ),
                 payload_complete=payload_complete,
+                confirmed_after=(
+                    PASSWORD_CONFIRM_PREFIX_BYTES
+                    if cipher.method in _ZIP_REJECTING_METHODS
+                    and size is not None
+                    and size > PASSWORD_CONFIRM_PREFIX_BYTES
+                    else None
+                ),
             )
 
         stream = self._finish_password_attempt(
@@ -4785,8 +4911,9 @@ class ZipReader(BaseArchiveReader):
         loc = self._with_local_method(loc, member)
         # Every member reads as raw payload -> decrypt stage (if encrypted) -> codec
         # layer -> fused CRC/size verify; a small unencrypted stored or deflated member
-        # is read and checked whole first (``_speculative_small_member``), with the
-        # codec layer as its fallback.
+        # is read whole and its size and stream end checked first
+        # (``_speculative_small_member``; its CRC is checked as it is read), with the
+        # codec layer as its fallback and the only path under ``use_rapidgzip=ON``.
         if _is_encrypted_entry(loc.flags, loc.method):
             return self._open_encrypted_member(loc, member)
         fast = self._speculative_small_member(loc, member)
@@ -4804,13 +4931,15 @@ class ZipReader(BaseArchiveReader):
         against about two for the checks themselves. A member of at most
         ``_SPECULATIVE_MAX`` bytes, read under no seek demand, is read in one call and
         decoded with the general path's checks: the whole payload in the file, a
-        deflate stream that ends exactly at the payload's end, the declared size and
-        the CRC. The member stream then serves the bytes, through the same verifier
-        and ratio guard as any member. On any doubt this returns ``None`` and the
-        general path opens the member from scratch, with its own result, error and
-        diagnostics: nothing has reached the caller yet, so the outcome is the general
-        path's in every case. A doubt costs one more read of at most
-        ``_SPECULATIVE_MAX`` bytes.
+        deflate stream that ends exactly at the payload's end and the declared size. The
+        member stream then serves the bytes, through the same verifier (which checks the
+        CRC) and ratio guard as any member. A DEFLATE member under ``use_rapidgzip=ON``
+        always takes the general path, where the codec layer uses rapidgzip or raises
+        ``PackageNotInstalledError``. On any doubt this returns
+        ``None`` and the general path opens the member from scratch, with its own
+        result, error and diagnostics: nothing has reached the caller yet, so the
+        outcome is the general path's in every case. A doubt costs one more read of at
+        most ``_SPECULATIVE_MAX`` bytes.
 
         Called after :meth:`_with_local_method`, so the local header has been read,
         checked and reported, and ``loc`` carries its data start and method.
@@ -4822,6 +4951,12 @@ class ZipReader(BaseArchiveReader):
             or loc.size_unknown is not None
             or loc.data_start is None
             or self._stream_config.seekable
+            # A caller that asked for rapidgzip by name gets it, or the error that
+            # says it is missing (DR-11): only the codec layer selects it.
+            or (
+                loc.method == _METHOD_DEFLATE
+                and self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
+            )
         ):
             return None
         with self._lock:
@@ -4851,7 +4986,10 @@ class ZipReader(BaseArchiveReader):
                 return None
             if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
                 return None
-        if len(data) != loc.file_size or zlib.crc32(data) != loc.crc:
+        # The CRC is left to the member's verifier, which checks it as the caller's
+        # reads reach the end, as on the general path: a mismatch fails there with
+        # the same error, so it is no doubt to hand over.
+        if len(data) != loc.file_size:
             return None
         return self._verified_member_parts(
             io.BytesIO(data),
@@ -4983,6 +5121,43 @@ def _is_encrypted_entry(flags: int, method: int) -> bool:
     is encrypted, so listing and opening both ask this one predicate.
     """
     return bool(flags & _ZIP_MASK_ENCRYPTED) or method == _WINZIP_AES_METHOD
+
+
+def encryption_differences(
+    local_flags: int,
+    local_method: int,
+    local_aes: WinZipAesInfo | None,
+    central_flags: int,
+    central_method: int,
+    central_aes: WinZipAesInfo | None,
+) -> list[str]:
+    """How a member's local header and central directory entry disagree on its
+    encryption: empty when they agree, else one item per difference.
+
+    A file read decrypts by the directory's fields and a read from a pipe by the local
+    header's, so any difference means the two would read different data. A file read
+    refuses the member (``ZipReader._with_local_method``), and the pass refuses it when
+    it gets that far (``_header_disagreements``). The differences: WinZip AES
+    (method 99) on one side only, two AES records that differ
+    (:func:`aes_record_differences`), and data encrypted on one side only
+    (:func:`_is_encrypted_entry`, bit 0 or method 99).
+    """
+    differ: list[str] = []
+    if local_method != central_method and _WINZIP_AES_METHOD in (
+        local_method,
+        central_method,
+    ):
+        differ.append(f"compression method {local_method} against {central_method}")
+    elif local_method == central_method == _WINZIP_AES_METHOD:
+        differ.extend(aes_record_differences(local_aes, central_aes))
+    encrypted = _is_encrypted_entry(local_flags, local_method)
+    if encrypted != _is_encrypted_entry(central_flags, central_method):
+        differ.append(
+            "encrypted in the local header, not in the directory"
+            if encrypted
+            else "encrypted in the directory, not in the local header"
+        )
+    return differ
 
 
 def _uses_strong_encryption(flags: int, extra: bytes) -> bool:
