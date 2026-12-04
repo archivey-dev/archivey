@@ -1511,7 +1511,9 @@ class SearchSpace:
     walk realigns to a header that makes a member, for the chain it starts. ``end``
     is where the segment's offsets end: a size that points past it points past the
     segment's bytes, whatever segment is mounted there (:meth:`TarWalker._seek`). A
-    stream with one segment has the default space: origin 0, phase 0, no end."""
+    stream that is not segmented (``TarWalker.spaces`` is ``None``) has the default
+    space: origin 0, phase 0, no end. Segment 1 of a segmented stream has origin 0 and
+    phase 0, and its ``end``."""
 
     origin: int = 0
     segment: int | None = None
