@@ -15,6 +15,11 @@ approves a deep pull request, one second model reads it cold
 the review instructions and posts your result. Use `codex` below if you are Codex and
 `antigravity` if you are Antigravity.
 
+Your queue is the open pull requests labelled `cold-review: codex` (or
+`cold-review: antigravity`): the implementer puts that label on when a head is ready
+for your first read or your recheck, and posting your review takes it off. After three
+rounds of yours on one pull request, the maintainer decides; the script skips it.
+
 ## Before anything
 
 Run `git fetch origin main` and `git checkout --detach origin/main` in the repository

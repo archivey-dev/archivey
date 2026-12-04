@@ -215,7 +215,7 @@ reviews, step 2).
 **After a second model's review, Opus checks your fixes first.** Fix everything from the
 Codex or Antigravity round, then run the `review` label loop until Opus approves the
 fixes, and only then ask that model for its recheck (`dev-docs/review-loop.md`
-§Second-model reviews).
+§Second-model reviews) by putting its ready label back on (§7).
 
 ---
 
@@ -512,6 +512,17 @@ on, after its proof pass, a deep pull request that `dev-docs/review-loop.md` ("P
 request or at the sweep") leaves to a feature-end sweep: an opt-in feature still being
 built, or the fix for a sweep's finding. Name the sweep that owes the read in the Risk
 line; the label stays until that sweep has read it.
+
+**Queue the second model's round with its ready label.** On a deep pull request that
+gets its own second-model read, put `cold-review: codex` on (`cold-review: antigravity`
+when the risk is mostly hostile input, since Codex leaves security out) once Opus has
+approved and the proof pass is done and its fixes approved; Codex or Antigravity picks
+it up from there (`dev-docs/review-loop.md`, "The ready label"). After that model's
+review, fix its findings, run the loop until Opus approves the fixes, and put the same
+model's label on again for its recheck, only when it asked for changes. Put the label
+on after your last push: a new commit takes it off, and so does the model's review. Do
+not put it on once that model has posted three rounds: the PR dashboard shows `rounds`,
+and the maintainer decides.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a

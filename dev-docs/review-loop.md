@@ -277,6 +277,9 @@ multi-model PR in the week to 2026-11-25 (evidence, with the PR list behind each
 7. **At most two external rechecks per model.** After that, a finding that still turns
    up goes to the maintainer as a decision or a follow-up issue, not another round.
 
+The implementer asks for steps 3 and 6 with a label, not a message to the maintainer
+("The ready label" below), so the second model's rounds run without waiting on anyone.
+
 ### Per pull request or at the sweep
 
 A second model's cold read on every deep pull request costs more quota than there is,
@@ -322,10 +325,32 @@ exemption, and `--auto` skips it. The thread that owns the
 feature starts its sweep when the feature's last pull request merges; the thread that
 fixed a sweep's findings asks for the batch recheck when its last fix merges.
 
+### The ready label
+
+`cold-review: codex` and `cold-review: antigravity` say "this head is ready for that
+model's round". The implementer puts one on (`address-review-findings` §7):
+
+- **for the first read (step 3)**, once Opus has approved and the proof pass's findings
+  are fixed and approved, on a deep pull request that gets its own read (not
+  `second-model: sweep`). `cold-review: codex`, or `cold-review: antigravity` when the
+  risk is mostly hostile input;
+- **for a recheck (step 6)**, once that model's findings are fixed and Opus has approved
+  the fixes: the same model's label again.
+
+`batch_cold_review.py` (below) reviews only pull requests that carry the model's label,
+and takes the label off when it posts the review. The PR dashboard takes it off too
+when it goes stale: after a push (a commit made after the label went on), after that
+model's review, and once the model has posted three rounds, the first read and two
+rechecks (step 7). A pull request whose second model has spent its three rounds without
+approving shows `rounds` in the dashboard's Maintainer column: the maintainer decides.
+A fourth round runs by number (`$cold-review 1917`, or `batch_cold_review.py codex
+1917`), not through the label, which the dashboard and the script both refuse after
+three rounds.
+
 ### Running them in a batch
 
-**From the PR dashboard.** Its "Cold review queue" section lists the deep pull requests
-that wait for a second model, and under it the prompt to paste
+**From the PR dashboard.** Its "Cold review queue" section lists, per model, the pull
+requests that carry its ready label, and under it the prompt to paste
 ([`scripts/review/cold_review_paste_prompt.md`](../scripts/review/cold_review_paste_prompt.md)).
 Paste it into a new Codex or Antigravity conversation: the agent runs
 `batch_cold_review.py --next`, which checks out the next pull request in a new worktree
@@ -342,7 +367,9 @@ conversation per model at a time on one checkout: `--next` refuses while a job i
 holds the same steps for Codex and Antigravity, which both load skills from
 `.agents/skills/`: in Codex type `$cold-review`, in Antigravity ask for "the cold
 review". Say `list` to see the queue and choose, give pull request numbers, say `all`
-for the whole queue, or nothing for the next one.
+for the whole queue, or nothing for the next one. `$cold-review all`, run on a schedule
+where the app can schedule a prompt, works through the labelled pull requests with
+nobody choosing them.
 
 **From a terminal** where the Codex CLI or the Antigravity CLI is signed in, the same
 script runs many pull requests in one command, one after another:
@@ -364,10 +391,11 @@ writes its findings to a file; the script posts the review, with one inline comm
 finding, in the shape the PR dashboard reads, so the `ok:` label follows. A run that
 fails, usually a spent quota, stops the batch; the reviews already posted stay, and the
 same command run later skips them, since each review names the model and commit it read.
-`--auto` leaves out `second-model: sweep`, and picks deep pull requests with an Opus
-approval newer than the model's last review, a proof pass, no second model's label, no
-`review` or `needs-decision` label, and fewer than the round 1 and two rechecks above,
-oldest first.
+`--auto` picks the pull requests that carry the model's ready label, oldest first. It
+still checks what the label promises, and skips a pull request without an Opus approval
+newer than the model's last review, a proof pass, or `ok:opus`, with a second model's
+`ok:` label or `second-model: sweep`, with a `review` or `needs-decision` label, or
+with three rounds by this model.
 
 The agent runs the pull request's tests on the maintainer's machine, with their
 signed-in `gh` and keys in reach, and Antigravity runs without permission prompts. So
