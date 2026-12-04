@@ -351,6 +351,11 @@ script runs many pull requests in one command, one after another:
     python3 scripts/review/batch_cold_review.py codex --auto
     python3 scripts/review/batch_cold_review.py antigravity 1906 1917
 
+A recheck (step 6) is not cold: the script gives the model its own earlier findings,
+asks it to mark each fixed, open or moot, and to review the changes since the commit it
+last read (the whole diff again after a rebase). The review lists the earlier findings
+and its scope starts at that commit.
+
 Each pull request gets its own git worktree at its head and a new non-interactive agent
 process (`codex exec --ephemeral`, `agy -p`), so no review sees another's context. The
 agent reads

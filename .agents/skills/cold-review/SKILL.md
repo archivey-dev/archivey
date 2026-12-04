@@ -41,7 +41,8 @@ request's.
    `nothing to review`, or says the pull request is skipped, tell the user and go on to
    the next one, if any.
 2. Follow the printed instructions exactly. Review only the diff they name, cold: do not
-   read the pull request's comments, earlier reviews or your own earlier reviews.
+   read the pull request's comments or reviews. On a recheck the instructions already
+   hold your own earlier findings and name the changes since your last review.
 3. Back in the main checkout, run
    `python3 scripts/review/batch_cold_review.py codex --post`. It posts the review on
    the pull request. If it prints the review as JSON instead, because `gh` is not

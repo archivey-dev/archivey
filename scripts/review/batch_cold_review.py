@@ -369,6 +369,7 @@ def build_review(
     ids: list[str],
     round_no: int,
     model_override: str | None = None,
+    since: str = "",
 ) -> dict:
     """The body of `POST /pulls/{n}/reviews`: event COMMENT (agents post from the
     maintainer's account, which cannot approve its own pull request), pinned to `head`."""
@@ -409,10 +410,19 @@ def build_review(
     body = [
         f"## Round {round_no} · {verdict_of(result, ids)}",
         "",
-        f"{attribution} · scope `{base[:8]}..{short}`",
+        f"{attribution} · scope `{(since or base)[:8]}..{short}`",
         "",
         (result.get("summary") or "").strip(),
     ]
+    earlier = [
+        e for e in result.get("earlier") or [] if isinstance(e, dict) and e.get("id")
+    ]
+    if earlier:
+        body += ["", "**Earlier findings.**", ""]
+        body += [
+            f"- **{e['id']}** {e.get('status') or 'unchecked'}: {(e.get('note') or '').strip()}"
+            for e in earlier
+        ]
     if index:
         body += ["", *index]
     if unanchored:
@@ -522,6 +532,42 @@ class Job:
     base: str
     root: str
     work: str
+    #: On a recheck: the commit this model last reviewed, when the head still contains
+    #: it (empty after a rebase), and the text of its earlier findings.
+    since: str = ""
+    earlier: str = ""
+
+
+def _finding_blocks(text: str, reviewer: Reviewer) -> list[str]:
+    """The `### <prefix><n> ·` finding sections in a review body or comment, each
+    without the attribution footer and the marker."""
+    blocks = re.split(rf"(?m)^(?=### {reviewer.prefix}\d+ ·)", text)
+    out = []
+    for block in blocks[1:]:
+        block = block.split("\n---\n", 1)[0]
+        block = _MARKER_RE.sub("", block).strip()
+        out.append(block)
+    return out
+
+
+def own_history(
+    reviews: list[dict], comments: list[dict], reviewer: Reviewer
+) -> tuple[str, str]:
+    """This model's last reviewed commit and its earlier findings' text, or
+    ``("", "")`` when it has not reviewed the pull request yet."""
+    own = re.compile(rf"^## Round \d+ · [^\n]*\n+\*\*{reviewer.name}\*\*")
+    mine = [r for r in reviews if own.match(r.get("body") or "")]
+    if not mine:
+        return "", ""
+    last = max(mine, key=lambda r: r.get("submitted_at") or "")
+    blocks = []
+    for c in comments:
+        body = c.get("body") or ""
+        if f"**{reviewer.name}**" in body:
+            blocks += _finding_blocks(body, reviewer)
+    for r in mine:
+        blocks += _finding_blocks(r.get("body") or "", reviewer)
+    return last.get("commit_id") or "", "\n\n".join(blocks)
 
 
 def prepare(
@@ -544,12 +590,48 @@ def prepare(
     if planted := planted_result(work):
         git("worktree", "remove", "--force", str(work), cwd=root)
         return None, f"the pull request's tree already has {planted}; skipped"
-    job = Job(number, pr["title"], head, base, str(root), str(work))
-    return job, f"{reviewer.name} reviewing {head[:8]} in {work}"
+    comments = gh_pages(f"repos/{REPO}/pulls/{number}/comments")
+    since, earlier = own_history(reviews, comments, reviewer)
+    if (
+        since
+        and subprocess.run(  # a rebase dropped it: read the whole diff again
+            ["git", "merge-base", "--is-ancestor", since, head], cwd=root, check=False
+        ).returncode
+    ):
+        since = ""
+    job = Job(number, pr["title"], head, base, str(root), str(work), since, earlier)
+    kind = "rechecking" if earlier or since else "reviewing"
+    return job, f"{reviewer.name} {kind} {head[:8]} in {work}"
+
+
+RECHECK_NOTE = """
+This is a recheck: you reviewed this pull request before. Your earlier findings:
+
+{earlier}
+
+First check each of them against `{head}`, and report it in `earlier` (below) as
+`fixed`, `open` (still wrong) or `moot` (the code it was about is gone, or it was wrong).
+Then review {scope}, reading the code around it as needed. Do not review again
+unchanged code you already read. Number any new finding after your earlier ones.
+"""
+
+
+def recheck_note(job: Job) -> str:
+    if not (job.since or job.earlier):
+        return ""
+    scope = (
+        f"what changed since your last review: `git diff {job.since} {job.head}`"
+        if job.since
+        else "the whole diff above again, since the branch was rebased"
+    )
+    return RECHECK_NOTE.format(
+        earlier=job.earlier or "(none were posted)", head=job.head, scope=scope
+    )
 
 
 def prompt_for(job: Job, reviewer: Reviewer, result_path: str, where: str) -> str:
     return PROMPT.read_text().format(
+        recheck=recheck_note(job),
         number=job.number,
         title=job.title,
         head=job.head,
@@ -583,6 +665,7 @@ def publish(
         ids=ids,
         round_no=round_number(reviews, reviewer),
         model_override=model,
+        since=job.since,
     )
     if no_post:
         print(json.dumps(review, indent=2, ensure_ascii=False))

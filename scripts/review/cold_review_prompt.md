@@ -4,7 +4,7 @@ Do a cold code review of pull request #{number} in archivey-dev/archivey: "{titl
 request's base is commit `{base}`. Review exactly this diff:
 
     git diff {base} {head}
-
+{recheck}
 Stay independent. Do not read the pull request's comments, reviews or later commits,
 and do not look the pull request up on GitHub. Do not post, comment, label, commit or
 push anything yourself: `batch_cold_review.py` posts your result, after you finish
@@ -31,6 +31,9 @@ directory), in exactly this shape:
   "model": "the model you are and its effort or mode, e.g. GPT-6, high; or \"model not stated\" if nothing tells you; do not guess",
   "verdict": "approve | approve_conditional | request_changes",
   "summary": "two to six sentences in plain English: what the change does and what you found",
+  "earlier": [
+    {{"id": "C1", "status": "fixed | open | moot", "note": "one line: how you checked"}}
+  ],
   "findings": [
     {{
       "severity": "blocking | important | nit",
@@ -57,3 +60,6 @@ Rules for the JSON:
   `approve` only when there are no findings.
 - One finding per root cause. Rank findings by severity.
 - Write the file even when you find nothing: an empty `findings` list and `approve`.
+- `earlier` lists each earlier finding on a recheck; leave it empty on a first review.
+  An earlier finding still `open` counts like a new finding of its severity for the
+  verdict.
