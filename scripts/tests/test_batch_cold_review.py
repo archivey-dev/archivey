@@ -505,3 +505,81 @@ def test_the_watch_stops_when_the_pull_request_leaves_the_cold_review_path():
     p = opened("risk: deep", "ok:opus", LABEL)
     p["title"] = "Sweep hub (never merge)"
     assert batch.watch_state(p, READY, "codex") == ("stop", "never merges")
+
+
+# --- The watcher agrees with the dashboard (Codex cold review) ----------------------
+
+#: Codex's first round, before the Opus approval at 12-01T03:00 (`OPUS`).
+RECHECK = [CODEX_ROUNDS[0], *READY]
+
+
+def test_a_recheck_label_put_on_before_opus_approved_is_not_ready():
+    """The dashboard takes such a label off; until it does, the watcher must not
+    recheck either."""
+    p = opened("risk: deep", "ok:opus", LABEL)
+    early = "2026-12-01T02:30:00Z"
+    want = "cold-review: codex went on before Opus approved"
+    assert batch.select_reason(p, RECHECK, "codex", label_at=early) == want
+    assert batch.watch_state(p, RECHECK, "codex", label_at=early) == ("wait", want)
+    late = "2026-12-01T03:30:00Z"
+    assert batch.select_reason(p, RECHECK, "codex", label_at=late) is None
+    assert batch.watch_state(p, RECHECK, "codex", label_at=late)[0] == "ready"
+
+
+def test_a_first_read_label_has_no_approval_order_rule():
+    p = opened("risk: deep", "ok:opus", LABEL)
+    assert (
+        batch.select_reason(p, READY, "codex", label_at="2026-11-01T00:00:00Z") is None
+    )
+
+
+def test_a_later_opus_round_that_does_not_approve_makes_the_recheck_wait():
+    later = {
+        "body": "## Round 3 · 🔄 Request Changes\n\n**Claude Code** · Opus 5.5",
+        "submitted_at": "2026-12-01T05:00:00Z",
+    }
+    p = opened("risk: deep", "ok:opus", LABEL)
+    assert (
+        batch.select_reason(
+            p, [*RECHECK, later], "codex", label_at="2026-12-01T06:00:00Z"
+        )
+        == "Opus has not approved since codex's last review"
+    )
+
+
+def test_the_watch_stops_on_a_downgrade_with_the_label_already_off():
+    p = opened("risk: standard", "ok:opus")
+    assert batch.select_reason(p, READY, "codex") == "not deep"
+    assert batch.watch_state(p, RECHECK, "codex") == ("stop", "not deep")
+
+
+def test_a_scheduled_recheck_checks_again_when_it_prepares(monkeypatch):
+    """`--next --only-ready N` refuses a pull request `--status` would not call ready,
+    before it checks anything out."""
+    p = opened("risk: deep", "ok:opus", LABEL)
+    p["base"] = {"ref": "main"}
+    events = [
+        {
+            "event": "labeled",
+            "label": {"name": LABEL},
+            "created_at": "2026-12-01T02:30:00Z",
+        }
+    ]
+    monkeypatch.setattr(batch, "gh_json", lambda path: p)
+    monkeypatch.setattr(
+        batch,
+        "gh_pages",
+        lambda path: (
+            events
+            if "/events" in path
+            else [{**r, "user": {"login": "davitf"}} for r in RECHECK]
+        ),
+    )
+
+    def no_git(*args, **kwargs):
+        raise AssertionError("checked out a pull request that is not ready")
+
+    monkeypatch.setattr(batch, "git", no_git)
+    job, note = batch.prepare(7, CODEX, None, only_ready=True)
+    assert job is None
+    assert note == "wait: cold-review: codex went on before Opus approved; skipped"
