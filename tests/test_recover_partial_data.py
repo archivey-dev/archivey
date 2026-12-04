@@ -277,9 +277,9 @@ def test_all_returns_the_bytes_of_the_failing_read_and_the_next_read_raises(
     how: str, method: int, n: int
 ) -> None:
     """``ALL``: reading a member whose CRC fails gives every byte, then the check's
-    error. The default raises the same error and, where the check runs as the read
-    reaches the end, keeps back the failing read's bytes (a ZIP pass from a pipe
-    checks the member only once its data has all been handed out)."""
+    error. The default raises the same error and keeps back the failing read's
+    bytes, a ZIP pass from a pipe too: it checks a sized member on the read that
+    reaches its size."""
     data = _zip_with_a_bad_crc(method)
     results = {}
     for name, config in (("default", ArchiveyConfig()), ("all", _ALL)):
@@ -292,8 +292,7 @@ def test_all_returns_the_bytes_of_the_failing_read_and_the_next_read_raises(
     default_got, default_error = results["default"]
     assert default_error is CorruptionError
     assert _CRC_PAYLOAD.startswith(default_got)
-    if how != "pipe":
-        assert len(default_got) < len(_CRC_PAYLOAD)
+    assert len(default_got) < len(_CRC_PAYLOAD)
 
 
 def test_all_raises_once_and_a_rewind_checks_again() -> None:
