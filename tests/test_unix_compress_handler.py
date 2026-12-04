@@ -286,3 +286,23 @@ def test_two_clears_at_one_offset_past_the_cap_seek_the_same_on_every_pass(
         assert got == data
         stream.seek(151)
         assert stream.read() == data[151:]
+
+
+@pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
+def test_a_nine_bit_stream_caps_its_clears_before_the_fill_however_it_is_read(
+    twin: bool,
+) -> None:
+    """80 CLEARs before the table first fills, then a tail that fills it: every read
+    size keeps the first 64, even a read that passes them all and the fill in one
+    call (Codex C1)."""
+    if not twin and not deps.archivey_speedups.available():
+        pytest.skip("needs archivey-speedups")
+    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
+    tail = bytes(range(200)) * 2
+    raw = _nine_bit_eras([50] * 80, tail)
+    results = [_blocks(raw, chunk, make) for chunk in (1, 997, len(raw))]
+    assert all(out == b"x" * (50 * 80) + tail for out, _ in results)
+    first = results[0][1]
+    every = _all_clears(raw, make)
+    assert [(b.input_offset, b.output_offset) for b in first] == every[:64]
+    assert all(blocks == first for _, blocks in results)

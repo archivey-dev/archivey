@@ -98,11 +98,14 @@ point, not several at the same offset (core keeps the later). A block's state is
 header's maximum width and block mode, and for a 9-bit stream the layout its table took
 when it filled (§3, "9-bit files come in two layouts"): a decoder restarted after that
 fill must keep it. Every decode must report an equal state for a block, and a call can
-pass a CLEAR before the layout is known, so a 9-bit stream holds such CLEARs (64 at
-most) and reports them once the layout is settled, or at the end with `None` when the
-table never fills. Past the cap, a CLEAR at the output offset of the last one held
-replaces it: core keeps the later of two blocks at one offset, and a decode restarted
-at a later CLEAR must keep the same one.
+pass a CLEAR before the layout is known, so a 9-bit stream holds such CLEARs and reports
+them once the layout is settled, or at the end with `None` when the table never fills.
+Of the CLEARs before the first fill it keeps the first 64. It finds the fill from the
+CLEARs' input offsets (before it, a stretch between CLEARs that reaches 297 bytes holds
+256 codes), so how the input arrives cannot change which it keeps. Past the cap, a
+CLEAR at the output offset of the last one kept replaces it: core keeps the later of
+two blocks at one offset, and a decode restarted at a later CLEAR must keep the same
+one.
 
 The decoder raises archivey's errors itself; there is no library exception to translate. An
 impossible code (one past the next table entry) is `CorruptionError`. At the end of input,
