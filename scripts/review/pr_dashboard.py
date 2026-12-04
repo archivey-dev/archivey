@@ -21,7 +21,8 @@ One row per pull request:
   (`label_changes`). The commit count starts from the last approving round's SHA (for
   `ok:opus`), else the model's latest approving review's, else the label's time by
   commit date. Light and standard need `ok:opus`;
-  deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on.
+  deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on
+  or the implementer put `SWEEP_LABEL` on.
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
@@ -81,6 +82,11 @@ STATUS_CONTEXT = "approvals"
 #: Put on a deep pull request by the maintainer when Opus alone is enough (a port, or a
 #: public name the deep-reviewed plan already covers).
 WAIVER_LABEL = "second-model: waived"
+#: Put on a deep pull request by its implementer when the second model reads it at the
+#: feature-end sweep instead of on its own: an opt-in feature still being built, or the
+#: fix for a sweep's finding (`dev-docs/review-loop.md`, "Per pull request or at the
+#: sweep"). Opus alone approves it for now.
+SWEEP_LABEL = "second-model: sweep"
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
 LABEL_WINDOW = 100
 
@@ -133,6 +139,8 @@ class Row:
     maintainer_merges: bool
     waits: list[str] = field(default_factory=list)
     stacked_on: str = ""
+    #: A deep pull request whose second model reads it at the feature sweep.
+    sweep: bool = False
 
     @property
     def missing(self) -> list[str]:
@@ -354,7 +362,7 @@ def summarize(pr: dict) -> Row:
     )
     head = _nodes(pr, "headCommit")
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
-    deep = tier == "deep" and WAIVER_LABEL not in labels
+    deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL}
     needed = ["opus", "second model"] if deep else ["opus"]
     current = next(
         (
@@ -387,6 +395,7 @@ def summarize(pr: dict) -> Row:
         head_sha=pr.get("headRefOid", ""),
         status=current,
         maintainer_merges="merge: maintainer" in labels,
+        sweep=tier == "deep" and SWEEP_LABEL in labels and WAIVER_LABEL not in labels,
     )
     requested = {
         (rr.get("requestedReviewer") or {}).get("login", "")
@@ -415,6 +424,8 @@ def approvals_status(row: Row) -> tuple[str, str]:
     if got:
         text += ": " + ", ".join(got)
     if row.approved:
+        if row.sweep:
+            text += "; second model at the feature sweep"
         return "success", text
     names = {
         "opus": "opus",
@@ -515,7 +526,7 @@ def render(rows: list[Row], updated: str) -> str:
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
         "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`. "
+        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}` or `{SWEEP_LABEL}`. "
         "Maintainer: decision, review (requested from the "
         "maintainer), merge (`merge: maintainer`, approved, green), merges (the maintainer's "
         "to merge, not ready yet)."

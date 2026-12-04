@@ -261,6 +261,15 @@ def test_deep_needs_a_second_model_or_the_maintainer_s_waiver() -> None:
     assert row.approved
 
 
+def test_a_deep_pull_request_left_to_the_feature_sweep_needs_opus_only() -> None:
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", dash.SWEEP_LABEL)))
+    assert row.needed == ["opus"]
+    assert row.approved
+    state, text = dash.approvals_status(row)
+    assert state == "success"
+    assert "second model at the feature sweep" in text
+
+
 def test_unknown_ok_labels_are_ignored() -> None:
     row = dash.summarize(node(labels=("ok:opus", "ok:someone | x")))
     assert row.approvals == {"opus": None}

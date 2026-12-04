@@ -72,6 +72,7 @@ def test_what_auto_leaves_out():
         "never merges": (pr(*ready, title="Sweep hub (never merge)"), READY),
         "not deep": (pr("risk: standard", "ok:opus"), READY),
         "second model waived": (pr(*ready, "second-model: waived"), READY),
+        "left to the feature sweep": (pr(*ready, "second-model: sweep"), READY),
         "already has ok:antigravity": (pr(*ready, "ok:antigravity"), READY),
         "labelled review": (pr(*ready, "review"), READY),
         "no ok:opus yet": (pr("risk: deep"), READY),

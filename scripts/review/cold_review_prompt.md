@@ -10,8 +10,8 @@ and do not look the pull request up on GitHub. Do not post, comment, label, comm
 push anything: a script posts your result for you, after you finish.
 
 Read the repository's review conventions first: `dev-docs/design-rules.md`, and
-`.claude/skills/code-review-skill/SKILL.md` for what a finding is, its severities and its
-reach tags. Ignore that skill's posting steps; this prompt replaces them.
+`.claude/skills/code-review-skill/SKILL.md` for what a finding is, its severities and
+its reach tags. Ignore that skill's posting steps; this prompt replaces them.
 
 Look for correctness bugs, broken API or documentation promises, missing or weak tests,
 and needless complexity. Damaged or malformed archives that make archivey return wrong
@@ -19,7 +19,9 @@ data, hang, or raise the wrong error are correctness bugs and in scope. Check ea
 against the code. Run the tests that cover the change, or a small reproduction, where
 you can (`uv run pytest <path> -q`); a finding you reproduced is `CONFIRMED`, one you
 reasoned out is `PLAUSIBLE`.
+
 {scope_note}
+
 When you are done, write your result as JSON to the file `{result_path}` (create its
 directory), in exactly this shape:
 
