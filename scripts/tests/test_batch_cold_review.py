@@ -8,6 +8,7 @@ the picking, the inline anchors, and that the dashboard reads the posted review.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -211,16 +212,23 @@ def test_the_round_counts_this_model_s_earlier_reviews_only():
     assert batch.round_number(reviews, CODEX) == 2
 
 
+JOB = batch.Job(7, "t", HEAD, BASE, "/repo", "/tmp/cold-codex-7-x")
+
+
 def test_the_prompt_fills_in():
-    text = batch.PROMPT.read_text().format(
-        number=7,
-        title="t",
-        head=HEAD,
-        base=BASE,
-        result_path=batch.RESULT_PATH,
-        scope_note="",
-    )
+    text = batch.prompt_for(JOB, CODEX, batch.RESULT_PATH, "You are in")
+    assert text.startswith("Do a cold code review of pull request #7")
+    assert "You are in a fresh checkout" in text
     assert HEAD in text and batch.RESULT_PATH in text and '"verdict"' in text
+    assert "Leave security out of scope" in text
+
+
+def test_the_in_agent_job_lives_in_the_main_checkout(tmp_path):
+    state = batch.state_path(tmp_path, CODEX)
+    assert state.parent == tmp_path / ".cold-review"
+    state.parent.mkdir()
+    state.write_text(json.dumps(JOB.__dict__))
+    assert batch.Job(**json.loads(state.read_text())) == JOB
 
 
 def test_two_rechecks_are_still_allowed():

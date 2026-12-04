@@ -324,9 +324,19 @@ fixed a sweep's findings asks for the batch recheck when its last fix merges.
 
 ### Running them in a batch
 
-Step 3 runs by hand, on the maintainer's machine, where the Codex CLI or the
-Antigravity CLI is signed in. `scripts/review/batch_cold_review.py` runs it for many
-pull requests in one command, one after another:
+**From the PR dashboard.** Its "Cold review queue" section lists the deep pull requests
+that wait for a second model, and under it the prompt to paste
+([`scripts/review/cold_review_paste_prompt.md`](../scripts/review/cold_review_paste_prompt.md)).
+Paste it into a new Codex or Antigravity conversation: the agent runs
+`batch_cold_review.py --next`, which checks out the next pull request in a new worktree
+and prints the review instructions, reviews it, and runs `--post`, which posts the
+review in the shape the dashboard reads. One pull request per conversation, so each
+starts clean; paste it again in a new conversation for the next. Where the agent has
+no `gh`, `--next` reads GitHub without signing in and `--post` prints the review for
+the agent to submit with its own GitHub tool.
+
+**From a terminal** where the Codex CLI or the Antigravity CLI is signed in, the same
+script runs many pull requests in one command, one after another:
 
     python3 scripts/review/batch_cold_review.py codex --auto --dry-run   # what it would pick
     python3 scripts/review/batch_cold_review.py codex --auto

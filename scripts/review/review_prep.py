@@ -443,6 +443,7 @@ PROCESS_FILES = (
     # Runs an agent on the reviewed pull request's code on the maintainer's machine.
     "scripts/review/batch_cold_review.py",
     "scripts/review/cold_review_prompt.md",
+    "scripts/review/cold_review_paste_prompt.md",
 )
 
 # --- who merges: the decisions the maintainer keeps ------------------------------------

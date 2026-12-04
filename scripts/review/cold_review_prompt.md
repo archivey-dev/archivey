@@ -1,13 +1,13 @@
 Do a cold code review of pull request #{number} in archivey-dev/archivey: "{title}".
 
-You are in a fresh checkout of the pull request's head, commit `{head}`. The pull
+{where} a fresh checkout of the pull request's head, commit `{head}`. The pull
 request's base is commit `{base}`. Review exactly this diff:
 
     git diff {base} {head}
 
 Stay independent. Do not read the pull request's comments, reviews or later commits,
 and do not look the pull request up on GitHub. Do not post, comment, label, commit or
-push anything: a script posts your result for you, after you finish.
+push anything yourself: `batch_cold_review.py` posts your result, after you finish.
 
 Read the repository's review conventions first: `dev-docs/design-rules.md`, and
 `.claude/skills/code-review-skill/SKILL.md` for what a finding is, its severities and

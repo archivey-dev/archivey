@@ -517,6 +517,41 @@ def _table(rows: list[Row]) -> str:
     return _HEADER + "\n" + "\n".join(_line(r) for r in rows)
 
 
+#: The prompt the maintainer pastes into Codex or Antigravity to review the next pull
+#: request in `cold_review_queue`; the dashboard shows it under the queue.
+PASTE_PROMPT = os.path.join(os.path.dirname(__file__), "cold_review_paste_prompt.md")
+
+
+def cold_review_queue(rows: list[Row]) -> list[Row]:
+    """The pull requests waiting for a cold second-model read now: Opus approved, the
+    tier needs a second model, none has approved, and no review round is running.
+    `batch_cold_review.py --next` applies the finer checks (proof pass, rechecks)."""
+    return sorted(
+        (
+            r
+            for r in rows
+            if not r.draft and not r.review_in_flight and r.missing == ["second model"]
+        ),
+        key=lambda r: r.number,
+    )
+
+
+def _queue_section(rows: list[Row]) -> str:
+    queue = cold_review_queue(rows)
+    listed = " ".join(f"[#{r.number}]({r.url})" for r in queue) or "_None._"
+    try:
+        with open(PASTE_PROMPT, encoding="utf-8") as f:
+            prompt = f.read().strip()
+    except OSError:
+        prompt = "(scripts/review/cold_review_paste_prompt.md is missing)"
+    return (
+        f"## Cold review queue ({len(queue)})\n\n{listed}\n\n"
+        "<details><summary>Prompt to paste into Codex or Antigravity: one pull request"
+        " per new conversation</summary>\n\n"
+        f"```text\n{prompt}\n```\n\n</details>\n\n"
+    )
+
+
 def render(rows: list[Row], updated: str) -> str:
     rows = sorted(rows, key=lambda r: (r.draft, -r.number))
     waiting = [r for r in rows if r.waits]
@@ -527,6 +562,7 @@ def render(rows: list[Row], updated: str) -> str:
         "edits here are overwritten._\n\n"
         f"## Waiting on the maintainer ({len(waiting)})\n\n{_table(waiting)}\n\n"
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
+        f"{_queue_section(rows)}"
         "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
         f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}` or `{SWEPT_LABEL}`. "

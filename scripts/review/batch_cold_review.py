@@ -8,6 +8,11 @@ Antigravity CLI (`agy`) is signed in:
     python3 scripts/review/batch_cold_review.py antigravity 1917 1920
     python3 scripts/review/batch_cold_review.py codex --auto --dry-run   # list only
 
+Inside a Codex or Antigravity conversation, with no CLI to start, the agent runs the
+two halves itself: `--next` checks out the next pull request and prints the prompt,
+and `--post` posts the result. `cold_review_paste_prompt.md` is what the maintainer
+pastes, and the PR dashboard shows it under its "Cold review queue".
+
 Each pull request gets a clean slate: its own detached git worktree at the head commit,
 and a new non-interactive agent process (`codex exec --ephemeral`, `agy -p`), so
 nothing carries over from the review before it. The agent reads `cold_review_prompt.md`
@@ -41,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -130,6 +136,16 @@ REVIEWERS = {
 
 
 def gh_json(path: str, *args: str) -> object:
+    """A GitHub REST GET. Through `gh` when it is installed; otherwise unauthenticated
+    over HTTPS (the repository is public), so an agent with no `gh` can still pick and
+    check out a pull request. Posting needs `gh` (`publish`)."""
+    if shutil.which("gh") is None:
+        url = path if path.startswith("https://") else f"https://api.github.com/{path}"
+        request = urllib.request.Request(
+            url, headers={"Accept": "application/vnd.github+json"}
+        )
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read() or b"null")
     out = subprocess.run(
         ["gh", "api", path, *args], check=True, capture_output=True, text=True
     ).stdout
@@ -487,39 +503,118 @@ def agent_command(
     return cmd
 
 
-def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> bool:
-    """Review one pull request. False when the agent run failed (the batch stops)."""
+@dataclass
+class Job:
+    """One pull request checked out for review: what `prepare` sets up and `publish`
+    needs. `--next` saves it as JSON so that `--post`, a separate run, can finish."""
+
+    number: int
+    title: str
+    head: str
+    base: str
+    root: str
+    work: str
+
+
+def prepare(
+    number: int, reviewer: Reviewer, workdir: str | None
+) -> tuple[Job | None, str]:
+    """Check the pull request out into a new worktree, or say why it is skipped."""
     pr = gh_json(f"repos/{REPO}/pulls/{number}")
     assert isinstance(pr, dict)
     head = pr["head"]["sha"]
     if reason := fork_reason(pr):
-        print(f"#{number}: {reason}; skipped, since the agent would run its code here")
-        return True
+        return None, f"{reason}; skipped, since the agent would run its code here"
     reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{number}/reviews"))
     if already_reviewed(reviews, reviewer.key, head):
-        print(f"#{number}: {reviewer.key} already reviewed {head[:8]}, skipped")
-        return True
+        return None, f"{reviewer.key} already reviewed {head[:8]}, skipped"
     root = Path(git("rev-parse", "--show-toplevel").strip())
     git("fetch", "-q", "origin", pr["base"]["ref"], f"pull/{number}/head", cwd=root)
     base = git("merge-base", f"origin/{pr['base']['ref']}", head, cwd=root).strip()
-    work = Path(
-        tempfile.mkdtemp(prefix=f"cold-{reviewer.key}-{number}-", dir=args.workdir)
-    )
+    work = Path(tempfile.mkdtemp(prefix=f"cold-{reviewer.key}-{number}-", dir=workdir))
     git("worktree", "add", "-q", "--detach", str(work), head, cwd=root)
     if planted := planted_result(work):
-        print(f"#{number}: the pull request's tree already has {planted}; skipped")
         git("worktree", "remove", "--force", str(work), cwd=root)
-        return True
-    prompt = PROMPT.read_text().format(
-        number=number,
-        title=pr["title"],
-        head=head,
-        base=base,
-        result_path=RESULT_PATH,
+        return None, f"the pull request's tree already has {planted}; skipped"
+    job = Job(number, pr["title"], head, base, str(root), str(work))
+    return job, f"{reviewer.name} reviewing {head[:8]} in {work}"
+
+
+def prompt_for(job: Job, reviewer: Reviewer, result_path: str, where: str) -> str:
+    return PROMPT.read_text().format(
+        number=job.number,
+        title=job.title,
+        head=job.head,
+        base=job.base,
+        result_path=result_path,
         scope_note=reviewer.scope_note,
+        where=where,
     )
+
+
+def publish(
+    job: Job, reviewer: Reviewer, result: dict, model: str | None, no_post: bool
+) -> None:
+    """Post the review (or, with `no_post`, print it) and remove the worktree."""
+    root = Path(job.root)
+    reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{job.number}/reviews"))
+    diff = git(*DIFF_ARGS, job.base, job.head, cwd=root)
+    comments = gh_pages(f"repos/{REPO}/pulls/{job.number}/comments")
+    ids = next_ids(
+        reviewer.prefix,
+        [c.get("body") or "" for c in comments]
+        + [r.get("body") or "" for r in reviews],
+        len(result["findings"]),
+    )
+    review = build_review(
+        result,
+        reviewer,
+        head=job.head,
+        base=job.base,
+        anchors=diff_anchors(diff),
+        ids=ids,
+        round_no=round_number(reviews, reviewer),
+        model_override=model,
+    )
+    if no_post:
+        print(json.dumps(review, indent=2, ensure_ascii=False))
+        print(
+            f"#{job.number}: not posted. Submit the JSON above as a review of the pull"
+            f" request (POST repos/{REPO}/pulls/{job.number}/reviews, event COMMENT,"
+            " pinned to commit_id, the body and inline comments exactly as given);"
+            " if GitHub refuses a comment's line, move that comment into the body.",
+            file=sys.stderr,
+        )
+    else:
+        try:
+            post_review(job.number, review)
+        except subprocess.CalledProcessError as e:
+            # GitHub refuses the whole review when one anchor is off its diff (422).
+            # Post it again with every finding in the body rather than lose it.
+            if not is_anchor_error(e.stderr or ""):
+                raise
+            print(f"#{job.number}: inline post refused ({e.stderr.strip()[:200]})")
+            post_review(job.number, inline_into_body(review))
+        print(f"#{job.number}: posted {review['body'].splitlines()[0]}")
+    git("worktree", "remove", "--force", job.work, cwd=root)
+
+
+def read_result(path: Path) -> dict:
+    try:
+        return validate(json.loads(path.read_text()))
+    except (OSError, json.JSONDecodeError) as e:
+        raise BadResultError(str(e)) from e
+
+
+def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> bool:
+    """Review one pull request. False when the agent run failed (the batch stops)."""
+    job, note = prepare(number, reviewer, args.workdir)
+    print(f"#{number}: {note}", flush=True)
+    if job is None:
+        return True
+    work = Path(job.work)
+    prompt = prompt_for(job, reviewer, RESULT_PATH, "You are in")
     cmd = agent_command(reviewer, prompt, args)
-    print(f"#{number}: {reviewer.name} reviewing {head[:8]} in {work}", flush=True)
     log = work.parent / f"{work.name}.log"
     try:
         with log.open("w") as out:
@@ -542,50 +637,75 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
         print(f"  the worktree stays for a look: {work}")
         return False
     try:
-        result = validate(json.loads(result_file.read_text()))
-    except (BadResultError, json.JSONDecodeError) as e:
+        result = read_result(result_file)
+    except BadResultError as e:
         print(f"#{number}: bad result ({e}); file: {result_file}")
         return False
-    diff = git(*DIFF_ARGS, base, head, cwd=root)
-    comments = gh_pages(f"repos/{REPO}/pulls/{number}/comments")
-    ids = next_ids(
-        reviewer.prefix,
-        [c.get("body") or "" for c in comments]
-        + [r.get("body") or "" for r in reviews],
-        len(result["findings"]),
-    )
-    review = build_review(
-        result,
-        reviewer,
-        head=head,
-        base=base,
-        anchors=diff_anchors(diff),
-        ids=ids,
-        round_no=round_number(reviews, reviewer),
-        model_override=args.model,
-    )
-    if args.no_post:
-        dest = work.parent / f"{work.name}.review.json"
-        dest.write_text(json.dumps(review, indent=2, ensure_ascii=False))
-        print(f"#{number}: review written to {dest} (not posted)")
-    else:
-        try:
-            post_review(number, review)
-        except subprocess.CalledProcessError as e:
-            # GitHub refuses the whole review when one anchor is off its diff (422).
-            # Post it again with every finding in the body rather than lose it.
-            if not is_anchor_error(e.stderr or ""):
-                raise
-            print(
-                f"#{number}: inline post refused ({e.stderr.strip()[:200]}); retrying"
-            )
-            post_review(number, inline_into_body(review))
-        print(f"#{number}: posted {review['body'].splitlines()[0]}")
-    git("worktree", "remove", "--force", str(work), cwd=root)
+    publish(job, reviewer, result, args.model, args.no_post)
     return True
 
 
-def auto_select(model: str) -> list[int]:
+# --- In-agent mode: the agent runs these two steps itself ------------------------------
+
+
+def state_path(root: Path, reviewer: Reviewer) -> Path:
+    """Where `--next` leaves the job for `--post`: in the main checkout, outside the
+    pull request's tree, so the pull request cannot plant it."""
+    return root / ".cold-review" / f"{reviewer.key}-job.json"
+
+
+def next_job(reviewer: Reviewer, prs: list[int], workdir: str | None) -> int:
+    """`--next`: check out the first pull request that needs this model and print the
+    review prompt, with the `--post` command to run at the end."""
+    root = Path(git("rev-parse", "--show-toplevel").strip())
+    candidates = prs or auto_select(reviewer.key, quiet=True)
+    for number in candidates:
+        job, note = prepare(number, reviewer, workdir)
+        if job is None:
+            print(f"#{number}: {note}", file=sys.stderr)
+            continue
+        state = state_path(root, reviewer)
+        state.parent.mkdir(exist_ok=True)
+        result = state.with_name(f"{reviewer.key}-result-{number}.json")
+        result.unlink(missing_ok=True)
+        state.write_text(json.dumps(job.__dict__))
+        where = f"Work in `{job.work}`, which is"
+        print(prompt_for(job, reviewer, str(result), where))
+        print(
+            "\nWhen the result file is written, go back to the main checkout"
+            f" (`{root}`) and run:\n\n"
+            f"    python3 scripts/review/batch_cold_review.py {reviewer.key} --post"
+            "\n\nIt checks the file and posts the review on the pull request.",
+        )
+        return 0
+    print("nothing to review")
+    return 0
+
+
+def post_job(reviewer: Reviewer, model: str | None, no_post: bool) -> int:
+    """`--post`: post the result of the job `--next` started."""
+    root = Path(git("rev-parse", "--show-toplevel").strip())
+    state = state_path(root, reviewer)
+    if not state.exists():
+        print(f"no job: run --next first ({state} is missing)", file=sys.stderr)
+        return 2
+    job = Job(**json.loads(state.read_text()))
+    result_file = state.with_name(f"{reviewer.key}-result-{job.number}.json")
+    try:
+        result = read_result(result_file)
+    except BadResultError as e:
+        print(
+            f"#{job.number}: bad result ({e}); fix {result_file} and run --post again"
+        )
+        return 1
+    # With no `gh` here, print the review for the agent to post with its own GitHub
+    # tool.
+    publish(job, reviewer, result, model, no_post or shutil.which("gh") is None)
+    state.unlink()
+    return 0
+
+
+def auto_select(model: str, *, quiet: bool = False) -> list[int]:
     pulls = gh_pages(f"repos/{REPO}/pulls?state=open")
     picked = []
     for pr in sorted(pulls, key=lambda p: p["number"]):
@@ -593,11 +713,13 @@ def auto_select(model: str) -> list[int]:
         # Read reviews only for pull requests the labels leave in.
         if "risk: deep" not in labels or pr.get("draft"):
             reason = "draft" if pr.get("draft") else "not deep"
-            print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
+            if not quiet:
+                print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
             continue
         reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{pr['number']}/reviews"))
         reason = select_reason(pr, reviews, model)
-        print(f"#{pr['number']}: {reason or 'to review'} · {pr['title'][:70]}")
+        if not quiet:
+            print(f"#{pr['number']}: {reason or 'to review'} · {pr['title'][:70]}")
         if reason is None:
             picked.append(pr["number"])
     return picked
@@ -632,8 +754,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--workdir", help="where worktrees go (default: the system temp dir)"
     )
+    ap.add_argument(
+        "--next",
+        action="store_true",
+        help="inside an agent: check out the next pull request and print its prompt",
+    )
+    ap.add_argument(
+        "--post",
+        action="store_true",
+        help="inside an agent: post the result of the review --next started",
+    )
     args = ap.parse_args(argv)
     reviewer = REVIEWERS[args.reviewer]
+    if args.next:
+        return next_job(reviewer, list(args.prs), args.workdir)
+    if args.post:
+        return post_job(reviewer, args.model, args.no_post)
     if (
         shutil.which("codex" if reviewer.key == "codex" else "agy") is None
         and not args.dry_run
