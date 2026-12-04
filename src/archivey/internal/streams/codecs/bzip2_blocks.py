@@ -176,6 +176,16 @@ def find_markers(
     return [(bit, *hits[bit]) for bit in sorted(hits)]
 
 
+class OutputCallbackError(Exception):
+    """An error the ``on_output`` callback of :class:`Bzip2BlockDecompressor` raised,
+    carried past the handlers of ``bz2``'s refusals. ``error`` is the exception the
+    callback raised, which the caller raises again (``codecs.segments``)."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 class Bzip2BlockDecompressor:
     """One bzip2 stream, behind the one-stream decompressor interface, with each
     block's output held until its CRC passes (module docstring).
@@ -309,6 +319,9 @@ class Bzip2BlockDecompressor:
                     break
                 if self._ended or self._raise_after is not None or not self._step():
                     break
+        except OutputCallbackError:
+            # The caller's own error (``on_output``), not the data's: raised now.
+            raise
         except Exception as exc:
             # The block that failed was held, so nothing of it is out. The blocks
             # checked before it are handed out first, this call and the next ones.
@@ -522,7 +535,7 @@ class Bzip2BlockDecompressor:
             for at in range(0, len(data), _RECOVER_SLICE):
                 try:
                     out = self._drain(decomp, data[at : at + _RECOVER_SLICE])
-                except ResourceLimitError:
+                except (ResourceLimitError, OutputCallbackError):
                     raise
                 except Exception:  # noqa: BLE001 - the slice the block ends in
                     break
@@ -540,7 +553,7 @@ class Bzip2BlockDecompressor:
                 if out:
                     self._recovered_end = start + 8 * max(0, i - len(header))
                     return out
-        except ResourceLimitError:
+        except (ResourceLimitError, OutputCallbackError):
             raise
         except Exception:  # noqa: BLE001 - not whole: the first error stands
             return None
@@ -567,17 +580,27 @@ class Bzip2BlockDecompressor:
     def _drain(self, decomp: Decompressor, data: bytes) -> bytearray:
         """Feed ``data`` to ``decomp`` and take all the output it gives for it."""
         out = bytearray(decomp.decompress(data, _DRAIN_CALL))
-        if out and self._on_output is not None:
-            self._on_output(len(out))
+        if out:
+            self._tell_output(len(out))
         while True:
             more = decomp.decompress(b"", _DRAIN_CALL)
             if not more:
                 break
             out += more
-            if self._on_output is not None:
-                self._on_output(len(more))
+            self._tell_output(len(more))
             self._check_held(len(out))
         return out
+
+    def _tell_output(self, count: int) -> None:
+        """Tell ``on_output`` of ``count`` output bytes. What it raises comes out of
+        :meth:`decompress` as :class:`OutputCallbackError`, which no handler of
+        ``bz2``'s refusals catches, so it is never taken for damaged data."""
+        if self._on_output is None:
+            return
+        try:
+            self._on_output(count)
+        except Exception as exc:
+            raise OutputCallbackError(exc) from exc
 
     def _check_held(self, held: int) -> None:
         """Refuse a block whose output, held until its CRC passes, is over the cap."""
