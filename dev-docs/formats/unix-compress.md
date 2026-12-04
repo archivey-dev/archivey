@@ -99,14 +99,13 @@ header's maximum width and block mode, and for a 9-bit stream the layout its tab
 when it filled (§3, "9-bit files come in two layouts"): a decoder restarted after that
 fill must keep it. Every decode must report an equal state for a block, and a call can
 pass a CLEAR before the layout is known, so a 9-bit stream holds such CLEARs and reports
-them once the layout is settled, or at the end with `None` when the table never fills.
-Of the CLEARs before the first fill it keeps the first 64. It finds the fill from the
-CLEARs' input offsets (before it, a stretch between CLEARs that reaches 297 bytes holds
-256 codes), so how the input arrives cannot change which it keeps. The block's state
-ends with how many of them it has kept, so a decoder restarted at one keeps counting.
-Past the cap, a CLEAR at the output offset of the last one kept replaces it: core keeps
-the later of two blocks at one offset, and a decode restarted at a later CLEAR must keep
-the same one.
+them once the layout is settled, a few bytes after the fill. A CLEAR before the first
+fill is no seek point: compress never writes one, and holding them until a fill that may
+never come could take memory without bound. The handler finds the fill from the CLEARs'
+input offsets (before it, a stretch between CLEARs that reaches 297 bytes holds 256
+codes), so how the input arrives cannot change which CLEARs count. An earlier version
+kept the first 64 such CLEARs; every review round found another way for two decodes to
+keep different ones at one offset.
 
 The decoder raises archivey's errors itself; there is no library exception to translate. An
 impossible code (one past the next table entry) is `CorruptionError`. At the end of input,

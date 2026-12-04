@@ -111,7 +111,7 @@ def test_a_backward_seek_restarts_at_a_clear(
     # header's parameters as its state: 16-bit codes, block mode.
     assert 3 < restart.input_offset < len(raw)
     assert 0 < restart.output_offset <= target
-    assert restart.state == (16, True, None, None)
+    assert restart.state == (16, True, None)
 
 
 @pytest.mark.parametrize("config", _ENGINES)
@@ -145,7 +145,7 @@ def test_a_nine_bit_stream_reports_the_same_blocks_however_it_is_read(
             assert stream.read() == data[target:]
     restarted = [r for r in restarts if r is not None]
     assert restarted
-    assert {r.state[:3] for r in restarted} == {(9, True, True)}  # type: ignore[index]
+    assert {r.state for r in restarted} == {(9, True, True)}
 
 
 @pytest.mark.parametrize("config", _ENGINES)
@@ -195,17 +195,16 @@ def _blocks(raw: bytes, chunk: int, make: object) -> tuple[bytes, list[BlockStar
 @pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
 @pytest.mark.parametrize(
     ("clear_every", "widens"),
-    # A CLEAR before the table ever fills (the layout is never known), a CLEAR soon
-    # after the first fill, and CLEARs well past it.
+    # CLEARs before the table ever fills (no seek points), a CLEAR soon after the
+    # first fill, and CLEARs well past it.
     [(100, None), (300, True), (700, True)],
 )
 def test_a_nine_bit_stream_reports_its_clears_with_its_layout(
     twin: bool, clear_every: int, widens: bool | None
 ) -> None:
     """A CLEAR passed before the layout is known is held and reported once it is,
-    the same blocks with the same state whatever the input chunks. Past a fill, no
-    CLEAR is lost; a stream that never fills reports its first 64 (the cap: none of
-    its CLEARs share an output offset)."""
+    the same blocks with the same state whatever the input chunks. Past the fill no
+    CLEAR is lost; before it, none is a seek point."""
     if not twin and not deps.archivey_speedups.available():
         pytest.skip("needs archivey-speedups")
     make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
@@ -220,12 +219,12 @@ def test_a_nine_bit_stream_reports_its_clears_with_its_layout(
     assert all(out == data for out, _ in results)
     first = results[0][1]
     every = _all_clears(raw, make)
+    assert len(every) > 1
     if widens is None:
-        assert len(every) > 64
-        assert [(b.input_offset, b.output_offset) for b in first] == every[:64]
+        assert first == []
     else:
         assert [(b.input_offset, b.output_offset) for b in first] == every
-    assert {b.state[:3] for b in first} == {(9, True, widens)}  # type: ignore[index]
+        assert {b.state for b in first} == {(9, True, widens)}
     assert all(blocks == first for _, blocks in results)
 
 
@@ -254,20 +253,46 @@ def _nine_bit_eras(eras: list[int], tail: bytes = b"") -> bytes:
     return bytes(out)
 
 
+_FILLED_BODY = _lzw_compress(
+    bytes(range(200)) * 6, 9, block_mode=True, clear_every=300, nine_bit_widens=True
+)[3:]
+
+
+@pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
+def test_only_the_clears_past_the_first_fill_are_seek_points(twin: bool) -> None:
+    """Short eras each ending in a CLEAR, then a body whose table fills and whose
+    CLEARs come after: every read size reports exactly the body's CLEARs."""
+    if not twin and not deps.archivey_speedups.available():
+        pytest.skip("needs archivey-speedups")
+    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
+    raw = _nine_bit_eras([50] * 5) + _FILLED_BODY
+    data = b"x" * 250 + bytes(range(200)) * 6
+    every = _all_clears(raw, make)
+    assert len(every) > 6
+    results = [_blocks(raw, chunk, make) for chunk in (1, 997, len(raw))]
+    assert all(out == data for out, _ in results)
+    for _, blocks in results:
+        assert [(b.input_offset, b.output_offset) for b in blocks] == every[5:]
+        assert {b.state for b in blocks} == {(9, True, True)}
+
+
 @pytest.mark.parametrize("config", _ENGINES)
-@pytest.mark.parametrize("read_size", [1, -1])
+@pytest.mark.parametrize("read_size", [1, 997, -1])
 @pytest.mark.parametrize(
     "tail",
     # The table never fills; a 400-literal tail fills it, so the layout settles.
     [b"", bytes(range(200)) * 2],
     ids=["unsettled", "settles"],
 )
-def test_two_clears_at_one_offset_past_the_cap_seek_the_same_on_every_pass(
-    config: ArchiveyConfig, read_size: int, tail: bytes
+def test_a_seek_among_clears_before_the_fill_decodes_from_the_start(
+    config: ArchiveyConfig,
+    read_size: int,
+    tail: bytes,
+    restarts: list[BlockStart | None],
 ) -> None:
-    """CLEARs 64 and 65 share an output offset, at the cap of held CLEARs. Every
-    pass, whatever its read size or restart point, keeps the later one there, so a
-    seek's second decode never disagrees with the first (proof pass P1)."""
+    """80 CLEARs before the first fill, two of them at one output offset: none is a
+    seek point, on the first pass or after a seek back (proof pass P1, Codex C1 to
+    C4: each kept some and two passes disagreed)."""
     eras = [50] * 80
     eras[64] = 0  # CLEAR 65 alone: CLEARs 64 and 65 share an output offset
     raw = _nine_bit_eras(eras, tail)
@@ -284,96 +309,7 @@ def test_two_clears_at_one_offset_past_the_cap_seek_the_same_on_every_pass(
             if read_size < 0:
                 break
         assert got == data
-        stream.seek(151)
-        assert stream.read() == data[151:]
-
-
-@pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
-def test_a_nine_bit_stream_caps_its_clears_before_the_fill_however_it_is_read(
-    twin: bool,
-) -> None:
-    """80 CLEARs before the table first fills, then a tail that fills it: every read
-    size keeps the first 64, even a read that passes them all and the fill in one
-    call (Codex C1)."""
-    if not twin and not deps.archivey_speedups.available():
-        pytest.skip("needs archivey-speedups")
-    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
-    tail = bytes(range(200)) * 2
-    raw = _nine_bit_eras([50] * 80, tail)
-    results = [_blocks(raw, chunk, make) for chunk in (1, 997, len(raw))]
-    assert all(out == b"x" * (50 * 80) + tail for out, _ in results)
-    first = results[0][1]
-    every = _all_clears(raw, make)
-    assert [(b.input_offset, b.output_offset) for b in first] == every[:64]
-    assert all(blocks == first for _, blocks in results)
-
-
-@pytest.mark.parametrize("config", _ENGINES)
-@pytest.mark.parametrize(
-    "tail", [b"", bytes(range(200)) * 2], ids=["unsettled", "settles"]
-)
-def test_a_restart_keeps_the_cap_on_clears_before_the_fill(
-    config: ArchiveyConfig, tail: bytes, restarts: list[BlockStart | None]
-) -> None:
-    """A decoder restarted at an early CLEAR knows how many CLEARs before the fill
-    came before it, so a second pass adds none past the cap (Codex C3)."""
-    raw = _nine_bit_eras([50] * 80, tail)
-    data = b"x" * (50 * 80) + tail
-    with open_stream(
-        io.BytesIO(raw),
-        format=StreamFormat.UNIX_COMPRESS,
-        config=config,
-        seekable=True,
-    ) as stream:
-        assert stream.read() == data
-        stream.seek(151)
-        assert stream.read() == data[151:]
-        stream.seek(3951)
-        assert stream.read() == data[3951:]
-    last = restarts[-1]
-    assert last is not None
-    # CLEAR 64, the last kept before the fill, ends era 64.
-    assert last.output_offset == 50 * 64
-
-
-@pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
-def test_a_restart_keeps_the_later_clear_at_the_cap_across_calls(twin: bool) -> None:
-    """CLEARs 64 and 65 share an output offset. A decoder restarted with the layout
-    known, fed a byte at a time, reports CLEAR 64 in one call and CLEAR 65 in a
-    later one: it must still report CLEAR 65, as the first pass kept (Codex C4)."""
-    if not twin and not deps.archivey_speedups.available():
-        pytest.skip("needs archivey-speedups")
-    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
-    eras = [50] * 80
-    eras[64] = 0
-    raw = _nine_bit_eras(eras, bytes(range(200)) * 2)
-    _, first = _blocks(raw, len(raw), make)
-    kept = {b.output_offset: b for b in first}
-    start = first[2]
-    assert start.state[2] is not None  # type: ignore[index]
-    decoder = UnixCompressDecompressor(make, start)  # type: ignore[arg-type]
-    again: list[BlockStart] = []
-    for n in range(start.input_offset, len(raw)):
-        decoder.decompress(raw[n : n + 1])
-        again += decoder.block_starts()
-        while not decoder.needs_input:
-            decoder.decompress(b"")
-            again += decoder.block_starts()
-    decoder.end_input()
-    while not decoder.eof:
-        decoder.decompress(b"")
-        again += decoder.block_starts()
-    last = {
-        b.output_offset + start.output_offset: (
-            b.input_offset + start.input_offset,
-            b.state,
-        )
-        for b in again
-    }
-    for offset, (input_offset, state) in last.items():
-        if offset in kept:
-            assert (input_offset, state) == (
-                kept[offset].input_offset,
-                kept[offset].state,
-            )
-    assert 50 * 64 in last
+        for target in (151, 3951, 3200, 10):
+            stream.seek(target)
+            assert stream.read() == data[target:]
+    assert all(r is None for r in restarts)

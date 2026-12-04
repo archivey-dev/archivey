@@ -32,11 +32,6 @@ else:
     override = getattr(typing, "override", lambda method: method)
 
 _NINE_BITS = 9
-# The most CLEARs a 9-bit stream keeps from before its table first fills
-# (UnixCompressDecompressor). compress writes a CLEAR only once the table is full, so a
-# real stream has none. Past this many, such a CLEAR is no seek point, except one at the
-# output offset of the last CLEAR kept, which takes its place.
-_MAX_CLEARS_BEFORE_FILL = 64
 # Before the first fill every code is 9 bits and a CLEAR pads to a group of 8 codes (9
 # bytes). The table fills at 256 codes after a CLEAR (or the header), so the stretch
 # from one CLEAR to the next filled it if it spans 257 codes or more: 33 groups.
@@ -68,64 +63,57 @@ class UnixCompressDecompressor:
     (:class:`~archivey.formats.RestartableDecompressor`).
 
     A block's ``state`` is the header's maximum code width and block mode, and, for a
-    9-bit stream, the layout the stream took when its table filled. Only a 9-bit
-    stream has two layouts (``unix_compress_decoder``, ``_NINE_BIT_PROBE_BYTES``); the
-    decoder settles it from the bytes after the first fill and keeps it. A decoder
-    restarted after that fill must be given it, as it would probe again at its own first
-    fill and could settle another way; one restarted before the fill settles it the same
-    way either way. Every decode must report an equal state for a block, and a call can
-    pass a CLEAR before the layout is known. So a 9-bit stream holds each CLEAR until
-    the layout is settled, and reports it then, a call or more later, with the layout
-    as its state (``None`` for a stream whose table never fills). Of the CLEARs before
-    the first fill it keeps the first ``_MAX_CLEARS_BEFORE_FILL``
-    (``_hold_nine_bit_clear``), and a block's state ends with how many it has kept,
-    this one included (``None`` past the fill), so a decoder restarted there keeps
-    counting.
+    9-bit stream, the layout the stream took when its table filled. Only a 9-bit stream
+    has two layouts (``unix_compress_decoder``, ``_NINE_BIT_PROBE_BYTES``); the decoder
+    settles it from the bytes after the first fill and keeps it. A decoder restarted
+    after that fill must be given it, as it would probe again at its own first fill and
+    could settle another way. Every decode must report an equal state for a block, and a
+    call can pass a CLEAR before the layout is known, so a 9-bit stream holds each CLEAR
+    until the layout is settled, and reports it then, a call or more later, with the
+    layout as its state. The layout settles a few bytes after the fill, so few are held.
+
+    A 9-bit CLEAR before the table first fills is no seek point: compress writes a
+    CLEAR only once the table is full, so only a crafted stream has one, and holding
+    them could take memory without bound. The fill is found from the CLEARs' own
+    offsets (``_hold_nine_bit_clear``), so every decode, however its input arrives
+    and wherever it starts, drops the same ones.
     """
 
     __slots__ = (
-        "_before_fill",
         "_d",
         "_ended",
         "_error",
         "_fed",
         "_filled",
         "_last_clear",
-        "_last_kept",
         "_pending",
         "_ready",
         "_unsettled",
     )
 
     def __init__(self, make: LzwFactory, restart: BlockStart | None) -> None:
-        # Where the last CLEAR (or the header) ended, in this decoder's input, whether
-        # the table has filled since, and the CLEARs kept before the fill.
+        # Where the last CLEAR (or the header) ended, in this decoder's input, and
+        # whether the table has filled since the stream began.
         self._last_clear = _HEADER_SIZE
         self._filled = False
-        self._before_fill = 0
-        # The output offset of the last CLEAR kept before the fill, reported or not.
-        self._last_kept: int | None = None
         if restart is None:
             self._d: LzwDecompressor = make()
         else:
             # The state this decoder's blocks report (``_note_clears``).
-            max_width, block_mode, widens, before_fill = cast(
-                "tuple[int, bool, bool | None, int | None]", restart.state
+            max_width, block_mode, widens = cast(
+                "tuple[int, bool, bool | None]", restart.state
             )
             self._d = make(
                 max_width=max_width, block_mode=block_mode, nine_bit_widens=widens
             )
-            self._last_clear = 0
-            self._filled = before_fill is None
-            self._before_fill = before_fill or 0
-            if before_fill is not None:
-                self._last_kept = 0
+            # Every 9-bit block starts past the fill.
+            self._filled = True
         self._ended = False
         self._error: TruncatedError | None = None
         self._fed = 0
-        # A 9-bit stream's CLEARs while its layout is not known: input and output
-        # offsets, and the CLEARs kept before the fill (``None`` past it).
-        self._unsettled: list[tuple[int, int, int | None]] = []
+        # A 9-bit stream's CLEARs past the fill while its layout is not known, as
+        # (input, output) offsets.
+        self._unsettled: list[tuple[int, int]] = []
         # CLEARs whose padding runs past the input fed so far, then those to report.
         self._pending: list[BlockStart] = []
         self._ready: list[BlockStart] = []
@@ -181,18 +169,19 @@ class UnixCompressDecompressor:
         if params is not None:
             max_width, block_mode = params
             if max_width != _NINE_BITS:
-                state = (max_width, block_mode, None, None)
+                state = (max_width, block_mode, None)
                 self._pending += [BlockStart(i, o, state) for i, o in clears]
             else:
                 for clear in clears:
                     self._hold_nine_bit_clear(clear)
                 widens = d.nine_bit_widens
-                if widens is not None or (self._ended and d.eof):
-                    unsettled = self._unsettled
-                    self._pending += [
-                        BlockStart(i, o, (max_width, block_mode, widens, kept))
-                        for i, o, kept in unsettled
-                    ]
+                unsettled = self._unsettled
+                if widens is not None:
+                    state = (max_width, block_mode, widens)
+                    self._pending += [BlockStart(i, o, state) for i, o in unsettled]
+                    unsettled.clear()
+                elif self._ended and d.eof:
+                    # Ended before the layout was known: no restart could keep it.
                     unsettled.clear()
         fed = self._fed
         pending = self._pending
@@ -204,29 +193,14 @@ class UnixCompressDecompressor:
             del pending[:n]
 
     def _hold_nine_bit_clear(self, clear: tuple[int, int]) -> None:
-        """Hold a 9-bit CLEAR until the layout is settled. Of the CLEARs before the
-        table first fills, keep the first ``_MAX_CLEARS_BEFORE_FILL``. The fill is
-        found from the CLEARs' own offsets, so every way of feeding the input keeps
-        the same ones."""
-        unsettled = self._unsettled
-        i, o = clear
+        """Hold a 9-bit CLEAR past the table's first fill until the layout is
+        settled, and drop one before it."""
+        i = clear[0]
         if not self._filled:
             self._filled = i - self._last_clear >= _FILLING_STRETCH_BYTES
-        self._last_clear = i
+            self._last_clear = i
         if self._filled:
-            unsettled.append((i, o, None))
-        elif self._before_fill < _MAX_CLEARS_BEFORE_FILL:
-            self._before_fill += 1
-            self._last_kept = o
-            unsettled.append((i, o, self._before_fill))
-        elif o == self._last_kept:
-            # Core keeps the later of two blocks at one output offset, so every pass
-            # reports this one, wherever it starts and however its calls fall: in place
-            # of the last one held, or after it was reported.
-            if unsettled and unsettled[-1][1] == o:
-                unsettled[-1] = (i, o, self._before_fill)
-            else:
-                unsettled.append((i, o, self._before_fill))
+            self._unsettled.append(clear)
 
 
 __all__ = ["UnixCompressDecompressor", "UnixCompressHandler"]

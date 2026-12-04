@@ -615,14 +615,11 @@ as its state. A seek before the first CLEAR SHALL decode from the start of the s
 In a 9-bit stream the state SHALL also carry the layout the table took when it first
 filled, since a decoder restarted after that fill cannot probe it again, and every
 decode reports the same state for a block: a CLEAR passed before that layout is known
-SHALL be held and reported once it is known, or at the end with no layout when the table
-never fills. Of the CLEARs before the table first fills, the first 64 SHALL be kept,
-however the input arrives and wherever a decode restarts (a block's state counts the
-CLEARs before the fill kept up to it); a later one is not a seek point, except one at
-the output offset of the last CLEAR kept, which SHALL take its place, so that every
-decode keeps the same CLEAR at that offset. A seek SHALL resume from the nearest
-preceding seek point with an empty dictionary and MUST NOT emit
-`STREAM_REWIND_REDECOMPRESSES`.
+SHALL be held and reported once it is known. A CLEAR before the table first fills SHALL
+NOT be a seek point, however the input arrives and wherever a decode restarts; compress
+writes a CLEAR only once the table is full, so only a crafted stream has one. A seek
+SHALL resume from the nearest preceding seek point with an empty dictionary and MUST NOT
+emit `STREAM_REWIND_REDECOMPRESSES`.
 
 Forward decode SHALL NOT call `seek` on the compressed source: CLEAR bit-block
 realignment MUST use a bounded in-memory buffer. When seekability is not
@@ -650,7 +647,8 @@ Unknown reserved header flag bits (`0x60` in the third header byte) SHALL raise
 | --- | --- |
 | Seekable `.Z`, `seekable=True`, seek backward across a CLEAR | Resumes from CLEAR/`SeekPoint`; no rewind diagnostic |
 | Seekable `.Z`, `seekable=False` | Forward-only; no CLEAR table retained |
-| 9-bit `.Z` with CLEARs before and after its table first fills, read in any chunk sizes, seek backward | The same CLEAR seek points, each with the same state, whatever the chunks; a seek resumes at one |
+| 9-bit `.Z` with CLEARs before and after its table first fills, read in any chunk sizes, seek backward | The same CLEAR seek points, each with the same state, whatever the chunks: the CLEARs after the fill; a seek resumes at one |
+| 9-bit `.Z` whose CLEARs all come before its table first fills, seek backward after any read sizes | No CLEAR seek points; every seek decodes from the start |
 | Non-seekable `.Z` pipe, forward read | Decompresses; `seekable()` false |
 | Truncated `.Z` with nonzero leftover bits | Yields available bytes; next `read()` raises `TruncatedError` |
 | Truncated `.Z` cut inside the padding after a CLEAR | Yields available bytes; next `read()` raises `TruncatedError` |
