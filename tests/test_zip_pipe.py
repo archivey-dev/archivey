@@ -43,7 +43,7 @@ from archivey.internal.backends.zip_forward_reader import (
     ZipForwardReader,
 )
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
-from archivey.types import ArchiveMember, ExtractionStatus, MemberType
+from archivey.types import ArchiveMember, ExtractionStatus, MemberType, Verification
 from tests.conftest import importorskip
 from tests.memory_util import traced_peak
 from tests.sample_archives import (
@@ -386,6 +386,9 @@ def test_one_damaged_byte_in_a_bit3_member_fails_it_alone(
         # The descriptor agrees with the directory.
         assert not failed_at_end
         assert (read["bad.bin"] == _DAMAGED_PAYLOAD) == file_ok
+        if field == "signature":
+            # Fails nothing, from a file as from a pipe (zip.md §2.2.2).
+            assert file_ok
     else:
         assert failed_at_end
     if field == "csize":
@@ -439,7 +442,7 @@ def test_a_deflated_member_whose_descriptor_crc_differs_fails_when_read() -> Non
         pass_ = reader.stream_members()
         _member, stream = next(pass_)
         assert stream is not None
-        with pytest.raises(CorruptionError, match="CRC"):
+        with pytest.raises(CorruptionError, match="crc32"):
             stream.read()
         # The directory then contradicts the descriptor, as the end of the pass finds.
         with pytest.raises(CorruptionError, match="data descriptor after its data"):
@@ -2259,3 +2262,206 @@ def test_a_bit3_link_the_pass_reads_past_keeps_its_target(read: bool) -> None:
         members = {m.name: m for m in reader.members_report().members}
     assert members["link"].type is MemberType.SYMLINK
     assert members["link"].link_target == "a.txt"
+
+
+def test_an_end_record_straddling_the_dropped_bytes_is_a_limit() -> None:
+    """Behind more trailing bytes than the search window, the pass steps from the
+    directory to the end record. When that record starts in the bytes kept after the
+    members and runs into the ones the bound dropped, its fields are unknown: the pass
+    refuses it as past the limits instead of reading the dropped bytes as zeros (an
+    empty archive with every member unlisted)."""
+    limits = ListingLimits(max_members=10, max_metadata_bytes=1024)
+    bound = zip_forward_reader._tail_bound(limits)
+    assert bound is not None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        remaining = bound - 6 - 5 * (46 + len("f0.txt"))
+        for i in range(5):
+            comment_len = remaining // (5 - i)
+            remaining -= comment_len
+            info = zipfile.ZipInfo(f"f{i}.txt")
+            info.comment = b"x" * comment_len
+            zf.writestr(info, b"data")
+    raw = buf.getvalue()
+    assert raw.index(b"PK\x05\x06") - raw.index(b"PK\x01\x02") == bound - 6
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with (
+        NonSeekableBytesIO(raw + b"\xab" * (bound + 100_000)) as pipe,
+        archivey.open_archive(pipe, pipe=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="end of central directory record"),
+    ):
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+
+
+@pytest.mark.parametrize("gap", [0, 2, 300_000], ids=["at-end", "near", "dropped"])
+def test_trailing_data_past_the_kept_tail_is_reported_at_its_offset(
+    tmp_path: Path, gap: int
+) -> None:
+    """A non-zero byte after the end record, then more zeros than the pass keeps:
+    the pass reports it at the same offset as a file read, counted from the end of
+    the archive, not from the start of the bytes it kept. The byte is in the bytes
+    kept after the members, or past them, in the ones the bound dropped."""
+    raw = _zip([("a.txt", b"one")]) + bytes(gap) + b"X" + bytes(1 << 20)
+    path = tmp_path / "tail.zip"
+    path.write_bytes(raw)
+    config = archivey.ArchiveyConfig(
+        listing_limits=ListingLimits(max_members=2, max_metadata_bytes=1024)
+    )
+
+    def offsets(source: Path | NonSeekableBytesIO, *, pipe: bool) -> list[int]:
+        with archivey.open_archive(source, pipe=pipe, config=config) as reader:
+            report = reader.members_report()
+            assert report.error is None
+            assert [m.name for m in report.members] == ["a.txt"]
+            return [
+                d.context.observed_bytes  # type: ignore[union-attr]
+                for d in reader.diagnostics.retained
+                if d.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+            ]
+
+    expected = offsets(path, pipe=False)
+    assert expected == [gap]
+    with NonSeekableBytesIO(raw) as pipe:
+        assert offsets(pipe, pipe=True) == expected
+
+
+def test_an_end_record_comment_running_into_the_dropped_bytes_is_a_limit() -> None:
+    """The end record is in the bytes kept after the members, but its declared
+    comment runs on into the ones the bound dropped: refused as past the limits, not
+    read as a comment that ends in zeros."""
+    limits = ListingLimits(max_members=10, max_metadata_bytes=1024)
+    bound = zip_forward_reader._tail_bound(limits)
+    assert bound is not None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        remaining = bound - 30 - 5 * (46 + len("f0.txt"))
+        for i in range(5):
+            comment_len = remaining // (5 - i)
+            remaining -= comment_len
+            info = zipfile.ZipInfo(f"f{i}.txt")
+            info.comment = b"x" * comment_len
+            zf.writestr(info, b"data")
+        zf.comment = b"c" * 500
+    raw = buf.getvalue()
+    assert raw.index(b"PK\x05\x06") - raw.index(b"PK\x01\x02") == bound - 30
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with (
+        NonSeekableBytesIO(raw + b"\xab" * (bound + 100_000)) as pipe,
+        archivey.open_archive(pipe, pipe=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="end of central directory record"),
+    ):
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+
+
+def test_an_end_record_whose_locator_place_was_dropped_is_a_limit() -> None:
+    """The end record is in the kept data, but the 20 bytes before it, where a
+    ZIP64 locator would be, are in the bytes the bound dropped. A file read reads
+    them (they may hold a locator that changes the answer); the pass refuses the
+    record as past the limits instead of reading zeros there. Its directory fields
+    say an empty directory, so no other refusal fires."""
+    limits = ListingLimits(max_members=10, max_metadata_bytes=1024)
+    bound = zip_forward_reader._tail_bound(limits)
+    assert bound is not None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        remaining = bound + 1010 - 5 * (46 + len("f0.txt"))
+        for i in range(5):
+            comment_len = remaining // (5 - i)
+            remaining -= comment_len
+            info = zipfile.ZipInfo(f"f{i}.txt")
+            info.comment = b"x" * comment_len
+            zf.writestr(info, b"data")
+    raw = bytearray(buf.getvalue())
+    eocd = raw.index(b"PK\x05\x06")
+    assert eocd - raw.index(b"PK\x01\x02") == bound + 1010
+    # Entry counts, directory size and offset: an empty directory.
+    raw[eocd + 8 : eocd + 20] = bytes(12)
+    # The kept data starts 10 bytes before the record.
+    stream = bytes(raw) + b"\xab" * (bound - 10 - 22)
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with (
+        NonSeekableBytesIO(stream) as pipe,
+        archivey.open_archive(pipe, pipe=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="end of central directory record"),
+    ):
+        reader.members_report()
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+@pytest.mark.parametrize("count", [3, -1], ids=["exact-size", "read-all"])
+def test_sized_crc_failure_matches_file_read(
+    tmp_path: Path, method: int, count: int
+) -> None:
+    """A sized member whose CRC fails raises on the read that reaches its size, as
+    from a file, and in the file read's words: a read of exactly the declared size
+    returns no bytes the CRC disproved."""
+    raw = bytearray(_zip([("data", b"one"), ("next", b"two")], method=method))
+    central = raw.index(b"PK\x01\x02")
+    for offset in (14, central + 16):
+        raw[offset] ^= 1
+    path = tmp_path / "crc.zip"
+    path.write_bytes(raw)
+
+    def read_error(source: Path | NonSeekableBytesIO, *, pipe: bool) -> str:
+        with (
+            archivey.open_archive(source, pipe=pipe) as reader,
+            reader.stream_members() as members,
+        ):
+            _, stream = next(members)
+            assert stream is not None
+            with pytest.raises(archivey.CorruptionError) as raised:
+                stream.read(count)
+            return raised.value.message
+
+    expected = read_error(path, pipe=False)
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        actual = read_error(pipe, pipe=True)
+    assert actual == expected, (actual, expected)
+
+
+@pytest.mark.parametrize("how", ["exact", "exact-then-more", "all"])
+def test_an_overrun_under_a_crc_of_the_declared_bytes_never_verifies(
+    tmp_path: Path, how: str
+) -> None:
+    """A DEFLATE member that decodes one byte past its declared size, under the CRC
+    of the declared bytes: the bytes past the size were dropped, so the member never
+    counts as checksum-verified, from a pipe as from a file, whatever the reads."""
+    raw = bytearray(_zip([("data", b"hello!"), ("next", b"two")]))
+    central = raw.index(b"PK\x01\x02")
+    crc = zlib.crc32(b"hello")
+    for at in (14, central + 16):
+        struct.pack_into("<I", raw, at, crc)
+    for at in (22, central + 24):
+        struct.pack_into("<I", raw, at, 5)
+    path = tmp_path / "overrun.zip"
+    path.write_bytes(raw)
+
+    def outcome(source: Path | NonSeekableBytesIO, *, pipe: bool) -> tuple[object, ...]:
+        with archivey.open_archive(source, pipe=pipe) as reader:
+            error: type[Exception] | None = None
+            with reader.stream_members() as members:
+                for member, stream in members:
+                    if member.name != "data":
+                        continue
+                    assert stream is not None
+                    try:
+                        if how == "all":
+                            stream.read()
+                        else:
+                            stream.read(5)
+                            if how == "exact-then-more":
+                                stream.read()
+                    except CorruptionError as exc:
+                        error = type(exc)
+            report = reader.members_report()
+            (data,) = [m for m in report.members if m.name == "data"]
+            return error, data.verified
+
+    expected = outcome(path, pipe=False)
+    assert expected[1] is not Verification.CHECKSUM
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        assert outcome(pipe, pipe=True) == expected

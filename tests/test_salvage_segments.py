@@ -925,3 +925,50 @@ def test_an_exact_budget_finds_a_final_block_past_the_finder_window() -> None:
     assert state.searched_bytes == spent
     found, state = search(spent - 1)
     assert found is None and state.limit_reached
+
+
+@pytest.mark.parametrize("kind", [OSError, RuntimeError, ResourceLimitError])
+def test_an_error_from_the_output_callback_propagates_as_raised(
+    kind: type[Exception],
+) -> None:
+    """Review C7: an error ``draw`` raises on a block's output is the caller's, not a
+    decoder refusal: the search raises that same exception object, whatever its
+    type, and does not take the block for damage."""
+    blob = bz2.compress(b"review check" * 100, 9)
+    error = kind("the caller's tally failed")
+    root = ValueError("root cause")
+    error.__cause__ = root
+
+    def draw(_count: int) -> None:
+        raise error
+
+    state, _ = _state()
+    with pytest.raises(kind) as raised:
+        find_next_segment(
+            state, BZIP2_SEGMENTS, _reader(blob), after_bit=-1, number=2, draw=draw
+        )
+    assert raised.value is error
+    # Its own cause stays (review K11).
+    assert raised.value.__cause__ is root
+
+
+def test_an_error_from_the_output_callback_keeps_its_implicit_context() -> None:
+    """Review C8: an error ``draw`` raises while it handles another keeps that one as
+    its implicit context, not suppressed."""
+    blob = bz2.compress(b"review check" * 100, 9)
+    error = OSError("the caller's tally failed")
+
+    def draw(_count: int) -> None:
+        try:
+            raise KeyError("inner")
+        except KeyError:
+            raise error
+
+    state, _ = _state()
+    with pytest.raises(OSError) as raised:
+        find_next_segment(
+            state, BZIP2_SEGMENTS, _reader(blob), after_bit=-1, number=2, draw=draw
+        )
+    assert raised.value is error
+    assert isinstance(raised.value.__context__, KeyError)
+    assert not raised.value.__suppress_context__

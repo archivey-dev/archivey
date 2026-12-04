@@ -80,14 +80,41 @@ def test_a_directory_entry_contradicting_the_local_header_fails_the_member(
         _drain(bytes(raw))
 
 
-def test_an_encryption_flag_only_the_directory_sets_fails_the_member() -> None:
-    raw = _zip()
-    central = _central(raw)
-    flags = struct.unpack_from("<H", raw, central + 8)[0]
-    struct.pack_into("<H", raw, central + 8, flags | 0x1)
-    message = r"\(encrypted in the directory, not in the local header\)"
-    with pytest.raises(CorruptionError, match=message):
-        _drain(bytes(raw))
+@pytest.mark.parametrize(
+    ("header", "side"),
+    [
+        pytest.param("central", "directory", id="directory_only"),
+        pytest.param("local", "local header", id="local_only"),
+    ],
+)
+def test_an_encryption_flag_one_header_sets_refuses_the_member(
+    header: str, side: str
+) -> None:
+    """Bit 0 on one header only: a reader that trusts the directory and one that
+    trusts the local header decrypt differently, so a file read refuses the member
+    as the pass does, with or without a password."""
+    raw = _zip(b"0123456789abcdefghij")
+    at = (_central(raw) if header == "central" else 0) + (
+        8 if header == "central" else 6
+    )
+    flags = struct.unpack_from("<H", raw, at)[0]
+    struct.pack_into("<H", raw, at, flags | 0x1)
+    other = "local header" if side == "directory" else "directory"
+    message = rf"\(encrypted in the {side}, not in the {other}\)"
+    for password in (None, b"pw"):
+        with (
+            archivey.open_archive(io.BytesIO(bytes(raw)), password=password) as archive,
+            pytest.raises(CorruptionError, match=message),
+        ):
+            archive.read("a.txt")
+    if header == "central":
+        with pytest.raises(CorruptionError, match=message):
+            _drain(bytes(raw))
+    else:
+        # The pass decrypts by the local header and meets the directory only at the
+        # end, so it fails on the password before it can see the disagreement.
+        with pytest.raises(EncryptionError):
+            _drain(bytes(raw))
 
 
 @requires("inflate64")

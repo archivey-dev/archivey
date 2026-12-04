@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import io
 import os
+import random
 import stat
 import struct
 import subprocess
@@ -16,7 +17,7 @@ import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -30,6 +31,7 @@ from archivey import (
     MemberType,
     open_archive,
 )
+from archivey.config import AcceleratorMode
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.diagnostics import NameEncodingContext, raw_name_to_base64
 from archivey.exceptions import (
@@ -3274,3 +3276,81 @@ def test_member_decoder_config_matches_the_codec_openers_own(
         assert got is expected
     else:
         assert got == expected
+
+
+@pytest.mark.parametrize("seekable_members", [False, True])
+@pytest.mark.parametrize("password_list", [False, True], ids=["one", "list"])
+@pytest.mark.parametrize("cipher", ["plain", "zipcrypto", "aes"])
+def test_closing_a_deflate_member_closes_its_payload_view(
+    monkeypatch: pytest.MonkeyPatch,
+    cipher: str,
+    seekable_members: bool,
+    password_list: bool,
+) -> None:
+    """The codec borrows what it decodes; the member's payload view, and the decrypt
+    stage over it, close with the member stream, also when a password list tries
+    candidates first. Each view is kept here, so object finalization cannot stand in
+    for a close."""
+    if cipher == "plain" and password_list:
+        pytest.skip("a password list changes nothing for an unencrypted member")
+    from archivey.internal.backends.zip_reader import ZipReader
+
+    payload = random.Random(4).randbytes(200_000)  # past the small-member fast path
+    password: bytes | None = None
+    if cipher == "plain":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("big", payload)
+        data = buf.getvalue()
+    elif cipher == "zipcrypto":
+        password = b"secret"
+        data = build_zipcrypto_zip(password, b"big", payload)
+    else:
+        pytest.importorskip("cryptography")
+        password = b"secret"
+        data = build_aes_zip([(b"big", payload)], password=password, method=8)
+    opened: list[BinaryIO] = []
+    real_open = ZipReader._open_raw_payload
+
+    def keep(self: ZipReader, *args: Any) -> BinaryIO:
+        raw = real_open(self, *args)
+        opened.append(raw)
+        return raw
+
+    monkeypatch.setattr(ZipReader, "_open_raw_payload", keep)
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.OFF)
+    source = io.BytesIO(data)
+    passwords = [b"wrong", password] if password_list and password else password
+    with open_archive(
+        source, password=passwords, seekable_members=seekable_members, config=config
+    ) as ar:
+        with ar.open("big") as stream:
+            assert stream.read() == payload
+        assert opened
+        assert all(raw.closed for raw in opened)
+        assert not source.closed
+
+
+def test_the_payload_closer_forwards_the_codec_stream_probes() -> None:
+    """The layer that closes a codec member's body sits between the member stream and
+    the codec stream, so the probes the member stream asks of its inner (a native
+    ``decode_to``, a cheap ``try_get_size``) still reach the codec stream."""
+    from archivey.internal.backends.zip_reader import _ClosesPayload
+    from archivey.internal.streams.streamtools import source_byte_size
+    from archivey.internal.streams.streamtools.binaryio import decode_to
+
+    asked: list[str] = []
+
+    class _Codec(io.BytesIO):
+        def decode_to(self, target: int) -> int:
+            asked.append("decode_to")
+            return min(target, 10)
+
+        def try_get_size(self) -> int | None:
+            asked.append("try_get_size")
+            return 10
+
+    closer = _ClosesPayload(cast(BinaryIO, _Codec(bytes(10))), io.BytesIO())
+    assert decode_to(closer, 4) == 4
+    assert source_byte_size(closer) == 10
+    assert asked == ["decode_to", "try_get_size"]

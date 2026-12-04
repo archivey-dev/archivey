@@ -76,6 +76,7 @@ from archivey.internal.backends.zip_parser import (
     ZIP64_EOCD_SIGNATURE,
     ZIP64_EOCD_SIZE,
     ZIP64_LOCATOR_SIGNATURE,
+    ZIP64_LOCATOR_SIZE,
     EndRecord,
     LocalHeader,
     ReadAt,
@@ -116,6 +117,7 @@ _FLAG_DATA_DESCRIPTOR = 0x08
 _METHOD_STORED = 0
 _ZIP64_EXTRA_TAG = 0x0001
 _ZIP64_RECORD = "ZIP64 end of central directory record"
+_END_RECORD = "ZIP end of central directory record"
 _U16_MAX = 0xFFFF
 
 # What may follow a member's data descriptor: the next member, the directory, the end
@@ -377,9 +379,12 @@ def match_damaged_descriptor(
     ``crc``, its uncompressed size ``file_size``; an unknown one never agrees). One
     with its signature is taken when its compressed size agrees, or two of the
     fields do; and with its signature damaged, when all three do. So one damaged
-    byte, in the data or in the descriptor, still ends the member where it ends, and
-    the member fails alone: the caller checks the CRC and size it read against the
-    descriptor's, and the directory checks the descriptor at the end of the pass.
+    byte, in the data or in the descriptor, still ends the member where it ends.
+    Damage in the data or in a descriptor field fails that member alone: the caller
+    checks the CRC and size it read against the descriptor's, and the directory
+    checks the descriptor at the end of the pass. A damaged signature whose three
+    fields all agree fails nothing, as the file read, which does not read the
+    descriptor, reads the member cleanly too (DR-5).
 
     The thresholds keep the same amount of evidence for each shape. The signature is
     itself a 32-bit match, so with it one agreeing field places the shape; that arm
@@ -1503,6 +1508,21 @@ class LocalHeaderWalk:
         chunks: deque[bytes] = deque()
         held = 0
         dropped = 0
+        # The first non-zero byte dropped past the head (``ForwardTail.gap_nonzero``).
+        # The head is whole by the time a chunk is dropped: the chunks after it hold
+        # ``keep`` bytes, as many as the head takes at most.
+        gap_nonzero: int | None = None
+
+        def drop(gone: bytes) -> None:
+            nonlocal dropped, gap_nonzero
+            at = members_end + dropped
+            dropped += len(gone)
+            if gap_nonzero is None:
+                rest = gone[max(0, members_end + len(head) - at) :]
+                stripped = rest.lstrip(b"\x00")
+                if stripped:
+                    gap_nonzero = at + len(gone) - len(stripped)
+
         while chunk := self.source.read(_READ_CHUNK):
             if head_cap is not None and len(head) < head_cap:
                 head += chunk[: head_cap - len(head)]
@@ -1520,13 +1540,13 @@ class LocalHeaderWalk:
             while (
                 keep is not None and len(chunks) > 1 and held - len(chunks[0]) >= keep
             ):
-                gone = len(chunks.popleft())
-                held -= gone
-                dropped += gone
+                gone = chunks.popleft()
+                held -= len(gone)
+                drop(gone)
         if keep is not None and held > keep:
             cut = held - keep
+            drop(chunks[0][:cut])
             chunks[0] = chunks[0][cut:]
-            dropped += cut
         data = b"".join(chunks)
         chunks.clear()
         return ForwardTail(
@@ -1539,6 +1559,7 @@ class LocalHeaderWalk:
             data=data,
             # Only needed when the tail does not reach back to the members.
             head=bytes(head) if dropped else b"",
+            gap_nonzero=gap_nonzero,
         )
 
 
@@ -1658,6 +1679,10 @@ class ForwardTail:
     data: bytes
     #: The bytes from ``members_end`` when the bound dropped some; empty otherwise.
     head: bytes = b""
+    #: Stream offset of the first non-zero byte the bound dropped past the head,
+    #: or ``None`` when all of those were zeros: the trailing-data scan's answer
+    #: there (:meth:`first_nonzero`).
+    gap_nonzero: int | None = None
 
     @property
     def dropped(self) -> int:
@@ -1701,6 +1726,37 @@ class ForwardTail:
                 out[lo - offset : hi - offset] = kept[lo - at : hi - at]
         return bytes(out)
 
+    def first_nonzero(self, offset: int, limit: int) -> int | None:
+        """How far past stream ``offset`` the first non-zero byte is, looking at most
+        ``limit`` bytes and no further than the end of the stream; ``None`` when
+        those are all zeros. The scan a file read runs after the archive's end.
+
+        ``offset`` is a held one (:meth:`holds`): in the head, or in the data. The
+        bytes the bound dropped between the two are answered by the first non-zero
+        byte among them (:attr:`gap_nonzero`)."""
+        stop = min(offset + limit, self.size)
+        if offset >= stop:
+            return None
+        data_from = offset
+        if offset < self.start:
+            head_end = self.members_end + len(self.head)
+            assert self.members_end <= offset <= head_end, "the offset is held"
+            part = self.head[offset - self.members_end : stop - self.members_end]
+            stripped = part.lstrip(b"\x00")
+            if stripped:
+                return len(part) - len(stripped)
+            gap = self.gap_nonzero
+            if gap is not None and gap < stop:
+                return gap - offset
+            data_from = self.start
+        if data_from >= stop:
+            return None
+        part = self.data[data_from - self.start : stop - self.start]
+        stripped = part.lstrip(b"\x00")
+        if stripped:
+            return data_from - offset + len(part) - len(stripped)
+        return None
+
     def held_from(self, offset: int) -> BinaryIO | None:
         """The bytes from stream ``offset`` to the end of the stream, read forward,
         or ``None`` when this tail does not hold all of them.
@@ -1733,7 +1789,9 @@ class ForwardTail:
         needs none of its fields and stands in for it as it does for a file read
         that finds the ZIP64 record damaged. Either one in bytes the bound dropped is
         a ``ResourceLimitError``, with no stand-in: higher listing limits keep those
-        bytes, and the pass then reads the record a file read reads.
+        bytes, and the pass then reads the record a file read reads. So is a classic
+        end record, its declared comment or the ZIP64 locator's place before it that
+        runs into those bytes, which :meth:`read_at` would read as zeros.
 
         Behind more bytes than the search window, the end record is stepped to from
         the directory right after the members while the step stays in the kept
@@ -1771,6 +1829,11 @@ class ForwardTail:
                 )
                 if error is not None:
                     raise error
+        if found is not None:
+            # Before anything reads the bytes around it. ``find_end_record`` finds
+            # the same record (``locate_end_record`` runs these two steps).
+            (comment_declared,) = struct.unpack_from("<H", found[1], 20)
+            self._refuse_unheld_end_record(found[0], comment_declared)
         unseen = None
         if found is not None:
             unseen = self._unseen_zip64_record(found[0])
@@ -1799,6 +1862,19 @@ class ForwardTail:
         if end.cd_size and not self.holds(end.cd_start, end.cd_size):
             self._refuse_unseen("ZIP central directory", end.cd_start)
         return end
+
+    def _refuse_unheld_end_record(
+        self, eocd_offset: int, comment_declared: int
+    ) -> None:
+        """Refuse the end record at ``eocd_offset`` when any byte the end-record
+        parse reads around it is one the bound dropped: the ZIP64 locator's place
+        before it, the record, and its declared comment. :meth:`read_at` reads those
+        as zeros, which would parse as a record with other fields, an empty directory
+        among them, or a comment of zeros."""
+        start = max(self.members_end, eocd_offset - ZIP64_LOCATOR_SIZE)
+        end = eocd_offset + EOCD_SIZE + comment_declared
+        if eocd_offset >= self.members_end and not self.holds(start, end - start):
+            self._refuse_unseen(_END_RECORD, eocd_offset)
 
     def _unseen_zip64_record(self, eocd_offset: int) -> int | None:
         """Where a ZIP64 locator names a record in bytes this tail does not hold, or
