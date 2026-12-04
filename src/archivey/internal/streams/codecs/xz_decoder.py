@@ -2161,7 +2161,10 @@ class _XzSegmentResume:
                 break
             if end <= self._verified_to:
                 continue
-            if start != STREAM_HEADER_SIZE:
+            # A block with no output gives no point: the next block with output
+            # starts at the same offset, and one point per offset keeps every
+            # pass's points the same.
+            if start != STREAM_HEADER_SIZE and decoded_end > self._verified_out:
                 self._points.append((self._verified_out, self._source(start)))
             if self._runs and decoded_end > self._verified_out:
                 self._checked.append((self._verified_out, decoded_end))

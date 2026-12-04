@@ -1007,7 +1007,8 @@ def _plain_block(data: bytes) -> bytes:
     clean, an index walk reads through it as one-byte MBIs."""
     head = b"\x02\x00\x21\x01\x00\x00\x00\x00"
     header = head + struct.pack("<I", zlib.crc32(head))
-    lz = b"\x01" + (len(data) - 1).to_bytes(2, "big") + data + b"\x00"
+    lz = b"\x01" + (len(data) - 1).to_bytes(2, "big") + data if data else b""
+    lz += b"\x00"
     body = header + lz
     return body + bytes(-len(body) % 4) + struct.pack("<I", zlib.crc32(data))
 
@@ -1118,7 +1119,7 @@ def _plain_stream(pieces: list[bytes]) -> tuple[bytes, list[int]]:
         starts.append(len(out))
         block = _plain_block(piece)
         out += block
-        unpadded = 12 + 3 + len(piece) + 1 + 4
+        unpadded = 12 + (3 + len(piece) if piece else 0) + 1 + 4
         records.append((unpadded, len(piece)))
     index = bytearray(b"\x00" + _mbi(len(records)))
     for unpadded, size in records:
@@ -1222,3 +1223,22 @@ def test_the_fallback_check_order_skips_a_check_liblzma_cannot_run() -> None:
     order = segments_module._xz_check_order(_reader(blob), 40, walks)
     assert 0x02 not in order
     assert order == [lzma.CHECK_CRC64, lzma.CHECK_CRC32, lzma.CHECK_SHA256]
+
+
+def test_a_segment_with_an_empty_block_reads_again_after_a_seek_back() -> None:
+    """K7: an empty block between two blocks with output gives no seek point of
+    its own, so a second pass emits the same points as the first."""
+    pieces = [bytes([0x41 + i]) * 50 for i in range(5)]
+    pieces.insert(3, b"")
+    blob, starts = _plain_stream(pieces)
+    damaged = _flipped(blob, starts[0] + 20)
+    state, _ = _state()
+    segment = find_next_segment(
+        state, XZ_SEGMENTS, _reader(damaged), after_bit=8 * starts[0], number=2
+    )
+    assert segment is not None
+    want = b"".join(pieces[1:])
+    with open_segment(XZ_SEGMENTS, io.BytesIO(damaged), segment, _config()) as seg:
+        assert seg.read() == want
+        seg.seek(0)
+        assert seg.read() == want
