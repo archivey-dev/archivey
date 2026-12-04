@@ -42,18 +42,28 @@ state cannot be kept or copied.
 (bzip2 one block at a time), never an accelerator, which decodes a whole stream from
 its start; ``process_isolation`` applies as for any decode.
 
-Only bzip2 is here (:data:`BZIP2_SEGMENTS`). A codec whose stream stores where its next
-unit starts (the xz index, a BGZF member size) adds that structure step with its own
-PR; so does the rule that a failed unit's size field is a hint, not a known offset.
+**Codecs.** bzip2 (:data:`BZIP2_SEGMENTS`) and xz (:data:`XZ_SEGMENTS`). xz stores
+where its units start: a codec that does (:class:`StructuredCodec`) is asked first for
+the unit after the failed one (the xz index), and that unit is trial-decoded as a found
+candidate is; when it fails, the jump is dropped and the search runs from the failed
+unit (design §2, step 1). The same structure gives a segment's ``decoded_start``
+(design §4): an index whose CRC-32 passes and whose stream header lies where its sizes
+put it, or the failed block's header sizes when they land on the segment found. A size
+no check covers is never an offset. Codecs whose structure is only a hint (BGZF, lzip,
+zstd) come with their own PRs.
 """
 
 from __future__ import annotations
 
+import io
+import lzma
+import struct
+import zlib
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, cast, runtime_checkable
 
-from archivey.exceptions import CorruptionError, ResourceLimitError
+from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.internal.overrides import override
 from archivey.internal.salvage import ARCHIVE_LAYER, WINDOW_SIZE
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -73,6 +83,22 @@ from archivey.internal.streams.codecs.framed_decoder import (
     BlockState,
     FramedDecoder,
 )
+from archivey.internal.streams.codecs.xz_decoder import (
+    _XZ_STREAM_MAGIC,
+    STREAM_HEADER_SIZE,
+    IndexWalks,
+    XzBlockStart,
+    XzDecoder,
+    _block_filters,
+    _check_size,
+    _decode_mbi,
+    _index_end,
+    _read_xz_index_backwards,
+    _round_up_4,
+    _XzBlockBounds,
+    decode_one_block,
+    xz_filters_off,
+)
 from archivey.internal.streams.decompressor_stream import (
     Decoder,
     DecompressorStream,
@@ -88,8 +114,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BZIP2_SEGMENTS",
+    "XZ_SEGMENTS",
     "SegmentCodec",
     "StreamSegment",
+    "StructuredCodec",
     "Trial",
     "find_next_segment",
     "open_segment",
@@ -139,8 +167,12 @@ class StreamSegment:
     and decodes as a stream from its start. ``decoded_start``: the offset of its first
     byte in the decoded stream, or ``None`` when the decoded size of the bytes lost
     before it is not known (always, for bzip2: block sizes are not stored).
-    ``every_unit_checked``: each of its units carries a data check.
-    ``sizes_stored``: each of its units stores its decoded size."""
+    ``every_unit_checked``: each of its units in the stream it starts in carries a
+    data check. ``sizes_stored``: its first unit stores its decoded size (where a
+    later unit's size is needed, it is read from that unit's own header). A segment
+    runs on into the streams after that one, which the search did not read:
+    the flags say nothing of them, and the segment's ``CheckedSpans`` (its
+    ``DecompressorStream.checked_spans``) cover only the output a check passed."""
 
     number: int
     compressed_start: int
@@ -191,12 +223,15 @@ class SegmentCodec(Protocol):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         input_end: int | None = None,
+        memo: dict[str, Any] | None = None,
     ) -> Trial:
         """Decode the unit whose header is at input bit ``bit`` to its end, reading at
         most ``max_input`` bytes, and say whether it passes its check. Its output goes
         to ``draw`` as it is decoded, a unit that fails its check included.
         ``input_end``, when known, is where the input ends: the trial ends its input
-        there without a read the budget would have to pay for."""
+        there without a read the budget would have to pay for. ``memo``: what the
+        codec keeps for the input's layer across searches
+        (``SalvageState.structures``); ``None`` keeps nothing."""
         ...
 
     def open(
@@ -204,6 +239,49 @@ class SegmentCodec(Protocol):
     ) -> BinaryIO:
         """The decoded bytes of ``segment``, from its first byte, read from the
         seekable codec input ``source``."""
+        ...
+
+
+@runtime_checkable
+class StructuredCodec(SegmentCodec, Protocol):
+    """A :class:`SegmentCodec` whose stream stores where its units start and what
+    they decode to (the xz index, block header sizes): :func:`find_next_segment`
+    asks it first, and asks it for the decoded offset of a segment it finds."""
+
+    def jump(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        *,
+        max_input: int | None,
+        draw: Callable[[int], None] | None,
+        config: StreamConfig,
+        memo: dict[str, Any],
+    ) -> tuple[Trial, int | None] | None:
+        """The trial of the unit the stream's structure puts after the unit that
+        failed at ``failed_byte``, and the decoded offset the structure gives it;
+        ``None`` when the structure does not say. ``memo`` is kept for the input's
+        layer across its searches (``SalvageState.structures``): the structure is
+        read once there, not once per search."""
+        ...
+
+    def decoded_start(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        failed_decoded: int | None,
+        found_start: int,
+        token: Hashable,
+        memo: dict[str, Any],
+    ) -> int | None:
+        """The decoded offset of a segment found at ``found_start`` by the search,
+        when a field a check covers gives it (design §4); else ``None``."""
+        ...
+
+    def segment_flags(
+        self, read_at: Callable[[int, int], bytes], start: int, token: Hashable
+    ) -> tuple[bool, bool]:
+        """``(every_unit_checked, sizes_stored)`` for the segment starting there."""
         ...
 
 
@@ -218,6 +296,7 @@ def find_next_segment(
     volume_index: int | None = None,
     draw: Callable[[int], None] | None = None,
     config: StreamConfig | None = None,
+    failed_decoded: int | None = None,
 ) -> StreamSegment | None:
     """The next segment of the codec's input after the unit that failed at
     ``after_bit``, or ``None`` when no unit passes before the input ends or the
@@ -230,6 +309,16 @@ def find_next_segment(
     0. ``number`` is the number the segment found gets. ``draw`` counts a trial's
     output toward the listing's decoded bytes and may raise a limit error, which this
     raises. ``config`` gives the trial its decoder limits and process isolation.
+    ``failed_decoded``: the offset in the decoded stream where the failed unit's
+    output starts, when known (``DecompressorStream.damaged_unit_offset`` plus the
+    failed segment's ``decoded_start``); a codec whose units store their sizes turns
+    it into the next segment's ``decoded_start`` (design §4).
+
+    A codec whose stream stores where its units start (:class:`StructuredCodec`:
+    the xz index) is asked first where the unit after the failed one is: when the
+    unit there passes its trial, it starts the segment, at the decoded offset the
+    structure gives, and nothing is searched. When it fails, the jump is dropped and
+    the search runs from the failed unit as for any codec (design §2, step 1).
     """
     from archivey.internal.config import StreamConfig
 
@@ -276,8 +365,47 @@ def find_next_segment(
                 undecodable=codec.unit,
             )
 
+    def found(
+        compressed_start: int, token: Hashable, decoded: int | None
+    ) -> StreamSegment:
+        skipped(compressed_start)
+        if decoded is None and isinstance(codec, StructuredCodec) and after_bit >= 0:
+            decoded = codec.decoded_start(
+                read_at, failed_byte, failed_decoded, compressed_start, token, memo
+            )
+        checked, sizes = codec.every_unit_checked, codec.sizes_stored
+        if isinstance(codec, StructuredCodec):
+            checked, sizes = codec.segment_flags(read_at, compressed_start, token)
+        return StreamSegment(
+            number=number,
+            compressed_start=compressed_start,
+            start=token,
+            decoded_start=decoded,
+            every_unit_checked=checked,
+            sizes_stored=sizes,
+        )
+
+    memo = state.structures.setdefault((layer, volume_index), {})
     if state.limit_reached:
         return None
+    if isinstance(codec, StructuredCodec) and after_bit >= 0:
+        jumped = codec.jump(
+            read_at,
+            failed_byte,
+            max_input=state.remaining_bytes(),
+            draw=draw,
+            config=config,
+            memo=memo,
+        )
+        if jumped is not None:
+            trial, decoded = jumped
+            state.spend(trial.fed)
+            if trial.start is not None:
+                return found(*trial.start, decoded)
+            if trial.limit_reached:
+                limit()
+                return None
+            state.trial_work += trial.work
     window = _FIRST_WINDOW
     while True:
         left = state.remaining_bytes()
@@ -302,19 +430,11 @@ def find_next_segment(
                 draw=draw,
                 config=config,
                 input_end=input_end,
+                memo=memo,
             )
             state.spend(trial.fed)
             if trial.start is not None:
-                compressed_start, token = trial.start
-                skipped(compressed_start)
-                return StreamSegment(
-                    number=number,
-                    compressed_start=compressed_start,
-                    start=token,
-                    decoded_start=None,
-                    every_unit_checked=codec.every_unit_checked,
-                    sizes_stored=codec.sizes_stored,
-                )
+                return found(*trial.start, None)
             if trial.limit_reached:
                 limit()
                 return None
@@ -372,6 +492,7 @@ class _Bzip2Segments:
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         input_end: int | None = None,
+        memo: dict[str, Any] | None = None,
     ) -> Trial:
         """Decode the block at ``bit``, once its header passes :func:`_plausible_block`
         (no decoder is built for one that does not). A block that follows a stream
@@ -662,3 +783,566 @@ class _SegmentDecoder(FramedDecoder):
 
 
 BZIP2_SEGMENTS: SegmentCodec = _Bzip2Segments()
+
+
+# -- xz -----------------------------------------------------------------------------------
+
+# The LZMA2 filter flags that end every block header liblzma writes or reads: filter ID
+# 0x21, one property byte (the dictionary, at most 40).
+_LZMA2_FLAGS = b"\x21\x01"
+# The most bytes from a block header's start to its LZMA2 filter flags: the size byte,
+# the flags, both sizes (nine bytes each at most) and up to three filters before LZMA2.
+_XZ_FILTERS_REACH = 40
+_XZ_CHECKS_TRIED = (lzma.CHECK_CRC64, lzma.CHECK_CRC32, lzma.CHECK_SHA256)
+
+
+class _XzSegments:
+    """xz's segments: blocks found by their header (anchored on the LZMA2 filter
+    flags, at any byte, checked by the header's CRC-32) and stream headers, checked by
+    the block's check and the sizes its header stores, decoded behind a synthetic
+    stream header (:class:`XzBlockStart`). The index, when intact, is the structure
+    step: it says where the block after the failed one starts and its decoded offset
+    (design §3 and §4)."""
+
+    name = "xz"
+    unit = "xz block"
+    # A header's CRC ends within 64 bytes of its start (``_XZ_FILTERS_REACH`` to the
+    # filter flags, three bytes of them, padding, four bytes of CRC).
+    header_bytes = 64
+    every_unit_checked = True
+    sizes_stored = False
+
+    def candidates(self, data: bytes, first_bit: int, end_bit: int) -> list[int]:
+        first = -(-first_bit // 8)
+        end = -(-end_bit // 8)
+        found: set[int] = set()
+        at = data.find(_XZ_STREAM_MAGIC, first)
+        while 0 <= at < end:
+            if _stream_header_check(data[at : at + STREAM_HEADER_SIZE]) is not None:
+                found.add(at)
+            at = data.find(_XZ_STREAM_MAGIC, at + 1)
+        at = data.find(_LZMA2_FLAGS, first + 2)
+        while at >= 0 and at - 2 < end:
+            if at + 2 < len(data) and data[at + 2] <= 40:
+                for start in range(
+                    max(first, at - _XZ_FILTERS_REACH), min(at - 1, end)
+                ):
+                    if _block_header_at(data, start, at) is not None:
+                        found.add(start)
+            at = data.find(_LZMA2_FLAGS, at + 1)
+        return [8 * byte for byte in sorted(found)]
+
+    def trial(
+        self,
+        read_at: Callable[[int, int], bytes],
+        bit: int,
+        *,
+        max_input: int | None,
+        draw: Callable[[int], None] | None,
+        config: StreamConfig,
+        input_end: int | None = None,
+        memo: dict[str, Any] | None = None,
+    ) -> Trial:
+        # The layer's size, which ``input_end`` gives when the search window
+        # reaches the end, is in the layer's memo (``_layer_size``).
+        del input_end
+        return self._try(
+            read_at,
+            bit // 8,
+            None,
+            max_input=max_input,
+            draw=draw,
+            config=config,
+            memo={} if memo is None else memo,
+        )
+
+    def _try(
+        self,
+        read_at: Callable[[int, int], bytes],
+        start: int,
+        check: int | None,
+        *,
+        max_input: int | None,
+        draw: Callable[[int], None] | None,
+        config: StreamConfig,
+        memo: dict[str, Any],
+    ) -> Trial:
+        """Decode the unit at byte ``start`` (a stream header and its first block, or
+        a block) to the end of its first block. ``check``: the check type the
+        structure gives; else the order :func:`_xz_check_order` gives, each tried
+        until one verifies (design §3, "xz check type").
+
+        What the header check and the check-type evidence read counts in ``fed``, as
+        the block's own input does, and stops at ``max_input``. A block whose stored
+        size ends it past the input's end cannot pass: it fails as a candidate, and
+        does not count against the search budget's limit."""
+        counted = _CountedReads(read_at, max_input)
+        try:
+            walks = _index_walks(counted, memo)
+            head: bytes | None = None
+            block = start
+            stream_check = _stream_header_check(counted(start, STREAM_HEADER_SIZE))
+            if stream_check is not None:
+                head = read_at(start, STREAM_HEADER_SIZE)
+                block = start + STREAM_HEADER_SIZE
+                check = stream_check
+            parsed = _read_block_header(counted, block)
+            if parsed is None:
+                return Trial(None, counted.used, work=counted.used)
+            header_size, compressed, _uncompressed = parsed
+            if compressed is not None:
+                data_end = block + header_size + compressed
+            else:
+                data_end = _lzma2_end(counted, block + header_size, max_input)
+                if data_end is None:
+                    return Trial(None, counted.used, work=counted.used)
+            padded = data_end + (-(data_end - block) % 4)
+            order = (
+                [check]
+                if check is not None
+                else _xz_check_order(counted, padded, walks)
+            )
+        except _ReadBudgetSpent:
+            return Trial(None, counted.used, limit_reached=True, work=counted.used)
+        fed = counted.used
+        work = fed
+        decoder_work = (
+            _ISOLATED_DECODER_WORK if config.natives.isolated else _DECODER_WORK
+        )
+        size = _layer_size(counted, memo)
+        for kind in order:
+            if padded + _check_size(kind) > size:
+                continue
+            need = padded + _check_size(kind) - start
+            if max_input is not None and fed + need > max_input:
+                return Trial(None, fed, limit_reached=True, work=work)
+            verdict, used, _out = decode_one_block(
+                read_at,
+                block,
+                data_end,
+                kind,
+                limits=config.decoder_limits,
+                natives=config.natives,
+                head=head,
+                draw=draw,
+            )
+            fed += used
+            work += used + decoder_work
+            if verdict == "pass":
+                token = None if head is not None else XzBlockStart(kind, walks)
+                return Trial((start, token), fed, work=work)
+            if verdict == "data":
+                break
+        return Trial(None, fed, work=work)
+
+    def jump(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        *,
+        max_input: int | None,
+        draw: Callable[[int], None] | None,
+        config: StreamConfig,
+        memo: dict[str, Any],
+    ) -> tuple[Trial, int | None] | None:
+        # The index walk reads the input's end once per layer; it counts as searched
+        # and stops at the budget, as a trial's reads do.
+        counted = _CountedReads(read_at, max_input)
+        try:
+            blocks = _xz_index(counted, memo)
+        except _ReadBudgetSpent:
+            return Trial(None, counted.used, limit_reached=True), None
+        target = _index_next(blocks, failed_byte) if blocks else None
+        if target is None:
+            return (Trial(None, counted.used), None) if counted.used else None
+        start, check, decoded = target
+        left = None if max_input is None else max_input - counted.used
+        trial = self._try(
+            read_at, start, check, max_input=left, draw=draw, config=config, memo=memo
+        )
+        return replace(trial, fed=trial.fed + counted.used), decoded
+
+    def decoded_start(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        failed_decoded: int | None,
+        found_start: int,
+        token: Hashable,
+        memo: dict[str, Any],
+    ) -> int | None:
+        """From the index, when it puts a block (or a stream's first block) where the
+        segment starts; else from the failed block's header, when it passes its
+        CRC-32, stores both sizes, and its compressed size lands on the segment's
+        start (design §4, "xz, index lost")."""
+        blocks = _xz_index(read_at, memo)
+        if blocks:
+            first_block = found_start + (STREAM_HEADER_SIZE if token is None else 0)
+            for block in blocks:
+                if block.compressed_start == first_block:
+                    return block.decompressed_start
+        if failed_decoded is None or not isinstance(token, XzBlockStart):
+            return None
+        parsed = _read_block_header(read_at, failed_byte)
+        if parsed is None:
+            return None
+        header_size, compressed, uncompressed = parsed
+        if compressed is None or uncompressed is None:
+            return None
+        end = failed_byte + header_size + compressed
+        end += -(end - failed_byte) % 4 + _check_size(token.check)
+        return failed_decoded + uncompressed if end == found_start else None
+
+    def segment_flags(
+        self, read_at: Callable[[int, int], bytes], start: int, token: Hashable
+    ) -> tuple[bool, bool]:
+        """Checked: the check type of the stream the segment starts in is one
+        liblzma runs. Sizes: its first block's header stores both sizes. Later
+        streams the segment runs on into are not read here (:class:`StreamSegment`)."""
+        block = start
+        if isinstance(token, XzBlockStart):
+            check = token.check
+        else:
+            check = _stream_header_check(read_at(start, STREAM_HEADER_SIZE)) or 0
+            block += STREAM_HEADER_SIZE
+        parsed = _read_block_header(read_at, block)
+        sizes = parsed is not None and None not in parsed[1:]
+        checked = check != lzma.CHECK_NONE and lzma.is_check_supported(check)
+        return checked, sizes
+
+    def open(
+        self,
+        source: BinaryIO,
+        segment: StreamSegment,
+        config: StreamConfig,
+        *,
+        repeat_verdict: bool = True,
+    ) -> BinaryIO:
+        from archivey.internal.streams.codecs import Codec
+        from archivey.internal.streams.codecs.registry import stream_codec
+
+        codec = stream_codec(Codec.XZ)
+        token = segment.start
+        start = token if isinstance(token, XzBlockStart) else None
+        reported: set[int] = set()
+        origin = config.source_origin + segment.compressed_start
+        filters_off = xz_filters_off(config.excluded_methods)
+
+        def make_decoder(point: SeekPoint, inner: BinaryIO) -> Decoder:
+            return XzDecoder.from_point(
+                point,
+                inner,
+                index_enabled=False,
+                # Later streams' blocks are seek points as they decode.
+                walk_blocks=True,
+                collector=config.collector,
+                index_built=lambda: False,
+                limits=config.decoder_limits,
+                reported_checks=reported,
+                natives=config.natives,
+                filters_off=filters_off,
+                origin=origin,
+                segment_start=start,
+            )
+
+        def engine() -> BinaryIO:
+            return DecompressorStream(
+                SlicingStream(source, segment.compressed_start),
+                make_decoder=make_decoder,
+                collector=config.collector,
+                codec_name="xz",
+                owns_inner=True,
+                file_index=False,
+                source_origin=origin,
+            )
+
+        return ArchiveStreamImpl(
+            engine,
+            translate=codec.translate,
+            lazy=False,
+            seekable=True,
+            rewind_warning=None,
+            collector=config.collector,
+            checks_content=codec.checks_content,
+            repeat_verdict=repeat_verdict,
+        )
+
+
+class _ReadBudgetSpent(Exception):
+    """A :class:`_CountedReads` read past its budget."""
+
+
+class _CountedReads:
+    """``read_at`` that counts the bytes it returns (``used``) and raises
+    :class:`_ReadBudgetSpent` on a read once ``limit`` bytes have been returned:
+    a search's structure reads stop at most one read past the search budget."""
+
+    def __init__(self, read_at: Callable[[int, int], bytes], limit: int | None) -> None:
+        self._read_at = read_at
+        self._limit = limit
+        self.used = 0
+
+    def __call__(self, offset: int, size: int) -> bytes:
+        if self._limit is not None and self.used >= self._limit:
+            raise _ReadBudgetSpent
+        data = self._read_at(offset, size)
+        self.used += len(data)
+        return data
+
+
+def _stream_header_check(data: bytes) -> int | None:
+    """The check ID of the xz stream header ``data`` starts with, when its magic,
+    reserved bits and CRC-32 pass."""
+    if len(data) < STREAM_HEADER_SIZE or data[:6] != _XZ_STREAM_MAGIC:
+        return None
+    flags = data[6:8]
+    if flags[0] or flags[1] & 0xF0:
+        return None
+    if zlib.crc32(flags) != struct.unpack_from("<I", data, 8)[0]:
+        return None
+    return flags[1]
+
+
+def _block_header_at(data: bytes, start: int, lzma2_at: int) -> bytes | None:
+    """The block header at ``start`` of ``data`` whose LZMA2 filter flags are at
+    ``lzma2_at``: its size byte ends it at the first 4-byte boundary after them
+    (zero padding between), its CRC-32 passes, and its filter chain parses and ends
+    in LZMA2 (design §3, "xz block finder")."""
+    size = (data[start] + 1) * 4
+    crc_at = start + size - 4
+    flags_end = lzma2_at + 3
+    if not 0 <= crc_at - flags_end < 4 or start + size > len(data):
+        return None
+    header = data[start : start + size]
+    if zlib.crc32(header[:-4]) != struct.unpack_from("<I", header, size - 4)[0]:
+        return None
+    try:
+        chain = _block_filters(header)
+    except ArchiveyError:
+        return None
+    if not chain or chain[-1][0] != lzma.FILTER_LZMA2:
+        return None
+    return header
+
+
+def _read_block_header(
+    read_at: Callable[[int, int], bytes], start: int
+) -> tuple[int, int | None, int | None] | None:
+    """The block header at ``start``: ``(its size, compressed size, uncompressed
+    size)``, the sizes ``None`` where it stores none; ``None`` when there is no
+    header there whose CRC-32 passes and whose chain ends in LZMA2."""
+    first = read_at(start, 1)
+    if not first or first[0] == 0:
+        return None
+    size = (first[0] + 1) * 4
+    header = read_at(start, size)
+    if len(header) < size:
+        return None
+    if zlib.crc32(header[:-4]) != struct.unpack_from("<I", header, size - 4)[0]:
+        return None
+    try:
+        chain = _block_filters(header)
+        flags = header[1]
+        pos = 2
+        sizes: list[int | None] = []
+        for bit in (0x40, 0x80):
+            if flags & bit:
+                value, used = _decode_mbi(iter(header[pos : pos + 9]), "block header")
+                sizes.append(value)
+                pos += used
+            else:
+                sizes.append(None)
+    except ArchiveyError:
+        return None
+    if not chain or chain[-1][0] != lzma.FILTER_LZMA2:
+        return None
+    return size, sizes[0], sizes[1]
+
+
+def _lzma2_end(
+    read_at: Callable[[int, int], bytes], pos: int, limit: int | None
+) -> int | None:
+    """Where the LZMA2 data from ``pos`` ends, after its 0x00 end marker, walked from
+    its chunk headers (as :class:`_XzBlockWalker` does); ``None`` at a control byte
+    LZMA2 does not define, at the input's end, or past ``limit`` bytes."""
+    start = pos
+    while limit is None or pos - start <= limit:
+        head = read_at(pos, 6)
+        if not head:
+            return None
+        control = head[0]
+        if control == 0:
+            return pos + 1
+        if len(head) < 6:
+            return None
+        if control in (1, 2):
+            pos += 3 + int.from_bytes(head[1:3], "big") + 1
+        elif control >= 0x80:
+            header = 6 if control >= 0xC0 else 5
+            pos += header + int.from_bytes(head[3:5], "big") + 1
+        else:
+            return None
+    return None
+
+
+def _xz_check_order(
+    read_at: Callable[[int, int], bytes], padded: int, walks: IndexWalks
+) -> list[int]:
+    """The check types to try for a block whose data (with its padding) ends at
+    ``padded``, when no stream header gives it: each type whose check size puts a block
+    header that passes its CRC-32, or an index that parses, right after it. Only when
+    none does (the next header is damaged or lost), the file's first stream header's
+    type when liblzma runs it, then CRC-64, CRC-32 and SHA-256: each type tried decodes
+    the block again, so the fallback types are tried only without that evidence.
+    ``CHECK_NONE`` only when a header or index follows at distance 0: it verifies
+    nothing, so the distance is its only evidence (design §3)."""
+    order: list[int] = []
+    for kind in (lzma.CHECK_NONE, *_XZ_CHECKS_TRIED):
+        at = padded + _check_size(kind)
+        if _read_block_header(read_at, at) is not None or (
+            read_at(at, 1) == b"\x00"
+            and _index_end(read_at, at, kind, walks) is not None
+        ):
+            order.append(kind)
+    if order:
+        return order
+    first = _stream_header_check(read_at(0, STREAM_HEADER_SIZE))
+    for kind in (first, *_XZ_CHECKS_TRIED):
+        if (
+            kind is not None
+            and kind != lzma.CHECK_NONE
+            and lzma.is_check_supported(kind)
+            and kind not in order
+        ):
+            order.append(kind)
+    return order
+
+
+def _input_size(read_at: Callable[[int, int], bytes]) -> int:
+    """The size of the input ``read_at`` reads, by bisection on one-byte reads."""
+    low, step = 0, 1 << 20
+    while read_at(low + step - 1, 1):
+        low += step
+        step *= 2
+    high = low + step - 1  # no byte here
+    while low < high:
+        mid = (low + high) // 2
+        if read_at(mid, 1):
+            low = mid + 1
+        else:
+            high = mid
+    return low
+
+
+class _ReadAtIO(io.RawIOBase):
+    """A seekable reader over ``read_at`` for the index walk."""
+
+    def __init__(self, read_at: Callable[[int, int], bytes], size: int) -> None:
+        super().__init__()
+        self._read_at = read_at
+        self._size = size
+        self._pos = 0
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._pos, io.SEEK_END: self._size}
+        self._pos = base[whence] + offset
+        return self._pos
+
+    @override
+    def tell(self) -> int:
+        return self._pos
+
+    @override
+    def read(self, size: int = -1) -> bytes:
+        if size < 0:
+            size = max(0, self._size - self._pos)
+        data = self._read_at(self._pos, size)
+        self._pos += len(data)
+        return data
+
+    @override
+    def readinto(self, buffer: Any) -> int:
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+def _layer_size(read_at: Callable[[int, int], bytes], memo: dict[str, Any]) -> int:
+    """The size of the layer's input, found once per layer (:func:`_input_size`)."""
+    if "size" not in memo:
+        memo["size"] = _input_size(read_at)
+    return memo["size"]
+
+
+def _index_walks(
+    read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+) -> IndexWalks:
+    """The layer's bound on index walks, shared by its searches and its segments'
+    readers (:class:`IndexWalks`)."""
+    if "index_walks" not in memo:
+        memo["index_walks"] = IndexWalks(_layer_size(read_at, memo))
+    return memo["index_walks"]
+
+
+def _xz_index(
+    read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+) -> list[_XzBlockBounds] | None:
+    """Every block the input's xz indexes list, walked back from its end, or ``None``
+    when a footer, index or header on the way does not pass (the bytes moved or the
+    structure is damaged): an index whose CRC-32 passes and whose stream header lies
+    where its sizes put it. Read once per layer and kept in ``memo``."""
+    if "xz_index" in memo:
+        return memo["xz_index"]
+    size = _layer_size(read_at, memo)
+    try:
+        blocks = _read_xz_index_backwards(
+            cast(BinaryIO, _ReadAtIO(read_at, size)), size
+        )
+    except ArchiveyError:
+        blocks = None
+    memo["xz_index"] = blocks
+    return blocks
+
+
+def _index_next(
+    blocks: list[_XzBlockBounds], failed: int
+) -> tuple[int, int | None, int] | None:
+    """Where the unit after the block that starts at ``failed`` starts, its check
+    type (``None`` for a stream header) and its decoded offset, from the index:
+    the next block of the stream, or the next stream's header when the failed block
+    is its stream's last. ``None`` when no indexed block starts at ``failed``, or the
+    walk kept only some blocks and the one after is not among them."""
+    for at, block in enumerate(blocks):
+        if block.compressed_start != failed:
+            continue
+        end = block.compressed_start + _round_up_4(block.unpadded_size)
+        if at + 1 >= len(blocks):
+            return None
+        after = blocks[at + 1]
+        if after.blocks_end == block.blocks_end:
+            if after.compressed_start != end:
+                return None
+            return after.compressed_start, after.check, after.decompressed_start
+        if (
+            end != block.blocks_end
+            or after.decompressed_start != block.stream_decompressed_end
+        ):
+            return None
+        return (
+            after.compressed_start - STREAM_HEADER_SIZE,
+            None,
+            after.decompressed_start,
+        )
+    return None
+
+
+XZ_SEGMENTS: SegmentCodec = _XzSegments()
