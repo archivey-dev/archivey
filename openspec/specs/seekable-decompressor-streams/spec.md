@@ -617,10 +617,11 @@ filled, since a decoder restarted after that fill cannot probe it again, and eve
 decode reports the same state for a block: a CLEAR passed before that layout is known
 SHALL be held and reported once it is known, or at the end with no layout when the table
 never fills. Of the CLEARs before the table first fills, the first 64 SHALL be kept,
-however the input arrives; a later one is not a seek point, except one at the output
-offset of the last CLEAR kept, which SHALL take its place, so that every decode keeps
-the same CLEAR at that offset. A seek SHALL resume
-from the nearest preceding seek point with an empty dictionary and MUST NOT emit
+however the input arrives and wherever a decode restarts (a block's state counts the
+CLEARs before the fill kept up to it); a later one is not a seek point, except one at
+the output offset of the last CLEAR kept, which SHALL take its place, so that every
+decode keeps the same CLEAR at that offset. A seek SHALL resume from the nearest
+preceding seek point with an empty dictionary and MUST NOT emit
 `STREAM_REWIND_REDECOMPRESSES`.
 
 Forward decode SHALL NOT call `seek` on the compressed source: CLEAR bit-block

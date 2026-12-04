@@ -111,7 +111,7 @@ def test_a_backward_seek_restarts_at_a_clear(
     # header's parameters as its state: 16-bit codes, block mode.
     assert 3 < restart.input_offset < len(raw)
     assert 0 < restart.output_offset <= target
-    assert restart.state == (16, True, None)
+    assert restart.state == (16, True, None, None)
 
 
 @pytest.mark.parametrize("config", _ENGINES)
@@ -145,7 +145,7 @@ def test_a_nine_bit_stream_reports_the_same_blocks_however_it_is_read(
             assert stream.read() == data[target:]
     restarted = [r for r in restarts if r is not None]
     assert restarted
-    assert {r.state for r in restarted} == {(9, True, True)}
+    assert {r.state[:3] for r in restarted} == {(9, True, True)}  # type: ignore[index]
 
 
 @pytest.mark.parametrize("config", _ENGINES)
@@ -225,7 +225,7 @@ def test_a_nine_bit_stream_reports_its_clears_with_its_layout(
         assert [(b.input_offset, b.output_offset) for b in first] == every[:64]
     else:
         assert [(b.input_offset, b.output_offset) for b in first] == every
-    assert {b.state for b in first} == {(9, True, widens)}
+    assert {b.state[:3] for b in first} == {(9, True, widens)}  # type: ignore[index]
     assert all(blocks == first for _, blocks in results)
 
 
@@ -306,3 +306,31 @@ def test_a_nine_bit_stream_caps_its_clears_before_the_fill_however_it_is_read(
     every = _all_clears(raw, make)
     assert [(b.input_offset, b.output_offset) for b in first] == every[:64]
     assert all(blocks == first for _, blocks in results)
+
+
+@pytest.mark.parametrize("config", _ENGINES)
+@pytest.mark.parametrize(
+    "tail", [b"", bytes(range(200)) * 2], ids=["unsettled", "settles"]
+)
+def test_a_restart_keeps_the_cap_on_clears_before_the_fill(
+    config: ArchiveyConfig, tail: bytes, restarts: list[BlockStart | None]
+) -> None:
+    """A decoder restarted at an early CLEAR knows how many CLEARs before the fill
+    came before it, so a second pass adds none past the cap (Codex C3)."""
+    raw = _nine_bit_eras([50] * 80, tail)
+    data = b"x" * (50 * 80) + tail
+    with open_stream(
+        io.BytesIO(raw),
+        format=StreamFormat.UNIX_COMPRESS,
+        config=config,
+        seekable=True,
+    ) as stream:
+        assert stream.read() == data
+        stream.seek(151)
+        assert stream.read() == data[151:]
+        stream.seek(3951)
+        assert stream.read() == data[3951:]
+    last = restarts[-1]
+    assert last is not None
+    # CLEAR 64, the last kept before the fill, ends era 64.
+    assert last.output_offset == 50 * 64

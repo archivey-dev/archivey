@@ -78,7 +78,9 @@ class UnixCompressDecompressor:
     the layout is settled, and reports it then, a call or more later, with the layout
     as its state (``None`` for a stream whose table never fills). Of the CLEARs before
     the first fill it keeps the first ``_MAX_CLEARS_BEFORE_FILL``
-    (``_hold_nine_bit_clear``).
+    (``_hold_nine_bit_clear``), and a block's state ends with how many it has kept,
+    this one included (``None`` past the fill), so a decoder restarted there keeps
+    counting.
     """
 
     __slots__ = (
@@ -95,8 +97,8 @@ class UnixCompressDecompressor:
     )
 
     def __init__(self, make: LzwFactory, restart: BlockStart | None) -> None:
-        # Where the last CLEAR (or the header) ended, whether the table has filled
-        # since the stream or the restart began, and the CLEARs kept before that.
+        # Where the last CLEAR (or the header) ended, in this decoder's input, whether
+        # the table has filled since, and the CLEARs kept before the fill.
         self._last_clear = _HEADER_SIZE
         self._filled = False
         self._before_fill = 0
@@ -104,21 +106,21 @@ class UnixCompressDecompressor:
             self._d: LzwDecompressor = make()
         else:
             # The state this decoder's blocks report (``_note_clears``).
-            max_width, block_mode, widens = cast(
-                "tuple[int, bool, bool | None]", restart.state
+            max_width, block_mode, widens, before_fill = cast(
+                "tuple[int, bool, bool | None, int | None]", restart.state
             )
             self._d = make(
                 max_width=max_width, block_mode=block_mode, nine_bit_widens=widens
             )
-            self._last_clear = restart.input_offset
-            # The layout is settled only after a fill: every CLEAR from here is kept.
-            self._filled = widens is not None
+            self._last_clear = 0
+            self._filled = before_fill is None
+            self._before_fill = before_fill or 0
         self._ended = False
         self._error: TruncatedError | None = None
         self._fed = 0
-        # A 9-bit stream's CLEARs, as (input, output) offsets, while its layout is not
-        # known.
-        self._unsettled: list[tuple[int, int]] = []
+        # A 9-bit stream's CLEARs while its layout is not known: input and output
+        # offsets, and the CLEARs kept before the fill (``None`` past it).
+        self._unsettled: list[tuple[int, int, int | None]] = []
         # CLEARs whose padding runs past the input fed so far, then those to report.
         self._pending: list[BlockStart] = []
         self._ready: list[BlockStart] = []
@@ -174,7 +176,7 @@ class UnixCompressDecompressor:
         if params is not None:
             max_width, block_mode = params
             if max_width != _NINE_BITS:
-                state = (max_width, block_mode, None)
+                state = (max_width, block_mode, None, None)
                 self._pending += [BlockStart(i, o, state) for i, o in clears]
             else:
                 for clear in clears:
@@ -182,8 +184,10 @@ class UnixCompressDecompressor:
                 widens = d.nine_bit_widens
                 if widens is not None or (self._ended and d.eof):
                     unsettled = self._unsettled
-                    state = (max_width, block_mode, widens)
-                    self._pending += [BlockStart(i, o, state) for i, o in unsettled]
+                    self._pending += [
+                        BlockStart(i, o, (max_width, block_mode, widens, kept))
+                        for i, o, kept in unsettled
+                    ]
                     unsettled.clear()
         fed = self._fed
         pending = self._pending
@@ -200,18 +204,19 @@ class UnixCompressDecompressor:
         found from the CLEARs' own offsets, so every way of feeding the input keeps
         the same ones."""
         unsettled = self._unsettled
+        i, o = clear
         if not self._filled:
-            self._filled = clear[0] - self._last_clear >= _FILLING_STRETCH_BYTES
-        self._last_clear = clear[0]
+            self._filled = i - self._last_clear >= _FILLING_STRETCH_BYTES
+        self._last_clear = i
         if self._filled:
-            unsettled.append(clear)
+            unsettled.append((i, o, None))
         elif self._before_fill < _MAX_CLEARS_BEFORE_FILL:
-            unsettled.append(clear)
             self._before_fill += 1
-        elif unsettled and unsettled[-1][1] == clear[1]:
+            unsettled.append((i, o, self._before_fill))
+        elif unsettled and unsettled[-1][1] == o:
             # Core keeps the later of two blocks at one output offset; so does every
             # pass, wherever it starts.
-            unsettled[-1] = clear
+            unsettled[-1] = (i, o, self._before_fill)
 
 
 __all__ = ["UnixCompressDecompressor", "UnixCompressHandler"]
