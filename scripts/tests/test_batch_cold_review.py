@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 import urllib.error
 from pathlib import Path
@@ -65,22 +66,63 @@ def pr(*labels: str, draft: bool = False, title: str = "Fix a thing") -> dict:
     }
 
 
+LABEL = "cold-review: codex"
+
+
 def test_a_ready_deep_pull_request_is_picked():
-    assert batch.select_reason(pr("risk: deep", "ok:opus"), READY, "codex") is None
+    p = pr("risk: deep", "ok:opus", LABEL)
+    assert batch.select_reason(p, READY, "codex") is None
+
+
+def test_only_a_pull_request_with_the_model_s_ready_label_is_picked():
+    """The implementer puts `cold-review: <model>` on once Opus approved; without it
+    nothing is picked, and one model's label does not pick the other."""
+    assert (
+        batch.select_reason(pr("risk: deep", "ok:opus"), READY, "codex")
+        == "no cold-review: codex label"
+    )
+    p = pr("risk: deep", "ok:opus", "cold-review: antigravity")
+    assert batch.select_reason(p, READY, "codex") == "no cold-review: codex label"
+    assert batch.select_reason(p, READY, "antigravity") is None
+
+
+def test_posting_takes_the_ready_label_off(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(batch.subprocess, "run", run)
+    batch.remove_ready_label(7, CODEX)
+    assert calls == [
+        [
+            "gh",
+            "api",
+            "--method",
+            "DELETE",
+            "repos/archivey-dev/archivey/issues/7/labels/cold-review%3A%20codex",
+        ]
+    ]
+
+
+def test_the_round_cap_matches_the_dashboard_s():
+    assert batch.MAX_ROUNDS == dash.COLD_REVIEW_ROUNDS == 3
+    assert batch.ready_label("antigravity") == dash.ready_label("antigravity")
 
 
 def test_what_auto_leaves_out():
-    ready = ("risk: deep", "ok:opus")
+    ready = ("risk: deep", "ok:opus", LABEL)
     cases = {
         "draft": (pr(*ready, draft=True), READY),
         "never merges": (pr(*ready, title="Sweep hub (never merge)"), READY),
-        "not deep": (pr("risk: standard", "ok:opus"), READY),
+        "not deep": (pr("risk: standard", "ok:opus", LABEL), READY),
         "second model waived": (pr(*ready, "second-model: waived"), READY),
         "left to the feature sweep": (pr(*ready, "second-model: sweep"), READY),
         "already read at the sweep": (pr(*ready, "second-model: swept"), READY),
         "already has ok:antigravity": (pr(*ready, "ok:antigravity"), READY),
         "labelled review": (pr(*ready, "review"), READY),
-        "no ok:opus yet": (pr("risk: deep"), READY),
+        "no ok:opus yet": (pr("risk: deep", LABEL), READY),
         "no proof pass yet": (pr(*ready), [OPUS]),
         # Codex's findings were fixed, but no Opus round has approved the fixes yet:
         # ok:opus stays on through the push until the next round closes.
@@ -99,7 +141,7 @@ def test_what_auto_leaves_out():
 
 def test_a_review_of_the_same_head_by_the_same_model_is_skipped():
     marker = {"body": "x\n" + batch.MARKER.format(model="codex", sha=HEAD)}
-    p = pr("risk: deep", "ok:opus")
+    p = pr("risk: deep", "ok:opus", LABEL, "cold-review: antigravity")
     assert (
         batch.select_reason(p, [*READY, marker], "codex")
         == "codex already reviewed this head"
@@ -235,7 +277,7 @@ def test_the_in_agent_job_lives_in_the_main_checkout(tmp_path):
 
 
 def test_two_rechecks_are_still_allowed():
-    p = pr("risk: deep", "ok:opus")
+    p = pr("risk: deep", "ok:opus", LABEL)
     assert batch.select_reason(p, [*READY, *CODEX_ROUNDS[:2]], "codex") is None
 
 
@@ -296,7 +338,7 @@ def test_only_an_anchor_refusal_is_retried_without_inline_comments():
 
 
 def test_no_approving_opus_round_at_all_is_not_ready():
-    reason = batch.select_reason(pr("risk: deep", "ok:opus"), [PROOF], "codex")
+    reason = batch.select_reason(pr("risk: deep", "ok:opus", LABEL), [PROOF], "codex")
     assert reason == "Opus has not approved since codex's last review"
 
 

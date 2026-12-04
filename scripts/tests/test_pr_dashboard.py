@@ -531,16 +531,82 @@ def test_the_label_window_matches_the_query() -> None:
     assert f"UNLABELED_EVENT], last: {dash.LABEL_WINDOW})" in dash.QUERY
 
 
-def test_the_cold_review_queue_lists_deep_prs_opus_approved_but_no_second_model() -> (
-    None
-):
-    ready = node(1, labels=("risk: deep", "ok:opus"))
-    in_loop = node(2, labels=("risk: deep", "ok:opus", "review"))
-    no_opus = node(3, labels=("risk: deep",))
-    done = node(4, labels=("risk: deep", "ok:opus", "ok:codex"))
-    swept = node(5, labels=("risk: deep", "ok:opus", dash.SWEEP_LABEL))
-    rows = dash.summarize_all([ready, in_loop, no_opus, done, swept])
-    assert [r.number for r in dash.cold_review_queue(rows)] == [1]
+CODEX_READY = "cold-review: codex"
+AG_READY = "cold-review: antigravity"
+
+
+def test_the_cold_review_queue_lists_each_model_s_labelled_prs() -> None:
+    codex = node(1, labels=("risk: deep", "ok:opus", CODEX_READY))
+    both = node(2, labels=("risk: deep", "ok:opus", CODEX_READY, AG_READY))
+    unlabelled = node(3, labels=("risk: deep", "ok:opus"))
+    rows = dash.summarize_all([codex, both, unlabelled])
+    queue = dash.cold_review_queue(rows)
+    assert {m: [r.number for r in q] for m, q in queue.items()} == {
+        "codex": [1, 2],
+        "antigravity": [2],
+    }
     text = dash.render(rows, "x")
-    assert "## Cold review queue (1)" in text
+    assert "## Cold review queue (2)" in text
     assert "batch_cold_review.py" in text  # the paste prompt
+
+
+def test_a_push_after_the_ready_label_takes_it_off() -> None:
+    """The label means "this head is ready": a commit after it went on (the node's
+    commits are dated 11-20 to 11-24) makes it stale."""
+    stale = node(labels=(CODEX_READY,), labeled=[(CODEX_READY, "2026-11-23T12:00:00Z")])
+    assert dash.label_changes(stale) == [("remove", CODEX_READY)]
+    fresh = node(labels=(CODEX_READY,), labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")])
+    assert dash.label_changes(fresh) == []
+
+
+def test_the_model_s_review_after_the_ready_label_takes_it_off() -> None:
+    """Backstop for a review posted without `gh`, where the script cannot take it off."""
+    reviews = [review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")]
+    done = node(
+        labels=(CODEX_READY,),
+        reviews=reviews,
+        labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")],
+    )
+    assert dash.label_changes(done) == [("remove", CODEX_READY)]
+    # Another model's review leaves it on.
+    reviews = [
+        review("Antigravity", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
+    ]
+    other = node(
+        labels=(CODEX_READY,),
+        reviews=reviews,
+        labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")],
+    )
+    assert dash.label_changes(other) == []
+
+
+def test_after_three_rounds_the_label_comes_off_and_the_maintainer_decides() -> None:
+    rounds = [
+        review("Codex", "🔄 Request Changes", SHAS[4], f"2026-11-2{n}T00:00:00Z")
+        for n in (1, 2, 3)
+    ]
+    spent = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        reviews=rounds,
+        labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")],
+    )
+    assert dash.label_changes(spent) == [("remove", CODEX_READY)]
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus"), reviews=rounds))
+    assert "rounds" in row.waits
+    # Two rounds: one recheck is still automatic.
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus"), reviews=rounds[:2]))
+    assert "rounds" not in row.waits
+
+
+def test_a_label_with_a_space_is_quoted_in_the_removal_path(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(dash, "_gh", lambda *a, stdin=None: calls.append(a) or "")
+    dash.sync_labels("o/r", 7, [("remove", CODEX_READY)])
+    assert calls == [
+        (
+            "api",
+            "--method",
+            "DELETE",
+            "repos/o/r/issues/7/labels/cold-review%3A%20codex",
+        )
+    ]

@@ -21,17 +21,21 @@ posts one review per pull request from the maintainer's `gh` account, in the sha
 PR dashboard reads (`code-review-skill` §6, "The approval label"): the verdict on the
 first line, the model in bold on the next, pinned to the reviewed commit, one inline
 comment per finding. The dashboard then puts the model's `ok:` label on or takes it
-off; this script never touches labels.
+off; this script only takes its own `READY_LABEL` off.
 
 Pull requests run in sequence, and each review is posted as soon as it is done. When an
 agent run fails (usually a spent quota), the batch stops there; the reviews already
 posted stay, and running the same command again later skips them, because every review
 carries a `MARKER` naming the model and the commit it read.
 
-`--auto` picks the pull requests (`select_reason`): open and not a draft, `risk: deep`,
-`ok:opus` on, the proof pass done, no second model's `ok:` label yet, no
-`second-model: waived`, and nothing that says the code is still moving (`review`
-label, `needs-decision`). Oldest first, so a stack's base goes before its children.
+`--auto` and `--next` pick the pull requests that carry the model's `READY_LABEL`
+(`cold-review: codex`, `cold-review: antigravity`), which the implementer puts on when
+the head is ready for that model's round (`address-review-findings` §7). As guards
+(`select_reason`): open and not a draft, `risk: deep`, `ok:opus` on, an Opus approval
+newer than the model's last review, the proof pass done, no second model's `ok:` label
+yet, no `second-model: waived` or sweep label, nothing that says the code is still
+moving (`review` label, `needs-decision`), and fewer than `MAX_ROUNDS` rounds by this
+model. Oldest first, so a stack's base goes before its children.
 
 Stdlib only; GitHub is reached through ``gh api`` (REST). The pure parts are tested by
 `scripts/tests/test_batch_cold_review.py`.
@@ -47,6 +51,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +82,17 @@ PROOF_HEADING = "## Proof pass"
 _OPUS_APPROVING_ROUND = re.compile(r"^## Round \d+ · ✅[^\n]*\n+\*\*Claude Code\*\*")
 #: A model's first cold read and the two rechecks `dev-docs/review-loop.md` allows.
 MAX_ROUNDS = 3
+#: The label the implementer puts on when a pull request's head is ready for this
+#: model's round (`address-review-findings` §7). `--auto` picks only pull requests that
+#: carry it; posting the review takes it off, and the PR dashboard takes it off after a
+#: push, after the model's review, or once its `MAX_ROUNDS` are spent.
+READY_LABEL = "cold-review: {model}"
+
+
+def ready_label(model: str) -> str:
+    return READY_LABEL.format(model=model)
+
+
 #: `git diff` in the shape `diff_anchors` parses and GitHub shows, whatever the
 #: user's git config says (prefixes, colour, an external diff tool, context lines).
 DIFF_ARGS = (
@@ -243,6 +259,8 @@ def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
         return "draft"
     if "never merge" in title.lower() or "do not merge" in title.lower():
         return "never merges"
+    if ready_label(model) not in labels:
+        return f"no {ready_label(model)} label"
     if "risk: deep" not in labels:
         return "not deep"
     if WAIVER_LABEL in labels:
@@ -473,6 +491,24 @@ def planted_result(work: Path) -> Path | None:
     return path if path.exists() else None
 
 
+def remove_ready_label(number: int, reviewer: Reviewer) -> None:
+    """Take the model's `READY_LABEL` off once its review is posted. A failure (the
+    label already gone) is fine: the PR dashboard takes it off too."""
+    label = urllib.parse.quote(ready_label(reviewer.key), safe="")
+    subprocess.run(
+        [
+            "gh",
+            "api",
+            "--method",
+            "DELETE",
+            f"repos/{REPO}/issues/{number}/labels/{label}",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
 def post_review(number: int, review: dict) -> None:
     subprocess.run(
         [
@@ -690,6 +726,7 @@ def publish(
             print(f"#{job.number}: inline post refused ({e.stderr.strip()[:200]})")
             post_review(job.number, inline_into_body(review))
         print(f"#{job.number}: posted {review['body'].splitlines()[0]}")
+        remove_ready_label(job.number, reviewer)
     git("worktree", "remove", "--force", job.work, cwd=root)
 
 
@@ -822,8 +859,8 @@ def auto_select(model: str, *, quiet: bool = False) -> list[int]:
     for pr in sorted(pulls, key=lambda p: p["number"]):
         labels = {lb["name"] for lb in pr.get("labels", [])}
         # Read reviews only for pull requests the labels leave in.
-        if "risk: deep" not in labels or pr.get("draft"):
-            reason = "draft" if pr.get("draft") else "not deep"
+        if ready_label(model) not in labels or pr.get("draft"):
+            reason = "draft" if pr.get("draft") else f"no {ready_label(model)} label"
             if not quiet:
                 print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
             continue

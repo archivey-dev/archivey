@@ -4,9 +4,9 @@ Do one cold review of an archivey-dev/archivey pull request, then stop.
    `git checkout --detach origin/main`, so the script below is the default branch's copy.
 2. Run `python3 scripts/review/batch_cold_review.py codex --next` if you are Codex, or
    the same with `antigravity` in place of `codex` if you are Antigravity. It picks the
-   next deep pull request that waits for a second model, checks it out in a new
-   worktree, and prints your review instructions. If it prints "nothing to review",
-   say so and stop.
+   oldest pull request labelled `cold-review: codex` (or `cold-review: antigravity`),
+   checks it out in a new worktree, and prints your review instructions. If it prints
+   "nothing to review", say so and stop.
 3. Follow the printed instructions exactly. They end with the `--post` command, which
    posts your review on the pull request. If it prints the review as JSON instead,
    because `gh` is not available here, follow what it prints: the review counts only
