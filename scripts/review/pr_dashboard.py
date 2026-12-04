@@ -21,7 +21,8 @@ One row per pull request:
   (`label_changes`). The commit count starts from the last approving round's SHA (for
   `ok:opus`), else the model's latest approving review's, else the label's time by
   commit date. Light and standard need `ok:opus`;
-  deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on.
+  deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on
+  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it).
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
@@ -81,6 +82,14 @@ STATUS_CONTEXT = "approvals"
 #: Put on a deep pull request by the maintainer when Opus alone is enough (a port, or a
 #: public name the deep-reviewed plan already covers).
 WAIVER_LABEL = "second-model: waived"
+#: Put on a deep pull request by its implementer when the second model reads it at the
+#: feature-end sweep instead of on its own: an opt-in feature still being built, or the
+#: fix for a sweep's finding (`dev-docs/review-loop.md`, "Per pull request or at the
+#: sweep"). Opus alone approves it for now.
+SWEEP_LABEL = "second-model: sweep"
+#: Replaces `SWEEP_LABEL` once the sweep has read the pull request (on its hub), so
+#: an open pull request keeps the exemption and a label query lists only owed reads.
+SWEPT_LABEL = "second-model: swept"
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
 LABEL_WINDOW = 100
 
@@ -133,6 +142,8 @@ class Row:
     maintainer_merges: bool
     waits: list[str] = field(default_factory=list)
     stacked_on: str = ""
+    #: A deep pull request whose second model reads it at the feature sweep.
+    sweep: bool = False
 
     @property
     def missing(self) -> list[str]:
@@ -354,7 +365,7 @@ def summarize(pr: dict) -> Row:
     )
     head = _nodes(pr, "headCommit")
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
-    deep = tier == "deep" and WAIVER_LABEL not in labels
+    deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
     needed = ["opus", "second model"] if deep else ["opus"]
     current = next(
         (
@@ -387,6 +398,7 @@ def summarize(pr: dict) -> Row:
         head_sha=pr.get("headRefOid", ""),
         status=current,
         maintainer_merges="merge: maintainer" in labels,
+        sweep=tier == "deep" and SWEEP_LABEL in labels and WAIVER_LABEL not in labels,
     )
     requested = {
         (rr.get("requestedReviewer") or {}).get("login", "")
@@ -415,6 +427,8 @@ def approvals_status(row: Row) -> tuple[str, str]:
     if got:
         text += ": " + ", ".join(got)
     if row.approved:
+        if row.sweep:
+            text += "; second model at the feature sweep"
         return "success", text
     names = {
         "opus": "opus",
@@ -503,6 +517,41 @@ def _table(rows: list[Row]) -> str:
     return _HEADER + "\n" + "\n".join(_line(r) for r in rows)
 
 
+#: The prompt the maintainer pastes into Codex or Antigravity to review the next pull
+#: request in `cold_review_queue`; the dashboard shows it under the queue.
+PASTE_PROMPT = os.path.join(os.path.dirname(__file__), "cold_review_paste_prompt.md")
+
+
+def cold_review_queue(rows: list[Row]) -> list[Row]:
+    """The pull requests waiting for a cold second-model read now: Opus approved, the
+    tier needs a second model, none has approved, and no review round is running.
+    `batch_cold_review.py --next` applies the finer checks (proof pass, rechecks)."""
+    return sorted(
+        (
+            r
+            for r in rows
+            if not r.draft and not r.review_in_flight and r.missing == ["second model"]
+        ),
+        key=lambda r: r.number,
+    )
+
+
+def _queue_section(rows: list[Row]) -> str:
+    queue = cold_review_queue(rows)
+    listed = " ".join(f"[#{r.number}]({r.url})" for r in queue) or "_None._"
+    try:
+        with open(PASTE_PROMPT, encoding="utf-8") as f:
+            prompt = f.read().strip()
+    except OSError:
+        prompt = "(scripts/review/cold_review_paste_prompt.md is missing)"
+    return (
+        f"## Cold review queue ({len(queue)})\n\n{listed}\n\n"
+        "<details><summary>Prompt to paste into Codex or Antigravity: one pull request"
+        " per new conversation</summary>\n\n"
+        f"```text\n{prompt}\n```\n\n</details>\n\n"
+    )
+
+
 def render(rows: list[Row], updated: str) -> str:
     rows = sorted(rows, key=lambda r: (r.draft, -r.number))
     waiting = [r for r in rows if r.waits]
@@ -513,9 +562,10 @@ def render(rows: list[Row], updated: str) -> str:
         "edits here are overwritten._\n\n"
         f"## Waiting on the maintainer ({len(waiting)})\n\n{_table(waiting)}\n\n"
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
+        f"{_queue_section(rows)}"
         "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`. "
+        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}` or `{SWEPT_LABEL}`. "
         "Maintainer: decision, review (requested from the "
         "maintainer), merge (`merge: maintainer`, approved, green), merges (the maintainer's "
         "to merge, not ready yet)."

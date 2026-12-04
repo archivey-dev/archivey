@@ -261,6 +261,21 @@ def test_deep_needs_a_second_model_or_the_maintainer_s_waiver() -> None:
     assert row.approved
 
 
+def test_a_deep_pull_request_left_to_the_feature_sweep_needs_opus_only() -> None:
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", dash.SWEEP_LABEL)))
+    assert row.needed == ["opus"]
+    assert row.approved
+    state, text = dash.approvals_status(row)
+    assert state == "success"
+    assert "second model at the feature sweep" in text
+
+
+def test_a_pull_request_the_sweep_has_read_needs_opus_only() -> None:
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", dash.SWEPT_LABEL)))
+    assert row.needed == ["opus"]
+    assert row.approved
+
+
 def test_unknown_ok_labels_are_ignored() -> None:
     row = dash.summarize(node(labels=("ok:opus", "ok:someone | x")))
     assert row.approvals == {"opus": None}
@@ -514,3 +529,18 @@ def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
 
 def test_the_label_window_matches_the_query() -> None:
     assert f"UNLABELED_EVENT], last: {dash.LABEL_WINDOW})" in dash.QUERY
+
+
+def test_the_cold_review_queue_lists_deep_prs_opus_approved_but_no_second_model() -> (
+    None
+):
+    ready = node(1, labels=("risk: deep", "ok:opus"))
+    in_loop = node(2, labels=("risk: deep", "ok:opus", "review"))
+    no_opus = node(3, labels=("risk: deep",))
+    done = node(4, labels=("risk: deep", "ok:opus", "ok:codex"))
+    swept = node(5, labels=("risk: deep", "ok:opus", dash.SWEEP_LABEL))
+    rows = dash.summarize_all([ready, in_loop, no_opus, done, swept])
+    assert [r.number for r in dash.cold_review_queue(rows)] == [1]
+    text = dash.render(rows, "x")
+    assert "## Cold review queue (1)" in text
+    assert "batch_cold_review.py" in text  # the paste prompt

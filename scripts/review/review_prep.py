@@ -440,6 +440,11 @@ PROCESS_FILES = (
     "scripts/review/review_loop_trace.py",
     "scripts/review/review_prep.py",
     "scripts/review/review_shape.py",
+    # Runs an agent on the reviewed pull request's code on the maintainer's machine.
+    "scripts/review/batch_cold_review.py",
+    "scripts/review/cold_review_prompt.md",
+    "scripts/review/cold_review_paste_prompt.md",
+    ".agents/skills/cold-review/",
 )
 
 # --- who merges: the decisions the maintainer keeps ------------------------------------
