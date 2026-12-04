@@ -9,6 +9,8 @@ Do one cold review of an archivey-dev/archivey pull request, then stop.
    say so and stop.
 3. Follow the printed instructions exactly. They end with the `--post` command, which
    posts your review on the pull request. If it prints the review as JSON instead,
-   because `gh` is not available here, submit that JSON as the review with your own
-   GitHub tool, exactly as given.
-4. Stop after this one pull request, so the next one starts with a clean slate.
+   because `gh` is not available here, follow what it prints: the review counts only
+   when it is posted from the maintainer's GitHub account (davitf), so post it only if
+   your GitHub tool posts as that account, and otherwise hand the JSON back to me.
+4. Stop after this one pull request, so the next one starts with a clean slate. Run
+   one such conversation per model at a time on one checkout.

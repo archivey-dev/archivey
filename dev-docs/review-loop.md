@@ -332,8 +332,11 @@ Paste it into a new Codex or Antigravity conversation: the agent runs
 and prints the review instructions, reviews it, and runs `--post`, which posts the
 review in the shape the dashboard reads. One pull request per conversation, so each
 starts clean; paste it again in a new conversation for the next. Where the agent has
-no `gh`, `--next` reads GitHub without signing in and `--post` prints the review for
-the agent to submit with its own GitHub tool.
+no `gh`, `--next` reads GitHub without signing in (60 requests an hour, about 16 per
+review) and `--post` prints the review instead. It counts only when posted from the
+maintainer's account, as every second-model review does, so the agent posts it only if
+its GitHub tool posts as that account, and otherwise hands it to the maintainer. One
+conversation per model at a time on one checkout: `--next` refuses while a job is open.
 
 **From a terminal** where the Codex CLI or the Antigravity CLI is signed in, the same
 script runs many pull requests in one command, one after another:

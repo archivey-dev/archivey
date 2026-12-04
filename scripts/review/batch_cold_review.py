@@ -46,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -138,14 +139,21 @@ REVIEWERS = {
 def gh_json(path: str, *args: str) -> object:
     """A GitHub REST GET. Through `gh` when it is installed; otherwise unauthenticated
     over HTTPS (the repository is public), so an agent with no `gh` can still pick and
-    check out a pull request. Posting needs `gh` (`publish`)."""
+    check out a pull request, at GitHub's limit of 60 unauthenticated requests an hour.
+    Posting needs `gh` (`publish`)."""
     if shutil.which("gh") is None:
         url = path if path.startswith("https://") else f"https://api.github.com/{path}"
         request = urllib.request.Request(
             url, headers={"Accept": "application/vnd.github+json"}
         )
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return json.loads(response.read() or b"null")
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.loads(response.read() or b"null")
+        except urllib.error.URLError as e:  # HTTPError included
+            raise SystemExit(
+                f"GitHub read failed without gh ({e}); unauthenticated reads are"
+                " limited to 60 an hour (about 16 per review): try later or use gh"
+            ) from e
     out = subprocess.run(
         ["gh", "api", path, *args], check=True, capture_output=True, text=True
     ).stdout
@@ -579,10 +587,13 @@ def publish(
     if no_post:
         print(json.dumps(review, indent=2, ensure_ascii=False))
         print(
-            f"#{job.number}: not posted. Submit the JSON above as a review of the pull"
-            f" request (POST repos/{REPO}/pulls/{job.number}/reviews, event COMMENT,"
-            " pinned to commit_id, the body and inline comments exactly as given);"
-            " if GitHub refuses a comment's line, move that comment into the body.",
+            f"#{job.number}: not posted. The review counts only when it is posted from"
+            " the maintainer's GitHub account (davitf). If your GitHub tool posts as"
+            " that account, submit the JSON above as a review of the pull request"
+            f" (POST repos/{REPO}/pulls/{job.number}/reviews, event COMMENT, pinned to"
+            " commit_id, the body and inline comments exactly as given; if GitHub"
+            " refuses a comment's line, move that comment into the body). If it posts"
+            " as any other account, do not post: give the JSON to the maintainer.",
             file=sys.stderr,
         )
     else:
@@ -654,10 +665,27 @@ def state_path(root: Path, reviewer: Reviewer) -> Path:
     return root / ".cold-review" / f"{reviewer.key}-job.json"
 
 
+def open_job_note(root: Path, reviewer: Reviewer) -> str | None:
+    """Why `--next` must not start another job: one is open for this model. The job
+    file names one pull request, so a second `--next` would orphan the first worktree
+    and send the first review's `--post` to the second pull request."""
+    state = state_path(root, reviewer)
+    if not state.exists():
+        return None
+    job = json.loads(state.read_text())
+    return (
+        f"#{job['number']} is still open in {job['work']}: finish it with --post, or"
+        f" remove that worktree and {state} to drop it"
+    )
+
+
 def next_job(reviewer: Reviewer, prs: list[int], workdir: str | None) -> int:
     """`--next`: check out the first pull request that needs this model and print the
     review prompt, with the `--post` command to run at the end."""
     root = Path(git("rev-parse", "--show-toplevel").strip())
+    if note := open_job_note(root, reviewer):
+        print(note, file=sys.stderr)
+        return 2
     candidates = prs or auto_select(reviewer.key, quiet=True)
     for number in candidates:
         job, note = prepare(number, reviewer, workdir)
