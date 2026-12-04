@@ -105,6 +105,8 @@ COLD_REVIEWERS = ("codex", "antigravity")
 #: comes off and the pull request waits on the maintainer (`batch_cold_review.py`'s
 #: `MAX_ROUNDS`).
 COLD_REVIEW_ROUNDS = 3
+#: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
+REVIEW_WINDOW = 100
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
 LABEL_WINDOW = 100
 
@@ -303,7 +305,12 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
 
 
 def _cold_rounds(pr: dict) -> dict[str, list[tuple[str, str]]]:
-    """Model -> its trusted reviews as ``(submittedAt, verdict)``, oldest first."""
+    """Model -> its trusted reviews as ``(submittedAt, verdict)``, oldest first.
+
+    Only the newest `REVIEW_WINDOW` reviews are fetched (every Opus round and every
+    thread reply is one), so on a longer pull request an early round can be out of
+    sight and the count low; `batch_cold_review.py` reads them all and still refuses a
+    fourth round."""
     rounds: dict[str, list[tuple[str, str]]] = {}
     for r in _nodes(pr, "reviews"):
         if _login(r) not in TRUSTED_REVIEWERS:
@@ -320,7 +327,12 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     """The `READY_LABEL`s to take off. The label says the head it went on with is
     ready for that model, so it comes off after a commit made since, after the model's
     review (`batch_cold_review.py` takes it off when it posts; this covers a review
-    posted another way), and once the model's `COLD_REVIEW_ROUNDS` are spent."""
+    posted another way), and once the model's `COLD_REVIEW_ROUNDS` are spent.
+
+    "Made since" is the commit's own date, not its push: a commit made before the label
+    went on and pushed after it leaves the label on. What still guards that head is the
+    batch script's checks (an Opus approval newer than the model's last review, a head
+    not already reviewed)."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     on = _label_times(pr, "LabeledEvent")
     last_commit = max(
@@ -671,7 +683,7 @@ query($owner: String!, $name: String!, $after: String) {
           nodes { requestedReviewer { ... on User { login } } }
         }
         reviewThreads(first: 100) { nodes { isResolved } }
-        reviews(last: 50) { nodes { author { login } body submittedAt commit { oid } } }
+        reviews(last: 100) { nodes { author { login } body submittedAt commit { oid } } }
         comments(last: 100) { nodes { author { login } body } }
         commits(last: 100) { nodes { commit { oid committedDate } } }
         headCommit: commits(last: 1) {

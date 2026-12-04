@@ -342,8 +342,10 @@ and takes the label off when it posts the review. The PR dashboard takes it off 
 when it goes stale: after a push (a commit made after the label went on), after that
 model's review, and once the model has posted three rounds, the first read and two
 rechecks (step 7). A pull request whose second model has spent its three rounds without
-approving shows `rounds` in the dashboard's Maintainer column: the maintainer decides,
-and only the maintainer puts the label on again.
+approving shows `rounds` in the dashboard's Maintainer column: the maintainer decides.
+A fourth round runs by number (`$cold-review 1917`, or `batch_cold_review.py codex
+1917`), not through the label, which the dashboard and the script both refuse after
+three rounds.
 
 ### Running them in a batch
 

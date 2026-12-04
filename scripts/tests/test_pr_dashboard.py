@@ -529,6 +529,7 @@ def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
 
 def test_the_label_window_matches_the_query() -> None:
     assert f"UNLABELED_EVENT], last: {dash.LABEL_WINDOW})" in dash.QUERY
+    assert f"reviews(last: {dash.REVIEW_WINDOW})" in dash.QUERY
 
 
 CODEX_READY = "cold-review: codex"

@@ -520,9 +520,9 @@ approved and the proof pass is done and its fixes approved; Codex or Antigravity
 it up from there (`dev-docs/review-loop.md`, "The ready label"). After that model's
 review, fix its findings, run the loop until Opus approves the fixes, and put the same
 model's label on again for its recheck, only when it asked for changes. Put the label
-on after your last push: a push takes it off, and so does the model's review. Do not
-put it on once that model has posted three rounds: the PR dashboard shows `rounds`, and
-the maintainer decides.
+on after your last push: a new commit takes it off, and so does the model's review. Do
+not put it on once that model has posted three rounds: the PR dashboard shows `rounds`,
+and the maintainer decides.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a
