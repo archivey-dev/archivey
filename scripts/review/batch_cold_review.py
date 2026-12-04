@@ -312,7 +312,8 @@ def watch_state(pr: dict, reviews: list[dict], model: str) -> tuple[str, str]:
     if found := labels & set(SECOND_MODEL_LABELS):
         return "stop", f"already has {', '.join(sorted(found))}"
     if reason := select_reason(pr, reviews, model):
-        return "wait", reason
+        # These do not clear up by waiting for the label.
+        return ("stop" if reason in ("not deep", "never merges") else "wait"), reason
     return "ready", f"round {round_number(reviews, REVIEWERS[model])} of {MAX_ROUNDS}"
 
 

@@ -648,11 +648,19 @@ def test_a_recheck_label_put_on_before_opus_re_approved_comes_off() -> None:
     # Only an approval from before the model's review.
     old = _recheck(approved_at="2026-11-25T12:00:00Z", label_at="2026-11-27T01:00:00Z")
     assert dash.label_changes(old) == [("remove", CODEX_READY)]
-    # An approval of an older commit, not the head.
-    other = _recheck(
+
+
+def test_a_conditional_approval_s_fixes_need_no_new_round_before_the_recheck() -> None:
+    """A conditional verdict on an older commit, its fixes pushed as the head: the loop
+    needs no new round, so the label put on after the fixes stays, as
+    `batch_cold_review.opus_approved_since` (order, not commit) also accepts."""
+    pr = _recheck(
         approved_at="2026-11-27T00:00:00Z", sha=SHAS[3], label_at="2026-11-27T01:00:00Z"
     )
-    assert dash.label_changes(other) == [("remove", CODEX_READY)]
+    pr["comments"]["nodes"][0]["body"] = pr["comments"]["nodes"][0]["body"].replace(
+        "verdict=approved", "verdict=conditional"
+    )
+    assert dash.label_changes(pr) == []
 
 
 def test_the_query_reads_when_each_round_marker_was_posted() -> None:

@@ -69,15 +69,15 @@ request's.
 
 After you post, the implementer fixes your findings, Opus approves the fixes, and only
 then the implementer puts your label back (the PR dashboard takes off a recheck label
-put on before Opus approved the head). You do that recheck in this same conversation, so it
+put on before Opus approved the fixes). You do that recheck in this same conversation, so it
 already has your first read.
 
 1. Run `python3 scripts/review/batch_cold_review.py codex --status 1917` (your model,
    the pull request you posted on; name several if you posted on several). Each line
    ends `ready`, `wait` or `stop`, with the reason.
    - `stop`: nothing more for you here (merged, closed, approved, a sweep reads it
-     instead, or your three rounds are spent: then the maintainer decides). Do not
-     watch it.
+     instead, no longer deep, or your three rounds are spent: then the maintainer
+     decides). Do not watch it.
    - `wait` or `ready`: watch it, as in step 2.
 2. Schedule a follow-up that comes back to this conversation every hour. Do not start a
    new conversation for it: the recheck belongs to the conversation that did the first

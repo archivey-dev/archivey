@@ -336,8 +336,8 @@ model's round". The implementer puts one on (`address-review-findings` §7):
   risk is mostly hostile input;
 - **for a recheck (step 6)**, once that model's findings are fixed and Opus has approved
   the fixes: the same model's label again, never before that approval. The PR
-  dashboard takes a recheck label off unless the loop's last round approved the head
-  after the model's review and before the label went on.
+  dashboard takes a recheck label off unless the loop's last round approved
+  (conditional included) after the model's review and before the label went on.
 
 `batch_cold_review.py` (below) reviews only pull requests that carry the model's label,
 and takes the label off when it posts the review. The PR dashboard takes it off too
@@ -378,10 +378,10 @@ nobody choosing them.
 says `stop`, schedules an hourly follow-up in itself: a thread automation in the Codex
 app or on ChatGPT web, the `schedule` tool (`/schedule`) in Antigravity. Each follow-up
 runs `--status` again and rechecks when the ready label is back. It stops watching on
-`stop` (merged, closed, approved, sweep or waiver label, or three rounds spent) or after
-three days of `wait`. The Codex CLI and IDE extension cannot schedule a follow-up; there
-the recheck runs by number later. Codex's GitHub event triggers are not used: they start
-a new conversation per event, and run only on ChatGPT web and mobile.
+`stop` (merged, closed, approved, sweep or waiver label, no longer deep, or three rounds
+spent) or after three days of `wait`. The Codex CLI and IDE extension cannot schedule a
+follow-up; there the recheck runs by number later. Codex's GitHub event triggers are not
+used: they start a new conversation per event, and run only on ChatGPT web and mobile.
 
 **From a terminal** where the Codex CLI or the Antigravity CLI is signed in, the same
 script runs many pull requests in one command, one after another:

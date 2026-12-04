@@ -33,7 +33,7 @@ Before that it puts each second model's `ok:` label on or takes it off from that
 model's latest review (`label_changes`), so nobody adds those labels by hand. It also
 takes a `READY_LABEL` (`cold-review: <model>`) off once it is stale: after a push, after
 that model's review, once its `COLD_REVIEW_ROUNDS` are spent, or, on a recheck, when
-Opus had not approved the head before it went on (`ready_label_removals`). The "Cold
+Opus had not approved since the model's review before it went on (`ready_label_removals`). The "Cold
 review queue" section lists the pull requests that carry one, per model.
 
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
@@ -203,13 +203,8 @@ def _commits_after_time(commits: list[dict], at: str) -> int:
     return sum(1 for c in commits if c["commit"].get("committedDate", "") > at)
 
 
-def _records(pr: dict) -> dict[str, tuple[str, str]]:
-    """The approved commit each model's latest approval names: ``(kind, sha)``.
-
-    For the loop, the last round's marker when its verdict approves; for another model,
-    its latest review when it approves. The kind only says where the SHA came from."""
-    records: dict[str, tuple[str, str]] = {}
-
+def _last_round(pr: dict) -> tuple[str, dict[str, str]] | None:
+    """The loop's last round marker: ``(createdAt, fields)``, or ``None``."""
     rounds = []
     for c in _nodes(pr, "comments"):
         if _login(c) not in WORKFLOW_AUTHORS:
@@ -218,12 +213,27 @@ def _records(pr: dict) -> dict[str, tuple[str, str]]:
         if line.startswith(ROUND_MARKER + " "):
             fields = dict(_FIELD.findall(line))
             if fields.get("n", "").isdigit():
-                rounds.append((int(fields["n"]), fields))
-    if rounds:
-        _, last = max(rounds, key=lambda r: r[0])
-        verdict = last.get("verdict", "").rstrip("->")
-        if verdict in APPROVING_ROUND and last.get("sha"):
-            records["opus"] = ("round", last["sha"].rstrip("->"))
+                rounds.append((int(fields["n"]), c.get("createdAt") or "", fields))
+    if not rounds:
+        return None
+    _, at, fields = max(rounds, key=lambda r: r[0])
+    return at, fields
+
+
+def _approves(fields: dict[str, str]) -> bool:
+    return fields.get("verdict", "").rstrip("->") in APPROVING_ROUND
+
+
+def _records(pr: dict) -> dict[str, tuple[str, str]]:
+    """The approved commit each model's latest approval names: ``(kind, sha)``.
+
+    For the loop, the last round's marker when its verdict approves; for another model,
+    its latest review when it approves. The kind only says where the SHA came from."""
+    records: dict[str, tuple[str, str]] = {}
+
+    last = _last_round(pr)
+    if last and _approves(last[1]) and last[1].get("sha"):
+        records["opus"] = ("round", last[1]["sha"].rstrip("->"))
 
     latest: dict[str, tuple[str, str, str]] = {}
     for r in _nodes(pr, "reviews"):
@@ -323,24 +333,12 @@ def _cold_rounds(pr: dict) -> dict[str, list[tuple[str, str]]]:
     return {m: sorted(v) for m, v in rounds.items()}
 
 
-def _opus_approved_head_at(pr: dict) -> str:
-    """When the loop's last round was posted, if it approved the head; else ``""``."""
-    rounds = []
-    for c in _nodes(pr, "comments"):
-        if _login(c) not in WORKFLOW_AUTHORS:
-            continue
-        line = (c.get("body") or "").split("\n", 1)[0]
-        if line.startswith(ROUND_MARKER + " "):
-            fields = dict(_FIELD.findall(line))
-            if fields.get("n", "").isdigit():
-                rounds.append((int(fields["n"]), c.get("createdAt") or "", fields))
-    if not rounds:
-        return ""
-    _, at, last = max(rounds, key=lambda r: r[0])
-    approved = last.get("verdict", "").rstrip("->") in APPROVING_ROUND
-    if approved and last.get("sha", "").rstrip("->") == pr.get("headRefOid"):
-        return at
-    return ""
+def _opus_approved_at(pr: dict) -> str:
+    """When the loop's last round was posted, if it approved (conditional included);
+    else ``""``. By order, not commit, like `batch_cold_review.opus_approved_since`: a
+    head that only adds a conditional approval's fixes needs no new round."""
+    last = _last_round(pr)
+    return last[0] if last and _approves(last[1]) else ""
 
 
 def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
@@ -355,8 +353,8 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     not already reviewed).
 
     For a recheck (the model has reviewed before), the label also comes off unless the
-    loop's last round approved the head after that review and before the label went on:
-    the recheck label goes on only once Opus has approved the fixes."""
+    loop's last round approved (conditional included) after that review and before the
+    label went on: the recheck label goes on only once Opus has approved the fixes."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     on = _label_times(pr, "LabeledEvent")
     last_commit = max(
@@ -371,7 +369,7 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
             continue
         at = on.get(label, "")
         own = rounds.get(model, [])
-        approved = _opus_approved_head_at(pr)
+        approved = _opus_approved_at(pr)
         if (
             last_commit > at
             or any(t > at for t, _ in own)

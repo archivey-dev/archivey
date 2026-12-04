@@ -492,3 +492,16 @@ def test_status_prints_one_line_per_pull_request(monkeypatch, capsys):
     )
     assert batch.main(["codex", "--status", "7"]) == 0
     assert capsys.readouterr().out == "#7: wait: no proof pass yet\n"
+
+
+def test_the_watch_stops_when_the_pull_request_leaves_the_cold_review_path():
+    """Not deep any more, or marked never to merge: waiting will not bring a recheck."""
+    assert batch.watch_state(
+        opened("risk: standard", "ok:opus", LABEL), READY, "codex"
+    ) == (
+        "stop",
+        "not deep",
+    )
+    p = opened("risk: deep", "ok:opus", LABEL)
+    p["title"] = "Sweep hub (never merge)"
+    assert batch.watch_state(p, READY, "codex") == ("stop", "never merges")
