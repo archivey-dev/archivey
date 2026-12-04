@@ -805,7 +805,8 @@ ordinary archive can reach:
   offset among the members' data reads the same, though the two say why in different
   words: a file read checks the bytes there, the pass has passed them. One naming
   bytes the pass's listing limits dropped is a `ResourceLimitError` from a pipe, since
-  higher limits keep those bytes.
+  higher limits keep those bytes. So is a classic end record, its declared comment or
+  the 20 bytes before it (a ZIP64 locator's place) that run into those bytes.
 - A symlink whose target is behind `max_metadata_bytes` of short members' data no
   shorter than it is listed without its target (`target_data_dropped`); the file read
   lists it (§"What the pass keeps for link targets"). A reparse point whose dropped data
