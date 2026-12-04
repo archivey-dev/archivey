@@ -950,3 +950,25 @@ def test_an_error_from_the_output_callback_propagates_as_raised(
     assert raised.value is error
     # Its own cause stays (review K11).
     assert raised.value.__cause__ is root
+
+
+def test_an_error_from_the_output_callback_keeps_its_implicit_context() -> None:
+    """Review C8: an error ``draw`` raises while it handles another keeps that one as
+    its implicit context, not suppressed."""
+    blob = bz2.compress(b"review check" * 100, 9)
+    error = OSError("the caller's tally failed")
+
+    def draw(_count: int) -> None:
+        try:
+            raise KeyError("inner")
+        except KeyError:
+            raise error
+
+    state, _ = _state()
+    with pytest.raises(OSError) as raised:
+        find_next_segment(
+            state, BZIP2_SEGMENTS, _reader(blob), after_bit=-1, number=2, draw=draw
+        )
+    assert raised.value is error
+    assert isinstance(raised.value.__context__, KeyError)
+    assert not raised.value.__suppress_context__

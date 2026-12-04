@@ -613,19 +613,25 @@ def _decode_first_block(
                     fed += len(chunk)
                     at_end = len(chunk) < ask
                 at_end = at_end or (end is not None and start + fed >= end)
+            failed: Exception | None = None
+            out = b""
             try:
                 # One byte asked for: the call stops at the first block that passes,
                 # and holds the rest of its output.
                 out = decomp.decompress(chunk, 1)
             except OutputCallbackError as exc:
                 # ``draw`` failed: its own exception, never a refusal of the data.
-                raise exc.error from exc.error.__cause__
+                # Raised below, outside this handler, so its cause and context stay
+                # as ``draw`` left them (reviews K11, C8).
+                failed = exc.error
             except ResourceLimitError:
                 raise
             except (OSError, EOFError, CorruptionError) as exc:
                 if from_source_callback(exc):
                     raise
                 return False, fed, False
+            if failed is not None:
+                raise failed
             if out:
                 # The first block passed its CRC (``draw`` was told its output).
                 return True, fed, False
