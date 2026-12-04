@@ -1489,3 +1489,38 @@ def test_a_deferred_stage_over_an_unseekable_source_authenticates(
                 stage.authenticate()
         else:
             stage.authenticate()
+
+
+def _xz_reserved_block_flag(payload: bytes) -> bytes:
+    # An XZ stream whose block header sets a reserved flag bit, its CRC fixed up:
+    # liblzma refuses it as an unsupported option, a finding about the bytes.
+    x = bytearray(lzma.compress(payload, format=lzma.FORMAT_XZ))
+    x[13] |= 0x08
+    hsize = (x[12] + 1) * 4
+    struct.pack_into("<I", x, 12 + hsize - 4, zlib.crc32(x[12 : 12 + hsize - 4]))
+    return bytes(x)
+
+
+@pytest.mark.parametrize(
+    "passwords", [[_PASSWORD], [b"other", _PASSWORD]], ids=["one", "list"]
+)
+@requires("cryptography")
+def test_an_aes_hmac_mismatch_wins_over_a_codec_unsupported_feature(
+    passwords: list[bytes],
+) -> None:
+    """A codec's unsupported-feature finding comes from the bytes it decoded, so an
+    HMAC mismatch replaces it as it replaces a damage finding."""
+    data = build_aes_zip(
+        [(b"m", b"x" * 1000)],
+        password=_PASSWORD,
+        method=95,
+        encode=_xz_reserved_block_flag,
+        tamper_hmac=True,
+    )
+    password = passwords[0] if len(passwords) == 1 else passwords
+    with (
+        open_archive(io.BytesIO(data), password=password) as ar,
+        raises_corruption_not_truncation(),
+        ar.open("m") as stream,
+    ):
+        stream.read(16)

@@ -23,6 +23,7 @@ from typing import BinaryIO, NamedTuple
 from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
+    UnsupportedFeatureError,
 )
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.overrides import override
@@ -479,10 +480,11 @@ class WinZipAesCodecEnd(DelegatingStream):
     which reads to the end. The member verifier's read past the declared size is
     such a read, so a member read to its end gets the verdict before that read
     returns, and a partial read then ``close()`` gets none. A codec read that
-    raises ``CorruptionError`` (damage, truncation included), at any position, also
-    runs the check first: a mismatch replaces the codec's error (chained from it),
-    and a match lets the codec's error through. The check reads the ciphertext the
-    codec has not yet pulled. Any other codec error passes without the check.
+    raises a finding about the bytes, at any position, also runs the check first:
+    ``CorruptionError`` (damage, truncation included) or ``UnsupportedFeatureError``.
+    A mismatch replaces the codec's error (chained from it), and a match lets the
+    codec's error through. The check reads the ciphertext the codec has not yet
+    pulled. Any other codec error passes without the check.
 
     Owns both: ``close`` closes the codec stream, then the stage, which the codec
     borrows. The stage's own ``close`` returns at once when it is already closed, so
@@ -510,13 +512,15 @@ class WinZipAesCodecEnd(DelegatingStream):
             n = -1
         try:
             data = read_blocking(self._inner, n)
-        except CorruptionError as exc:
-            # A codec read can also find damage, at its end or before it (its own
-            # stream cut short, a declared size it checks). The read fails either way,
-            # so the HMAC verdict comes first: a mismatch is the stronger finding, and a
-            # match lets the codec's error through. Any other error (a resource limit,
-            # a missing decoder) is not about the bytes: it passes as it is, and the
-            # ciphertext stays unread.
+        except (CorruptionError, UnsupportedFeatureError) as exc:
+            # A codec read can also make a finding about the bytes it decoded, at its
+            # end or before it: damage (its own stream cut short, a declared size it
+            # checks) or a setting it cannot decode, which a changed byte can produce.
+            # The read fails either way, so the HMAC verdict comes first: a mismatch is
+            # the stronger finding, and a match lets the codec's error through. Any
+            # other error (a resource limit, a missing package, a raised diagnostic)
+            # is not about the bytes: it passes as it is, and the ciphertext stays
+            # unread.
             try:
                 self._stage.authenticate()
             except CorruptionError as mismatch:
