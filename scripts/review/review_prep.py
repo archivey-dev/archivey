@@ -444,6 +444,7 @@ PROCESS_FILES = (
     "scripts/review/batch_cold_review.py",
     "scripts/review/cold_review_prompt.md",
     "scripts/review/cold_review_paste_prompt.md",
+    ".agents/skills/cold-review/",
 )
 
 # --- who merges: the decisions the maintainer keeps ------------------------------------

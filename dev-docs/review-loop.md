@@ -338,6 +338,12 @@ maintainer's account, as every second-model review does, so the agent posts it o
 its GitHub tool posts as that account, and otherwise hands it to the maintainer. One
 conversation per model at a time on one checkout: `--next` refuses while a job is open.
 
+**As a skill.** [`.agents/skills/cold-review/`](../.agents/skills/cold-review/SKILL.md)
+holds the same steps for Codex and Antigravity, which both load skills from
+`.agents/skills/`: in Codex type `$cold-review`, in Antigravity ask for "the cold
+review". Say `list` to see the queue and choose, give pull request numbers, say `all`
+for the whole queue, or nothing for the next one.
+
 **From a terminal** where the Codex CLI or the Antigravity CLI is signed in, the same
 script runs many pull requests in one command, one after another:
 
