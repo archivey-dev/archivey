@@ -54,6 +54,10 @@ _MARKER_RE = re.compile(r"<!-- archivey-cold-review model=(\S+) sha=([0-9a-f]{40
 #: Where the agent writes its result, relative to the worktree.
 RESULT_PATH = ".cold-review/result.json"
 
+#: Accounts whose reviews count: the maintainer's (where agents and the second models
+#: post), the review loop's app, and Cursor's. REST shows bots with `[bot]`. Anyone can
+#: post a review on a public pull request, so a heading alone proves nothing.
+TRUSTED_AUTHORS = frozenset({"davitf", "claude[bot]", "cursor[bot]"})
 SECOND_MODEL_LABELS = ("ok:codex", "ok:antigravity", "ok:cursor")
 WAIVER_LABEL = "second-model: waived"
 #: The second model reads this pull request at its feature's sweep instead.
@@ -145,6 +149,11 @@ def gh_pages(path: str) -> list:
 
 
 # --- Selection ----------------------------------------------------------------------
+
+
+def trusted(reviews: list[dict]) -> list[dict]:
+    """The reviews by `TRUSTED_AUTHORS`; every check below reads only these."""
+    return [r for r in reviews if (r.get("user") or {}).get("login") in TRUSTED_AUTHORS]
 
 
 def already_reviewed(reviews: list[dict], model: str, head: str) -> bool:
@@ -482,7 +491,7 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
     if reason := fork_reason(pr):
         print(f"#{number}: {reason}; skipped, since the agent would run its code here")
         return True
-    reviews = gh_pages(f"repos/{REPO}/pulls/{number}/reviews")
+    reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{number}/reviews"))
     if already_reviewed(reviews, reviewer.key, head):
         print(f"#{number}: {reviewer.key} already reviewed {head[:8]}, skipped")
         return True
@@ -582,7 +591,7 @@ def auto_select(model: str) -> list[int]:
             reason = "draft" if pr.get("draft") else "not deep"
             print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
             continue
-        reviews = gh_pages(f"repos/{REPO}/pulls/{pr['number']}/reviews")
+        reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{pr['number']}/reviews"))
         reason = select_reason(pr, reviews, model)
         print(f"#{pr['number']}: {reason or 'to review'} · {pr['title'][:70]}")
         if reason is None:

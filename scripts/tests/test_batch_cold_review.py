@@ -286,3 +286,13 @@ def test_only_an_anchor_refusal_is_retried_without_inline_comments():
 def test_no_approving_opus_round_at_all_is_not_ready():
     reason = batch.select_reason(pr("risk: deep", "ok:opus"), [PROOF], "codex")
     assert reason == "Opus has not approved since codex's last review"
+
+
+def test_reviews_from_untrusted_accounts_are_ignored():
+    stranger = {**OPUS, "user": {"login": "someone"}}
+    ours = [
+        {**OPUS, "user": {"login": "claude[bot]"}},
+        {**CODEX_LATER, "user": {"login": "davitf"}},
+    ]
+    assert batch.trusted(ours) == ours
+    assert batch.trusted([stranger]) == []

@@ -492,9 +492,10 @@ puts `ok:opus` back with its next approving round, and a second model's label co
 by itself when its recheck approves. A label you take off stays off until then: the
 earlier approval does not put it back. Never add an `ok:` label yourself, and never
 `second-model: waived`, which is the maintainer's. `second-model: sweep` is yours to put
-on a deep pull request that `dev-docs/review-loop.md` ("Per pull request or at the
-sweep") leaves to a feature-end sweep: an opt-in feature still being built, or the fix
-for a sweep's finding. Name the sweep that owes the read in the Risk line.
+on, after its proof pass, a deep pull request that `dev-docs/review-loop.md` ("Per pull
+request or at the sweep") leaves to a feature-end sweep: an opt-in feature still being
+built, or the fix for a sweep's finding. Name the sweep that owes the read in the Risk
+line; the label stays until that sweep has read it.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a

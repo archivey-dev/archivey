@@ -291,8 +291,10 @@ when it changes:
   the base reader, the format adapter, extraction, stream close, the default ZIP or TAR
   path (`DEEP_CORE` and `DEEP_SECURITY` in `review_prep.py`), or a refactor of one.
 
-Everything else deep waits for a sweep, and its implementer puts `second-model: sweep`
-on it, which lets the `approvals` status pass on `ok:opus`, after the proof pass:
+Everything else deep waits for a sweep. Once its proof pass is done, its implementer
+puts `second-model: sweep` on it, and the `approvals` status then passes on `ok:opus`.
+The status does not check for the proof pass; the implementer does, before the label
+goes on. The two cases:
 
 - **a feature still being built** that callers opt into, such as salvage mode or a new
   format plugin, whose pull requests touch no shared layer above. When the feature is
@@ -305,6 +307,18 @@ on it, which lets the `approvals` status pass on `ok:opus`, after the proof pass
 Say which, and which sweep owes the read, in the pull request body's Risk line. When
 unsure, it gets its own read. The maintainer can still waive one (`second-model:
 waived`).
+
+**The label is the list of reads still owed**, on open and merged pull requests alike:
+
+    gh api -X GET search/issues -f q='repo:archivey-dev/archivey is:pr label:"second-model: sweep"'
+
+The sweep's hub pull request lists every pull request it covers. When the sweep has
+read one (its findings posted on the hub, or its batch recheck posted on the pull
+request), whoever runs the sweep takes the label off that pull request, merged or not,
+and puts `second-model: swept` on it. So a query for the label shows only the reads
+still owed, and nothing drops out of sight because it merged. The thread that owns the
+feature starts its sweep when the feature's last pull request merges; the thread that
+fixed a sweep's findings asks for the batch recheck when its last fix merges.
 
 ### Running them in a batch
 
