@@ -15,7 +15,7 @@ states the behaviour and links the row.
 | Read | `.Z` as a one-member archive and inside `.tar.Z` |
 | Write | **Not shipped** |
 | Backends | Native: `UnixCompressHandler` (`internal/streams/codecs/unix_compress_codec.py`), a public `CodecHandler`; archivey-speedups' `lzw` kernel when it can run, else the Python decoder (`unix_compress_decoder.py`), always available |
-| Seeking | From the nearest CLEAR code, when the source is seekable. A file with no CLEAR code re-decodes from the start |
+| Seeking | From the nearest CLEAR code kept as a seek point, when the source is seekable (a 9-bit file's CLEARs before its table first fills are not). With none before the target, it re-decodes from the start |
 | Size | `None`. The format has no size field |
 | Digests | None. The format has no checksum |
 | Metadata | None beyond the shared fields |
@@ -91,21 +91,23 @@ Then codes are decoded
 forward, with no need to seek, so a pipe can be read too (with `pipe=True`, per
 [`single-file.md`](single-file.md) §2.2).
 
-When the source is seekable, each CLEAR code is a `BlockStart` and a seek point, and a
-backward seek resumes at the nearest one, with a decompressor built at it
-(`CodecCall.restart`). Consecutive CLEAR codes with nothing between them produce one
-point, not several at the same offset (core keeps the later). A block's state is the
-header's maximum width and block mode, and for a 9-bit stream the layout its table took
-when it filled (§3, "9-bit files come in two layouts"): a decoder restarted after that
-fill must keep it. Every decode must report an equal state for a block, and a call can
-pass a CLEAR before the layout is known, so a 9-bit stream holds such CLEARs and reports
-them once the layout is settled, a few bytes after the fill. A CLEAR before the first
-fill is no seek point: compress never writes one, and holding them until a fill that may
-never come could take memory without bound. The handler finds the fill from the CLEARs'
-input offsets (before it, a stretch between CLEARs that reaches 297 bytes holds 256
-codes), so how the input arrives cannot change which CLEARs count. An earlier version
-kept the first 64 such CLEARs; every review round found another way for two decodes to
-keep different ones at one offset.
+When the source is seekable, each CLEAR code is a `BlockStart` and a seek point, except
+a 9-bit stream's CLEARs before its table first fills (below), and a backward seek
+resumes at the nearest one before the target, with a decompressor built at it
+(`CodecCall.restart`), or at the start of the stream when there is none. Consecutive
+CLEAR codes with nothing between them produce one point, not several at the same offset
+(core keeps the later). A block's state is the header's maximum width and block mode,
+and for a 9-bit stream the layout its table took when it filled (§3, "9-bit files come
+in two layouts"): a decoder restarted after that fill must keep it. Every decode must
+report an equal state for a block, and a call can pass a CLEAR before the layout is
+known, so a 9-bit stream holds such CLEARs and reports them once the layout is settled,
+a few bytes after the fill. A CLEAR before the first fill is no seek point: compress
+never writes one, and holding them until a fill that may never come could take memory
+without bound. The handler finds the fill from the CLEARs' input offsets (before it, a
+stretch between CLEARs that reaches 297 bytes holds 256 codes), so how the input arrives
+cannot change which CLEARs count. An earlier version kept the first 64 such CLEARs;
+every review round found another way for two decodes to keep different ones at one
+offset.
 
 The decoder raises archivey's errors itself; there is no library exception to translate. An
 impossible code (one past the next table entry) is `CorruptionError`. At the end of input,

@@ -609,7 +609,8 @@ decoded point is kept (an empty lzip member makes such a pair in an honest file)
 ### Requirement: Unix-compress uses CLEAR seek points
 
 When seekability is declared and the compressed source is seekable, the system
-SHALL register a `SeekPoint` at each LZW CLEAR realignment, as a block the `.Z` codec
+SHALL register a `SeekPoint` at each LZW CLEAR realignment, except a 9-bit stream's
+CLEARs before its table first fills (below), as a block the `.Z` codec
 reports (`RestartableDecompressor`) with the header's maximum code width and block mode
 as its state. A seek before the first CLEAR SHALL decode from the start of the stream.
 In a 9-bit stream the state SHALL also carry the layout the table took when it first
