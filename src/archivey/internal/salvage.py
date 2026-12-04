@@ -278,30 +278,50 @@ class SalvageState:
         )
         # Bytes the searches have examined, all layers together.
         self.searched_bytes = 0
+        # For stream segments' bound on the work of trials that fail
+        # (``codecs.segments``): the bytes their finder examined, and the work.
+        self.segment_scanned = 0
+        self.trial_work = 0
         # Set once max_search_bytes stops a search; every later search stops at once.
         self.limit_reached = False
         # Where that search stopped: nothing at or after it is listed.
         self.limit_at: int | None = None
-        # Per layer, and per volume of a set, the first candidate position no
-        # search has examined yet.
-        self._positions: dict[tuple[str, int | None], int] = {}
+        # Per layer, per volume of a set and per segment of a damaged stream, the
+        # first candidate position no search has examined yet.
+        self._positions: dict[tuple[str, int | None, int | None], int] = {}
         # ARCHIVE_REGION_SKIPPED records made, and the ranges past the cap: their
         # count and where the first of them starts.
         self._reported_regions = 0
         self._unreported_regions = 0
-        self._first_unreported: tuple[str, int, int | None] | None = None
+        # The first range past the cap: layer, offset, volume, segment, and whether
+        # the offset counts from the decoded stream's start.
+        self._first_unreported: tuple[str, int, int | None, int | None, bool] | None = (
+            None
+        )
         self._finished = False
 
     def position(
-        self, layer: str = ARCHIVE_LAYER, volume_index: int | None = None
+        self,
+        layer: str = ARCHIVE_LAYER,
+        volume_index: int | None = None,
+        segment: int | None = None,
     ) -> int:
         """The first position in ``layer`` that no search has examined yet (``0``
         when none has searched it). In a multi-volume set each volume is its own
-        offset space, so ``volume_index`` names which one."""
-        return self._positions.get((layer, volume_index), 0)
+        offset space, so ``volume_index`` names which one; so is each segment of a
+        decoded layer that a damaged stream splits (``segment``, ``None`` for a layer
+        without segments)."""
+        return self._positions.get((layer, volume_index, segment), 0)
 
     @contextmanager
-    def revisiting(self, layer: str, start: int, stop: int) -> Generator[None]:
+    def revisiting(
+        self,
+        layer: str,
+        start: int,
+        stop: int,
+        volume_index: int | None = None,
+        segment: int | None = None,
+    ) -> Generator[None]:
         """Let the searches in the block examine ``layer`` from ``start``, below its
         position, up to ``stop``: a range an earlier search stepped over without
         examining it, such as the data of a member whose size a first pass trusted
@@ -309,14 +329,15 @@ class SalvageState:
         is examined twice. The layer's position is the larger of the two after it.
         ``stop`` may be past the position when the search that stepped over the
         range examined nothing after it (the layer ended first)."""
-        saved = self.position(layer)
+        key = (layer, volume_index, segment)
+        saved = self.position(*key)
         if start > stop:
             raise AssertionError(f"the {layer} range {start}..{stop} is empty")
-        self._positions[layer, None] = start
+        self._positions[key] = start
         try:
             yield
         finally:
-            self._positions[layer, None] = max(saved, self.position(layer))
+            self._positions[key] = max(saved, self.position(*key))
 
     def remaining_bytes(self) -> int | None:
         """Bytes the searches may still examine, or ``None`` for no cap."""
@@ -335,18 +356,23 @@ class SalvageState:
         return count
 
     def _examined(
-        self, layer: str, start: int, stop: int, volume_index: int | None = None
+        self,
+        layer: str,
+        start: int,
+        stop: int,
+        volume_index: int | None = None,
+        segment: int | None = None,
     ) -> None:
         """Count the bytes from ``start`` to ``stop`` as examined, and move the
         layer's position to ``stop``. The position never moves back: a byte behind it
         was examined already, and examining it again would count it twice."""
-        before = self.position(layer, volume_index)
+        before = self.position(layer, volume_index, segment)
         if stop < before or stop < start:
             raise AssertionError(
                 f"the {layer} search position would move back, from {before} to {stop}"
             )
         self.searched_bytes += stop - start
-        self._positions[layer, volume_index] = stop
+        self._positions[layer, volume_index, segment] = stop
 
     def record_region(
         self,
@@ -355,16 +381,32 @@ class SalvageState:
         offset: int,
         length: int | None,
         volume_index: int | None = None,
+        segment: int | None = None,
+        decoded_offset_known: bool = True,
+        undecodable: str | None = None,
     ) -> None:
-        """Record one ``ARCHIVE_REGION_SKIPPED`` with ``reason="no_header"``, within
-        ``max_reported_regions``. A range past the cap is counted for :meth:`finish`
-        instead."""
+        """Record one ``ARCHIVE_REGION_SKIPPED``, within ``max_reported_regions``: with
+        ``reason="no_header"`` for a range a header search stepped over, or, when
+        ``undecodable`` names the codec's unit (``"bzip2 block"``), with
+        ``reason="undecodable"`` for compressed bytes from a unit that failed to the
+        next one that passes (:mod:`~archivey.internal.streams.codecs.segments`). A
+        range past the cap is counted for :meth:`finish` instead."""
         if self._reported_regions >= self.limits.max_reported_regions:
             if self._first_unreported is None:
-                self._first_unreported = (layer, offset, volume_index)
+                self._first_unreported = (
+                    layer,
+                    offset,
+                    volume_index,
+                    segment,
+                    decoded_offset_known,
+                )
             self._unreported_regions += 1
             return
         self._reported_regions += 1
+        if undecodable is not None:
+            why = f"no {undecodable} in it passes its check"
+        else:
+            why = "no header passes the format's checks in it"
         self._record(
             RegionSkippedContext(
                 archive_name=self._archive_name,
@@ -372,12 +414,14 @@ class SalvageState:
                 layer=layer,
                 offset=offset,
                 length=length,
-                reason="no_header",
+                reason="no_header" if undecodable is None else "undecodable",
                 volume_index=volume_index,
+                segment=segment,
+                decoded_offset_known=decoded_offset_known,
             ),
             f"Salvage skipped {length} {'byte' if length == 1 else 'bytes'} at offset "
-            f"{offset}{_in_layer(layer, volume_index)} of the {self._format_name} "
-            "archive: no header passes the format's checks in it.",
+            f"{offset}{_in_layer(layer, volume_index, segment)} of the "
+            f"{self._format_name} archive: {why}.",
         )
 
     def record_search_limit(
@@ -388,19 +432,26 @@ class SalvageState:
         examined_from: int,
         stopped_at: int,
         volume_index: int | None = None,
+        segment: int | None = None,
+        decoded_offset_known: bool = True,
+        cause: str | None = None,
     ) -> None:
         """Record the ``ARCHIVE_REGION_SKIPPED`` with ``reason="search_limit"`` for a
         search that started at ``started_at`` and that ``max_search_bytes`` stopped at
-        ``stopped_at``, having examined the bytes from ``examined_from``. It is made
-        whatever the count of records, as ``report_limit`` is: it says why the listing
-        stops. ``limit_at`` keeps ``stopped_at``: a format that found members past it
-        before (TAR's first pass) lists none of them."""
+        ``stopped_at``, having examined the bytes from ``examined_from``. ``cause``
+        names another bound that stopped it, in place of ``max_search_bytes``. It is
+        made whatever the count of records, as ``report_limit`` is: it says why the
+        listing stops. ``limit_at`` keeps ``stopped_at``: a format that found members
+        past it before (TAR's first pass) lists none of them."""
         self.limit_at = stopped_at
         if stopped_at > examined_from:
             stop = f"stopped at offset {stopped_at}, after the bytes it examined"
         else:
             stop = "stopped before examining a byte"
         searched = "" if layer == ARCHIVE_LAYER else f"the {layer} stream of "
+        why = cause or (
+            f"SalvageLimits.max_search_bytes ({self.limits.max_search_bytes}) ran out"
+        )
         self._record(
             RegionSkippedContext(
                 archive_name=self._archive_name,
@@ -410,11 +461,13 @@ class SalvageState:
                 length=None,
                 reason="search_limit",
                 volume_index=volume_index,
+                segment=segment,
+                decoded_offset_known=decoded_offset_known,
             ),
             f"Salvage stopped searching {searched}the {self._format_name} "
-            f"archive: SalvageLimits.max_search_bytes "
-            f"({self.limits.max_search_bytes}) ran out. The search started at offset "
-            f"{started_at}{_in_volume(volume_index)} and {stop}; nothing after it is "
+            f"archive: {why}. The search started at offset "
+            f"{started_at}{_in_volume(volume_index)}{_in_segment(segment)} and {stop}; "
+            "nothing after it is "
             "listed.",
         )
 
@@ -426,7 +479,9 @@ class SalvageState:
         self._finished = True
         if self._first_unreported is None:
             return
-        layer, offset, volume_index = self._first_unreported
+        layer, offset, volume_index, segment, decoded_offset_known = (
+            self._first_unreported
+        )
         count = self._unreported_regions
         ranges = "range" if count == 1 else "ranges"
         self._record(
@@ -438,9 +493,12 @@ class SalvageState:
                 length=None,
                 reason="report_limit",
                 volume_index=volume_index,
+                segment=segment,
+                decoded_offset_known=decoded_offset_known,
             ),
             f"Salvage skipped {count} more {ranges} of the {self._format_name} "
-            f"archive, from offset {offset}{_in_layer(layer, volume_index)}, that are "
+            f"archive, from offset {offset}{_in_layer(layer, volume_index, segment)}, "
+            "that are "
             f"not reported one by one: SalvageLimits.max_reported_regions is "
             f"{self.limits.max_reported_regions}.",
         )
@@ -473,9 +531,15 @@ class SalvageState:
         )
 
 
-def _in_layer(layer: str, volume_index: int | None = None) -> str:
+def _in_layer(
+    layer: str, volume_index: int | None = None, segment: int | None = None
+) -> str:
     stream = "" if layer == ARCHIVE_LAYER else f" of its {layer} stream"
-    return stream + _in_volume(volume_index)
+    return stream + _in_segment(segment) + _in_volume(volume_index)
+
+
+def _in_segment(segment: int | None) -> str:
+    return "" if segment is None else f" in segment {segment}"
 
 
 def _in_volume(volume_index: int | None) -> str:
@@ -569,6 +633,8 @@ def search_forward(
     window_size: int = WINDOW_SIZE,
     first_window_size: int = FIRST_WINDOW_SIZE,
     volume_index: int | None = None,
+    segment: int | None = None,
+    decoded_offset_known: bool = True,
     accept: Callable[[int], bool] | None = None,
     lookahead: SearchLookahead | None = None,
     paid: PaidBytes | None = None,
@@ -603,8 +669,11 @@ def search_forward(
     and finds it unconfirmed searches again from the next candidate position after
     it; one that walks on from the member searches again only at the next damage.
 
-    ``volume_index`` names the volume of a multi-volume set the layer is in: each
-    volume has its own positions, and the records name it. ``accept(offset)``, when
+    ``volume_index`` names the volume of a multi-volume set the layer is in, and
+    ``segment`` the segment of a decoded layer a damaged stream splits: each has its
+    own positions, and the records name it, with ``decoded_offset_known`` (whether
+    the segment's offsets count from the decoded stream's start, as in
+    ``RegionSkippedContext``). ``accept(offset)``, when
     given, is asked about each header found: ``False`` passes it over without ending
     the range, so one record covers the bytes on both sides of it, as for a copy of
     a header that is not a member (the search counts the position examined and goes
@@ -631,21 +700,23 @@ def search_forward(
         return paid.reach(at, left) - at
 
     def count_examined(low: int, high: int) -> None:
-        state._examined(layer, low, high, volume_index)
+        state._examined(layer, low, high, volume_index, segment)
         if paid is not None:
             state.searched_bytes -= high - low - paid.unpaid(low, high)
 
     if start < base:
         raise AssertionError(f"search start {start} is before the base {base}")
-    if end is not None and (end < start or end < state.position(layer, volume_index)):
+    if end is not None and (
+        end < start or end < state.position(layer, volume_index, segment)
+    ):
         raise AssertionError(
             f"search end {end} is before the start {start} or before the "
-            f"{layer} search position {state.position(layer, volume_index)}"
+            f"{layer} search position {state.position(layer, volume_index, segment)}"
         )
     if state.limit_reached:
         return SearchResult(found=None, limit_reached=True)
     step = search.step
-    region_start = max(start, state.position(layer, volume_index))
+    region_start = max(start, state.position(layer, volume_index, segment))
     if end is not None and region_start >= end:
         # An empty range: nothing to examine or record, and the position stays.
         return SearchResult(found=None)
@@ -653,8 +724,10 @@ def search_forward(
     pos = base + -(-(region_start - base) // step) * step
     if end is not None and pos >= end:
         # No candidate position is left before the end: nothing to examine.
-        state._examined(layer, end, end, volume_index)
-        _record_no_header(state, layer, region_start, end, volume_index)
+        state._examined(layer, end, end, volume_index, segment)
+        _record_no_header(
+            state, layer, region_start, end, volume_index, segment, decoded_offset_known
+        )
         return SearchResult(found=None)
     examined_from = pos
     remaining = afford(pos)
@@ -667,6 +740,8 @@ def search_forward(
             examined_from=pos,
             stopped_at=pos,
             volume_index=volume_index,
+            segment=segment,
+            decoded_offset_known=decoded_offset_known,
         )
         return SearchResult(found=None, limit_reached=True)
     if end is None and pos > region_start:
@@ -676,8 +751,16 @@ def search_forward(
         gap = read_at(region_start, pos - region_start)
         if len(gap) < pos - region_start:
             layer_end = region_start + len(gap)
-            state._examined(layer, layer_end, layer_end, volume_index)
-            _record_no_header(state, layer, region_start, layer_end, volume_index)
+            state._examined(layer, layer_end, layer_end, volume_index, segment)
+            _record_no_header(
+                state,
+                layer,
+                region_start,
+                layer_end,
+                volume_index,
+                segment,
+                decoded_offset_known,
+            )
             return SearchResult(found=None)
     # With a budget, no read goes past the last header the budget lets the search
     # reach: the bytes it may examine, plus the rest of a header that starts there.
@@ -781,6 +864,8 @@ def search_forward(
                         offset=region_start,
                         length=header_at - region_start,
                         volume_index=volume_index,
+                        segment=segment,
+                        decoded_offset_known=decoded_offset_known,
                     )
                 return keep(SearchResult(found=header_at))
             # The last candidate position examined, then the first one after it.
@@ -797,8 +882,16 @@ def search_forward(
         if at_end and pos >= buf_end and not budget_bound:
             # The layer ends here, so no later search of it has anything to examine,
             # even when this one examined no candidate position.
-            state._examined(layer, buf_end, buf_end, volume_index)
-            _record_no_header(state, layer, region_start, buf_end, volume_index)
+            state._examined(layer, buf_end, buf_end, volume_index, segment)
+            _record_no_header(
+                state,
+                layer,
+                region_start,
+                buf_end,
+                volume_index,
+                segment,
+                decoded_offset_known,
+            )
             return keep(SearchResult(found=None))
         if budget_bound:
             state.limit_reached = True
@@ -808,6 +901,8 @@ def search_forward(
                 examined_from=examined_from,
                 stopped_at=pos,
                 volume_index=volume_index,
+                segment=segment,
+                decoded_offset_known=decoded_offset_known,
             )
             return keep(SearchResult(found=None, limit_reached=True))
 
@@ -841,6 +936,8 @@ def _record_no_header(
     region_start: int,
     layer_end: int,
     volume_index: int | None = None,
+    segment: int | None = None,
+    decoded_offset_known: bool = True,
 ) -> None:
     if layer_end > region_start:
         state.record_region(
@@ -848,6 +945,8 @@ def _record_no_header(
             offset=region_start,
             length=layer_end - region_start,
             volume_index=volume_index,
+            segment=segment,
+            decoded_offset_known=decoded_offset_known,
         )
 
 
