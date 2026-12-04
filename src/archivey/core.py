@@ -516,13 +516,14 @@ def open_archive(
     **Access mode.** ``streaming=False`` (the default) opens for random access and
     returns an :class:`~archivey.ArchiveReader`. ``streaming=True`` promises one forward
     pass and returns a :class:`~archivey.ForwardArchiveReader`, which lacks
-    ``members()``, ``get()``, ``open()`` and ``read()``. Both need a source that can
-    seek, and give the same members, metadata and errors. ``pipe=True`` reads the
-    source once, from its current position to its end, the way a pipe is read, whether
-    or not it can seek; it implies ``streaming=True`` and reads fewer formats (user
-    docs, "Reading from a pipe"). Without ``pipe=True``, a source that cannot seek
-    raises ``StreamNotSeekableError``. The difference between the two reader types is
-    in the annotations only.
+    ``members()``, ``get()``, ``open()`` and ``read()``. ``pipe=True``, or a
+    ``streaming`` value known only at run time, is annotated the same way; every reader
+    is an ``ArchiveReader`` at run time, so the difference is in the annotations only.
+    Both modes need a source that can seek, and give the same members, metadata and
+    errors. ``pipe=True`` reads the source once, from its current position to its end,
+    the way a pipe is read, whether or not it can seek; it implies ``streaming=True``
+    and reads fewer formats (user docs, "Reading from a pipe"). Without ``pipe=True``,
+    a source that cannot seek raises ``StreamNotSeekableError``.
 
     **Opt-ins.** By default a member stream is forward-only, one may be open at a time,
     and reader calls do not overlap.
