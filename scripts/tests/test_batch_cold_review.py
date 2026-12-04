@@ -416,3 +416,79 @@ def test_a_recheck_review_lists_earlier_findings_and_its_scope():
     assert f"scope `{PREV[:8]}..{HEAD[:8]}`" in review["body"]
     assert "- **C1** fixed: in abc" in review["body"]
     assert dash.parse_review(review["body"]) == ("codex", "approve")
+
+
+# --- Watching for the recheck --------------------------------------------------------
+
+
+def opened(*labels: str, state: str = "open", merged: bool = False) -> dict:
+    p = pr(*labels)
+    p["state"] = state
+    p["merged_at"] = "2026-12-02T00:00:00Z" if merged else None
+    return p
+
+
+def test_the_watch_waits_while_the_ready_label_is_off():
+    """After the model's review the label is off until the implementer has fixed the
+    findings and Opus has approved the fixes: the conversation keeps waiting."""
+    p = opened("risk: deep", "ok:opus")
+    assert batch.watch_state(p, [*READY, CODEX_ROUNDS[0]], "codex") == (
+        "wait",
+        "no cold-review: codex label",
+    )
+
+
+def test_the_watch_waits_while_the_fixes_are_still_moving():
+    p = opened("risk: deep", "ok:opus", LABEL, "review")
+    assert batch.watch_state(p, READY, "codex") == ("wait", "labelled review")
+
+
+def test_the_watch_says_ready_when_the_label_is_back():
+    p = opened("risk: deep", "ok:opus", LABEL)
+    reviews = [CODEX_ROUNDS[0], *READY]
+    assert batch.watch_state(p, reviews, "codex") == ("ready", "round 2 of 3")
+
+
+def test_the_watch_stops_once_the_rounds_are_spent():
+    """Even with the label back: the fourth round is the maintainer's call."""
+    p = opened("risk: deep", "ok:opus", LABEL)
+    assert batch.watch_state(p, [*CODEX_ROUNDS, *READY], "codex") == (
+        "stop",
+        "codex rechecks spent; the maintainer decides",
+    )
+
+
+def test_the_watch_stops_when_the_pull_request_is_merged_or_closed():
+    ready = ("risk: deep", "ok:opus", LABEL)
+    assert batch.watch_state(
+        opened(*ready, state="closed", merged=True), READY, "codex"
+    ) == (
+        "stop",
+        "merged",
+    )
+    assert batch.watch_state(opened(*ready, state="closed"), READY, "codex") == (
+        "stop",
+        "closed",
+    )
+
+
+def test_the_watch_stops_when_no_more_rounds_of_this_model_are_wanted():
+    base = ("risk: deep", "ok:opus")
+    for label, want in {
+        "ok:codex": "already has ok:codex",
+        "ok:antigravity": "already has ok:antigravity",
+        "second-model: waived": "second model waived",
+        "second-model: sweep": "left to the feature sweep",
+        "second-model: swept": "already read at the sweep",
+    }.items():
+        assert batch.watch_state(opened(*base, label), READY, "codex") == ("stop", want)
+
+
+def test_status_prints_one_line_per_pull_request(monkeypatch, capsys):
+    p = opened("risk: deep", "ok:opus", LABEL)
+    monkeypatch.setattr(batch, "gh_json", lambda path: p)
+    monkeypatch.setattr(
+        batch, "gh_pages", lambda path: [{**OPUS, "user": {"login": "davitf"}}]
+    )
+    assert batch.main(["codex", "--status", "7"]) == 0
+    assert capsys.readouterr().out == "#7: wait: no proof pass yet\n"

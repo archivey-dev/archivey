@@ -32,9 +32,9 @@ One row per pull request:
 Before that it puts each second model's `ok:` label on or takes it off from that
 model's latest review (`label_changes`), so nobody adds those labels by hand. It also
 takes a `READY_LABEL` (`cold-review: <model>`) off once it is stale: after a push, after
-that model's review, or once its `COLD_REVIEW_ROUNDS` are spent
-(`ready_label_removals`). The "Cold review queue" section lists the pull requests that
-carry one, per model.
+that model's review, once its `COLD_REVIEW_ROUNDS` are spent, or, on a recheck, when
+Opus had not approved the head before it went on (`ready_label_removals`). The "Cold
+review queue" section lists the pull requests that carry one, per model.
 
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs (`approvals_status`), which branch protection can
@@ -323,6 +323,26 @@ def _cold_rounds(pr: dict) -> dict[str, list[tuple[str, str]]]:
     return {m: sorted(v) for m, v in rounds.items()}
 
 
+def _opus_approved_head_at(pr: dict) -> str:
+    """When the loop's last round was posted, if it approved the head; else ``""``."""
+    rounds = []
+    for c in _nodes(pr, "comments"):
+        if _login(c) not in WORKFLOW_AUTHORS:
+            continue
+        line = (c.get("body") or "").split("\n", 1)[0]
+        if line.startswith(ROUND_MARKER + " "):
+            fields = dict(_FIELD.findall(line))
+            if fields.get("n", "").isdigit():
+                rounds.append((int(fields["n"]), c.get("createdAt") or "", fields))
+    if not rounds:
+        return ""
+    _, at, last = max(rounds, key=lambda r: r[0])
+    approved = last.get("verdict", "").rstrip("->") in APPROVING_ROUND
+    if approved and last.get("sha", "").rstrip("->") == pr.get("headRefOid"):
+        return at
+    return ""
+
+
 def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     """The `READY_LABEL`s to take off. The label says the head it went on with is
     ready for that model, so it comes off after a commit made since, after the model's
@@ -332,7 +352,11 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     "Made since" is the commit's own date, not its push: a commit made before the label
     went on and pushed after it leaves the label on. What still guards that head is the
     batch script's checks (an Opus approval newer than the model's last review, a head
-    not already reviewed)."""
+    not already reviewed).
+
+    For a recheck (the model has reviewed before), the label also comes off unless the
+    loop's last round approved the head after that review and before the label went on:
+    the recheck label goes on only once Opus has approved the fixes."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     on = _label_times(pr, "LabeledEvent")
     last_commit = max(
@@ -347,10 +371,12 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
             continue
         at = on.get(label, "")
         own = rounds.get(model, [])
+        approved = _opus_approved_head_at(pr)
         if (
             last_commit > at
             or any(t > at for t, _ in own)
             or len(own) >= COLD_REVIEW_ROUNDS
+            or (own and not own[-1][0] < approved <= at)
         ):
             changes.append(("remove", label))
     return changes
@@ -684,7 +710,7 @@ query($owner: String!, $name: String!, $after: String) {
         }
         reviewThreads(first: 100) { nodes { isResolved } }
         reviews(last: 100) { nodes { author { login } body submittedAt commit { oid } } }
-        comments(last: 100) { nodes { author { login } body } }
+        comments(last: 100) { nodes { author { login } body createdAt } }
         commits(last: 100) { nodes { commit { oid committedDate } } }
         headCommit: commits(last: 1) {
           nodes {

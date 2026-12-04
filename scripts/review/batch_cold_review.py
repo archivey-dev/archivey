@@ -12,6 +12,9 @@ Inside a Codex or Antigravity conversation, with no CLI to start, the agent runs
 two halves itself: `--next` checks out the next pull request and prints the prompt,
 and `--post` posts the result. `cold_review_paste_prompt.md` is what the maintainer
 pastes, and the PR dashboard shows it under its "Cold review queue".
+`--status N` then tells the same conversation whether its recheck of pull request N
+is `ready` (the ready label is back), to `wait` for, or over (`stop`), so it can watch
+for the label and recheck itself (`.agents/skills/cold-review/SKILL.md`).
 
 Each pull request gets a clean slate: its own detached git worktree at the head commit,
 and a new non-interactive agent process (`codex exec --ephemeral`, `agy -p`), so
@@ -284,6 +287,44 @@ def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
     if round_number(reviews, REVIEWERS[model]) > MAX_ROUNDS:
         return f"{model} rechecks spent; the maintainer decides"
     return None
+
+
+def watch_state(pr: dict, reviews: list[dict], model: str) -> tuple[str, str]:
+    """`--status`: what a conversation that posted this model's review does next.
+
+    ``ready``: the ready label is back and the head is ready for the recheck. ``wait``:
+    not yet (the implementer is still fixing, or Opus has not approved the fixes).
+    ``stop``: no more rounds of this model will be picked, so stop watching.
+    """
+    if pr.get("state", "open") != "open":
+        return "stop", "merged" if pr.get("merged_at") else "closed"
+    labels = {lb["name"] for lb in pr.get("labels", [])}
+    if reason := fork_reason(pr):
+        return "stop", reason
+    if round_number(reviews, REVIEWERS[model]) > MAX_ROUNDS:
+        return "stop", f"{model} rechecks spent; the maintainer decides"
+    if WAIVER_LABEL in labels:
+        return "stop", "second model waived"
+    if SWEEP_LABEL in labels:
+        return "stop", "left to the feature sweep"
+    if SWEPT_LABEL in labels:
+        return "stop", "already read at the sweep"
+    if found := labels & set(SECOND_MODEL_LABELS):
+        return "stop", f"already has {', '.join(sorted(found))}"
+    if reason := select_reason(pr, reviews, model):
+        return "wait", reason
+    return "ready", f"round {round_number(reviews, REVIEWERS[model])} of {MAX_ROUNDS}"
+
+
+def status(reviewer: Reviewer, prs: list[int]) -> int:
+    """Print `#N: ready|wait|stop: reason` per pull request."""
+    for number in prs:
+        pr = gh_json(f"repos/{REPO}/pulls/{number}")
+        assert isinstance(pr, dict)
+        reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{number}/reviews"))
+        state, reason = watch_state(pr, reviews, reviewer.key)
+        print(f"#{number}: {state}: {reason}")
+    return 0
 
 
 # --- Diff anchors -------------------------------------------------------------------
@@ -912,8 +953,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="inside an agent: post the result of the review --next started",
     )
+    ap.add_argument(
+        "--status",
+        nargs="+",
+        type=int,
+        metavar="PR",
+        help="after posting: is the recheck of these pull requests ready, waiting or over",
+    )
     args = ap.parse_args(argv)
     reviewer = REVIEWERS[args.reviewer]
+    if args.status:
+        return status(reviewer, args.status)
     if args.next:
         return next_job(reviewer, list(args.prs), args.workdir)
     if args.post:

@@ -20,6 +20,9 @@ Your queue is the open pull requests labelled `cold-review: codex` (or
 for your first read or your recheck, and posting your review takes it off. After three
 rounds of yours on one pull request, the maintainer decides; the script skips it.
 
+The conversation that reviewed a pull request also does its rechecks: after posting, it
+watches for the label to come back and rechecks then ("Watching for your recheck").
+
 ## Before anything
 
 Run `git fetch origin main` and `git checkout --detach origin/main` in the repository
@@ -36,10 +39,11 @@ request's.
 - **Next, the default** (no numbers, "the next one", "automatically"): review the next
   one the script picks.
 - **All** ("all", "the whole queue"): review the next one, then the next, until the
-  script prints `nothing to review`. If `--post` prints a review instead of posting it
-  (step 3), stop after that pull request and tell the user the rest of the queue needs
-  `gh` or a GitHub tool that posts as the maintainer: nothing marks a pull request done
-  until its review is posted, so the next `--next` would pick it again.
+  script prints `nothing to review`; then watch all of them in one follow-up. If
+  `--post` prints a review instead of posting it (step 3), stop after that pull request
+  and tell the user the rest of the queue needs `gh` or a GitHub tool that posts as the
+  maintainer: nothing marks a pull request done until its review is posted, so the next
+  `--next` would pick it again.
 
 ## Reviewing one pull request
 
@@ -59,11 +63,53 @@ request's.
    account, and otherwise give the JSON to the user.
 4. Tell the user in one line what you posted: the pull request, the verdict and how many
    findings.
+5. Watch for your recheck, below.
+
+## Watching for your recheck
+
+After you post, the implementer fixes your findings, Opus approves the fixes, and only
+then the implementer puts your label back (the PR dashboard takes off a recheck label
+put on before Opus approved the head). You do that recheck in this same conversation, so it
+already has your first read.
+
+1. Run `python3 scripts/review/batch_cold_review.py codex --status 1917` (your model,
+   the pull request you posted on; name several if you posted on several). Each line
+   ends `ready`, `wait` or `stop`, with the reason.
+   - `stop`: nothing more for you here (merged, closed, approved, a sweep reads it
+     instead, or your three rounds are spent: then the maintainer decides). Do not
+     watch it.
+   - `wait` or `ready`: watch it, as in step 2.
+2. Schedule a follow-up that comes back to this conversation every hour. Do not start a
+   new conversation for it: the recheck belongs to the conversation that did the first
+   read.
+   - **Codex:** ask the app to schedule a task in this chat (a thread automation) with a
+     one-hour interval. The Codex app and ChatGPT on the web can do this; the Codex CLI
+     and the IDE extension cannot.
+   - **Antigravity:** use your built-in `schedule` tool (what `/schedule` does) with a
+     recurring schedule, `0 * * * *`. It lives as long as this conversation; it does
+     not survive closing it.
+   - If you cannot schedule a follow-up here, tell the user in one line that the
+     recheck of the pull request needs `$cold-review 1917` (or "the cold review of
+     1917") once its label is back, and stop.
+   Write the follow-up's prompt so it stands on its own: "Run step 3 of the cold-review
+   skill's 'Watching for your recheck' for pull requests 1917 (and any others)."
+3. On each follow-up: in the main checkout, run `git fetch origin main` and
+   `git checkout --detach origin/main`, then the same `--status` command.
+   - `wait`: do nothing and say nothing.
+   - `ready`: recheck it, steps 1 to 4 of "Reviewing one pull request" with its number
+     (`--next 1917`). The script gives you your earlier findings and the commits since
+     your last read. If two are `ready`, do them one after the other.
+   - `stop`: drop it from the follow-up and tell the user in one line why.
+   End the follow-up (delete the thread automation, or cancel the schedule) when no
+   pull request is left to watch, or when three days pass with every one of them still
+   at `wait`; then tell the user in one line which pull requests you stopped watching.
 
 When you review more than one pull request in this conversation, start each one fresh.
 Do not carry findings, assumptions or code you read from one pull request into the next;
-judge each diff only by what you read for it. If the user wants a fully clean slate per
-pull request, tell them to start a new conversation for each one instead.
+judge each diff only by what you read for it. A recheck of a pull request you reviewed
+earlier in this conversation is the one exception: it builds on your first read of that
+same pull request. If the user wants a fully clean slate per pull request, tell them to
+start a new conversation for each one instead.
 
 Run one cold-review conversation per model at a time on one checkout: `--next` refuses
 while a job it started is still open, and names it.

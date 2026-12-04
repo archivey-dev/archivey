@@ -611,3 +611,52 @@ def test_a_label_with_a_space_is_quoted_in_the_removal_path(monkeypatch) -> None
             "repos/o/r/issues/7/labels/cold-review%3A%20codex",
         )
     ]
+
+
+def _recheck(*, approved_at: str | None, sha: str = SHAS[4], label_at: str) -> dict:
+    """Codex reviewed on 11-26; its findings were fixed in the last commit (dated
+    11-24 by the fixture, as an amended commit can be). The label went on at
+    `label_at`."""
+    comments = []
+    if approved_at is not None:
+        comments.append({**marker(3, sha, "approved"), "createdAt": approved_at})
+    return node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[3], "2026-11-26T00:00:00Z")
+        ],
+        comments=comments,
+        labeled=[(CODEX_READY, label_at)],
+    )
+
+
+def test_a_recheck_label_put_on_after_opus_re_approved_stays() -> None:
+    pr = _recheck(approved_at="2026-11-27T00:00:00Z", label_at="2026-11-27T01:00:00Z")
+    assert dash.label_changes(pr) == []
+
+
+def test_a_recheck_label_put_on_before_opus_re_approved_comes_off() -> None:
+    """The maintainer's rule: the recheck label goes on only once Opus has approved
+    the fixes. Put on earlier, it comes off, and the implementer puts it on again."""
+    early = _recheck(
+        approved_at="2026-11-27T02:00:00Z", label_at="2026-11-27T01:00:00Z"
+    )
+    assert dash.label_changes(early) == [("remove", CODEX_READY)]
+    # No Opus round since the model's review at all.
+    none = _recheck(approved_at=None, label_at="2026-11-27T01:00:00Z")
+    assert dash.label_changes(none) == [("remove", CODEX_READY)]
+    # Only an approval from before the model's review.
+    old = _recheck(approved_at="2026-11-25T12:00:00Z", label_at="2026-11-27T01:00:00Z")
+    assert dash.label_changes(old) == [("remove", CODEX_READY)]
+    # An approval of an older commit, not the head.
+    other = _recheck(
+        approved_at="2026-11-27T00:00:00Z", sha=SHAS[3], label_at="2026-11-27T01:00:00Z"
+    )
+    assert dash.label_changes(other) == [("remove", CODEX_READY)]
+
+
+def test_the_query_reads_when_each_round_marker_was_posted() -> None:
+    assert (
+        "comments(last: 100) { nodes { author { login } body createdAt } }"
+        in dash.QUERY
+    )
