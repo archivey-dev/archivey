@@ -293,8 +293,14 @@ and writes its findings to a file; the script posts the review, with one inline 
 per finding, in the shape the PR dashboard reads, so the `ok:` label follows. A run
 that fails, usually a spent quota, stops the batch; the reviews already posted stay, and
 the same command run later skips them, since each review names the model and commit it
-read. `--auto` picks deep pull requests with `ok:opus` and a proof pass, no second
-model's label, and no `review` or `needs-decision` label, oldest first.
+read. `--auto` picks deep pull requests with an Opus approval newer than the model's
+last review, a proof pass, no second model's label, no `review` or `needs-decision`
+label, and fewer than the round 1 and two rechecks above, oldest first.
+
+The agent runs the pull request's tests on the maintainer's machine, with their
+signed-in `gh` and keys in reach, and Antigravity runs without permission prompts. So
+the script runs only pull requests whose head is in this repository, which only people
+with write access can push to, never one from a fork.
 
 Do not ask for an external review of code whose design still waits on a maintainer
 decision: reviews of code that was later cut or redesigned were the largest waste that

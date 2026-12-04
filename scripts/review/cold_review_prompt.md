@@ -50,7 +50,7 @@ Rules for the JSON:
   of the diff fits, use `0`, and the finding goes in the review body.
 - `request_changes` when any finding is `blocking`, or when an `important` finding
   needs a fix that changes behaviour beyond one function. `approve_conditional` when
-  every finding's fix is behaviour-neutral or a local one-function fix. `approve` when
-  there are no findings, or only nits.
+  every finding's fix, nits included, is behaviour-neutral or a local one-function fix.
+  `approve` only when there are no findings.
 - One finding per root cause. Rank findings by severity.
 - Write the file even when you find nothing: an empty `findings` list and `approve`.

@@ -59,6 +59,20 @@ WAIVER_LABEL = "second-model: waived"
 #: Labels that say the code is still moving or waits on the maintainer.
 NOT_READY_LABELS = ("review", "needs-decision", "no-review")
 PROOF_HEADING = "## Proof pass"
+_OPUS_APPROVING_ROUND = re.compile(r"^## Round \d+ · ✅[^\n]*\n+\*\*Claude Code\*\*")
+#: A model's first cold read and the two rechecks `dev-docs/review-loop.md` allows.
+MAX_ROUNDS = 3
+#: `git diff` in the shape `diff_anchors` parses and GitHub shows, whatever the
+#: user's git config says (prefixes, colour, an external diff tool, context lines).
+DIFF_ARGS = (
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "-U3",
+    "--find-renames",
+)
 
 SEVERITY = {
     "blocking": ("🔴", "blocking"),
@@ -140,8 +154,52 @@ def already_reviewed(reviews: list[dict], model: str, head: str) -> bool:
     return False
 
 
+def fork_reason(pr: dict) -> str | None:
+    """Why this pull request's code must not run here, or ``None``.
+
+    The agent runs the pull request's tests on the maintainer's machine, with their
+    signed-in `gh` and keys in reach, so only a head pushed to this repository, by
+    someone with write access, may run."""
+    repo = (pr["head"].get("repo") or {}).get("full_name")
+    if repo == REPO:
+        return None
+    return f"head is in {repo or 'a deleted fork'}, not {REPO}"
+
+
+def opus_approved_since(reviews: list[dict], reviewer: Reviewer) -> bool:
+    """Whether an approving Opus loop round came after this model's latest review.
+
+    After a second model's findings the fixes go through the Opus loop before its
+    recheck (`dev-docs/review-loop.md`, step 5), and `ok:opus` stays on through a push
+    of fixes until the next round closes, so the label alone does not show it. A head
+    that only adds a conditional approval's fixes needs no new round, so the check is
+    by order, not by commit."""
+    own = re.compile(rf"^## Round \d+ · [^\n]*\n+\*\*{reviewer.name}\*\*")
+    opus_at = max(
+        (
+            r.get("submitted_at") or ""
+            for r in reviews
+            if _OPUS_APPROVING_ROUND.match(r.get("body") or "")
+        ),
+        default=None,
+    )
+    if opus_at is None:
+        return False
+    own_at = max(
+        (
+            r.get("submitted_at") or ""
+            for r in reviews
+            if own.match(r.get("body") or "")
+        ),
+        default="",
+    )
+    return opus_at > own_at
+
+
 def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
     """Why `--auto` leaves this pull request out, or ``None`` to review it."""
+    if reason := fork_reason(pr):
+        return reason
     labels = {lb["name"] for lb in pr.get("labels", [])}
     title = pr.get("title") or ""
     if pr.get("draft"):
@@ -158,10 +216,14 @@ def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
         return f"labelled {', '.join(sorted(found))}"
     if "ok:opus" not in labels:
         return "no ok:opus yet"
+    if not opus_approved_since(reviews, REVIEWERS[model]):
+        return f"Opus has not approved since {model}'s last review"
     if not any((r.get("body") or "").startswith(PROOF_HEADING) for r in reviews):
         return "no proof pass yet"
     if already_reviewed(reviews, model, pr["head"]["sha"]):
         return f"{model} already reviewed this head"
+    if round_number(reviews, REVIEWERS[model]) > MAX_ROUNDS:
+        return f"{model} rechecks spent; the maintainer decides"
     return None
 
 
@@ -233,10 +295,11 @@ def verdict_of(result: dict, ids: list[str]) -> str:
         verdict = "request_changes"
     if verdict == "request_changes":
         return "🔄 Request Changes"
-    conditions = [i for i, f in zip(ids, findings) if f["severity"] != "nit"]
-    if verdict == "approve_conditional" and conditions:
-        return f"✅ Approve, conditional on {', '.join(conditions)}"
-    return "✅ Approve"
+    # Plain Approve means nothing is left to change (`code-review-skill` §4); a nit is
+    # small, not optional.
+    if not findings:
+        return "✅ Approve"
+    return f"✅ Approve, conditional on {', '.join(ids[: len(findings)])}"
 
 
 def next_ids(prefix: str, existing_bodies: list[str], count: int) -> list[str]:
@@ -341,6 +404,24 @@ def inline_into_body(review: dict) -> dict:
     return {**review, "body": body, "comments": []}
 
 
+def is_anchor_error(stderr: str) -> bool:
+    """Whether GitHub refused the review for an inline comment's line (the one refusal
+    a body-only retry fixes), not for credentials, the network or the commit."""
+    if "422" not in stderr or "commit_sha" in stderr:
+        return False
+    return bool(
+        re.search(r"\bline\b|\bposition\b|part of the diff", stderr, re.IGNORECASE)
+    )
+
+
+def planted_result(work: Path) -> Path | None:
+    """The result file, if the checked-out tree already has one. The script must read
+    back only what this run's agent wrote, so a pull request carrying the file is not
+    run at all."""
+    path = work / RESULT_PATH
+    return path if path.exists() else None
+
+
 def post_review(number: int, review: dict) -> None:
     subprocess.run(
         [
@@ -394,6 +475,9 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
     pr = gh_json(f"repos/{REPO}/pulls/{number}")
     assert isinstance(pr, dict)
     head = pr["head"]["sha"]
+    if reason := fork_reason(pr):
+        print(f"#{number}: {reason}; skipped, since the agent would run its code here")
+        return True
     reviews = gh_pages(f"repos/{REPO}/pulls/{number}/reviews")
     if already_reviewed(reviews, reviewer.key, head):
         print(f"#{number}: {reviewer.key} already reviewed {head[:8]}, skipped")
@@ -405,6 +489,10 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
         tempfile.mkdtemp(prefix=f"cold-{reviewer.key}-{number}-", dir=args.workdir)
     )
     git("worktree", "add", "-q", "--detach", str(work), head, cwd=root)
+    if planted := planted_result(work):
+        print(f"#{number}: the pull request's tree already has {planted}; skipped")
+        git("worktree", "remove", "--force", str(work), cwd=root)
+        return True
     prompt = PROMPT.read_text().format(
         number=number,
         title=pr["title"],
@@ -441,7 +529,7 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
     except (BadResultError, json.JSONDecodeError) as e:
         print(f"#{number}: bad result ({e}); file: {result_file}")
         return False
-    diff = git("diff", "--find-renames", base, head, cwd=root)
+    diff = git(*DIFF_ARGS, base, head, cwd=root)
     comments = gh_pages(f"repos/{REPO}/pulls/{number}/comments")
     ids = next_ids(
         reviewer.prefix,
@@ -469,6 +557,8 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
         except subprocess.CalledProcessError as e:
             # GitHub refuses the whole review when one anchor is off its diff (422).
             # Post it again with every finding in the body rather than lose it.
+            if not is_anchor_error(e.stderr or ""):
+                raise
             print(
                 f"#{number}: inline post refused ({e.stderr.strip()[:200]}); retrying"
             )
@@ -485,6 +575,8 @@ def auto_select(model: str) -> list[int]:
         labels = {lb["name"] for lb in pr.get("labels", [])}
         # Read reviews only for pull requests the labels leave in.
         if "risk: deep" not in labels or pr.get("draft"):
+            reason = "draft" if pr.get("draft") else "not deep"
+            print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
             continue
         reviews = gh_pages(f"repos/{REPO}/pulls/{pr['number']}/reviews")
         reason = select_reason(pr, reviews, model)
@@ -547,7 +639,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     failed = []
     for number in prs:
-        if not review_one(number, reviewer, args):
+        try:
+            done = review_one(number, reviewer, args)
+        except subprocess.CalledProcessError as e:
+            err = (e.stderr or "").strip()[:300]
+            print(f"#{number}: {' '.join(map(str, e.cmd[:3]))} failed: {err}")
+            done = False
+        if not done:
             failed.append(number)
             if not args.keep_going:
                 rest = prs[prs.index(number) + 1 :]
