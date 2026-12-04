@@ -4911,8 +4911,9 @@ class ZipReader(BaseArchiveReader):
         loc = self._with_local_method(loc, member)
         # Every member reads as raw payload -> decrypt stage (if encrypted) -> codec
         # layer -> fused CRC/size verify; a small unencrypted stored or deflated member
-        # is read and checked whole first (``_speculative_small_member``), with the
-        # codec layer as its fallback.
+        # is read whole and its size and stream end checked first
+        # (``_speculative_small_member``; its CRC is checked as it is read), with the
+        # codec layer as its fallback and the only path under ``use_rapidgzip=ON``.
         if _is_encrypted_entry(loc.flags, loc.method):
             return self._open_encrypted_member(loc, member)
         fast = self._speculative_small_member(loc, member)
@@ -4930,13 +4931,15 @@ class ZipReader(BaseArchiveReader):
         against about two for the checks themselves. A member of at most
         ``_SPECULATIVE_MAX`` bytes, read under no seek demand, is read in one call and
         decoded with the general path's checks: the whole payload in the file, a
-        deflate stream that ends exactly at the payload's end, the declared size and
-        the CRC. The member stream then serves the bytes, through the same verifier
-        and ratio guard as any member. On any doubt this returns ``None`` and the
-        general path opens the member from scratch, with its own result, error and
-        diagnostics: nothing has reached the caller yet, so the outcome is the general
-        path's in every case. A doubt costs one more read of at most
-        ``_SPECULATIVE_MAX`` bytes.
+        deflate stream that ends exactly at the payload's end and the declared size. The
+        member stream then serves the bytes, through the same verifier (which checks the
+        CRC) and ratio guard as any member. A DEFLATE member under ``use_rapidgzip=ON``
+        always takes the general path, where the codec layer uses rapidgzip or raises
+        ``PackageNotInstalledError``. On any doubt this returns
+        ``None`` and the general path opens the member from scratch, with its own
+        result, error and diagnostics: nothing has reached the caller yet, so the
+        outcome is the general path's in every case. A doubt costs one more read of at
+        most ``_SPECULATIVE_MAX`` bytes.
 
         Called after :meth:`_with_local_method`, so the local header has been read,
         checked and reported, and ``loc`` carries its data start and method.
@@ -4948,6 +4951,12 @@ class ZipReader(BaseArchiveReader):
             or loc.size_unknown is not None
             or loc.data_start is None
             or self._stream_config.seekable
+            # A caller that asked for rapidgzip by name gets it, or the error that
+            # says it is missing (DR-11): only the codec layer selects it.
+            or (
+                loc.method == _METHOD_DEFLATE
+                and self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
+            )
         ):
             return None
         with self._lock:
@@ -4977,7 +4986,10 @@ class ZipReader(BaseArchiveReader):
                 return None
             if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
                 return None
-        if len(data) != loc.file_size or zlib.crc32(data) != loc.crc:
+        # The CRC is left to the member's verifier, which checks it as the caller's
+        # reads reach the end, as on the general path: a mismatch fails there with
+        # the same error, so it is no doubt to hand over.
+        if len(data) != loc.file_size:
             return None
         return self._verified_member_parts(
             io.BytesIO(data),
