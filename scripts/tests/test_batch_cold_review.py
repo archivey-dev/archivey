@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import urllib.error
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
