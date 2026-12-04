@@ -316,7 +316,9 @@ The sweep's hub pull request lists every pull request it covers. When the sweep 
 read one (its findings posted on the hub, or its batch recheck posted on the pull
 request), whoever runs the sweep takes the label off that pull request, merged or not,
 and puts `second-model: swept` on it. So a query for the label shows only the reads
-still owed, and nothing drops out of sight because it merged. The thread that owns the
+still owed, and nothing drops out of sight because it merged. `second-model: swept`
+passes the `approvals` status the same way, so a pull request still open keeps its
+exemption, and `--auto` skips it. The thread that owns the
 feature starts its sweep when the feature's last pull request merges; the thread that
 fixed a sweep's findings asks for the batch recheck when its last fix merges.
 

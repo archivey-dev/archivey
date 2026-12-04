@@ -73,6 +73,7 @@ def test_what_auto_leaves_out():
         "not deep": (pr("risk: standard", "ok:opus"), READY),
         "second model waived": (pr(*ready, "second-model: waived"), READY),
         "left to the feature sweep": (pr(*ready, "second-model: sweep"), READY),
+        "already read at the sweep": (pr(*ready, "second-model: swept"), READY),
         "already has ok:antigravity": (pr(*ready, "ok:antigravity"), READY),
         "labelled review": (pr(*ready, "review"), READY),
         "no ok:opus yet": (pr("risk: deep"), READY),

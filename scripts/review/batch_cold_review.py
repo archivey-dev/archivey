@@ -62,6 +62,8 @@ SECOND_MODEL_LABELS = ("ok:codex", "ok:antigravity", "ok:cursor")
 WAIVER_LABEL = "second-model: waived"
 #: The second model reads this pull request at its feature's sweep instead.
 SWEEP_LABEL = "second-model: sweep"
+#: The sweep has read it already.
+SWEPT_LABEL = "second-model: swept"
 #: Labels that say the code is still moving or waits on the maintainer.
 NOT_READY_LABELS = ("review", "needs-decision", "no-review")
 PROOF_HEADING = "## Proof pass"
@@ -223,6 +225,8 @@ def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
         return "second model waived"
     if SWEEP_LABEL in labels:
         return "left to the feature sweep"
+    if SWEPT_LABEL in labels:
+        return "already read at the sweep"
     if found := labels & set(SECOND_MODEL_LABELS):
         return f"already has {', '.join(sorted(found))}"
     if found := labels & set(NOT_READY_LABELS):

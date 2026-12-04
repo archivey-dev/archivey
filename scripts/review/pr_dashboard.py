@@ -22,7 +22,7 @@ One row per pull request:
   `ok:opus`), else the model's latest approving review's, else the label's time by
   commit date. Light and standard need `ok:opus`;
   deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on
-  or the implementer put `SWEEP_LABEL` on.
+  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it).
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
@@ -87,6 +87,9 @@ WAIVER_LABEL = "second-model: waived"
 #: fix for a sweep's finding (`dev-docs/review-loop.md`, "Per pull request or at the
 #: sweep"). Opus alone approves it for now.
 SWEEP_LABEL = "second-model: sweep"
+#: Replaces `SWEEP_LABEL` once the sweep has read the pull request (on its hub), so
+#: an open pull request keeps the exemption and a label query lists only owed reads.
+SWEPT_LABEL = "second-model: swept"
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
 LABEL_WINDOW = 100
 
@@ -362,7 +365,7 @@ def summarize(pr: dict) -> Row:
     )
     head = _nodes(pr, "headCommit")
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
-    deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL}
+    deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
     needed = ["opus", "second model"] if deep else ["opus"]
     current = next(
         (
@@ -526,7 +529,7 @@ def render(rows: list[Row], updated: str) -> str:
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
         "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}` or `{SWEEP_LABEL}`. "
+        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}` or `{SWEPT_LABEL}`. "
         "Maintainer: decision, review (requested from the "
         "maintainer), merge (`merge: maintainer`, approved, green), merges (the maintainer's "
         "to merge, not ready yet)."

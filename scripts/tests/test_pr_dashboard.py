@@ -270,6 +270,12 @@ def test_a_deep_pull_request_left_to_the_feature_sweep_needs_opus_only() -> None
     assert "second model at the feature sweep" in text
 
 
+def test_a_pull_request_the_sweep_has_read_needs_opus_only() -> None:
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", dash.SWEPT_LABEL)))
+    assert row.needed == ["opus"]
+    assert row.approved
+
+
 def test_unknown_ok_labels_are_ignored() -> None:
     row = dash.summarize(node(labels=("ok:opus", "ok:someone | x")))
     assert row.approvals == {"opus": None}
