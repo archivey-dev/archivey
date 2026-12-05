@@ -822,11 +822,10 @@ def publish(
 ) -> None:
     """Post the review (or, with `no_post`, print it) and remove the worktree.
 
-    Two runs in different checkouts (a scheduled task that could only run in its own
-    worktree, or a run in a second clone, and a cold review started by hand in the main
-    checkout) can both prepare the same head, since the job
-    file only keeps runs in one checkout apart. So this checks again, just before it
-    posts, that no review of this model covers the head, and otherwise drops the result
+    Two runs in different checkouts can both prepare the same head, since the job file
+    only keeps runs in one checkout apart: say, a cold review in the clone's review
+    checkout and a run in a second clone. So this checks again, just before it posts,
+    that no review of this model covers the head, and otherwise drops the result
     without spending a round or touching the label. Two runs posting within the same
     few seconds can still both post; that window is accepted."""
     root = Path(job.root)
@@ -934,7 +933,7 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
 
 
 def state_path(root: Path, reviewer: Reviewer) -> Path:
-    """Where `--next` leaves the job for `--post`: in the main checkout, outside the
+    """Where `--next` leaves the job for `--post`: in the review checkout, outside the
     pull request's tree, so the pull request cannot plant it."""
     return root / ".cold-review" / f"{reviewer.key}-job.json"
 
@@ -946,11 +945,31 @@ def open_job_note(root: Path, reviewer: Reviewer) -> str | None:
     state = state_path(root, reviewer)
     if not state.exists():
         return None
-    job = json.loads(state.read_text())
+    job = json.loads(state.read_text() or "{}")
+    if "number" not in job:
+        return (
+            f"another --next is still starting here ({state}): try again later, or"
+            " remove that file if no --next is running"
+        )
     return (
         f"#{job['number']} is still open in {job['work']}: finish it with --post, or"
         f" remove that worktree and {state} to drop it"
     )
+
+
+def reserve_job(root: Path, reviewer: Reviewer) -> bool:
+    """Take this model's job slot in `root`, or say it is taken. Creating the file is
+    the reservation, done before `prepare()` spends seconds on the network, so two
+    overlapping starts in one checkout (a scheduled recheck and a manual run) cannot
+    both pass `open_job_note` and overwrite each other's job."""
+    state = state_path(root, reviewer)
+    state.parent.mkdir(exist_ok=True)
+    try:
+        with state.open("x") as f:
+            f.write("{}")
+    except FileExistsError:
+        return False
+    return True
 
 
 def next_job(
@@ -959,30 +978,35 @@ def next_job(
     """`--next`: check out the first pull request that needs this model and print the
     review prompt, with the `--post` command to run at the end."""
     root = Path(git("rev-parse", "--show-toplevel").strip())
-    if note := open_job_note(root, reviewer):
-        print(note, file=sys.stderr)
+    if not reserve_job(root, reviewer):
+        print(open_job_note(root, reviewer), file=sys.stderr)
         return 2
-    candidates = prs or auto_select(reviewer.key, quiet=True)
-    for number in candidates:
-        job, note = prepare(number, reviewer, workdir, only_ready=only_ready)
-        if job is None:
+    state = state_path(root, reviewer)
+    job = None
+    try:
+        for number in prs or auto_select(reviewer.key, quiet=True):
+            job, note = prepare(number, reviewer, workdir, only_ready=only_ready)
+            if job is not None:
+                break
             print(f"#{number}: {note}", file=sys.stderr)
-            continue
-        state = state_path(root, reviewer)
-        state.parent.mkdir(exist_ok=True)
-        result = state.with_name(f"{reviewer.key}-result-{number}.json")
-        result.unlink(missing_ok=True)
-        state.write_text(json.dumps(job.__dict__))
-        where = f"Work in `{job.work}`, which is"
-        print(prompt_for(job, reviewer, str(result), where))
-        print(
-            "\nWhen the result file is written, go back to the main checkout"
-            f" (`{root}`) and run:\n\n"
-            f"    python3 scripts/review/batch_cold_review.py {reviewer.key} --post"
-            "\n\nIt checks the file and posts the review on the pull request.",
-        )
+    except BaseException:
+        state.unlink(missing_ok=True)
+        raise
+    if job is None:
+        state.unlink(missing_ok=True)
+        print("nothing to review")
         return 0
-    print("nothing to review")
+    result = state.with_name(f"{reviewer.key}-result-{job.number}.json")
+    result.unlink(missing_ok=True)
+    state.write_text(json.dumps(job.__dict__))
+    where = f"Work in `{job.work}`, which is"
+    print(prompt_for(job, reviewer, str(result), where))
+    print(
+        "\nWhen the result file is written, go back to the review checkout"
+        f" (`{root}`) and run:\n\n"
+        f"    python3 scripts/review/batch_cold_review.py {reviewer.key} --post"
+        "\n\nIt checks the file and posts the review on the pull request.",
+    )
     return 0
 
 
@@ -993,7 +1017,11 @@ def post_job(reviewer: Reviewer, model: str | None, no_post: bool) -> int:
     if not state.exists():
         print(f"no job: run --next first ({state} is missing)", file=sys.stderr)
         return 2
-    job = Job(**json.loads(state.read_text()))
+    saved = json.loads(state.read_text() or "{}")
+    if "number" not in saved:
+        print(f"no job yet: a --next is still starting ({state})", file=sys.stderr)
+        return 2
+    job = Job(**saved)
     result_file = state.with_name(f"{reviewer.key}-result-{job.number}.json")
     try:
         result = read_result(result_file)

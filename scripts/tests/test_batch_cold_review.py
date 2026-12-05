@@ -268,7 +268,7 @@ def test_the_prompt_fills_in():
     assert "Leave security out of scope" in text
 
 
-def test_the_in_agent_job_lives_in_the_main_checkout(tmp_path):
+def test_the_in_agent_job_lives_in_the_review_checkout(tmp_path):
     state = batch.state_path(tmp_path, CODEX)
     assert state.parent == tmp_path / ".cold-review"
     state.parent.mkdir()
@@ -657,10 +657,9 @@ def test_a_recheck_waits_while_either_time_is_missing():
 
 
 def test_posting_skips_a_head_another_run_already_reviewed(monkeypatch, capsys):
-    """Two runs in different checkouts (a scheduled task that could only run in its own
-    worktree, or a run in a second clone, and a cold review started by hand in the main
-    checkout) can both prepare the same head. The one that posts
-    second must not spend another round on it, nor touch the label."""
+    """Two runs in different checkouts (say, the clone's review checkout and a second
+    clone) can both prepare the same head. The one that posts second must not spend
+    another round on it, nor touch the label."""
     marker = {
         "user": {"login": "davitf"},
         "body": "## Round 1\n" + batch.MARKER.format(model="codex", sha=HEAD),
@@ -682,3 +681,34 @@ def test_posting_skips_a_head_another_run_already_reviewed(monkeypatch, capsys):
     batch.publish(job, CODEX, result, None, False)
     assert "already reviewed" in capsys.readouterr().out
     assert calls == [("worktree", "remove", "--force", "/r/w")]
+
+
+def test_two_overlapping_starts_in_one_checkout_give_one_job(
+    tmp_path, monkeypatch, capsys
+):
+    """A scheduled `--next` and a manual one can start in the same checkout within the
+    seconds `prepare()` spends on the network. The first to start owns the job slot;
+    the other is refused before it prepares anything."""
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    inner: list[int] = []
+
+    def prepare(number, reviewer, workdir, only_ready=False):
+        if number == 7:  # the second start arrives while the first is still preparing
+            inner.append(batch.next_job(CODEX, [8], None))
+        job = batch.Job(number, "t", HEAD, BASE, str(tmp_path), f"/w/{number}")
+        return job, "ok"
+
+    monkeypatch.setattr(batch, "prepare", prepare)
+    monkeypatch.setattr(batch, "prompt_for", lambda *a: "prompt")
+    assert batch.next_job(CODEX, [7], None) == 0
+    assert inner == [2]
+    saved = json.loads(batch.state_path(tmp_path, CODEX).read_text())
+    assert saved["number"] == 7
+
+
+def test_a_start_that_finds_nothing_frees_the_job_slot(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(batch, "prepare", lambda *a, **k: (None, "skipped"))
+    assert batch.next_job(CODEX, [7], None) == 0
+    assert not batch.state_path(tmp_path, CODEX).exists()
+    assert batch.open_job_note(tmp_path, CODEX) is None

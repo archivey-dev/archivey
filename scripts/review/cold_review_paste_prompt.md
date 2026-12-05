@@ -1,8 +1,9 @@
 Do one cold review of an archivey-dev/archivey pull request, and its rechecks.
 
-1. In a checkout of archivey-dev/archivey, run `git fetch origin main` and
-   `git checkout --detach origin/main`, so the script below is the default branch's
-   copy.
+1. In a clone of archivey-dev/archivey, go to its review checkout as
+   `.agents/skills/cold-review/SKILL.md` says under "Before anything" (a worktree at
+   `.cold-review/main` set to `origin/main`; never switch the folder the user works in),
+   so the script below is the default branch's copy. Run it from there.
 2. Run `python3 scripts/review/batch_cold_review.py codex --next` if you are Codex, or
    the same with `antigravity` in place of `codex` if you are Antigravity. It picks the
    oldest pull request labelled `cold-review: codex` (or `cold-review: antigravity`),

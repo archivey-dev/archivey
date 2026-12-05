@@ -25,9 +25,20 @@ your recheck"), in itself if it can and otherwise in a standalone scheduled task
 
 ## Before anything
 
-Run `git fetch origin main` and `git checkout --detach origin/main` in the repository
-checkout, so the script and this skill are the default branch's copies, never a pull
-request's.
+Work in the clone's review checkout, never in the folder the user works in: switching
+that folder to `main` would take the user off their branch. The review checkout is a
+worktree at `.cold-review/main` in the clone's main folder, shared by every cold-review
+run of this clone (in-chat, scheduled, or started by hand), so the script's job file
+keeps them from overlapping. Run, from anywhere in the clone:
+
+    R="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+    git -C "$R" fetch origin main
+    [ -d "$R/.cold-review/main" ] || git -C "$R" worktree add --detach "$R/.cold-review/main" origin/main
+    git -C "$R/.cold-review/main" checkout -q --detach origin/main
+    cd "$R/.cold-review/main"
+
+Then the script and this skill are the default branch's copies, never a pull request's.
+Run every `batch_cold_review.py` command below from there.
 
 ## Pick the mode from what the user asked
 
@@ -55,7 +66,7 @@ request's.
 2. Follow the printed instructions exactly. Review only the diff they name, cold: do not
    read the pull request's comments or reviews. On a recheck the instructions already
    hold your own earlier findings and name the changes since your last review.
-3. Back in the main checkout, run
+3. Back in the review checkout, run
    `python3 scripts/review/batch_cold_review.py codex --post`. It posts the review on
    the pull request. If it prints the review as JSON instead, because `gh` is not
    available here, follow what it prints: the review counts only when it is posted from
@@ -98,16 +109,16 @@ you last read.
        `0 * * * *`, capped at 72 runs. It lasts only as long as this conversation.
    - **Codex only, if the task cannot attach to this chat: a standalone scheduled
      task.** Create a scheduled task that starts a new chat on each run, every hour, in
-     this repository's local project, not a new worktree, so `--next`'s open-job check
-     also covers a cold review the user starts by hand (if a worktree is the only
-     choice, `--post` still skips a head another run reviewed). Use the same prompt as
-     below. A new chat loses your first read, but the script hands it your earlier
-     findings and the commit you last read, which is what a recheck needs. Then check
-     the saved task as for the in-chat one: it must show that it starts a new chat.
-     If your scheduling tool has no setting for that, or the saved task shows
-     `existing_chat` or no mode, delete it and go to the next bullet; do not announce a
-     watch you could not confirm. Otherwise tell the user in one line that the watch
-     runs as a standalone task they can see under Scheduled.
+     this repository (local project or worktree: either way each run works in the
+     clone's review checkout, "Before anything"). Use the same prompt as below. A new
+     chat loses your first read, but the script hands it your earlier findings and the
+     commit you last read, which is what a recheck needs. Then check the saved task as
+     for the in-chat one: it must show that it starts a new chat, and that it runs in
+     this repository's folder on this machine (the clone you are in now). If your
+     scheduling tool has no setting for either, or the saved task shows `existing_chat`,
+     no mode, another folder or no folder, delete it and go to the next bullet; do not
+     announce a watch you could not confirm. Otherwise tell the user in one line that
+     the watch runs as a standalone task they can see under Scheduled.
    - **Only if neither works** (Codex CLI, IDE extension, no scheduling tool at all):
      tell the user in one line that the recheck needs `$cold-review 1917` (or "the cold
      review of 1917") once its label is back, and stop.
@@ -118,11 +129,11 @@ you last read.
    <date and time three days from now, UTC>, do nothing except end this scheduled task
    (or ask the user to delete it from Scheduled if you cannot)." Put every pull request
    you posted on in one follow-up, not one follow-up each.
-3. On each follow-up: in the checkout this run started in, run `git fetch origin main`
-   and `git checkout --detach origin/main`, then the same `--status` command. If the
-   fetch or the GitHub read fails (no network or no sign-in in an unattended run), end
-   the follow-up and tell the user in one line that the recheck of 1917 needs
-   `$cold-review 1917` by hand once its label is back.
+3. On each follow-up: go to the review checkout as in "Before anything" (it fetches and
+   moves only that worktree, never the user's folder), then run the same `--status`
+   command. If that fails, or the fetch or the GitHub read fails (no network or no
+   sign-in in an unattended run), end the follow-up and tell the user in one line that
+   the recheck of 1917 needs `$cold-review 1917` by hand once its label is back.
    - `wait`: do nothing and say nothing.
    - `ready`: recheck it, steps 1 to 4 of "Reviewing one pull request", running
      `python3 scripts/review/batch_cold_review.py codex --next --only-ready 1917` in
