@@ -2040,8 +2040,9 @@ class DecompressorStream(ReadOnlyIOStream):
         (:func:`probe_streams`), and not when the caller turned recovery off
         (:func:`redecoding_before_damage`). It returns ``b""`` when it cannot run or
         recovers nothing, and the error raises as it would have. The cost is a second
-        decode from the seek point and one more per probe that raises, paid only on
-        damaged data.
+        decode from the seek point and one more per probe that raises, and for xz one
+        decode alone of the blocks that may have failed, for each decoder that raised
+        (:meth:`_keep_failed_unit`), paid only on damaged data.
         """
         if (
             self._probe

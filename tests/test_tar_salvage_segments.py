@@ -1100,7 +1100,6 @@ def test_the_walk_crosses_every_damaged_xz_block() -> None:
     seen: list[Diagnostic] = []
     with _open(bytes(out), seen, salvage=True, format=ArchiveFormat.TAR_XZ) as reader:
         names = [m.name for m in reader.members_report().members]
-    assert names[-1] == "m799.bin" or any(
-        r.reason == "search_limit" for r in _regions(seen)
-    )
-    assert len(names) > 300
+    assert names[-1] == "m799.bin"
+    assert not any(r.reason == "search_limit" for r in _regions(seen))
+    assert len(names) == 577
