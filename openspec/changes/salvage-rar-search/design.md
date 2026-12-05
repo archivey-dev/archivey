@@ -164,7 +164,7 @@ search, in place of "no later member of that volume is listed".
 ## 3. The RAR5 finder
 
 `find_rar5_header(window, start, stop) -> int | None` in
-`internal/backends/rar_search.py` returns the first offset at or after `start` and
+`internal/backends/rar/search.py` returns the first offset at or after `start` and
 before `stop` where a header passes the checks below, in this order. The checks are on
 **values**, as the walk decodes them, never on encodings, so a non-minimal vint passes
 wherever the walk accepts it. Each check is justified by the RAR5 technical note

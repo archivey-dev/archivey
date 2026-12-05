@@ -67,15 +67,15 @@ None.
 
 ## Impact
 
-- `src/archivey/internal/backends/rar_search.py` (new): the two finders, the
+- `src/archivey/internal/backends/rar/search.py` (new): the two finders, the
   prefix-CRC check for large candidates, the QO-record test.
-- `src/archivey/internal/backends/rar_parser.py`: both walks call the step-3 driver at
+- `src/archivey/internal/backends/rar/parser.py`: both walks call the step-3 driver at
   each stop point; confirmation; the lost-start and damaged-MAIN entry; volume merge
   after a damaged volume; `RarMemberInfo` records how a member was found;
   `RarArchive` records the lost ranges per volume.
-- `src/archivey/internal/backends/rar_reader.py`: the diagnostics; the solid-chain rule;
+- `src/archivey/internal/backends/rar/reader.py`: the diagnostics; the solid-chain rule;
   the synthetic route for every found member; the `unar` refusal; `supports_salvage`.
-- `src/archivey/internal/backends/rar_synthetic.py`: a chain that holds found headers.
+- `src/archivey/internal/backends/rar/synthetic.py`: a chain that holds found headers.
 - `src/archivey/diagnostics.py`: the two context fields.
 - `internal/salvage.py` (step 3): window size from the overlap; reject a candidate
   without ending the region (`design.md` §15).

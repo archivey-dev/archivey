@@ -26,7 +26,7 @@ On-disk layout this module walks::
 **5 for RAR5** — not "RAR 4.x product version". Multi-volume sets are merged by
 :func:`parse_rar_volumes` (split sizes/CRC; offsets rebased for
 :class:`~archivey.internal.volumes.ConcatenatedFile`). Member **payload** decode is
-``unrar`` via :mod:`.rar_unrar` / :mod:`.rar_reader`.
+``unrar`` via :mod:`.unrar` / :mod:`.reader`.
 
 RAR3 SHA-1 / string-to-key and Unicode filename decompression are adapted from
 ``rarfile`` 4.3 (https://github.com/markokr/rarfile), Copyright (c) 2005-2024
@@ -527,7 +527,7 @@ class RarMemberInfo:
     # (``;n`` stripped from ``filename``). ``None`` / ``0`` = live revision.
     file_version: int | None = None
     # A RAR3 name whose Unicode field decoded, as decoded: the name ``unrar``
-    # reads, which the plain-name rule checks (``rar_reader._plain_unrar_text``).
+    # reads, which the plain-name rule checks (``rar.reader._plain_unrar_text``).
     # ``filename`` can differ from it (``_fix_rar3_astral_truncation``). ``None``
     # for RAR5 and for a RAR3 name ``unrar`` reads from the 8-bit field.
     rar3_unicode_name: str | None = None
@@ -562,7 +562,7 @@ class RarMemberInfo:
     # ``(volume_index, header_offset, header_size)``, offsets in the concatenated
     # volume space like ``header_offset``. That header carries the whole member's
     # digest, and a synthetic archive for ``unrar`` copies it
-    # (``rar_synthetic.py``). ``None`` for a member in one part.
+    # (``rar/synthetic.py``). ``None`` for a member in one part.
     last_part_header: tuple[int, int, int] | None = None
     # The member's header failed its CRC, and the walk listed it from the fields the
     # damaged bytes hold because the header after it confirmed its sizes
@@ -829,7 +829,7 @@ class RarArchive:
     #: RAR5 only: 0-based volume index -> ``(salt, kdf_count)`` of that volume's
     #: header-encryption record, for each volume whose headers are encrypted. Each
     #: volume of a set carries its own record. A synthetic archive for ``unrar``
-    #: decrypts a member's stored header again with it (``rar_synthetic.py``).
+    #: decrypts a member's stored header again with it (``rar/synthetic.py``).
     rar5_header_crypt: dict[int, tuple[bytes, int]] = field(default_factory=dict)
     #: Salvage mode only: the error the default raised at open, which salvage turns
     #: into the end of the listing: no signature (a lost start), a main header that
@@ -1309,7 +1309,7 @@ def _settle_rar15_solid(archive: RarArchive) -> None:
 
     The count includes a file with no packed data, as ``unrar``'s does. The
     synthetic chain holds only members with packed data
-    (:func:`~archivey.internal.backends.rar_synthetic.has_packed_data`), so when the
+    (:func:`~archivey.internal.backends.rar.synthetic.has_packed_data`), so when the
     first file of such an archive has none, the second is the first member of the
     synthetic archive and ``unrar`` decodes it with fresh tables, where against the
     original it would continue from an ``Unpack`` that has decoded nothing. Modern
@@ -1851,7 +1851,7 @@ def _parse_lost_start(
     them (``LostStartFinder``): the probe reads and scans each byte a bounded number
     of times.
     """
-    from archivey.internal.backends import rar_search
+    from archivey.internal.backends.rar import search as rar_search
 
     salvage.bind(source)
 
@@ -1947,7 +1947,8 @@ def _find_sfx_header(source: BinaryIO, start: int) -> tuple[int, int]:
     Scanning both ids rather than their shared ``Rar!\x1a\x07`` prefix lets the shared
     scanner resolve the version by which id matched first, so a stub containing the bare
     prefix (without a valid version byte) no longer needs a rescan loop here. A
-    candidate that fails :func:`~archivey.internal.backends.rar_detect.validate_rar_main_header`
+    candidate that fails
+    :func:`~archivey.internal.backends.rar.detect.validate_rar_main_header`
     is skipped while a later ``VALID`` hit is sought; if none validate, the first
     identified candidate is used so a damaged payload still reaches the parser.
 
@@ -1968,8 +1969,8 @@ def _find_sfx_header(source: BinaryIO, start: int) -> tuple[int, int]:
         raise cut_signature_error("RAR", len(head))
 
     source.seek(start)
-    # Imported here: rar_detect imports this module for the ids / CRC helpers.
-    from archivey.internal.backends.rar_detect import validate_rar_main_header
+    # Imported here: rar.detect imports this module for the ids / CRC helpers.
+    from archivey.internal.backends.rar.detect import validate_rar_main_header
 
     scan = scan_for_magic(
         source,
@@ -2162,7 +2163,7 @@ def _span_in_file(source: BinaryIO, data_offset: int, size: int) -> bool:
     end = _packed_span_end(data_offset, size)
     holds = getattr(source, "holds", None)
     if holds is not None:
-        # A forward source (``rar_forward``) reads ahead to answer.
+        # A forward source (``rar.forward``) reads ahead to answer.
         return bool(holds(data_offset, size))
     here = source.tell()
     file_end = source.seek(0, io.SEEK_END)
@@ -2313,7 +2314,7 @@ def _solid_damage_after_unconfirmed(
 def _forward_hold_note(source: BinaryIO) -> str:
     """What to add to a damaged-header stop on a pipe whose held bytes ran out.
 
-    A forward source (``rar_forward``) keeps only its last bytes for a seek back, so
+    A forward source (``rar.forward``) keeps only its last bytes for a seek back, so
     a damaged member longer than that cannot be confirmed there; a file can.
     """
     if source.seekable():
@@ -2478,12 +2479,12 @@ def _seek_after_packed(source: BinaryIO, data_offset: int, add_size: int) -> Non
 
 
 # The most bytes :func:`load_vint` decodes for one vint. Salvage's RAR5 finder
-# (``rar_search``) takes its type prefilter's width from it, so the two agree.
+# (``rar.search``) takes its type prefilter's width from it, so the two agree.
 RAR5_VINT_MAX_BYTES = 11
 # The most bytes of a RAR5 header-size vint. The RAR5 technical note: the field "must
 # not be longer than 3 bytes in current implementation, resulting in 2 MB maximum
 # header size". The walk (:func:`_read_rar5_block`) refuses a longer one, and
-# salvage's RAR5 finder (``rar_search``) finds none, so the two agree.
+# salvage's RAR5 finder (``rar.search``) finds none, so the two agree.
 RAR5_HEADER_SIZE_VINT_MAX_BYTES = 3
 
 
@@ -2748,7 +2749,7 @@ def _settle_unknown_stored_size(member: RarMemberInfo) -> None:
     whose encryption is unknown may be ciphertext. Not for a hard link or a file
     copy: it packs no bytes of its own, so its packed size says nothing of the
     file's. Any other member keeps the flag, and the reader lists it with no size
-    (``rar_reader._size_left_unknown``); no known writer leaves one unresolved on
+    (``rar.reader._size_left_unknown``); no known writer leaves one unresolved on
     the last part.
     """
     if (
@@ -3396,7 +3397,7 @@ def open_forward_walk(
     """``(version, walk)`` for an archive read front to back from ``source``.
 
     ``source`` is at the signature (a self-extracting stub already skipped) and
-    seeks only forward, or back within what it still holds (``rar_forward``). The
+    seeks only forward, or back within what it still holds (``rar.forward``). The
     walk yields each FILE member before its data (:meth:`_Rar5Walk.walk`) and
     never reads a quick-open record. Its errors are the public ones.
     """
@@ -3851,7 +3852,7 @@ class _Rar3Walk:
             if last.found is not None:
                 last.found = last.found._replace(confirmed=False, check="none")
         if self._search is None:
-            from archivey.internal.backends.rar_search import rar3_search
+            from archivey.internal.backends.rar.search import rar3_search
 
             self._search = rar3_search()
         while True:
@@ -5642,7 +5643,7 @@ class _Rar5Walk:
         if self.pending_lost is None:
             self.pending_lost = f"the damaged bytes at {salvage.where(start)}"
         if self._search is None:
-            from archivey.internal.backends.rar_search import rar5_search
+            from archivey.internal.backends.rar.search import rar5_search
 
             self._search = rar5_search()
         found = salvage.search(self._search, start, accept=self._not_qo_copy)
@@ -5657,7 +5658,7 @@ class _Rar5Walk:
     def _not_qo_copy(self, offset: int) -> bool:
         """A found header that a quick-open cache record holds is a copy, not a
         member: the search passes it over inside the same skipped range."""
-        from archivey.internal.backends.rar_search import is_rar5_qo_copy
+        from archivey.internal.backends.rar.search import is_rar5_qo_copy
 
         assert self.salvage is not None
         return not is_rar5_qo_copy(self.salvage.read_at, offset)
@@ -5938,7 +5939,7 @@ class _Rar5Walk:
         ``unrar`` stops there too.
 
         ``[]`` means the chain was confirmed but the source no longer holds its
-        start, which happens only on a pipe (``rar_forward``); the source is left
+        start, which happens only on a pipe (``rar.forward``); the source is left
         wherever the check took it, as the walk stops. On success it is at the first
         header's data.
         """

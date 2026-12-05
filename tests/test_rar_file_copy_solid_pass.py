@@ -28,7 +28,10 @@ from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
 )
-from archivey.internal.backends import rar_copy_sources, rar_reader
+from archivey.internal.backends.rar import (
+    copy_sources as rar_copy_sources,
+    reader as rar_reader,
+)
 from archivey.types import ExtractionProgress
 from tests.conftest import binary_refusal
 from tests.extract_util import open_and_extract

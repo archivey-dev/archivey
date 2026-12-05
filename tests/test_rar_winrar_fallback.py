@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from archivey.exceptions import PackageNotInstalledError
-from archivey.internal.backends import rar_unrar
+from archivey.internal.backends.rar import unrar as rar_unrar
 
 # Taken at import, before the autouse fixture replaces it for each test.
 _REAL_WINRAR_CANDIDATES = rar_unrar.winrar_install_candidates

@@ -108,7 +108,7 @@ DATA_DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
 
 # The most bytes, header and data, a forward walk reads ahead to confirm a local
 # header whose signature is damaged: the span a RAR or TAR pipe holds for the same
-# question (rar_forward.KEEP_BYTES; maintainer, 2026-11-21).
+# question (rar.forward.KEEP_BYTES; maintainer, 2026-11-21).
 _DAMAGED_HEADER_HOLD = 4 << 20
 
 _FLAG_ENCRYPTED = 0x01

@@ -252,7 +252,7 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.arj_reader._Degarbled": (
         "__init__ only assigns _view and _key, so it cannot raise before close() reads them"
     ),
-    "archivey.internal.backends.rar_forward_reader._ForwardMemberStream": (
+    "archivey.internal.backends.rar.forward_reader._ForwardMemberStream": (
         "assigns its callback before DelegatingStream.__init__; close uses only the base state"
     ),
     "archivey.internal.streams.streamtools.base.DelegatingStream": (
@@ -280,13 +280,13 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.sevenzip_reader._FolderEndCheck": (
         "no __init__ of its own; close() is DelegatingStream's"
     ),
-    "archivey.internal.backends.rar_reader._SolidPassPipe": (
+    "archivey.internal.backends.rar.reader._SolidPassPipe": (
         "assigns every field close() reads before ReadOnlyIOStream.__init__"
     ),
-    "archivey.internal.backends.rar_reader._CheckedRun": (
+    "archivey.internal.backends.rar.reader._CheckedRun": (
         "assigns every field close() reads before ReadOnlyIOStream.__init__"
     ),
-    "archivey.internal.backends.rar_reader._ClosesSyntheticFile": (
+    "archivey.internal.backends.rar.reader._ClosesSyntheticFile": (
         "assigns _synthetic, all close() reads beyond the base, before "
         "DelegatingStream.__init__"
     ),
@@ -332,17 +332,17 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.password_confirm.UnverifiedPasswordReadWatch": (
         "assigns every field close() reads before DelegatingStream.__init__"
     ),
-    "archivey.internal.backends.rar_reader._UnrarOwnedStream": (
+    "archivey.internal.backends.rar.reader._UnrarOwnedStream": (
         "assigns every field close() reads before DelegatingStream.__init__"
     ),
-    "archivey.internal.backends.rar_reader._RollingUnrarStream": (
+    "archivey.internal.backends.rar.reader._RollingUnrarStream": (
         "assigns every field close() reads before DelegatingStream.__init__"
     ),
-    "archivey.internal.backends.rar_forward_reader._ForwardUnrarStream": (
+    "archivey.internal.backends.rar.forward_reader._ForwardUnrarStream": (
         "assigns _fpass, then the parent's fields, before DelegatingStream.__init__"
     ),
     "archivey.internal.streams.respawn.RespawnStream": "plain assignments only",
-    "archivey.internal.backends.rar_copy_sources._TeeBlock": "plain assignments only",
+    "archivey.internal.backends.rar.copy_sources._TeeBlock": "plain assignments only",
     "archivey.internal.backends.sevenzip_pipeline._DecodedPastSizeCheck": (
         "plain assignments only"
     ),

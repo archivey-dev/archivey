@@ -19,7 +19,7 @@ exits 0 with empty output. RAR4 is unaffected.
 
 **What archivey does.** `unar` is the second RAR data program (used when no RARLAB program
 is found, under `auto` for a member `unrar` cannot name whose read needs no password, or
-with `RarOptions(decompressor="unar")`). `internal/backends/rar_unar.py` refuses,
+with `RarOptions(decompressor="unar")`). `internal/backends/rar/unar.py` refuses,
 from the native listing, every RAR5 solid member with data that follows an empty file, a
 directory or a junction (other links are measured harmless), and names only the readable
 members to `unar`, so it never reaches the crash. The same module handles the six other

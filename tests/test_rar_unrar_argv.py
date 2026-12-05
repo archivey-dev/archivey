@@ -32,7 +32,7 @@ from archivey.exceptions import (
     ResourceUnavailableError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import rar_reader, rar_unrar
+from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
 from archivey.internal.external.cli import spawn_for_stdout
 from archivey.terminal import display_path
 from tests.conftest import requires_binary

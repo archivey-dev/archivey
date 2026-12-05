@@ -30,7 +30,7 @@ before `0.2.0`). Keep `rarfile` as a test oracle only.
   with `unar` missing raises `PackageNotInstalledError`, and the default stays `unrar`.
   (The third amendment below makes `"auto"` the default.)
   The reads `unar` gets wrong are refused from the native listing before it runs
-  (`internal/backends/rar_unar.py`); the process layer (`internal/external/`) is
+  (`internal/backends/rar/unar.py`); the process layer (`internal/external/`) is
   format-agnostic so `unar` can later serve other formats.
 - **Amended again 2026-09-26:** at the maintainer's request, `"auto"` uses RARLAB
   `unrar` when it is installed and `unar` otherwise. The choice is made once at open,

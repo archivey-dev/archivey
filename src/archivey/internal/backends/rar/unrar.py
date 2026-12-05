@@ -1,16 +1,16 @@
 """CLI wrapper around RARLAB ``unrar`` / ``rar`` for member **payload** bytes.
 
 No RAR structure knowledge beyond argv safety — metadata/listing is
-:mod:`.rar_parser`. Locates a RARLAB decompressor on ``PATH`` (``unrar`` first,
+:mod:`.parser`. Locates a RARLAB decompressor on ``PATH`` (``unrar`` first,
 then the trialware writer ``rar``; not ``unrar-free`` / ``unar`` / ``7z``), or on
 Windows in WinRAR's Program Files folder, and
 spawns ``<binary> p`` with the password on stdin (bare ``-p``, secret not in
 argv) and optional ``-n./member`` include masks. Never ``x`` / extract-to-disk.
 
-:mod:`.rar_reader` calls :func:`open_unrar_p` for every member read and solid pass
+:mod:`.reader` calls :func:`open_unrar_p` for every member read and solid pass
 that runs ``unrar``, and :func:`decompress_rar3_blob` for a compressed RAR 1.5-4
 comment. :func:`find_rarlab_unrar` is the 6.0 banner probe: :func:`open_unrar_p`
-runs it before each spawn, :mod:`.rar_reader` runs it to resolve
+runs it before each spawn, :mod:`.reader` runs it to resolve
 ``RarDecompressor.AUTO``, and ``format_availability`` runs it through
 :func:`rarlab_unrar_missing`.
 """
@@ -35,7 +35,7 @@ from archivey.exceptions import (
     ReadError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.parser import (
     _RAR3_FILE,
     _RAR3_FILE_PASSWORD,
     _RAR3_FILE_SALT,
@@ -470,7 +470,7 @@ def find_rarlab_unrar(program: str | None = None) -> str:
 
 
 def unrar_reads_rolling_volumes(program: str | None = None) -> bool:
-    """Whether the ``unrar`` archivey runs reads rolling volumes (:mod:`rar_rolling`).
+    """Whether the ``unrar`` archivey runs reads rolling volumes (:mod:`.rolling`).
 
     Measured on ``unrar`` 7.00 and later only. 6.x has the same ``-vp`` code in its
     source, but no 6.x binary has been run against rolling volumes, so it keeps the
@@ -501,7 +501,7 @@ def _password_stdin_bytes(password: str | bytes, *, rar5: bool) -> bytes:
     """Encode a password for ``unrar``'s stdin, refusing one it would silently cut.
 
     What is sent is the password the native path hashes
-    (:func:`rar_parser._normalize_password_utf16le`): its first 127 UTF-16 code
+    (:func:`rar.parser._normalize_password_utf16le`): its first 127 UTF-16 code
     units, written as UTF-8. ``unrar`` truncates as well (measured on 7.00: a RAR5 archive whose
     password is 127 characters decrypts with 100 000 more appended), but its
     ``wchar_t`` is not UTF-16 on every platform, so its count may differ once a
@@ -525,7 +525,7 @@ def _password_stdin_bytes(password: str | bytes, *, rar5: bool) -> bytes:
     whose password is ``ab`` decrypts when ``"ab\\nXX"`` is supplied, and a RAR4
     member whose password is ``password`` decrypts with ``"password\\x00zz"``.
     That is a wrong password accepted, and nothing downstream can tell. The native
-    header path (:func:`rar_parser._rar3_s2k` / :func:`~rar_parser._rar5_s2k`)
+    header path (:func:`rar.parser._rar3_s2k` / :func:`~rar.parser._rar5_s2k`)
     hashes past a newline or NUL, so the same argument would also mean two
     different things on the two paths. Refuse it instead of clamping it.
     """
@@ -666,7 +666,7 @@ def unrar_matches_names_as_windows() -> bool:
     ``arcread.cpp``) before it compares it with a mask, and does not convert the
     mask. It compares the directory part of a mask with ``CompareStringW``, which
     ignores some code points (U+00AD, U+200B, ...) and treats canonically
-    equivalent sequences as equal. ``rar_reader._plain_unrar_masks`` takes out of
+    equivalent sequences as equal. ``rar.reader._plain_unrar_masks`` takes out of
     the plain set every name that is not NFC, and, when any name in the archive has
     a directory that is not printable ASCII, every name with a directory.
     """
@@ -958,7 +958,7 @@ def open_unrar_p(
 ) -> tuple[subprocess.Popen[bytes], BinaryIO]:
     """Spawn ``<unrar|rar> p -inul -cfg- [-ver] [-p|-p-] [-n./member] -- archive``.
 
-    ``volume_pause`` reads a set of rolling volumes (:mod:`rar_rolling`): it adds
+    ``volume_pause`` reads a set of rolling volumes (:mod:`.rolling`): it adds
     ``-vp`` and replaces ``-inul`` with ``-idq``, which keeps the next-volume prompt
     on stderr. stdin and stderr are then pipes the caller owns: the password, when
     there is one, is written to stdin, which stays open for the prompts' answers.

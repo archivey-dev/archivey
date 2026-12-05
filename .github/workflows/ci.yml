@@ -408,7 +408,7 @@ jobs:
           unrar 2>&1 | head -n 3 || true
           # archivey's finder requires the RARLAB banner (not unrar-free / unar / 7z).
           uv run --python ${{ matrix.python-version }} --no-sync python -c \
-            "from archivey.internal.backends.rar_unrar import find_rarlab_unrar; print(find_rarlab_unrar())"
+            "from archivey.internal.backends.rar.unrar import find_rarlab_unrar; print(find_rarlab_unrar())"
 
       # The unar tests must not skip quietly: fail here if archivey would not use the
       # unar on PATH (the source build on Linux, Homebrew's on macOS).
