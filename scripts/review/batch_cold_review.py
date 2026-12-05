@@ -55,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -947,14 +948,23 @@ def open_job_note(root: Path, reviewer: Reviewer) -> str | None:
         return None
     job = json.loads(state.read_text() or "{}")
     if "number" not in job:
-        return (
-            f"another --next is still starting here ({state}): try again later, or"
-            " remove that file if no --next is running"
-        )
+        minutes = int(time.time() - job.get("started", 0)) // 60
+        if minutes >= STALE_RESERVATION_MINUTES:
+            return (
+                f"a --next reserved the job slot here {minutes} minutes ago and never"
+                f" finished: the reservation is stale, probably left by a killed run;"
+                f" remove {state} to free it"
+            )
+        return f"another --next is still starting here ({state}): try again later"
     return (
         f"#{job['number']} is still open in {job['work']}: finish it with --post, or"
         f" remove that worktree and {state} to drop it"
     )
+
+
+#: A reservation older than this was left by a `--next` that was killed while
+#: preparing: `prepare()` takes seconds, never minutes.
+STALE_RESERVATION_MINUTES = 15
 
 
 def reserve_job(root: Path, reviewer: Reviewer) -> bool:
@@ -966,7 +976,7 @@ def reserve_job(root: Path, reviewer: Reviewer) -> bool:
     state.parent.mkdir(exist_ok=True)
     try:
         with state.open("x") as f:
-            f.write("{}")
+            f.write(json.dumps({"started": int(time.time())}))
     except FileExistsError:
         return False
     return True
@@ -979,7 +989,11 @@ def next_job(
     review prompt, with the `--post` command to run at the end."""
     root = Path(git("rev-parse", "--show-toplevel").strip())
     if not reserve_job(root, reviewer):
-        print(open_job_note(root, reviewer), file=sys.stderr)
+        note = open_job_note(root, reviewer)  # None if the holder freed it meanwhile
+        print(
+            note or "another --next held the job slot a moment ago: try again",
+            file=sys.stderr,
+        )
         return 2
     state = state_path(root, reviewer)
     job = None

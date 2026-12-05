@@ -712,3 +712,23 @@ def test_a_start_that_finds_nothing_frees_the_job_slot(tmp_path, monkeypatch):
     assert batch.next_job(CODEX, [7], None) == 0
     assert not batch.state_path(tmp_path, CODEX).exists()
     assert batch.open_job_note(tmp_path, CODEX) is None
+
+
+def test_a_reservation_left_by_a_killed_start_says_it_is_stale(tmp_path, monkeypatch):
+    """A `--next` killed during `prepare()` leaves its reservation behind. The note a
+    later start prints must say how old it is, and call it stale after 15 minutes,
+    so a person (or the hourly watch) can tell it apart from a start still running."""
+    monkeypatch.setattr(batch.time, "time", lambda: 1_000_000.0)
+    assert batch.reserve_job(tmp_path, CODEX)
+    fresh = batch.open_job_note(tmp_path, CODEX)
+    assert fresh is not None and "still starting" in fresh and "stale" not in fresh
+    monkeypatch.setattr(batch.time, "time", lambda: 1_000_000.0 + 16 * 60)
+    old = batch.open_job_note(tmp_path, CODEX)
+    assert old is not None and "stale" in old and "16 minutes" in old
+
+
+def test_a_refused_start_never_prints_none(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(batch, "reserve_job", lambda *a: False)  # freed in between
+    assert batch.next_job(CODEX, [7], None) == 2
+    assert "None" not in capsys.readouterr().err

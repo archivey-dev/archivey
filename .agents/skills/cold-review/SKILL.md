@@ -109,8 +109,9 @@ you last read.
        `0 * * * *`, capped at 72 runs. It lasts only as long as this conversation.
    - **Codex only, if the task cannot attach to this chat: a standalone scheduled
      task.** Create a scheduled task that starts a new chat on each run, every hour, in
-     this repository (local project or worktree: either way each run works in the
-     clone's review checkout, "Before anything"). Use the same prompt as below. A new
+     this repository's local project (a worktree only if the local project is not
+     offered: each run must be able to write to the clone's main folder, "Before
+     anything"). Use the same prompt as below. A new
      chat loses your first read, but the script hands it your earlier findings and the
      commit you last read, which is what a recheck needs. Then check the saved task as
      for the in-chat one: it must show that it starts a new chat, and that it runs in
@@ -138,12 +139,13 @@ you last read.
    - `ready`: recheck it, steps 1 to 4 of "Reviewing one pull request", running
      `python3 scripts/review/batch_cold_review.py codex --next --only-ready 1917` in
      step 1. If `--next` refuses because another job is open, do nothing this run and
-     try again next hour; never remove the other job's file. `--only-ready` checks again
-     and skips it if it is no longer ready. The script gives you your earlier findings
-     and the commits since your last read: check each finding against the new head, then
-     read the fix diff for regressions. If the fixes changed the design or most of the
-     pull request, review the whole diff again instead. If two are `ready`, do them one
-     after the other.
+     try again next hour; never remove the other job's file. If its message calls the
+     reservation stale, tell the user that line, since only they can clear it, and keep
+     watching. `--only-ready` checks again and skips it if it is no longer ready. The
+     script gives you your earlier findings and the commits since your last read: check
+     each finding against the new head, then read the fix diff for regressions. If the
+     fixes changed the design or most of the pull request, review the whole diff again
+     instead. If two are `ready`, do them one after the other.
    - `stop`: if you can edit the follow-up's saved prompt, take the pull request out
      of it and tell the user in one line why. If you cannot (a standalone task's run
      usually cannot), say nothing about it: the next run's `--status` says `stop`
