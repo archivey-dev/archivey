@@ -650,7 +650,7 @@ def unrar_mask_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def no_rolling_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read RAR as an ``unrar`` older than rolling volumes (``rar_rolling``) does:
+    """Read RAR as an ``unrar`` older than rolling volumes (``rar.rolling``) does:
     a stream source's large member and solid pass are copied whole."""
     from archivey.internal.backends.rar.reader import RarReader
 

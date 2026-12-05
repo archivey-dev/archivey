@@ -79,7 +79,7 @@ was: the corpus makes no platform-dependent assertion about a RAR member.
    link from another, in the field `VISION.md`'s "hashes without decompression" use case
    reads.
 
-   **Fixed in the reader** (`rar_reader._member_hashes`): a RAR5 redirect surfaces no
+   **Fixed in the reader** (`rar.reader._member_hashes`): a RAR5 redirect surfaces no
    digest, and the corpus arm's original `assert not digest_keys` is restored.
 
    **RAR3/4 is the opposite and must keep its digest**, which is why the fix keys on the
@@ -90,7 +90,7 @@ was: the corpus makes no platform-dependent assertion about a RAR member.
 2. **Encrypted RAR5 members deliberately have no plaintext digest.** With
    `RAR5_XENC_TWEAKED` set, the stored CRC32 and BLAKE2sp are key-tweaked MACs
    (`ConvertHashToMAC`). Comparing one to a plaintext digest would be wrong, so
-   `rar_reader._member_hashes` keeps them out of `member.hashes` and verifies them by
+   `rar.reader._member_hashes` keeps them out of `member.hashes` and verifies them by
    forward-transform once a password is available. The reader is right; the assertion
    demanded a digest the format does not expose.
 

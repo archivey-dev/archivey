@@ -380,7 +380,7 @@ last member and a damaged MAIN header are unchanged (the end block rule above, a
 `CorruptionError` at open).
 
 *From a pipe* (maintainer, 2026-11-21). The forward source keeps its last 4 MiB for a
-seek back (`rar_forward.KEEP_BYTES`), so a pipe follows a damaged header exactly as a
+seek back (`rar.forward.KEEP_BYTES`), so a pipe follows a damaged header exactly as a
 file does while the damaged member's data and the confirming header fit in that. A
 longer check stops the walk at the damaged header, and the error says a file would go
 on past it (`_forward_hold_note`). Nothing unconfirmed is listed from a pipe.
@@ -615,7 +615,7 @@ Everything else about finding an archive behind a stub — the cue tiers, the 2 
 `SFX_MAX`, why validation is the correctness gate and the cue only a cost gate — is shared
 and lives on [`topics/prefixed-archives.md`](../topics/prefixed-archives.md). RAR's own
 residue is the two-needle choice above, the CRC-checked validator, and the fact that
-`SFX_MAX` is shared with `rar_parser`'s *own* stub scan so the parser and the detector
+`SFX_MAX` is shared with `rar.parser`'s *own* stub scan so the parser and the detector
 cannot disagree about how far to look.
 
 A self-extracting **and** split RAR set (`rv.part1.sfx`, `rv.part2.rar`, …) is joined
@@ -1334,7 +1334,7 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 ### 2.7 Salvage mode
 
 `open_archive(salvage=True)` (`openspec/changes/salvage-rar-search/design.md`). Where
-the walk stops on damage, `rar_search` searches forward through the shared driver
+the walk stops on damage, `rar.search` searches forward through the shared driver
 (`internal/salvage.search_forward`) and the walk reads on from the header it finds.
 
 - **Finders.** RAR5: a header that passes its CRC-32. Headers over 4 KiB get their CRC

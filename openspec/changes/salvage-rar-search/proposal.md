@@ -38,7 +38,7 @@ the salvage design measured as having the most to gain.
 - **Volume sets.** After a volume that ends at damage, salvage goes on into the later
   volumes present. A missing volume is unchanged: the default already lists past it.
 - **Reading found members**: stored ones directly, others through `unrar` on a
-  synthetic archive (`rar_synthetic.py`), never on the original archive.
+  synthetic archive (`rar/synthetic.py`), never on the original archive.
 - **Encrypted headers**: no search; `SALVAGE_UNAVAILABLE`.
 - **Diagnostics**: the step-3 codes. `SalvageScanContext` and `RegionSkippedContext`
   get `volume_index`, and `method` gets `"next_volume"`.
