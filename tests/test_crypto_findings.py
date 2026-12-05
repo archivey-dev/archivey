@@ -24,7 +24,6 @@ from archivey.exceptions import (
     EncryptionError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import sevenzip_aes
 from archivey.internal.backends.rar.parser import (
     RarEncryptionInfo,
     RarMemberInfo,
@@ -39,13 +38,14 @@ from archivey.internal.backends.rar.unrar import (
     _password_arg,
     open_unrar_p,
 )
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip import aes as sevenzip_aes
+from archivey.internal.backends.sevenzip.parser import (
     SevenZipArchive,
     SevenZipCoder,
     SevenZipFileRecord,
     SevenZipFolder,
 )
-from archivey.internal.backends.sevenzip_reader import SevenZipReader
+from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.external.cli import terminate_process
 from archivey.internal.hashing import crc32_digest

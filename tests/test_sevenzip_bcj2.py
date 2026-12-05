@@ -19,23 +19,23 @@ from typing import BinaryIO
 
 import pytest
 
-import archivey.internal.backends.sevenzip_reader as sevenzip_reader_mod
+import archivey.internal.backends.sevenzip.reader as sevenzip_reader_mod
 from archivey import open_archive
 from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip.parser import (
     SevenZipCoder,
     SevenZipFolder,
     encoded_header_slice,
 )
-from archivey.internal.backends.sevenzip_pipeline import (
+from archivey.internal.backends.sevenzip.pipeline import (
     _Bcj2Stage,
     plan_folder,
 )
-from archivey.internal.backends.sevenzip_reader import load_sevenzip_archive
+from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.streams.codecs import bcj2_filter as bcj2_mod, deps
 from archivey.internal.streams.codecs.bcj2_filter import Bcj2DecoderStream
@@ -1014,8 +1014,8 @@ def test_ppmd_branches_count_toward_the_folder_sum() -> None:
     """D6 covers PPMd too: three branches that each fit, together over the cap."""
     from archivey.config import DecoderLimits
     from archivey.exceptions import ResourceLimitError
-    from archivey.internal.backends.sevenzip_aes import SevenZipKeyCache
-    from archivey.internal.backends.sevenzip_pipeline import open_folder_pipeline
+    from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
+    from archivey.internal.backends.sevenzip.pipeline import open_folder_pipeline
     from archivey.internal.config import StreamConfig
 
     mib = 1 << 20

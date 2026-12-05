@@ -139,7 +139,7 @@ AnyStreamFormat = StreamFormat | PluginStream
 
 
 # liblzma raw-filter ids for the filter-only codecs. Each one but ARM64 and RISC-V can
-# join a 7z raw liblzma chain; those two are decoded in Python (see sevenzip_pipeline).
+# join a 7z raw liblzma chain; those two are decoded in Python (see sevenzip.pipeline).
 LZMA_FILTER_IDS: dict[Codec, int] = {
     Codec.DELTA: lzma.FILTER_DELTA,
     Codec.BCJ_X86: lzma.FILTER_X86,

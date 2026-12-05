@@ -661,7 +661,7 @@ def test_container_optional_codecs_match_method_tables() -> None:
     # The registry keeps its own list of each container's optional member codecs. It
     # once left LZ4 out of 7z, so 7z reported FULL without ``lz4``. Every codec a
     # method table uses that needs a package must be on the list, and nothing else.
-    from archivey.internal.backends.sevenzip_methods import _METHODS
+    from archivey.internal.backends.sevenzip.methods import _METHODS
     from archivey.internal.backends.zip_reader import _ZIP_METHOD_CODECS
     from archivey.internal.registry import _CONTAINER_OPTIONAL_CODECS
     from archivey.internal.streams.codecs.registry import codec_requirement

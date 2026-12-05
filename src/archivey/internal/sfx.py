@@ -9,7 +9,7 @@ to agree on how far forward to look for it:
   executable-shaped prefix into ``(format, payload_offset)``;
 * ``rar.parser._find_sfx_header`` — the RAR parser's own scan, which is what makes
   forced ``format=RAR`` work on an SFX file;
-* ``sevenzip_parser.find_signature_offset`` — the 7z equivalent;
+* ``sevenzip.parser.find_signature_offset`` — the 7z equivalent;
 * ``zip_local_walk.LocalHeaderWalk`` — the forward ZIP walk's scan for its first local
   header, for a ZIP read from a stream it cannot seek.
 

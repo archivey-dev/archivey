@@ -17,11 +17,11 @@ import pytest
 
 from archivey import open_archive
 from archivey.exceptions import CorruptionError
-from archivey.internal.backends import (
-    sevenzip_pipeline as pipeline_mod,
-    sevenzip_reader as reader_mod,
+from archivey.internal.backends.sevenzip import (
+    pipeline as pipeline_mod,
+    reader as reader_mod,
 )
-from archivey.internal.backends.sevenzip_aes import parse_sevenzip_aes_properties
+from archivey.internal.backends.sevenzip.aes import parse_sevenzip_aes_properties
 from archivey.internal.password_confirm import PasswordConfirmVerdict
 from tests.conftest import requires
 from tests.test_sevenzip_reader import _write_py7zr_archive
@@ -297,7 +297,7 @@ def test_key_derivation_runs_once_per_candidate(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(
-        "archivey.internal.backends.sevenzip_aes.hashlib.sha256", counting
+        "archivey.internal.backends.sevenzip.aes.hashlib.sha256", counting
     )
     assert _read_all(archive, password=_PASSWORD) == payload
     assert len(calls) == 1

@@ -18,9 +18,12 @@ import pytest
 
 from archivey import open_archive
 from archivey.exceptions import TruncatedError, UnsupportedFeatureError
-from archivey.internal.backends import sevenzip_parser, sevenzip_pipeline
-from archivey.internal.backends.sevenzip_parser import SevenZipCoder
-from archivey.internal.backends.sevenzip_pipeline import plan_folder
+from archivey.internal.backends.sevenzip import (
+    parser as sevenzip_parser,
+    pipeline as sevenzip_pipeline,
+)
+from archivey.internal.backends.sevenzip.parser import SevenZipCoder
+from archivey.internal.backends.sevenzip.pipeline import plan_folder
 from archivey.internal.kernels.python import filters as twin
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64, arm64_decode

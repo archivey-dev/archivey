@@ -5,7 +5,7 @@ All of them decode with the standard library's ``lzma``. xz and lzip have decode
 their own (``xz_decoder``, ``lzip_decoder``) that read the index the format carries for
 seeking. LZMA Alone has no reliable magic, so detection uses a content probe. Raw
 LZMA1/LZMA2 is a 7z or ZIP coder, and liblzma runs its filters (Delta and BCJ
-included). The 7z pipeline (``sevenzip_pipeline``) splits a coder chain into stages
+included). The 7z pipeline (``sevenzip.pipeline``) splits a coder chain into stages
 where liblzma cannot run it as one chain, and ``lzma_filter_decoder`` decodes the ARM64
 and RISC-V stages in Python.
 """
@@ -854,7 +854,7 @@ class _LzmaToSizeDecoder(BaseDecoder):
         # that the range-coder check decodes into copies of earlier output, so the
         # last ``sum(dist)`` bytes of output are kept (_decoded_zeros). The chain's
         # other filters are LZMA itself, last: the 7z planner ends an LZMA1 chain
-        # before its first BCJ (sevenzip_pipeline._plan_lzma_family), and a filter dict
+        # before its first BCJ (sevenzip.pipeline._plan_lzma_family), and a filter dict
         # without ``dist`` gets liblzma's default, 1.
         self._deltas = [
             f.get("dist", 1) for f in filters if f.get("id") == lzma.FILTER_DELTA

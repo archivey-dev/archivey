@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SEVENZIP_MAJOR_VERSION,
     SIGNATURE_HEADER_SIZE,

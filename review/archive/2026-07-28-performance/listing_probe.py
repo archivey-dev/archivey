@@ -181,7 +181,7 @@ def section_sevenzip(work: Path) -> None:
     binaryio.read_exact = counting
     try:
         # The parser imports read_exact via the streamtools package; patch both.
-        from archivey.internal.backends import sevenzip_parser
+        from archivey.internal.backends.sevenzip import parser as sevenzip_parser
 
         parser_real = sevenzip_parser.read_exact
         sevenzip_parser.read_exact = counting

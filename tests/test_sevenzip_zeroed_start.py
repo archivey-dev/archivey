@@ -24,7 +24,7 @@ from archivey import DiagnosticPolicy, open_archive
 from archivey.config import ArchiveyConfig
 from archivey.diagnostics import ArchiveStructureContext, DiagnosticCode
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip.parser import (
     ZEROED_START_TAIL,
     find_zeroed_start_next_header,
 )

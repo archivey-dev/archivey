@@ -18,7 +18,7 @@ import archivey
 from archivey import open_archive
 from archivey.config import PasswordRequest
 from archivey.exceptions import ArchiveyUsageError, EncryptionError
-from archivey.internal.backends.sevenzip_reader import SevenZipReader
+from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.password import (
     _PasswordCandidates,

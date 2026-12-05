@@ -4,7 +4,7 @@ Each coder in a 7z folder names its method by a short byte-string id. The parser
 stores each coder's id (an empty id becomes COPY's); the parser, the pipeline and the
 reader look it up here.
 
-:class:`MethodKind` drives :func:`sevenzip_pipeline.plan_folder`:
+:class:`MethodKind` drives :func:`sevenzip.pipeline.plan_folder`:
 
 - ``COPY`` — stored bytes, passed through
 - ``AES`` — decryption, which needs the password
@@ -33,7 +33,7 @@ from archivey.types import CompressionAlgorithm
 
 
 class MethodKind(Enum):
-    """How :func:`sevenzip_pipeline.plan_folder` should stage this method.
+    """How :func:`sevenzip.pipeline.plan_folder` should stage this method.
 
     ``LZMA_FAMILY`` includes Delta/BCJ as well as LZMA1/2 — they compose into one
     staging run, not because they are LZMA codecs themselves.

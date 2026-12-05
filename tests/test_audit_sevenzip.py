@@ -27,8 +27,8 @@ from archivey.exceptions import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.sevenzip_parser import MAGIC_7Z
-from archivey.internal.backends.sevenzip_pipeline import AES_TAIL_MIN_PADDING
+from archivey.internal.backends.sevenzip.parser import MAGIC_7Z
+from archivey.internal.backends.sevenzip.pipeline import AES_TAIL_MIN_PADDING
 from archivey.internal.streams.codecs.rapidgzip_child import RapidgzipChildStream
 from archivey.internal.streams.decompressor_stream import DataAfterEndError, SeekPoint
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
@@ -392,7 +392,7 @@ def _aes_encrypt(payload: bytes, password: str, *, pad: bytes = b"\0") -> bytes:
     """
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-    from archivey.internal.backends.sevenzip_aes import derive_sevenzip_aes_key
+    from archivey.internal.backends.sevenzip.aes import derive_sevenzip_aes_key
 
     key = derive_sevenzip_aes_key(password.encode("utf-16le"), salt=b"", cycles=0)
     padded = payload + (pad * 16)[: -len(payload) % 16]
@@ -984,7 +984,10 @@ def test_past_size_check_covers_every_single_codec() -> None:
     # The check is an allowlist. Every single-codec 7z method must be on it: one that
     # ends its own stream (output past the size is surplus), or one that stops at
     # the size itself and reports its input's end on the read past it (LZMA1, PPMd).
-    from archivey.internal.backends import sevenzip_methods, sevenzip_pipeline
+    from archivey.internal.backends.sevenzip import (
+        methods as sevenzip_methods,
+        pipeline as sevenzip_pipeline,
+    )
     from archivey.internal.streams.codecs import Codec
 
     checked = {
@@ -1009,7 +1012,7 @@ def test_past_size_check_covers_every_single_codec() -> None:
 
 
 def test_past_size_check_counts_readinto() -> None:
-    from archivey.internal.backends.sevenzip_pipeline import _DecodedPastSizeCheck
+    from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 
     exact = _DecodedPastSizeCheck(io.BytesIO(b"abc"), size=3, label="Test")
     buffer = bytearray(3)

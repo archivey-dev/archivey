@@ -430,8 +430,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         walk_handoff,
     )
     from archivey.internal.backends import (
-        sevenzip_pipeline,
-        sevenzip_reader,
         tar_parser,
         tar_reader,
         zip_aes,
@@ -445,6 +443,10 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         forward as rar_forward,
         forward_reader as rar_forward_reader,
         reader as rar_reader,
+    )
+    from archivey.internal.backends.sevenzip import (
+        pipeline as sevenzip_pipeline,
+        reader as sevenzip_reader,
     )
     from archivey.internal.external import cli, unar
     from archivey.internal.streams import (
@@ -718,15 +720,15 @@ def test_delegating_stream_close_inventory() -> None:
     _import_all_archivey_modules()
 
     from archivey.internal import bomb_tracker, password_confirm, walk_handoff
-    from archivey.internal.backends import (
-        sevenzip_pipeline,
-        sevenzip_reader,
-        zip_reader,
-    )
+    from archivey.internal.backends import zip_reader
     from archivey.internal.backends.rar import (
         copy_sources as rar_copy_sources,
         forward_reader as rar_forward_reader,
         reader as rar_reader,
+    )
+    from archivey.internal.backends.sevenzip import (
+        pipeline as sevenzip_pipeline,
+        reader as sevenzip_reader,
     )
     from archivey.internal.external import cli, unar
     from archivey.internal.streams import codecs, counting

@@ -109,7 +109,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     ),
     ModuleEntry(f"{_BACKENDS}.rar.reader"),
     HandlerEntry(f"{_BACKENDS}.rpm_reader:RpmHandler"),
-    ModuleEntry(f"{_BACKENDS}.sevenzip_reader"),
+    ModuleEntry(f"{_BACKENDS}.sevenzip.reader"),
     ModuleEntry(f"{_BACKENDS}.single_file_reader"),
     HandlerEntry(f"{_BACKENDS}.squashfs_reader:SquashfsHandler"),
     ModuleEntry(f"{_BACKENDS}.tar_reader"),
