@@ -6,7 +6,7 @@ single-volume RAR read from a pipe or socket. It never holds the archive:
 1. At open it walks the headers up to the first member (``MAIN``, ``ENCRYPTION``, an
    archive comment), so the version, the solid flag and the header password are known
    and a volume of a set is refused there.
-2. A pass writes the members as rolling volumes (``rar_rolling``) as the walk reaches
+2. A pass writes the members as rolling volumes (``rar.rolling``) as the walk reaches
    them, and one ``unrar p -vp`` run decodes them all. Its output is cut by member
    size, as the seekable reader's solid pass cuts it (``RarReader._drive_solid_pass``).
 3. A member is listed once its header and data are in a volume and the walk has read
@@ -52,9 +52,9 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import ArchiveFormat
-from archivey.internal.backends.rar_copy_sources import FileCopySources
-from archivey.internal.backends.rar_forward import ForwardSource, ForwardSpan
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.copy_sources import FileCopySources
+from archivey.internal.backends.rar.forward import ForwardSource, ForwardSpan
+from archivey.internal.backends.rar.parser import (
     ForwardMember,
     ForwardWalk,
     RarArchive,
@@ -63,7 +63,7 @@ from archivey.internal.backends.rar_parser import (
     open_forward_walk,
     public_walk_errors,
 )
-from archivey.internal.backends.rar_reader import (
+from archivey.internal.backends.rar.reader import (
     _NO_DICTIONARY,
     RarReader,
     _DictionaryCost,
@@ -74,15 +74,15 @@ from archivey.internal.backends.rar_reader import (
     _share_unknown_copy_size,
     _size_left_unknown,
 )
-from archivey.internal.backends.rar_rolling import (
+from archivey.internal.backends.rar.rolling import (
     RollingVolumes,
     SourceReadError,
     VolumeFeeder,
     start_rolling_unrar,
 )
-from archivey.internal.backends.rar_synthetic import SyntheticMember, has_packed_data
-from archivey.internal.backends.rar_unar import uses_no_dictionary
-from archivey.internal.backends.rar_unrar import open_unrar_p
+from archivey.internal.backends.rar.synthetic import SyntheticMember, has_packed_data
+from archivey.internal.backends.rar.unar import uses_no_dictionary
+from archivey.internal.backends.rar.unrar import open_unrar_p
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.naming import resolve_link_target_name

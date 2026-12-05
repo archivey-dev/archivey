@@ -18,7 +18,7 @@ Layers here:
 
 Key derivation is not here: each format derives its keys its own way, so the 7z KDF
 and its coder-property parser live in :mod:`archivey.internal.backends.sevenzip.aes`,
-beside RAR's in ``rar_parser`` and WinZip AES's in ``zip_aes``.
+beside RAR's in ``rar.parser`` and WinZip AES's in ``zip_aes``.
 """
 
 from __future__ import annotations

@@ -164,7 +164,7 @@ search, in place of "no later member of that volume is listed".
 ## 3. The RAR5 finder
 
 `find_rar5_header(window, start, stop) -> int | None` in
-`internal/backends/rar_search.py` returns the first offset at or after `start` and
+`internal/backends/rar/search.py` returns the first offset at or after `start` and
 before `stop` where a header passes the checks below, in this order. The checks are on
 **values**, as the walk decodes them, never on encodings, so a non-minimal vint passes
 wherever the walk accepts it. Each check is justified by the RAR5 technical note
@@ -308,7 +308,7 @@ In a solid stream each member's decoding starts from the decoder state the earli
 members left. RAR's codecs have no restart point inside a stream. So:
 
 - **A member's solid chain** is the run from the last member at or before it whose own
-  solid flag is clear, to the member (`rar_synthetic.solid_chain`). The flag is RAR5
+  solid flag is clear, to the member (`rar.synthetic.solid_chain`). The flag is RAR5
   compression information bit 6, RAR 2.0-4 file flag `0x10`, and for RAR 1.3-1.5
   writers the MAIN flag (`_settle_rar15_solid`).
 - **A found member whose chain crosses lost bytes raises `CorruptionError` on read,
@@ -454,7 +454,7 @@ searched as any other; a found member's read needs the password as usual.
 - **Stored plaintext**: the direct sliced view, as today, checked by its CRC.
 - **Stored AES**: decrypted by archivey, as today.
 - **Everything else, under `unrar`**: always through a synthetic archive
-  (`rar_synthetic.py`). It holds the member's chain (§7), with each found header
+  (`rar/synthetic.py`). It holds the member's chain (§7), with each found header
   copied as stored (it passed its CRC, so `read_stored_header()` needs no
   `damaged=True`), placeholder names, and the packed bytes. Two of today's routes do
   not apply to a found member, because `unrar` reads the original archive there and

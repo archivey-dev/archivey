@@ -3590,7 +3590,7 @@ class _FileWindow(_Window):
 # Damaged headers (TarWalker._follow_damaged) ---------------------------------------
 
 # The most headers in a row that failed their checksum and that a walk follows, as for
-# RAR (rar_parser._MAX_DAMAGED_HEADER_CHAIN).
+# RAR (rar.parser._MAX_DAMAGED_HEADER_CHAIN).
 _MAX_DAMAGED_HEADER_RUN = 8
 
 # How far a walk reads to tell that a damaged header's size lands on the archive's
@@ -3599,7 +3599,7 @@ _MAX_DAMAGED_HEADER_RUN = 8
 _CLEAN_END_SCAN = 1 << 20
 
 # The bytes before the block it checks that a forward-only walk holds to confirm a
-# damaged header: the span a RAR pipe holds (rar_forward.KEEP_BYTES), which the
+# damaged header: the span a RAR pipe holds (rar.forward.KEEP_BYTES), which the
 # maintainer ruled the pipe limit for both (2026-11-21).
 _FORWARD_HOLD = 4 << 20
 

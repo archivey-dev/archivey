@@ -38,7 +38,7 @@ the salvage design measured as having the most to gain.
 - **Volume sets.** After a volume that ends at damage, salvage goes on into the later
   volumes present. A missing volume is unchanged: the default already lists past it.
 - **Reading found members**: stored ones directly, others through `unrar` on a
-  synthetic archive (`rar_synthetic.py`), never on the original archive.
+  synthetic archive (`rar/synthetic.py`), never on the original archive.
 - **Encrypted headers**: no search; `SALVAGE_UNAVAILABLE`.
 - **Diagnostics**: the step-3 codes. `SalvageScanContext` and `RegionSkippedContext`
   get `volume_index`, and `method` gets `"next_volume"`.
@@ -67,15 +67,15 @@ None.
 
 ## Impact
 
-- `src/archivey/internal/backends/rar_search.py` (new): the two finders, the
+- `src/archivey/internal/backends/rar/search.py` (new): the two finders, the
   prefix-CRC check for large candidates, the QO-record test.
-- `src/archivey/internal/backends/rar_parser.py`: both walks call the step-3 driver at
+- `src/archivey/internal/backends/rar/parser.py`: both walks call the step-3 driver at
   each stop point; confirmation; the lost-start and damaged-MAIN entry; volume merge
   after a damaged volume; `RarMemberInfo` records how a member was found;
   `RarArchive` records the lost ranges per volume.
-- `src/archivey/internal/backends/rar_reader.py`: the diagnostics; the solid-chain rule;
+- `src/archivey/internal/backends/rar/reader.py`: the diagnostics; the solid-chain rule;
   the synthetic route for every found member; the `unar` refusal; `supports_salvage`.
-- `src/archivey/internal/backends/rar_synthetic.py`: a chain that holds found headers.
+- `src/archivey/internal/backends/rar/synthetic.py`: a chain that holds found headers.
 - `src/archivey/diagnostics.py`: the two context fields.
 - `internal/salvage.py` (step 3): window size from the overlap; reject a candidate
   without ending the region (`design.md` §15).

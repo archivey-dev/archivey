@@ -21,8 +21,8 @@ import pytest
 from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
 from archivey.diagnostics import MemberHeaderRecordContext
 from archivey.exceptions import DiagnosticRaisedError, TruncatedError
-from archivey.internal.backends import rar_unrar
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar import unrar as rar_unrar
+from archivey.internal.backends.rar.parser import (
     _MAX_DAMAGED_SERVICE_HEADERS,
     _MAX_SKIPPED_HEADER_RECORDS,
     load_vint,
@@ -1027,7 +1027,7 @@ def test_a_cut_short_quick_open_header_is_not_parsed_as_a_member_table(
     if not corpus.is_file():
         pytest.skip("missing corpus large.rar")
 
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import parser as rar_parser
 
     calls: list[object] = []
     original = rar_parser._parse_rar5_qo_payload

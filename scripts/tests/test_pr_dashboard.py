@@ -261,6 +261,21 @@ def test_deep_needs_a_second_model_or_the_maintainer_s_waiver() -> None:
     assert row.approved
 
 
+def test_a_deep_pull_request_left_to_the_feature_sweep_needs_opus_only() -> None:
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", dash.SWEEP_LABEL)))
+    assert row.needed == ["opus"]
+    assert row.approved
+    state, text = dash.approvals_status(row)
+    assert state == "success"
+    assert "second model at the feature sweep" in text
+
+
+def test_a_pull_request_the_sweep_has_read_needs_opus_only() -> None:
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus", dash.SWEPT_LABEL)))
+    assert row.needed == ["opus"]
+    assert row.approved
+
+
 def test_unknown_ok_labels_are_ignored() -> None:
     row = dash.summarize(node(labels=("ok:opus", "ok:someone | x")))
     assert row.approvals == {"opus": None}
@@ -514,3 +529,142 @@ def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
 
 def test_the_label_window_matches_the_query() -> None:
     assert f"UNLABELED_EVENT], last: {dash.LABEL_WINDOW})" in dash.QUERY
+    assert f"reviews(last: {dash.REVIEW_WINDOW})" in dash.QUERY
+
+
+CODEX_READY = "cold-review: codex"
+AG_READY = "cold-review: antigravity"
+
+
+def test_the_cold_review_queue_lists_each_model_s_labelled_prs() -> None:
+    codex = node(1, labels=("risk: deep", "ok:opus", CODEX_READY))
+    both = node(2, labels=("risk: deep", "ok:opus", CODEX_READY, AG_READY))
+    unlabelled = node(3, labels=("risk: deep", "ok:opus"))
+    rows = dash.summarize_all([codex, both, unlabelled])
+    queue = dash.cold_review_queue(rows)
+    assert {m: [r.number for r in q] for m, q in queue.items()} == {
+        "codex": [1, 2],
+        "antigravity": [2],
+    }
+    text = dash.render(rows, "x")
+    assert "## Cold review queue (2)" in text
+    assert "batch_cold_review.py" in text  # the paste prompt
+
+
+def test_a_push_after_the_ready_label_takes_it_off() -> None:
+    """The label means "this head is ready": a commit after it went on (the node's
+    commits are dated 11-20 to 11-24) makes it stale."""
+    stale = node(labels=(CODEX_READY,), labeled=[(CODEX_READY, "2026-11-23T12:00:00Z")])
+    assert dash.label_changes(stale) == [("remove", CODEX_READY)]
+    fresh = node(labels=(CODEX_READY,), labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")])
+    assert dash.label_changes(fresh) == []
+
+
+def test_the_model_s_review_after_the_ready_label_takes_it_off() -> None:
+    """Backstop for a review posted without `gh`, where the script cannot take it off."""
+    reviews = [review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")]
+    done = node(
+        labels=(CODEX_READY,),
+        reviews=reviews,
+        labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")],
+    )
+    assert dash.label_changes(done) == [("remove", CODEX_READY)]
+    # Another model's review leaves it on.
+    reviews = [
+        review("Antigravity", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
+    ]
+    other = node(
+        labels=(CODEX_READY,),
+        reviews=reviews,
+        labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")],
+    )
+    assert dash.label_changes(other) == []
+
+
+def test_after_three_rounds_the_label_comes_off_and_the_maintainer_decides() -> None:
+    rounds = [
+        review("Codex", "🔄 Request Changes", SHAS[4], f"2026-11-2{n}T00:00:00Z")
+        for n in (1, 2, 3)
+    ]
+    spent = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        reviews=rounds,
+        labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")],
+    )
+    assert dash.label_changes(spent) == [("remove", CODEX_READY)]
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus"), reviews=rounds))
+    assert "rounds" in row.waits
+    # Two rounds: one recheck is still automatic.
+    row = dash.summarize(node(labels=("risk: deep", "ok:opus"), reviews=rounds[:2]))
+    assert "rounds" not in row.waits
+
+
+def test_a_label_with_a_space_is_quoted_in_the_removal_path(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(dash, "_gh", lambda *a, stdin=None: calls.append(a) or "")
+    dash.sync_labels("o/r", 7, [("remove", CODEX_READY)])
+    assert calls == [
+        (
+            "api",
+            "--method",
+            "DELETE",
+            "repos/o/r/issues/7/labels/cold-review%3A%20codex",
+        )
+    ]
+
+
+def _recheck(*, approved_at: str | None, sha: str = SHAS[4], label_at: str) -> dict:
+    """Codex reviewed on 11-26; its findings were fixed in the last commit (dated
+    11-24 by the fixture, as an amended commit can be). The label went on at
+    `label_at`."""
+    comments = []
+    if approved_at is not None:
+        comments.append({**marker(3, sha, "approved"), "createdAt": approved_at})
+    return node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[3], "2026-11-26T00:00:00Z")
+        ],
+        comments=comments,
+        labeled=[(CODEX_READY, label_at)],
+    )
+
+
+def test_a_recheck_label_put_on_after_opus_re_approved_stays() -> None:
+    pr = _recheck(approved_at="2026-11-27T00:00:00Z", label_at="2026-11-27T01:00:00Z")
+    assert dash.label_changes(pr) == []
+
+
+def test_a_recheck_label_put_on_before_opus_re_approved_comes_off() -> None:
+    """The maintainer's rule: the recheck label goes on only once Opus has approved
+    the fixes. Put on earlier, it comes off, and the implementer puts it on again."""
+    early = _recheck(
+        approved_at="2026-11-27T02:00:00Z", label_at="2026-11-27T01:00:00Z"
+    )
+    assert dash.label_changes(early) == [("remove", CODEX_READY)]
+    # No Opus round since the model's review at all.
+    none = _recheck(approved_at=None, label_at="2026-11-27T01:00:00Z")
+    assert dash.label_changes(none) == [("remove", CODEX_READY)]
+    # Only an approval from before the model's review.
+    old = _recheck(approved_at="2026-11-25T12:00:00Z", label_at="2026-11-27T01:00:00Z")
+    assert dash.label_changes(old) == [("remove", CODEX_READY)]
+
+
+def test_a_conditional_approval_s_fixes_need_no_new_round_before_the_recheck() -> None:
+    """A conditional verdict on an older commit, its fixes pushed as the head: the loop
+    needs no new round, so the label put on after the fixes stays, as
+    `batch_cold_review.opus_approved_since` (order, not commit) also accepts."""
+    pr = _recheck(
+        approved_at="2026-11-27T00:00:00Z", sha=SHAS[3], label_at="2026-11-27T01:00:00Z"
+    )
+    pr["comments"]["nodes"][0]["body"] = pr["comments"]["nodes"][0]["body"].replace(
+        "verdict=approved", "verdict=conditional"
+    )
+    assert dash.label_changes(pr) == []
+
+
+def test_the_query_reads_when_each_round_marker_was_posted() -> None:
+    assert (
+        "comments(last: 100) { nodes { author { login } body createdAt } }"
+        in dash.QUERY
+    )

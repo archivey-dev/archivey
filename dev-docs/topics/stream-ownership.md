@@ -87,6 +87,7 @@ to reach.
 | `_Bzip2EmptyStreamCheck` | the rapidgzip bzip2 decoder, or the `bz2` engine it retargeted to |
 | `_UnconfirmedZipCryptoStream` | the decoded ZipCrypto member and its CRC verifier |
 | `UnverifiedPasswordReadWatch` | the decoded encrypted member (zip and 7z) |
+| `_ClosesPayload` (ZIP) | the codec stream; then it closes the member's payload view or decrypt stage, which the codec borrows |
 
 The other three own too, but close themselves and tell the base to skip the second call:
 

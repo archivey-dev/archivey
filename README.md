@@ -3,6 +3,7 @@
 [![CI](https://github.com/archivey-dev/archivey/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule)](https://github.com/archivey-dev/archivey/actions/workflows/ci.yml?query=branch%3Amain+event%3Aschedule)
 
 Python library for reading, streaming, and safely extracting archives (ZIP, TAR, RAR, 7z, ISO, and more) through a unified interface.
+It can't create or change archives yet.
 
 ## Features
 
@@ -18,7 +19,9 @@ Python library for reading, streaming, and safely extracting archives (ZIP, TAR,
   files and archive bombs are blocked unless you opt out.
 - **Resource limits** on listing size, decoder memory, password key-derivation work and
   temporary files, so a hostile archive fails with `ResourceLimitError` instead of
-  exhausting the machine.
+  exhausting the machine. Nothing limits how long an operation takes: for a hard time
+  limit, run archivey in a process you can stop ([where the guarantees
+  stop](https://archivey-dev.github.io/archivey/security/#where-the-guarantees-stop)).
 - **Verified reads:** a member whose stored checksum fails raises `CorruptionError`,
   and the bad chunk is withheld. Reading past a truncation raises `TruncatedError`.
   Integrity errors come from reads, never from `close()`.

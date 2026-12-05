@@ -8,10 +8,11 @@ dest itself is only read.
 
 ``ExtractionCoordinator`` is the only user. Its ``run`` enters :func:`scratch_for` and
 extracts into the scratch directory with the ``DryRun`` set as ``_dry``. The pass's steps
-call ``bring_in``, ``bring_in_link``, ``target_on_disk``, ``shown``, ``sink`` and
-``check_creatable`` through it, and ``run`` reports through :meth:`DryRun.rebase_result`,
-:meth:`DryRun.rebase_os_error` and :meth:`DryRun.record`. ``ExtractionCoordinator.run``'s
-docstring describes what a dry run shows and where it says less than a real run would.
+call ``bring_in``, ``bring_in_link``, ``bring_in_candidate``, ``target_on_disk``,
+``shown``, ``sink`` and ``check_creatable`` through it, and ``run`` reports through
+:meth:`DryRun.rebase_result`, :meth:`DryRun.rebase_os_error` and :meth:`DryRun.record`.
+``ExtractionCoordinator.run``'s docstring describes what a dry run shows and where it
+says less than a real run would.
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
-import re
 import stat
 import tempfile
 import unicodedata
@@ -30,14 +30,14 @@ from typing import BinaryIO, NamedTuple
 
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.filters import (
+    collision_key,
     resolve_or_raise_on_loop,
     strip_absolute_root,
 )
 from archivey.internal.logs import extraction as logger
 from archivey.internal.long_paths import long_path, plain
-from archivey.internal.windows_reparse import entry_is_junction
-from archivey.paths import numbered_name
-from archivey.types import ArchiveMember, ExtractionResult, MemberType
+from archivey.internal.windows_reparse import entry_is_junction, is_junction
+from archivey.types import ArchiveMember, ExtractionPolicy, ExtractionResult, MemberType
 
 # Prefix of the private scratch directory a dry run extracts into. Removed when the run
 # ends, like the temp files atomic writes stage.
@@ -56,12 +56,6 @@ _FROM_ROOT = "\0root"
 _OUTSIDE = "\0outside"
 
 
-# A name ``numbered_name`` can have spelled from another: ``a (2).txt`` from ``a.txt``,
-# ``d (1)`` from ``d``. The name it came from is group 1 followed by group 3. A name
-# that only looks numbered is matched too, which costs at most one extra copy.
-_NUMBERED = re.compile(r"(.*) \(([1-9][0-9]*)\)(.*)", re.DOTALL)
-
-
 def _dir_copy_mode(mode: int) -> int:
     """The mode of the scratch copy of a directory of dest that has ``mode``: the same
     bits, setgid and sticky included, plus the owner's read, write and search bits, so
@@ -72,6 +66,14 @@ def _dir_copy_mode(mode: int) -> int:
 def _fold(name: str) -> str:
     """``name`` as a case-insensitive, normalizing filesystem compares it."""
     return unicodedata.normalize("NFC", name).casefold()
+
+
+def _trim(name: str) -> str:
+    """``name`` as Win32 also compares it, without a trailing dot or space: the
+    collision map's key under ``STANDARD`` (``collision_key``). Looked up only when
+    ``_fold`` finds nothing (``_bring``): where a filesystem folds case but
+    does not trim, ``a.`` is another entry beside ``a``."""
+    return collision_key(name, ExtractionPolicy.STANDARD)
 
 
 def _with_ancestors(into: set[str], rel: str) -> None:
@@ -297,10 +299,12 @@ class _Listing(NamedTuple):
     # Sorted, so the entry ``_bring_one`` copies is the same on every run.
     names: tuple[str, ...]
     present: frozenset[str]
-    # Each name by its ``_fold`` key; and by the ``_fold`` key of a name, the names
-    # spelled from it, in any case, as RENAME spells a free name (``_NUMBERED``).
+    # Each name by its ``_fold`` key.
     folded: dict[str, str]
-    numbered: dict[str, tuple[str, ...]]
+    # Each name by its ``_trim`` key: the last resort of ``_bring``, after the
+    # exact, folded and exactly trimmed spellings. Sort order only breaks a tie
+    # between names that no closer spelling told apart.
+    trimmed: dict[str, str]
 
 
 class ScratchRecord(NamedTuple):
@@ -587,11 +591,11 @@ class DryRun:
 
         ``member`` is the member as it reaches disk. Copied are the entry of dest at
         each component of its path, followed through symlinks as the OS resolves the
-        path; the names a RENAME would try in place of each component
-        (``numbered_name``); and, when the path names a directory, one entry of it, so
-        the pass finds it not empty when it is not. The same is done along a
-        symlink's target from the link's directory, and along a hardlink's source as
-        the policy checks it, re-rooted. Each path is looked for once.
+        path; and, when the path names a directory, one entry of it, so the pass
+        finds it not empty when it is not. The same is done along a symlink's target
+        from the link's directory, and along a hardlink's source as the policy
+        checks it, re-rooted. Each path is looked for once. The names a RENAME tries
+        are copied in one at a time, as it tries them (``bring_in_candidate``).
         """
         # Read first for every member: it gives the scratch root dest's mode, which a
         # `./` member, whose path has no component, keeps.
@@ -713,9 +717,19 @@ class DryRun:
         if leaf and ends_on_directory:
             self._bring_one(current)
 
+    def bring_in_candidate(self, path: Path) -> None:
+        """Copy in the entry of dest that ``path`` stands for, a name a RENAME is
+        about to try (``ExtractionCoordinator._derive_free_name``): the probe then
+        meets what a real run's probe meets in dest. The exact name, so no guess at
+        how a held name was numbered can miss one. Walked from the scratch root, as
+        ``bring_in`` walks a member's path: the candidate's directory can be reached
+        through a symlink of the caller's."""
+        rel = self._rel(path)
+        if rel:
+            self._walk(PurePath(rel).parts)
+
     def _bring(self, directory: Path, name: str) -> None:
-        """Copy in the entry of dest that ``directory / name`` stands for, once, with
-        the names a RENAME would try in its place (``_NUMBERED``).
+        """Copy in the entry of dest that ``directory / name`` stands for, once.
 
         Looked for as the caller's filesystem looks: a name that dest finds under
         another case or normalization is copied under the name dest holds it by."""
@@ -726,25 +740,16 @@ class DryRun:
         listing = self._listing(directory)
         if listing is None:
             return
-        self._bring_held(directory, listing, name)
-        # A RENAME can try the numbered names also when dest does not hold ``name``:
-        # the member can collide with another member of the run. Each is spelled
-        # from ``name`` as RENAME spells it, file or directory, and looked for as
-        # ``name`` is.
-        counters = {
-            found.group(2)
-            for candidate in listing.numbered.get(_fold(name), ())
-            if (found := _NUMBERED.fullmatch(candidate)) is not None
-        }
-        for counter in sorted(counters, key=int):
-            for is_dir in (False, True):
-                spelled = numbered_name(name, int(counter), is_dir=is_dir)
-                self._bring_held(directory, listing, spelled)
-
-    def _bring_held(self, directory: Path, listing: _Listing, name: str) -> None:
-        """Copy in the entry of ``listing`` that the caller's filesystem finds by
-        ``name``, under the name dest holds it by, if there is one."""
-        held = name if name in listing.present else listing.folded.get(_fold(name))
+        # Most exact first: the name itself, then as the filesystem folds case, then
+        # trimmed as Win32 trims it, and only last trimmed and folded too.
+        stripped = name.rstrip(". ") or name
+        held = (
+            name
+            if name in listing.present
+            else listing.folded.get(_fold(name))
+            or (stripped if stripped in listing.present else None)
+            or listing.trimmed.get(_trim(name))
+        )
         if held is not None and (
             held == name or os.path.lexists(long_path(listing.source / name))
         ):
@@ -792,18 +797,15 @@ class DryRun:
                 # The pass then meets none of what it holds.
                 logger.debug("Dry run could not list %r: %s", str(source), exc)
             else:
-                numbered: dict[str, list[str]] = {}
+                trimmed: dict[str, str] = {}
                 for name in names:
-                    found = _NUMBERED.fullmatch(name)
-                    if found is not None:
-                        base = found.group(1) + found.group(3)
-                        numbered.setdefault(_fold(base), []).append(name)
+                    trimmed.setdefault(_trim(name), name)
                 listing = _Listing(
                     source,
                     tuple(names),
                     frozenset(names),
                     {_fold(name): name for name in names},
-                    {base: tuple(found) for base, found in numbered.items()},
+                    trimmed,
                 )
         self._listings[directory] = listing
         return listing
@@ -852,10 +854,7 @@ class DryRun:
         meets nothing there, as it does in a directory that cannot be listed."""
         try:
             st = os.lstat(long_path(source))
-            isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
-            if stat.S_ISLNK(st.st_mode) or (
-                isjunction is not None and isjunction(long_path(source))
-            ):
+            if stat.S_ISLNK(st.st_mode) or is_junction(st):
                 if not self._copy_link(source, path):
                     open(long_path(path), "xb").close()
             elif stat.S_ISDIR(st.st_mode):

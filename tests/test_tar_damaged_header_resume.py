@@ -22,7 +22,7 @@ from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
 from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError, TruncatedError
 from archivey.internal.backends import tar_parser
-from archivey.internal.backends.rar_forward import KEEP_BYTES
+from archivey.internal.backends.rar.forward import KEEP_BYTES
 from archivey.internal.backends.tar_parser import BLOCKSIZE
 from tests.streams_util import open_mode
 

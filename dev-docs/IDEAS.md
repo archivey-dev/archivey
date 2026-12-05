@@ -52,7 +52,7 @@ Each idea carries a status:
   ACE, old Mac archives and codecs that have no Python library. (CAB is read natively,
   and native LHA and ARJ readers are in progress.) The process
   layer (`internal/external/unar.py`) is already format-agnostic, so a backend would add
-  its own refusals and entry mapping, as `rar_unar.py` does for RAR.
+  its own refusals and entry mapping, as `rar/unar.py` does for RAR.
 - **libarchive backend.** *Parked.* A separate plugin package that reads LHA through the
   system libarchive, in a child process, was built and parked: LHA is its only real use,
   and a native LHA reader is preferred.
@@ -62,9 +62,9 @@ Each idea carries a status:
   [`investigations/libarchive-accelerator.md`](investigations/libarchive-accelerator.md).
 - **Decode RAR without `unrar`.** *Open idea (research).* Feed a minimal one-file RAR
   stream to libarchive's RAR decoder, as `rarfile` does. archivey already builds such a
-  stream for `unrar` (`backends/rar_synthetic.py`), so the open part is the decoder. It could
-  drop the `unrar` requirement for common cases, but RAR decode correctness is hard, and
-  `unrar` stays the reference.
+  stream for `unrar` (`backends/rar/synthetic.py`), so the open part is the decoder. It
+  could drop the `unrar` requirement for common cases, but RAR decode correctness is
+  hard, and `unrar` stays the reference.
 - **Subprocess decompressor streams.** *Open idea.* One reusable stream that pipes data
   through a system binary (`zstd`, `xz`, `brotli`, `lz4`), for environments where C
   extensions will not install but the CLI tools are on `PATH`. Forward-only, the same

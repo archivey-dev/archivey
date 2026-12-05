@@ -36,9 +36,9 @@ from archivey.exceptions import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import rar_reader, rar_unrar
-from archivey.internal.backends.rar_parser import parse_rar_archive
-from archivey.internal.backends.rar_unar import unar_dictionary_costs
+from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
+from archivey.internal.backends.rar.parser import parse_rar_archive
+from archivey.internal.backends.rar.unar import unar_dictionary_costs
 from archivey.internal.external import unar as unar_cli
 from tests.conftest import requires_binary
 

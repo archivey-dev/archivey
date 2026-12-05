@@ -44,9 +44,9 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar_detect import validate_rar_main_header
-from archivey.internal.backends.rar_parser import RAR5_ID, RAR_ID
-from archivey.internal.backends.rar_reader import RarReadBackend
+from archivey.internal.backends.rar.detect import validate_rar_main_header
+from archivey.internal.backends.rar.parser import RAR5_ID, RAR_ID
+from archivey.internal.backends.rar.reader import RarReadBackend
 from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
 )
@@ -734,7 +734,8 @@ def test_a_format_without_stubs_refuses_an_end_offset(tmp_path: Path) -> None:
 def test_sfx_max_is_one_shared_bound() -> None:
     """RAR, 7z, the forward ZIP walk and detection bind to the same constant, not
     drifting copies."""
-    from archivey.internal.backends import rar_parser, zip_local_walk
+    from archivey.internal.backends import zip_local_walk
+    from archivey.internal.backends.rar import parser as rar_parser
 
     assert rar_parser.SFX_MAX is SFX_MAX
     assert zip_local_walk.SFX_MAX is SFX_MAX

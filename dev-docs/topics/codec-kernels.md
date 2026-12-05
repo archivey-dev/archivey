@@ -115,7 +115,7 @@ The call sites:
 | `zipcrypto` | `backends/zipcrypto.py` |
 | `filters` | `streams/codecs/lzma_filter_decoder.py` (7z ARM64 and RISC-V) |
 | `lzo1x` | `streams/codecs/lzo_decoder.py` |
-| `lzw` | `streams/codecs/unix_compress_decoder.py` |
+| `lzw` | `streams/codecs/unix_compress_codec.py` (through `CodecCall.speedup`, as a plugin asks) |
 | `lzx` | `backends/cab_reader.py` (its folder stream's frame loop) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
 | `lzfse`, `lzvn` | `streams/codecs/lzfse_decoder.py` (DMG runs, HFS+ compressed files) |
@@ -139,7 +139,7 @@ was, and the twin gives it the package's API.
 | `python.zipcrypto` | its own cipher (the key schedule) |
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
-| `python.lzw` | `streams/codecs/unix_compress_decoder.py` |
+| `python.lzw` | re-exports `Decompressor` of `streams/codecs/unix_compress_decoder.py`, which moves with `.Z` |
 | `python.lzx` | `streams/codecs/lzx_decoder.py` (`LzxDecoder` in push mode) |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
 | `python.lzfse`, `python.lzvn` | `streams/codecs/lzfse_decoder.py` |

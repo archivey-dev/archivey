@@ -922,7 +922,11 @@ class SalvageLimits:
 
     When the cap is reached, the search stops there, records one
     ``ARCHIVE_REGION_SKIPPED`` with ``reason="search_limit"`` and lists nothing after
-    it; the listing ends in the damage error, as it does without salvage.
+    it; the listing ends in the damage error, as it does without salvage. A search
+    for the next segment of a damaged compressed stream also stops so, with or
+    without this cap, when the trial decodes of its candidates that failed do more
+    than four times the bytes it searched plus 1 MiB of work; the record's message
+    names that bound.
 
     Only the listing walk records. A reader that walks the archive again from its
     start to reach a member's data searches the same way, up to the same cap counted

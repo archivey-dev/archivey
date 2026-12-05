@@ -23,7 +23,7 @@ import pytest
 from archivey import ArchiveyConfig, open_archive
 from archivey.config import RarDecompressor, RarOptions
 from archivey.exceptions import PackageNotInstalledError
-from archivey.internal.backends import rar_reader
+from archivey.internal.backends.rar import reader as rar_reader
 from archivey.internal.external import cli, unar
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "rar" / "unar_drop__.rar"
