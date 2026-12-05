@@ -11,13 +11,13 @@ Three PRs, after step 3's switch PR (`salvage-mode` §1).
 
 ## 1. Finders and the search (PR 1)
 
-- [x] 1.1 `rar_search.py`: `find_rar5_header` and `find_rar3_header` (`design.md` §3,
+- [x] 1.1 `rar/search.py`: `find_rar5_header` and `find_rar3_header` (`design.md` §3,
   §4); the prefix-CRC check for candidates over 4 KiB; the QO-record test.
 - [x] 1.2 Unit tests: every header of every committed plain-header RAR fixture is
   found (recall, both versions); a FILE header with split flags is found; no false
   header in 16 MiB of seeded random bytes for RAR5; the crafted 2 MiB-candidate input
   finishes within a bound; prefix CRCs equal direct CRCs.
-- [x] 1.3 `rar_parser.py`: both walks call the driver at each stop point of §2;
+- [x] 1.3 `rar/parser.py`: both walks call the driver at each stop point of §2;
   confirmation (§5); the headers of §6; `RarMemberInfo` records the find (method,
   offset, confirmed); the lost ranges per volume. The `CorruptionError` text under
   salvage.
@@ -40,10 +40,10 @@ Three PRs, after step 3's switch PR (`salvage-mode` §1).
 
 ## 3. Reading found members (PR 3, stacked on 1)
 
-- [x] 3.1 `rar_reader.py`: the solid-chain rule (§7) before any program runs; the
+- [x] 3.1 `rar/reader.py`: the solid-chain rule (§7) before any program runs; the
   synthetic route for every found member (no include-mask read, no one-pipe pass over
   the original); the `unar` refusal; `verifiable` (§13); `supports_salvage`.
-- [x] 3.2 `rar_synthetic.py`: a chain that holds found headers (no change needed: a
+- [x] 3.2 `rar/synthetic.py`: a chain that holds found headers (no change needed: a
   found header passed its CRC, so `read_stored_header()` reads it as any other).
 - [x] 3.3 Tests: solid `-s`, solid groups `-s10`, stored solid; a found member over
   the in-place threshold (a test-only lower threshold); `extract_all()` and

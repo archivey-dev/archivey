@@ -1,6 +1,6 @@
 """A non-seekable source as the RAR header walk sees it, read front to back.
 
-The walk (``rar_parser``) asks a source for ``tell``, ``read`` and ``seek``. Over a
+The walk (``rar.parser``) asks a source for ``tell``, ``read`` and ``seek``. Over a
 pipe, :class:`ForwardSource` serves each of them without holding the archive:
 
 - a seek forward reads and drops the bytes in between;

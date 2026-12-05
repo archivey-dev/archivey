@@ -28,7 +28,7 @@ import pytest
 from archivey import ArchiveFormat, open_archive
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import TruncatedError
-from archivey.internal.backends.rar_parser import RarMemberInfo
+from archivey.internal.backends.rar.parser import RarMemberInfo
 from archivey.reader import ArchiveReader
 from tests.conftest import requires_binary
 from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runnable

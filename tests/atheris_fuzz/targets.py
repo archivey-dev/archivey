@@ -23,9 +23,9 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, DecoderLimits
 from archivey.exceptions import PackageNotInstalledError
-from archivey.internal.backends.rar_detect import validate_rar_main_header
-from archivey.internal.backends.rar_parser import parse_rar_archive
-from archivey.internal.backends.rar_unrar import find_rarlab_unrar
+from archivey.internal.backends.rar.detect import validate_rar_main_header
+from archivey.internal.backends.rar.parser import parse_rar_archive
+from archivey.internal.backends.rar.unrar import find_rarlab_unrar
 from archivey.internal.backends.sevenzip_detect import (
     validate_sevenzip_signature_header,
 )

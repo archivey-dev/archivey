@@ -155,7 +155,7 @@ def _assert_stored_digest_parity(member, key: str) -> None:
                 # encrypted (RAR5_XENC_TWEAKED). Those values are not the plaintext
                 # digest and must not be compared to one, so the reader deliberately
                 # keeps them out of `hashes` and verifies them by forward-transform
-                # once a password is available (`rar_reader._member_hashes`).
+                # once a password is available (`rar.reader._member_hashes`).
                 assert not digest_keys, (
                     f"rar encrypted {member.name!r} surfaced a tweaked digest as "
                     f"plaintext: {digest_keys}"

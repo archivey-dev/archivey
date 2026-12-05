@@ -26,7 +26,7 @@ from archivey.exceptions import (
     PackageNotInstalledError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import rar_reader, rar_unrar
+from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 
 _RAR = Path(__file__).parent / "fixtures" / "rar"

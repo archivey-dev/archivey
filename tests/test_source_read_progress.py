@@ -1000,7 +1000,7 @@ def test_a_rar_from_a_pipe_reports_what_the_feeder_thread_read() -> None:
     # The forward pass: a RAR from a pipe, under a spool limit smaller than the
     # archive, goes to unrar as rolling volumes that archivey's own thread writes
     # from the pipe. Its reports reach the caller on reads of unrar's output.
-    from archivey.internal.backends.rar_unrar import unrar_reads_rolling_volumes
+    from archivey.internal.backends.rar.unrar import unrar_reads_rolling_volumes
 
     if not unrar_reads_rolling_volumes():
         pytest.skip("this unrar is older than the one rolling volumes were measured on")

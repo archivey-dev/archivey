@@ -45,7 +45,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import archivey
-from archivey.internal.backends.rar_parser import _rar5_pbkdf2
+from archivey.internal.backends.rar.parser import _rar5_pbkdf2
 from archivey.internal.backends.sevenzip_aes import derive_sevenzip_aes_key
 from archivey.internal.listing_limits import member_metadata_bytes
 

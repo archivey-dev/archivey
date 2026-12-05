@@ -470,7 +470,7 @@ Step 1 (default): follow the damaged header's sizes, confirmed by one (RAR5) or 
   4 177 (`unrar` 3 553), solid 10 190 → 17 500 (`unrar` 14 240). The prototype checks
   the header CRC and the data CRC, but not step 1's confirming header, so the real rule
   finds the same members or fewer. A compressed member found by the search goes through
-  `unrar` on a synthetic archive, which archivey already builds (`rar_synthetic.py`).
+  `unrar` on a synthetic archive, which archivey already builds (`rar/synthetic.py`).
 - Cost: 1.5 MB/s in Python with a type/flags filter before the CRC. Without the filter
   the prototype spent 91 s on 4 MB, because a random size field asks for a CRC over up
   to 2 MiB.

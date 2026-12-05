@@ -107,7 +107,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         f"{_BACKENDS}.pkg_reader:PkgHandler",
         refines=((ArchiveFormat.XAR, f"{_BACKENDS}.pkg_reader:is_package"),),
     ),
-    ModuleEntry(f"{_BACKENDS}.rar_reader"),
+    ModuleEntry(f"{_BACKENDS}.rar.reader"),
     HandlerEntry(f"{_BACKENDS}.rpm_reader:RpmHandler"),
     ModuleEntry(f"{_BACKENDS}.sevenzip_reader"),
     ModuleEntry(f"{_BACKENDS}.single_file_reader"),

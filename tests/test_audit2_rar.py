@@ -329,7 +329,7 @@ def test_member_unrar_cannot_address_reads_through_a_synthetic_archive(
             payloads["-inul"],
             payloads["@atfile"],
         ]
-    from archivey.internal.backends.rar_reader import RarReader
+    from archivey.internal.backends.rar.reader import RarReader
 
     monkeypatch.setattr(RarReader, "_synthetic_entry", lambda self, *args: None)
     with open_archive(path, config=_UNRAR_ONLY) as archive:
@@ -501,7 +501,7 @@ def test_externally_killed_decompressor_is_not_reported_as_truncation(
     """
     if not has_binary(decompressor):
         pytest.skip(f"requires {decompressor}")
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
     from archivey.internal.external import unar as unar_module
 
     procs: list[subprocess.Popen[bytes]] = []

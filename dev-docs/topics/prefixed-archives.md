@@ -58,12 +58,13 @@ magic → trailer → self-checking header → content probes → **leading-byte
 extension — and the uncued one runs last but for the extension. Both report `PROBABLE`
 with `detected_by="sfx_scan"` and a `payload_offset`.
 
-`SFX_MAX` is shared by four call sites on purpose: the detector, `rar_parser`'s own scan,
-`sevenzip_parser`'s, and the forward ZIP walk's (`zip_local_walk`, for a ZIP read from a
-stream it cannot seek). The walk keeps its own scan loop because it must put back every
-byte after the header it finds, which `scan_for_magic` does not return; it uses the same
-window, `VALIDATOR_PEEK_MAX` allowance and validator. Separate bounds drift, and a stub the RAR parser accepts but
-the detector does not is a file that opens under `format=RAR` and fails under auto-detect.
+`SFX_MAX` is shared by four call sites on purpose: the detector, `rar.parser`'s own
+scan, `sevenzip_parser`'s, and the forward ZIP walk's (`zip_local_walk`, for a ZIP read
+from a stream it cannot seek). The walk keeps its own scan loop because it must put back
+every byte after the header it finds, which `scan_for_magic` does not return; it uses
+the same window, `VALIDATOR_PEEK_MAX` allowance and validator. Separate bounds drift,
+and a stub the RAR parser accepts but the detector does not is a file that opens under
+`format=RAR` and fails under auto-detect.
 
 **The cue is two-tiered.** `WEAK` is the bare prefix — `MZ`, `\x7fELF`, or `#!`. `STRONG`
 means the header structurally parses: a DOS header whose `e_lfanew` actually points at
@@ -331,5 +332,5 @@ the full stub matrix is task 4.3 of `prefixed-archive-detection`.
 - Investigation: [`archive-format-detection-algorithm.md`](../investigations/archive-format-detection-algorithm.md)
   — evidence classes, the tail-tier cost argument, the corpus counts above
 - Code: `internal/sfx.py` (bound, cue, scan, `HitOutcome`) · `internal/detection.py` (tier
-  order) · `internal/backends/zip_detect.py`, `internal/backends/sevenzip_detect.py`, `internal/backends/rar_detect.py` ·
-  `internal/volumes.py` (sibling discovery)
+  order) · `internal/backends/zip_detect.py`, `internal/backends/sevenzip_detect.py`,
+  `internal/backends/rar/detect.py` · `internal/volumes.py` (sibling discovery)

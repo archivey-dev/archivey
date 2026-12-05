@@ -32,15 +32,15 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import (
-    rar_forward_reader,
-    rar_parser as rp,
-    rar_reader,
-    rar_rolling as rl,
+from archivey.internal.backends.rar import (
+    forward_reader as rar_forward_reader,
+    parser as rp,
+    reader as rar_reader,
+    rolling as rl,
 )
-from archivey.internal.backends.rar_forward import ForwardSource, ForwardSpan
-from archivey.internal.backends.rar_parser import _RAR3_FILE_SOLID
-from archivey.internal.backends.rar_unrar import unrar_reads_rolling_volumes
+from archivey.internal.backends.rar.forward import ForwardSource, ForwardSpan
+from archivey.internal.backends.rar.parser import _RAR3_FILE_SOLID
+from archivey.internal.backends.rar.unrar import unrar_reads_rolling_volumes
 from archivey.internal.hashing.blake2sp import blake2sp as blake2sp_digest
 from tests.conftest import (
     requires,

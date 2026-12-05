@@ -796,7 +796,7 @@ READER_PACKAGES: dict[str, tuple[str, ...]] = {
 
 # External binaries the *reader* needs for member DATA. RAR lists natively but reads
 # member data through RARLAB ``unrar`` or ``rar`` 6.0+ (only a stored, unencrypted
-# member takes the direct sliced view — see ``rar_reader``).
+# member takes the direct sliced view — see ``rar.reader``).
 # ``format_availability(RAR)`` names ``unrar`` as missing but reports PARTIAL, so RAR
 # stays in list_supported_formats() and these rows need their own gate. Unlike
 # BUILDER_BINARIES, a committed fixture does **not** substitute for these: it saves you
