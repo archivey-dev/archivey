@@ -911,3 +911,107 @@ def test_a_search_that_meets_codec_damage_searches_the_bytes_before_it() -> None
     ]
     assert expected
     assert set(expected) <= set(names)
+
+
+# -- cold review round 2 (C1 again, C4) -----------------------------------------------
+
+
+class _DamagedAfter(io.RawIOBase):
+    """``data``, then codec damage. A read fills its whole count, as the walk's
+    buffered view over a codec stream does, so one that reaches the damage
+    raises and returns nothing."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._pos = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        assert whence == 0
+        self._pos = offset
+        return offset
+
+    def tell(self) -> int:
+        return self._pos
+
+    def read(self, size: int = -1) -> bytes:
+        if self._pos + size > len(self._data):
+            raise CorruptionError("damaged block")
+        out = self._data[self._pos : self._pos + size]
+        self._pos += len(out)
+        return out
+
+
+def test_a_segment_read_keeps_the_steps_before_codec_damage() -> None:
+    # The walker reads a long request in steps: a step that meets the damage must
+    # not drop the full steps read before it.
+    from archivey.internal.backends.tar_parser import (
+        READ_STEP,
+        SearchSpace,
+        TarWalker,
+    )
+
+    data = _text(READ_STEP + 1000, 93)
+    walker = TarWalker(_DamagedAfter(data), seekable=True)  # type: ignore[arg-type]
+    walker.spaces = lambda offset: SearchSpace(end=1 << 48)
+    walker._window()
+    out = walker._salvage_read(0, 3 * READ_STEP)
+    assert len(out) >= READ_STEP and data.startswith(out)
+    assert isinstance(walker.take_search_damage(), CorruptionError)
+
+
+@functools.cache
+def _large_pax_header_tar() -> bytes:
+    """The fixture's members after one with two PAX headers in a row: the first
+    holds a 50,000-byte comment, which the second replaces, so the walk keeps it
+    only while it reads the member's headers. Compressed at level 1 with blocks 2
+    and 6 damaged."""
+    tar = _tar()
+    buf = io.BytesIO()
+    record = b" comment=" + b"c" * 50_000 + b"\n"
+    length = len(record) + 5
+    record = b"%d" % (length + len(str(length)) - 5) + record
+    assert len(record) == int(record.split(b" ")[0])
+    extended = tarfile.TarInfo("PaxHeader/first.txt")
+    extended.type = tarfile.XHDTYPE
+    extended.size = len(record)
+    buf.write(extended.tobuf(format=tarfile.USTAR_FORMAT))
+    buf.write(record + bytes(-len(record) % BLOCKSIZE))
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as out:
+        info = tarfile.TarInfo("first.txt")
+        info.pax_headers = {"comment": "short"}
+        info.size = 10
+        out.addfile(info, io.BytesIO(b"0123456789"))
+        for name in tar.names:
+            info = tarfile.TarInfo(name)
+            info.size = len(tar.contents[name])
+            info.mtime = 1_700_000_000
+            out.addfile(info, io.BytesIO(tar.contents[name]))
+    blob = bytearray(bz2.compress(buf.getvalue(), 1))
+    starts = _block_starts(bytes(blob))
+    for block in (2, 6):
+        middle = (starts[block] + starts[block + 1]) // 2
+        blob[middle : middle + 64] = bytes(64)
+    return bytes(blob)
+
+
+def test_a_walk_started_over_does_not_count_the_streams_it_closed() -> None:
+    # Before the first gap, a walk started over reads a large header while no
+    # later segment is mounted: the closed streams must not count against it.
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=70_000))
+    kwargs: dict[str, Any] = {
+        "config": config,
+        "salvage": True,
+        "format": ArchiveFormat.TAR_BZ2,
+    }
+    data = _large_pax_header_tar()
+    fresh = _listing(data, **kwargs)
+    assert "first.txt" in fresh[0]
+    again = _listing_started_over(data, **kwargs)
+    assert again[0] == fresh[0]
+    assert type(again[1]) is type(fresh[1])

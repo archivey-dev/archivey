@@ -1931,8 +1931,10 @@ class TarWalker:
             held = 0 if window is None else max(0, min(size, window.end - offset))
             data = self._read(held) if held else b""
             try:
+                # One step a read: a read of several steps that meets the damage in
+                # its last drops the full steps before it.
                 while len(data) < size:
-                    more = self._read(size - len(data))
+                    more = self._read(min(size - len(data), READ_STEP))
                     if not more:
                         break
                     data += more
