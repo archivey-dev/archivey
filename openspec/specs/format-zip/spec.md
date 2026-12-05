@@ -159,7 +159,8 @@ codec layer for the actual method.
 
 A wrong password SHALL fail fast on the 2-byte verification value with
 `EncryptionError` (no bytes returned). A ciphertext HMAC mismatch SHALL raise
-at the terminal read (`CorruptionError`), whether one password or several were
+at the terminal read of the member (`CorruptionError`), even when a codec read the
+whole ciphertext to answer an earlier read, whether one password or several were
 tried: a wrong password passes the verification value once in 65 536, so a member
 that every candidate passing it fails is reported as damaged, with the type the
 damage has on the one-password path (`TruncatedError` for data that ends before its

@@ -290,6 +290,10 @@ _CLOSE_STATE_FIRST = {
         "assigns _synthetic, all close() reads beyond the base, before "
         "DelegatingStream.__init__"
     ),
+    "archivey.internal.backends.zip_aes.WinZipAesCodecEnd": (
+        "assigns _stage, all close() reads beyond the base, before anything that "
+        "can raise"
+    ),
     "archivey.internal.backends.zip_reader._ClosesPayload": (
         "assigns _payload, all close() reads beyond the base, before "
         "DelegatingStream.__init__"
