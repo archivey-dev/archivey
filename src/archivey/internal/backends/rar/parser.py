@@ -1,37 +1,18 @@
-"""Native RAR metadata parser (RAR 1.5 / 2.x / 3.x through RAR5).
+"""Native RAR metadata parser (RAR 1.5 / 2.x / 3.x through RAR5): the driver.
 
-Parses archive headers into :class:`RarArchive` / :class:`RarMemberInfo` without
-decompressing member data and without importing ``rarfile``. Header encryption uses
-:mod:`archivey.internal.streams.crypto` (never ``cryptography`` directly).
-
-On-disk layout this module walks::
-
-    [ optional SFX stub ][ magic ]
-        RAR 1.5–3.x:  b"Rar!\\x1a\\x07\\x00"      → RarArchive.version == 4
-        RAR5:         b"Rar!\\x1a\\x07\\x01\\x00"  → RarArchive.version == 5
-    [ block sequence … until ENDARC ]
-        RAR3 family: MARK / MAIN / FILE / … / ENDARC
-          each: CRC16 | type | flags | header_size | [body] | [packed add_size]
-        RAR5: vint-framed MAIN / FILE / SERVICE / ENCRYPTION / ENDARC
-          optional encryption block before encrypted headers
-          optional MAIN locator extra → QO SERVICE (FILE header copies after the members)
-    FILE rows point at packed bytes after the header (``data_offset``).
-    When a stored unencrypted QO is reachable from the locator, listing parses
-    those copies, seeks back to after MAIN, and walks. A FILE whose offset is
-    in QO is emitted from the copy and skipped (consecutive cached spans chain
-    in memory, then one seek). ``CMT`` after MAIN is a normal SERVICE on that
-    walk. FILE after QO is kept.
+Parses archive headers into :class:`~.headers.RarArchive` /
+:class:`~.headers.RarMemberInfo` without decompressing member data and without importing
+``rarfile``. This module picks the walk for each volume (:mod:`.rar3` for RAR 1.5-4,
+:mod:`.rar5` for RAR5), merges a volume set, runs salvage's search for a lost start,
+and opens the forward walk a pipe reads. What the walks share (the member and archive
+records, damage bookkeeping, low-level readers, the on-disk layout) is in
+:mod:`.headers`; header decryption and key derivation are in :mod:`.crypto`.
 
 ``RarArchive.version`` uses **4 for the whole RAR3-on-disk family** (1.5/2.x/3.x) and
 **5 for RAR5** — not "RAR 4.x product version". Multi-volume sets are merged by
 :func:`parse_rar_volumes` (split sizes/CRC; offsets rebased for
 :class:`~archivey.internal.volumes.ConcatenatedFile`). Member **payload** decode is
 ``unrar`` via :mod:`.unrar` / :mod:`.reader`.
-
-The walks themselves live in :mod:`.rar3` (RAR 1.5-4) and :mod:`.rar5`; what they share
-(the member and archive records, damage bookkeeping, low-level readers) is in
-:mod:`.headers`. This module picks the walk for each volume, merges a volume set, and
-opens the forward walk a pipe reads.
 """
 
 from __future__ import annotations
@@ -86,16 +67,6 @@ from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.internal.salvage import SalvageState
-
-
-# ---------------------------------------------------------------------------
-# Magics / limits
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Public dataclasses
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -789,22 +760,7 @@ def _parse_lost_start(
 
 
 # ---------------------------------------------------------------------------
-# SFX detection
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Shared helpers
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# RAR3 Unicode filename decompressor (ported from rarfile)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# RAR3 / RAR4 parser
+# Forward walk (a pipe reads the archive front to back)
 # ---------------------------------------------------------------------------
 
 

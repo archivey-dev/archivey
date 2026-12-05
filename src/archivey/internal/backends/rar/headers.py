@@ -6,6 +6,19 @@ and salvage bookkeeping, the low-level readers (vints, little-endian fields, tim
 the block framing helpers and the RAR3/RAR5 constants more than one walk reads. The
 RAR 1.5-4 walk is :mod:`.rar3`, the RAR5 walk :mod:`.rar5`, and :mod:`.parser` drives
 them over one archive or a volume set.
+
+On-disk layout both walks read::
+
+    [ optional SFX stub ][ magic ]
+        RAR 1.5–3.x:  b"Rar!\\x1a\\x07\\x00"      → RarArchive.version == 4
+        RAR5:         b"Rar!\\x1a\\x07\\x01\\x00"  → RarArchive.version == 5
+    [ block sequence … until ENDARC ]
+        RAR3 family: MARK / MAIN / FILE / … / ENDARC
+          each: CRC16 | type | flags | header_size | [body] | [packed add_size]
+        RAR5: vint-framed MAIN / FILE / SERVICE / ENCRYPTION / ENDARC
+          optional encryption block before encrypted headers
+          optional MAIN locator extra → QO SERVICE (FILE header copies after the members)
+    FILE rows point at packed bytes after the header (``data_offset``).
 """
 
 from __future__ import annotations

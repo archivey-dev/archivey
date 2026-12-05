@@ -2148,7 +2148,8 @@ class RarReader(BaseArchiveReader):
             info.is_encrypted for info in self._archive.members
         )
         if self._archive.has_header_encryption:
-            # The headers were decrypted to list the archive (``rar.parser``).
+            # The headers were decrypted to list the archive (``rar.rar3`` /
+            # ``rar.rar5``).
             note_crypto_use(self._usage)
         self._behind_encryption = self._members_behind_encryption()
         if self._in_set:
