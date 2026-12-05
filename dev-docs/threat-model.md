@@ -837,7 +837,7 @@ no password matches, which costs 4.4 s per member per candidate (0.013 s at the 
 2026-10-07; `2**27` from 2026-09-23) bounds summed declared rounds per open archive. `internal/config.py`
 `KeyDerivationBudget.spend` charges a cache miss before the derivation runs, since the
 derivation runs in `hashlib` and cannot be interrupted. The caches
-(`internal/backends/sevenzip/aes.py` `SevenZipKeyCache`, `rar/parser.py` `RarKdfCache`)
+(`internal/backends/sevenzip/aes.py` `SevenZipKeyCache`, `rar/crypto.py` `RarKdfCache`)
 make an honest archive cost one or two derivations. RAR3 is charged its fixed `2**18`;
 makeself openssl's fixed 10 000 PBKDF2 rounds are charged per payload, salt and
 candidate, cached on the reader (`makeself_reader.py` `_derive`), because a crafted

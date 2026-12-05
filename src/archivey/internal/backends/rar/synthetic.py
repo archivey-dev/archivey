@@ -32,11 +32,11 @@ from pathlib import Path
 from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.internal.backends.rar.crypto import RarKdfCache
 from archivey.internal.backends.rar.parser import (
     RAR5_ID,
     RAR_ID,
     RarArchive,
-    RarKdfCache,
     RarMemberInfo,
     _parse_rar3_ext_time,
     load_vint,

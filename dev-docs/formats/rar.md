@@ -1981,8 +1981,9 @@ need `-qo+` or live AUTO; the gap and what would close it are in
   [`access-mode-and-cost`](../../openspec/specs/access-mode-and-cost/spec.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
   [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
-- Code: `internal/backends/rar/parser.py` (headers, both generations, volumes, header
-  crypto) · `rar/reader.py` (member mapping, solid demux, temp materialization, exit
+- Code: `internal/backends/rar/parser.py` (headers, both generations, volumes) ·
+  `rar/crypto.py` (password normalisation, key derivation, header decryption) ·
+  `rar/reader.py` (member mapping, solid demux, temp materialization, exit
   mapping) · `rar/unrar.py` (binary discovery, argv construction) ·
   `internal/backends/rar/detect.py` (SFX hit validator) · `internal/volumes.py` (sibling
   discovery, shared with 7z and ZIP)

@@ -3,7 +3,7 @@
 The AES primitive itself is format-neutral and lives in
 :mod:`archivey.internal.streams.crypto`; what is here is 7z's own framing around it:
 the ``NumCyclesPower`` SHA-256 KDF, the coder-property blob that carries its salt and
-IV, and the per-reader cache of derived keys. RAR derives its keys in ``rar.parser``
+IV, and the per-reader cache of derived keys. RAR derives its keys in ``rar.crypto``
 and WinZip AES in ``zip_aes``, each for the same reason.
 """
 
