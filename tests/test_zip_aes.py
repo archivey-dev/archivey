@@ -1387,12 +1387,9 @@ def test_an_aes_hmac_mismatch_wins_over_the_codec_ending_in_an_error(
 
 
 def _xz_big_dictionary(payload: bytes) -> bytes:
-    # An XZ stream whose 64 MiB dictionary a small ``max_decoder_memory`` refuses.
-    return lzma.compress(
-        payload,
-        format=lzma.FORMAT_XZ,
-        filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 64 << 20}],
-    )
+    # An XZ stream whose 8 MiB dictionary (the default preset's) a small
+    # ``max_decoder_memory`` refuses. No filter chain: PyPy's ``lzma`` cannot take one.
+    return lzma.compress(payload, format=lzma.FORMAT_XZ)
 
 
 @pytest.mark.parametrize("tamper", [False, True], ids=["intact", "tampered"])
