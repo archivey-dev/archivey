@@ -1261,6 +1261,10 @@ class DecompressorStream(ReadOnlyIOStream):
         # error the decoder raised (see _decoding), until a seek restarts the decoder.
         # Kept without its frames (``kept_errors``).
         self._spent: KeptError | None = None
+        # What the last decoder that raised knew of the unit that failed (its
+        # ``damaged_unit_bit`` and ``damaged_unit_offset``), taken before
+        # :meth:`_redecode_to_error` or :meth:`release_failed_decoder` replaces it.
+        self._failed_unit: tuple[int | None, int | None] | None = None
 
     @override
     def seekable(self) -> bool:
@@ -1687,14 +1691,15 @@ class DecompressorStream(ReadOnlyIOStream):
         that decoder again, since every read after it raises the kept error until a
         seek, and a seek restarts from a seek point (:meth:`_seek_to`). The decoder
         left in its place is a fresh one at the stream's start, which that restart
-        replaces before it decodes anything. :meth:`damaged_unit_bit` answers
-        ``None`` afterwards: ask it first. A salvage walk calls this for each stream
+        replaces before it decodes anything. :meth:`damaged_unit_bit` then answers
+        from what the last decoder that raised knew. A salvage walk calls this for each stream
         segment that ended on damage, which it keeps open for later reads
         (``codecs.segmented``)."""
         spent = self._spent
         if spent is None or spent.callers_source:
             return
         old = self._decoder
+        self._keep_failed_unit(old)
         old.close()
         self._frame_checks.merge(getattr(old, "frame_checks", None))
         self._decoder = old.recreate(self._seek_points[0], self._inner)
@@ -1706,16 +1711,27 @@ class DecompressorStream(ReadOnlyIOStream):
         further stream header is damaged, for any framed codec, or the failed block of a
         bzip2 stream); ``None`` otherwise, and before any damage. Salvage searches for
         the next segment from there
-        (``codecs.segments``)."""
-        return getattr(self._decoder, "damaged_unit_bit", None)
+        (``codecs.segments``). When the decoder in place does not know it (a
+        second decode, :meth:`_redecode_to_error`, ended on one that decoded to the
+        error without raising), the answer is what the last decoder that raised
+        knew."""
+        bit = getattr(self._decoder, "damaged_unit_bit", None)
+        if bit is not None:
+            return bit
+        kept = self._failed_unit
+        return None if kept is None else kept[0]
 
     def damaged_unit_offset(self) -> int | None:
         """With :meth:`damaged_unit_bit`, the offset in this stream's output where
         the unit that failed starts, when the decoder knows it (an xz block, from
         the blocks walked before it); ``None`` otherwise. Salvage turns it into a
         segment's known decoded offset when the stream's structure gives the failed
-        unit's size (``codecs.segments``)."""
-        return getattr(self._decoder, "damaged_unit_offset", None)
+        unit's size (``codecs.segments``). From the same decoder as
+        :meth:`damaged_unit_bit`."""
+        if getattr(self._decoder, "damaged_unit_bit", None) is not None:
+            return getattr(self._decoder, "damaged_unit_offset", None)
+        kept = self._failed_unit
+        return None if kept is None else kept[1]
 
     def _frames_unchecked_now(self) -> bool:
         """Whether a frame seen so far carries no check (``find_frame_watch``)."""
@@ -1793,6 +1809,7 @@ class DecompressorStream(ReadOnlyIOStream):
         # restarted decoder tries again.
         if self._spent is not None and not self._spent.source_callback:
             self._spent = None
+        self._failed_unit = None
         self._surplus = None
         self._buffer.clear()
         self._eof = False
@@ -2096,6 +2113,10 @@ class DecompressorStream(ReadOnlyIOStream):
         """
         self._inner.seek(point.compressed_offset)
         old = self._decoder
+        # The decoder this pass ends with may decode to the error without raising,
+        # and then knows nothing of the unit that failed: keep what the last one that
+        # raised knew.
+        self._keep_failed_unit(old)
         old.close()
         self._frame_checks.merge(getattr(old, "frame_checks", None))
         decoder = self._decoder = old.recreate(point, self._inner)
@@ -2110,6 +2131,12 @@ class DecompressorStream(ReadOnlyIOStream):
             idle = 0 if out else idle + 1
             pos += len(out)
         return decoder if pos == target else None
+
+    def _keep_failed_unit(self, decoder: Decoder) -> None:
+        """Keep what ``decoder`` knows of the unit that failed, when it knows it."""
+        bit = getattr(decoder, "damaged_unit_bit", None)
+        if bit is not None:
+            self._failed_unit = (bit, getattr(decoder, "damaged_unit_offset", None))
 
     def _redecode_step(self, decoder: Decoder, max_length: int) -> bytes | None:
         """One call of :meth:`_redecode_to_error`; ``None`` at the end of the input."""

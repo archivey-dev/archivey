@@ -8,6 +8,9 @@ runs at every byte offset for a header with ``ustar`` magic, and the walk realig
 512 from a header that makes a member, for the chain it starts. Each member found there
 is flagged ``MEMBER_FOUND_BY_SCAN`` with the segment it is in and an offset that counts
 from the segment's first byte, and reads from that segment.
+
+The same walk runs over a multi-block ``.tar.xz``, from the next xz block that passes its
+check (PR 4's segment search), with a later segment's offset still treated as unknown.
 """
 
 from __future__ import annotations
@@ -1034,21 +1037,24 @@ def _xz_damaged(*blocks: int, block: int = 100_000) -> tuple[bytes, list[int]]:
     return bytes(out), [decoded for _, decoded in starts]
 
 
-def _xz_readable(name: str, damaged: list[tuple[int, int]]) -> bool:
-    tar = _tar()
-    start = tar.offsets[name]
-    end = start + BLOCKSIZE + len(tar.contents[name])
-    return all(end <= lo or start >= hi for lo, hi in damaged)
-
-
 def test_members_past_a_damaged_xz_block_are_listed() -> None:
     data, starts = _xz_damaged(3)
-    names, error = _listing(data, salvage=True, format=ArchiveFormat.TAR_XZ)
-    assert isinstance(error, CorruptionError)
+    seen: list[Diagnostic] = []
+    with _open(data, seen, salvage=True, format=ArchiveFormat.TAR_XZ) as reader:
+        report = reader.members_report()
+    names = [m.name for m in report.members]
+    assert isinstance(report.error, CorruptionError)
+    tar = _tar()
     lost = [(starts[3], starts[4])]
-    expected = [n for n in _tar().names if _xz_readable(n, lost)]
+    expected = [n for n in tar.names if _readable(n, lost)]
     assert set(expected) <= set(names)
-    assert any(_tar().offsets[n] > starts[4] for n in names)
+    later = [n for n in names if tar.offsets[n] > starts[4]]
+    assert later
+    # Each member past the damage is flagged as found by the search, in segment 2.
+    found = {c.member_name: c for c in _found(seen)}
+    for name in later:
+        assert found[name].segment == 2
+        assert found[name].decoded_offset_known is False
 
 
 def test_a_later_xz_segment_member_reads_from_its_segment() -> None:
@@ -1057,7 +1063,7 @@ def test_a_later_xz_segment_member_reads_from_its_segment() -> None:
     later = next(
         n
         for n in tar.names
-        if tar.offsets[n] > starts[4] and _xz_readable(n, [(starts[3], starts[4])])
+        if tar.offsets[n] > starts[4] and _readable(n, [(starts[3], starts[4])])
     )
     with _open(data, salvage=True, format=ArchiveFormat.TAR_XZ) as reader:
         reader.members_report()
@@ -1069,3 +1075,32 @@ def test_an_intact_tar_xz_lists_the_same_in_salvage_mode() -> None:
     plain = _listing(data, format=ArchiveFormat.TAR_XZ)
     salvaged = _listing(data, salvage=True, format=ArchiveFormat.TAR_XZ)
     assert plain == salvaged == (_tar().names, None)
+
+
+def test_the_walk_crosses_every_damaged_xz_block() -> None:
+    # Small blocks, every other one damaged: where the stream decodes the damaged
+    # block again to hand back the bytes before the error, the decoder it ends with
+    # is not the one that raised. The failed block must still be known, or the walk
+    # stops there with no record of why.
+    from tests.test_salvage_segments_xz import _stream
+
+    rng = random.Random(11)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for index in range(800):
+            data = bytes(rng.getrandbits(8) for _ in range(3000))
+            info = tarfile.TarInfo(f"m{index:03d}.bin")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    blob, starts = _stream(buf.getvalue(), block=7000)
+    out = bytearray(blob)
+    for index in range(1, len(starts) - 1, 2):
+        middle = (starts[index][0] + starts[index + 1][0]) // 2
+        out[middle : middle + 16] = bytes(16)
+    seen: list[Diagnostic] = []
+    with _open(bytes(out), seen, salvage=True, format=ArchiveFormat.TAR_XZ) as reader:
+        names = [m.name for m in reader.members_report().members]
+    assert names[-1] == "m799.bin" or any(
+        r.reason == "search_limit" for r in _regions(seen)
+    )
+    assert len(names) > 300
