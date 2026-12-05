@@ -61,8 +61,27 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PR: ${{ github.event.pull_request.number }}
     steps:
-      - uses: actions/checkout@v4
+      # The head now, not the event's. A round queued behind another (the concurrency
+      # group above) starts minutes after its label, and the event still carries the
+      # head from when the label went on: on #1930 a round recorded that commit while
+      # its reviewer read one pushed as it waited, and withheld `ok:opus` for "a push
+      # during the round". Every later step reads this one commit: the checkout, the
+      # gate, the prompt that pins the reviewer to it, and the close that compares the
+      # head again at the end.
+      - name: Read the head
+        id: head
+        run: |
+          set -euo pipefail
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Head: $sha" >> "$GITHUB_STEP_SUMMARY"
+
+      # The head commit itself, not the event's merge with the base: the base's
+      # changes stay out of the tree, and the reviewer diffs against the base anyway.
+      - name: Check out the head
+        uses: actions/checkout@v4
         with:
+          ref: ${{ steps.head.outputs.sha }}
           fetch-depth: 0
 
       # The tier decides which model reads the round (`OPUS_PASS_TIERS` in the gate).
@@ -102,11 +121,10 @@ jobs:
           SENDER_LOGIN: ${{ github.event.sender.login }}
           # Labelling bumps it, so it dates the label this run is for.
           LABEL_SINCE: ${{ github.event.pull_request.updated_at }}
-          # The branch head when the label went on. The checkout above is this commit
-          # merged with the base, so its tree is this head's changes. A push after the
-          # label moves the live head but not this; the round records this one, and
+          # The head when the run started, which the checkout above is. A push after
+          # that moves the live head but not this; the round records this one, and
           # its closing comment names any later commits.
-          REVIEWED_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEWED_SHA: ${{ steps.head.outputs.sha }}
           TIER: ${{ steps.tier.outputs.tier }}
         run: |
           set -euo pipefail
@@ -187,7 +205,9 @@ jobs:
       # off with nothing on it saying why, and an agent waiting on a closing comment
       # does not read the Actions tab.
       - name: Say the round did not start
-        if: failure() && steps.gate.outcome == 'failure'
+        if: >-
+          failure() &&
+          (steps.head.outcome == 'failure' || steps.gate.outcome == 'failure')
         run: |
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "**The review round did not start.** The workflow failed before deciding whether to run, and nothing was counted. Add the \`review\` label again to retry."
 
@@ -230,6 +250,7 @@ jobs:
           # The pull request's Opus round.
           PASS: ${{ steps.gate.outputs.opus_pass == 'true' && 'opus' || '' }}
           TIER: ${{ steps.tier.outputs.tier }}
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: python3 scripts/review/review_loop_prompt.py >> "$GITHUB_OUTPUT"
 
       # The prompt names the built-in read-only `Explore` subagent. A file in
