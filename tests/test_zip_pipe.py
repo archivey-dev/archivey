@@ -2586,6 +2586,133 @@ def test_a_bit3_link_the_pass_reads_past_keeps_its_target(read: bool) -> None:
     assert members["link"].link_target == "a.txt"
 
 
+def test_an_end_record_straddling_the_dropped_bytes_is_a_limit() -> None:
+    """Behind more trailing bytes than the search window, the pass steps from the
+    directory to the end record. When that record starts in the bytes kept after the
+    members and runs into the ones the bound dropped, its fields are unknown: the pass
+    refuses it as past the limits instead of reading the dropped bytes as zeros (an
+    empty archive with every member unlisted)."""
+    limits = ListingLimits(max_members=10, max_metadata_bytes=1024)
+    bound = zip_forward_reader._tail_bound(limits)
+    assert bound is not None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        remaining = bound - 6 - 5 * (46 + len("f0.txt"))
+        for i in range(5):
+            comment_len = remaining // (5 - i)
+            remaining -= comment_len
+            info = zipfile.ZipInfo(f"f{i}.txt")
+            info.comment = b"x" * comment_len
+            zf.writestr(info, b"data")
+    raw = buf.getvalue()
+    assert raw.index(b"PK\x05\x06") - raw.index(b"PK\x01\x02") == bound - 6
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with (
+        NonSeekableBytesIO(raw + b"\xab" * (bound + 100_000)) as pipe,
+        archivey.open_archive(pipe, pipe=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="end of central directory record"),
+    ):
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+
+
+@pytest.mark.parametrize("gap", [0, 2, 300_000], ids=["at-end", "near", "dropped"])
+def test_trailing_data_past_the_kept_tail_is_reported_at_its_offset(
+    tmp_path: Path, gap: int
+) -> None:
+    """A non-zero byte after the end record, then more zeros than the pass keeps:
+    the pass reports it at the same offset as a file read, counted from the end of
+    the archive, not from the start of the bytes it kept. The byte is in the bytes
+    kept after the members, or past them, in the ones the bound dropped."""
+    raw = _zip([("a.txt", b"one")]) + bytes(gap) + b"X" + bytes(1 << 20)
+    path = tmp_path / "tail.zip"
+    path.write_bytes(raw)
+    config = archivey.ArchiveyConfig(
+        listing_limits=ListingLimits(max_members=2, max_metadata_bytes=1024)
+    )
+
+    def offsets(source: Path | NonSeekableBytesIO, *, pipe: bool) -> list[int]:
+        with archivey.open_archive(source, pipe=pipe, config=config) as reader:
+            report = reader.members_report()
+            assert report.error is None
+            assert [m.name for m in report.members] == ["a.txt"]
+            return [
+                d.context.observed_bytes  # type: ignore[union-attr]
+                for d in reader.diagnostics.retained
+                if d.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+            ]
+
+    expected = offsets(path, pipe=False)
+    assert expected == [gap]
+    with NonSeekableBytesIO(raw) as pipe:
+        assert offsets(pipe, pipe=True) == expected
+
+
+def test_an_end_record_comment_running_into_the_dropped_bytes_is_a_limit() -> None:
+    """The end record is in the bytes kept after the members, but its declared
+    comment runs on into the ones the bound dropped: refused as past the limits, not
+    read as a comment that ends in zeros."""
+    limits = ListingLimits(max_members=10, max_metadata_bytes=1024)
+    bound = zip_forward_reader._tail_bound(limits)
+    assert bound is not None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        remaining = bound - 30 - 5 * (46 + len("f0.txt"))
+        for i in range(5):
+            comment_len = remaining // (5 - i)
+            remaining -= comment_len
+            info = zipfile.ZipInfo(f"f{i}.txt")
+            info.comment = b"x" * comment_len
+            zf.writestr(info, b"data")
+        zf.comment = b"c" * 500
+    raw = buf.getvalue()
+    assert raw.index(b"PK\x05\x06") - raw.index(b"PK\x01\x02") == bound - 30
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with (
+        NonSeekableBytesIO(raw + b"\xab" * (bound + 100_000)) as pipe,
+        archivey.open_archive(pipe, pipe=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="end of central directory record"),
+    ):
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+
+
+def test_an_end_record_whose_locator_place_was_dropped_is_a_limit() -> None:
+    """The end record is in the kept data, but the 20 bytes before it, where a
+    ZIP64 locator would be, are in the bytes the bound dropped. A file read reads
+    them (they may hold a locator that changes the answer); the pass refuses the
+    record as past the limits instead of reading zeros there. Its directory fields
+    say an empty directory, so no other refusal fires."""
+    limits = ListingLimits(max_members=10, max_metadata_bytes=1024)
+    bound = zip_forward_reader._tail_bound(limits)
+    assert bound is not None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        remaining = bound + 1010 - 5 * (46 + len("f0.txt"))
+        for i in range(5):
+            comment_len = remaining // (5 - i)
+            remaining -= comment_len
+            info = zipfile.ZipInfo(f"f{i}.txt")
+            info.comment = b"x" * comment_len
+            zf.writestr(info, b"data")
+    raw = bytearray(buf.getvalue())
+    eocd = raw.index(b"PK\x05\x06")
+    assert eocd - raw.index(b"PK\x01\x02") == bound + 1010
+    # Entry counts, directory size and offset: an empty directory.
+    raw[eocd + 8 : eocd + 20] = bytes(12)
+    # The kept data starts 10 bytes before the record.
+    stream = bytes(raw) + b"\xab" * (bound - 10 - 22)
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with (
+        NonSeekableBytesIO(stream) as pipe,
+        archivey.open_archive(pipe, pipe=True, config=config) as reader,
+        pytest.raises(ResourceLimitError, match="end of central directory record"),
+    ):
+        reader.members_report()
+
+
 @pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
 @pytest.mark.parametrize("count", [3, -1], ids=["exact-size", "read-all"])
 def test_sized_crc_failure_matches_file_read(

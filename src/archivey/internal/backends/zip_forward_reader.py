@@ -64,6 +64,7 @@ from archivey.internal.backends.zip_local_walk import (
 from archivey.internal.backends.zip_parser import (
     CENTRAL_HEADER_SIZE,
     EOCD_SEARCH_WINDOW,
+    EOCD_SIZE,
     CentralDirectoryWalk,
     CentralEntry,
     EndRecord,
@@ -140,7 +141,7 @@ from archivey.internal.streams.verification import (
     raise_member_level,
 )
 from archivey.internal.streams.verify import deferrable_failure
-from archivey.internal.trailing_scan import first_nonzero_offset
+from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.windows_reparse import (
     REPARSE_HEADER_BYTES,
     parse_reparse_data,
@@ -2318,10 +2319,11 @@ class ZipForwardReader(ZipReader):
         self._emit_name_duplicates(order)
         for finding in () if damage is not None else walk.findings:
             self._emit_walk_finding(finding)
-        # The kept bytes end where the stream does, so the last ``trailing`` of them
-        # follow the end record and its declared comment.
-        trailing = tail.data[len(tail.data) - end.trailing :]
-        found = first_nonzero_offset(io.BytesIO(trailing))
+        # Scanned from the end of the end record and its declared comment, which
+        # the tail holds (``ForwardTail.end_record``), as far as a file read scans.
+        found = tail.first_nonzero(
+            end.eocd_offset + EOCD_SIZE + end.comment_declared, MAX_TRAILING_SCAN
+        )
         if found is not None:
             self._emit_trailing_data(found)
         self._forget_walk()

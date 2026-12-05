@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import bz2
 import dataclasses
-import functools
 import gzip
 import importlib.util
 import io
@@ -27,14 +26,10 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.config import AcceleratorMode, DecoderLimits, StreamConfig
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
-from archivey.internal.streams.codecs import Codec, open_codec_stream
+from archivey.internal.streams.codecs import Codec, open_codec_raw, open_codec_stream
 from archivey.internal.streams.codecs.lzip_decoder import (
     LzipDecompressorStream,
     _read_index_backwards,
-)
-from archivey.internal.streams.codecs.unix_compress_decoder import (
-    UnixCompressDecompressorStream,
 )
 from archivey.internal.streams.codecs.xz_decoder import (
     XzDecompressorStream,
@@ -2205,8 +2200,10 @@ _SEEK_INTERLEAVE_CASES = [
     pytest.param(
         _compress_unix_parts,
         # The kernel when archivey-speedups is installed, as a default read uses it.
-        functools.partial(
-            UnixCompressDecompressorStream, excluded=NO_EXCLUSIONS, isolated=False
+        lambda source, seekable: (
+            open_codec_raw(
+                Codec.UNIX_COMPRESS, source, config=StreamConfig(seekable=seekable)
+            ).stream
         ),
         id="unix_compress",
         marks=requires("ncompress"),

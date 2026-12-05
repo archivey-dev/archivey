@@ -377,6 +377,9 @@ class FramedDecoder(BaseDecoder):
         # ``_draining`` while its held-back output is still coming (``flush``).
         self._told_end = False
         self._draining = False
+        # Past a stream's end: the source offset of the bytes after it, which a
+        # damaged further stream's header starts in (``damaged_unit_bit``).
+        self._after_stream: int | None = None
 
     def recreate(self, point: SeekPoint, inner: BinaryIO) -> Decoder:
         del inner
@@ -491,6 +494,7 @@ class FramedDecoder(BaseDecoder):
             limit = max_length - len(output) if max_length >= 0 else -1
             try:
                 if self._between:
+                    self._after_stream = self._fed_end - len(data)
                     data = self._next_stream(data)
                     if self._between or self._done:
                         break
@@ -544,6 +548,7 @@ class FramedDecoder(BaseDecoder):
             # one. ``_held`` keeps at most ``width`` zeros (``_next_stream``), so the
             # capped count decides ``zeros < width`` exactly as the uncapped one does.
             held = self._held
+            self._after_stream = self._fed_end - len(held)
             if self._zero_padding:
                 self._judge_zero_run(held, len(held) - len(held.lstrip(b"\x00")))
             self._past_end(held)
@@ -728,6 +733,26 @@ class FramedDecoder(BaseDecoder):
     @override
     def drains_after_flush(self) -> bool:
         return self._draining
+
+    @property
+    def damaged_unit_bit(self) -> int | None:
+        """Once a decode raised, the source bit where the unit that failed starts:
+        for a damaged further stream header (any codec this decodes), the bytes after
+        the ended stream; within a stream, the failed unit's start where the
+        decompressor knows it (``unit_start``: bzip2 one block at a time). Else
+        ``None``, as once the stream ended cleanly. Salvage starts its search for
+        the next segment there (``codecs.segments``)."""
+        if self._done:
+            return None
+        if self._between:
+            # Raised past a stream's end: a further stream's header is damaged, so
+            # the unit that failed starts with the bytes after the stream.
+            at = self._after_stream
+            return None if at is None else 8 * at
+        unit = getattr(self._decomp, "unit_start", None)
+        if unit is None:
+            return None
+        return 8 * self._stream_comp + unit
 
     @property
     def checks_every_byte(self) -> bool:

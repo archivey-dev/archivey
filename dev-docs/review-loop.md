@@ -91,10 +91,11 @@ off after the review stays as they left it (`label_changes` in the script;
 commit status on each head: success once the labels cover the tier
 (`approvals-merge-queue.yml` passes the same name on the merge queue's commit),
 `ok:opus` for light and standard, plus one second model for deep unless the maintainer
-put `second-model: waived` on it. The implementer takes a label off after a significant
-change, so the approval has to be given again (`address-review-findings` §7). Unlike the
-outcome labels, these are state that the status reads; the gate still reads only the
-markers.
+put `second-model: waived` on it or the implementer put `second-model: sweep` on it
+("Per pull request or at the sweep" below). The implementer takes a label off after a
+significant change, so the approval has to be given again (`address-review-findings`
+§7). Unlike the outcome labels, these are state that the status reads; the gate still
+reads only the markers.
 
 **The risk tier shows as a label too.** `risk-label.yml` labels every pull request
 `risk: light`, `risk: standard` or `risk: deep` when it opens and again on each push,
@@ -260,19 +261,162 @@ multi-model PR in the week to 2026-11-25 (evidence, with the PR list behind each
    Opus approved, including #1889's metadata-cap read that took a Codex round to find,
    at about $2.20 a pull request ([`review-eval/results.md`](review-eval/results.md)).
    It saves the second models' scarce credit for what it misses.
-3. **Then the second models together, on one head.** Codex and Antigravity (or whichever
-   of Codex, Cursor and Antigravity have quota) each read the whole PR cold, on the same
-   commit. The first cold read is where they pay off: on 6 of
-   8 implementation PRs Codex found a real bug that Opus had approved past.
-4. **The implementer fixes everything from both**, and fixes the class, not the instance
+3. **Then one second model, cold.** One of Codex, Antigravity or Cursor (Codex when it
+   has quota; the maintainer's rule of 2026-11-28) reads the whole pull request cold, at
+   the commit Opus approved. The first cold read is where it pays off: on 6 of 8
+   implementation PRs Codex found a real bug that Opus had approved past. Codex declines
+   security work, so its prompt leaves security out; a pull request whose risk is mostly
+   hostile input goes to Antigravity.
+4. **The implementer fixes everything it found**, and fixes the class, not the instance
    ([`address-review-findings`](../.claude/skills/address-review-findings/SKILL.md) §2).
 5. **Opus reviews the fixes** in the label loop until it approves again. About 20 of the
    findings after round 1 were bugs that an earlier fix or merge introduced; an Opus fix
    round catches those sooner and cheaper than another external round.
-6. **One external recheck**, by the model that had blocking findings (Codex if both
-   did). Do not alternate models round by round.
+6. **One external recheck**, by the same model, if it had blocking findings. Do not
+   alternate models round by round.
 7. **At most two external rechecks per model.** After that, a finding that still turns
    up goes to the maintainer as a decision or a follow-up issue, not another round.
+
+The implementer asks for steps 3 and 6 with a label, not a message to the maintainer
+("The ready label" below), so the second model's rounds run without waiting on anyone.
+
+### Per pull request or at the sweep
+
+A second model's cold read on every deep pull request costs more quota than there is,
+and since the proof pass (step 2) it finds less: Opus and the proof caught 9 of the 12
+bugs the second models had found. What is left matters most where a bug is hard to undo.
+So from 2026-12-04 (maintainer's ruling) a deep pull request gets its own cold read only
+when it changes:
+
+- **the public API or a protocol** a plugin implements: `dev-docs/api-surface.txt`, an
+  `archivey-speedups` `.pyi`, a codec or plugin interface, manifest loading;
+- **a shared layer that every format or every caller goes through**, used by default:
+  the base reader, the format adapter, extraction, stream close, the default ZIP or TAR
+  path (`DEEP_CORE` and `DEEP_SECURITY` in `review_prep.py`), or a refactor of one.
+
+Everything else deep waits for a sweep. Once its proof pass is done, its implementer
+puts `second-model: sweep` on it, and the `approvals` status then passes on `ok:opus`.
+The status does not check for the proof pass; the implementer does, before the label
+goes on. The two cases:
+
+- **a feature still being built** that callers opt into, such as salvage mode or a new
+  format plugin, whose pull requests touch no shared layer above. When the feature is
+  complete, one second-model sweep reads all of it, as the 12-03 ZIP and extraction
+  sweeps did (hub pull requests that never merge, one inline comment per finding).
+- **the fix for a finding from a second-model sweep**, red first, with no public API
+  change. That sweep's model rechecks the fixes together, in one batch, by pull request
+  number after they merge or with `batch_cold_review.py` before.
+
+Say which, and which sweep owes the read, in the pull request body's Risk line. When
+unsure, it gets its own read. The maintainer can still waive one (`second-model:
+waived`).
+
+**The label is the list of reads still owed**, on open and merged pull requests alike:
+
+    gh api -X GET search/issues -f q='repo:archivey-dev/archivey is:pr label:"second-model: sweep"'
+
+The sweep's hub pull request lists every pull request it covers. When the sweep has
+read one (its findings posted on the hub, or its batch recheck posted on the pull
+request), whoever runs the sweep takes the label off that pull request, merged or not,
+and puts `second-model: swept` on it. So a query for the label shows only the reads
+still owed, and nothing drops out of sight because it merged. `second-model: swept`
+passes the `approvals` status the same way, so a pull request still open keeps its
+exemption, and `--auto` skips it. The thread that owns the
+feature starts its sweep when the feature's last pull request merges; the thread that
+fixed a sweep's findings asks for the batch recheck when its last fix merges.
+
+### The ready label
+
+`cold-review: codex` and `cold-review: antigravity` say "this head is ready for that
+model's round". The implementer puts one on (`address-review-findings` §7):
+
+- **for the first read (step 3)**, once Opus has approved and the proof pass's findings
+  are fixed and approved, on a deep pull request that gets its own read (not
+  `second-model: sweep`). `cold-review: codex`, or `cold-review: antigravity` when the
+  risk is mostly hostile input;
+- **for a recheck (step 6)**, once that model's findings are fixed and Opus has approved
+  the fixes: the same model's label again, never before that approval. The PR
+  dashboard takes a recheck label off unless the loop's last round approved
+  (conditional included) after the model's review and before the label went on.
+
+`batch_cold_review.py` (below) reviews only pull requests that carry the model's label,
+and takes the label off when it posts the review. The PR dashboard takes it off too
+when it goes stale: after a push (a commit made after the label went on), after that
+model's review, and once the model has posted three rounds, the first read and two
+rechecks (step 7). A pull request whose second model has spent its three rounds without
+approving shows `rounds` in the dashboard's Maintainer column: the maintainer decides.
+A fourth round runs by number (`$cold-review 1917`, or `batch_cold_review.py codex
+1917`), not through the label, which the dashboard and the script both refuse after
+three rounds.
+
+### Running them in a batch
+
+**From the PR dashboard.** Its "Cold review queue" section lists, per model, the pull
+requests that carry its ready label, and under it the prompt to paste
+([`scripts/review/cold_review_paste_prompt.md`](../scripts/review/cold_review_paste_prompt.md)).
+Paste it into a new Codex or Antigravity conversation: the agent runs
+`batch_cold_review.py --next`, which checks out the next pull request in a new worktree
+and prints the review instructions, reviews it, and runs `--post`, which posts the
+review in the shape the dashboard reads. One pull request per conversation, so each
+starts clean; paste it again in a new conversation for the next. Where the agent has
+no `gh`, `--next` reads GitHub without signing in (60 requests an hour, about 16 per
+review) and `--post` prints the review instead. It counts only when posted from the
+maintainer's account, as every second-model review does, so the agent posts it only if
+its GitHub tool posts as that account, and otherwise hands it to the maintainer. One
+conversation per model at a time on one checkout: `--next` refuses while a job is open.
+
+**As a skill.** [`.agents/skills/cold-review/`](../.agents/skills/cold-review/SKILL.md)
+holds the same steps for Codex and Antigravity, which both load skills from
+`.agents/skills/`: in Codex type `$cold-review`, in Antigravity ask for "the cold
+review". Say `list` to see the queue and choose, give pull request numbers, say `all`
+for the whole queue, or nothing for the next one. `$cold-review all`, run on a schedule
+where the app can schedule a prompt, works through the labelled pull requests with
+nobody choosing them.
+
+**Rechecks come back to the same conversation.** After posting, the conversation runs
+`batch_cold_review.py codex --status <PR>` (`ready`, `wait` or `stop`) and, unless it
+says `stop`, schedules an hourly follow-up in itself: a thread automation in the Codex
+app or on ChatGPT web, the `schedule` tool (`/schedule`) in Antigravity. Each follow-up
+runs `--status` again and rechecks when the ready label is back, through
+`--next --only-ready`, which checks again before it checks anything out. Both apply the
+dashboard's rule, with the same clock (the loop's closing comment) and waiting while
+either time is missing: for a recheck, the latest Opus round approved after the model's
+review, and the label went on after that approval. It stops watching on `stop` (merged,
+closed, approved, sweep or waiver label, no longer deep, or three rounds spent) or after
+three days of `wait`. The Codex CLI and IDE extension cannot schedule a follow-up; there
+the recheck runs by number later. Codex's GitHub event triggers are not used: they start
+a new conversation per event, and run only on ChatGPT web and mobile.
+
+**From a terminal** where the Codex CLI or the Antigravity CLI is signed in, the same
+script runs many pull requests in one command, one after another:
+
+    python3 scripts/review/batch_cold_review.py codex --auto --dry-run   # what it would pick
+    python3 scripts/review/batch_cold_review.py codex --auto
+    python3 scripts/review/batch_cold_review.py antigravity 1906 1917
+
+A recheck (step 6) is not cold: the script gives the model its own earlier findings,
+asks it to mark each fixed, open or moot, and to review the changes since the commit it
+last read (the whole diff again after a rebase). The review lists the earlier findings
+and its scope starts at that commit.
+
+Each pull request gets its own git worktree at its head and a new non-interactive agent
+process (`codex exec --ephemeral`, `agy -p`), so no review sees another's context. The
+agent reads
+[`scripts/review/cold_review_prompt.md`](../scripts/review/cold_review_prompt.md) and
+writes its findings to a file; the script posts the review, with one inline comment per
+finding, in the shape the PR dashboard reads, so the `ok:` label follows. A run that
+fails, usually a spent quota, stops the batch; the reviews already posted stay, and the
+same command run later skips them, since each review names the model and commit it read.
+`--auto` picks the pull requests that carry the model's ready label, oldest first. It
+still checks what the label promises, and skips a pull request without an Opus approval
+newer than the model's last review, a proof pass, or `ok:opus`, with a second model's
+`ok:` label or `second-model: sweep`, with a `review` or `needs-decision` label, or
+with three rounds by this model.
+
+The agent runs the pull request's tests on the maintainer's machine, with their
+signed-in `gh` and keys in reach, and Antigravity runs without permission prompts. So
+the script runs only pull requests whose head is in this repository, which only people
+with write access can push to, never one from a fork.
 
 Do not ask for an external review of code whose design still waits on a maintainer
 decision: reviews of code that was later cut or redesigned were the largest waste that
@@ -346,12 +490,12 @@ the three `risk:` labels.
   merges after the Opus pass and its security pass. Only the files that decide whether a
   round runs and approves, and who merges, stay with the maintainer, and so does an edit
   that talks about merging in the prose the merging agent follows (`MERGE_RULE_FILES`).
-- **The workflow asks no second model.** Codex and Antigravity are asked by hand, on
-  one head, after the Opus loop approves ("Second-model reviews" above). Until
-  2026-11-25 the workflow posted an `@cursoragent` request at every Opus round of a deep
-  pull request. That reviewed heads still in the Opus loop, and once Cursor ran out of
-  spend each request only drew an out-of-spend reply. The `CURSOR_TRIGGER_TOKEN` secret
-  is no longer used.
+- **The workflow asks no second model.** One of Codex and Antigravity is asked by hand,
+  after the Opus loop and the proof pass, with `batch_cold_review.py` ("Second-model
+  reviews" above). Until 2026-11-25 the workflow posted an `@cursoragent` request at
+  every Opus round of a deep pull request. That reviewed heads still in the Opus loop,
+  and once Cursor ran out of spend each request only drew an out-of-spend reply. The
+  `CURSOR_TRIGGER_TOKEN` secret is no longer used.
 
 ## What this replaced
 

@@ -260,7 +260,9 @@ def test_unconfirmed_stream_translates_integrity_failures(
 ) -> None:
     """Each entry point, ``readinto``'s zero-copy path included, names both causes."""
     stream = zip_reader._UnconfirmedZipCryptoStream(
-        cast(Any, _FailingInner(error)), payload_complete=lambda: payload_complete
+        cast(Any, _FailingInner(error)),
+        payload_complete=lambda: payload_complete,
+        confirmed_after=None,
     )
     with pytest.raises(EncryptionError, match=UNCONFIRMED) as caught:
         _call(stream, call)
@@ -285,7 +287,9 @@ def test_unconfirmed_stream_passes_other_failures_through(
     so the ordinary translator still reports it.
     """
     stream = zip_reader._UnconfirmedZipCryptoStream(
-        cast(Any, _FailingInner(error)), payload_complete=lambda: False
+        cast(Any, _FailingInner(error)),
+        payload_complete=lambda: False,
+        confirmed_after=None,
     )
     with pytest.raises(type(error)) as caught:
         _call(stream, call)
@@ -850,6 +854,189 @@ def test_corruption_beyond_prefix_fails_caller_read_as_corruption(
         stream = ar.open(NAME)
         with stream, pytest.raises(CorruptionError):
             stream.read()
+
+
+def _damaged_zipcrypto(compression: int, where: str) -> bytes:
+    """A ZipCrypto member of 192 000 bytes with one ciphertext byte flipped: right
+    after the encryption header (``early``) or near the end (``late``)."""
+    plaintext = b"prefix-ok-then-corrupt\n" * 8000
+    blob = bytearray(
+        build_zipcrypto_zip(RIGHT, NAME.encode(), plaintext, compression=compression)
+    )
+    name_len, extra_len = struct.unpack_from("<HH", blob, 26)
+    comp_size = struct.unpack_from("<I", blob, 18)[0]
+    payload_start = 30 + name_len + extra_len
+    at = payload_start + 12 if where == "early" else payload_start + comp_size - 8
+    blob[at] ^= 0xFF
+    return bytes(blob)
+
+
+def test_a_seek_past_the_prefix_leaves_a_lone_zipcrypto_password_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A forward seek decodes nothing the caller read, so a lone password stays
+    unconfirmed and late damage is the ambiguous ``EncryptionError``; a list
+    confirmed at open and raises what the codec raises."""
+    monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    blob = _damaged_zipcrypto(zipfile.ZIP_DEFLATED, "late")
+    for password, expected in (
+        (RIGHT, EncryptionError),
+        ([b"wrong", RIGHT], CorruptionError),
+    ):
+        with (
+            open_archive(
+                io.BytesIO(blob), password=password, seekable_members=True
+            ) as ar,
+            pytest.raises(expected) as caught,
+            ar.open(NAME) as stream,
+        ):
+            stream.seek(100_000)
+            stream.read()
+        if expected is CorruptionError:
+            assert not isinstance(caught.value, EncryptionError)
+
+
+@pytest.mark.parametrize(
+    "passwords", [[RIGHT], [b"wrong", RIGHT]], ids=["one-password", "password-list"]
+)
+@pytest.mark.parametrize(
+    ("compression", "where", "expected"),
+    [
+        # The decoder took the prefix, so the password is right: plain damage.
+        (zipfile.ZIP_DEFLATED, "late", CorruptionError),
+        # The decoder failed inside the prefix: a wrong key looks the same.
+        (zipfile.ZIP_DEFLATED, "early", EncryptionError),
+        # No decoder to vouch for the key: only the CRC can, so damage stays
+        # ambiguous wherever it is.
+        (zipfile.ZIP_STORED, "late", EncryptionError),
+    ],
+    ids=["deflated-late", "deflated-early", "stored-late"],
+)
+def test_a_damaged_zipcrypto_member_raises_by_what_was_decoded_not_by_password_count(
+    monkeypatch: pytest.MonkeyPatch,
+    passwords: list[bytes],
+    compression: int,
+    where: str,
+    expected: type[Exception],
+) -> None:
+    """Damage found after the decoder accepted the confirm prefix is
+    ``CorruptionError``; earlier damage, or damage only a CRC finds in a stored member,
+    is the ``EncryptionError`` that names both causes. One password or a list gives
+    the same type."""
+    monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    blob = _damaged_zipcrypto(compression, where)
+    password: bytes | list[bytes] = passwords[0] if len(passwords) == 1 else passwords
+    with (
+        open_archive(io.BytesIO(blob), password=password) as ar,
+        pytest.raises(expected) as info,
+        ar.open(NAME) as stream,
+    ):
+        stream.read()
+    if expected is CorruptionError:
+        assert not isinstance(info.value, EncryptionError)
+
+
+class _BreaksAt(io.RawIOBase):
+    """200 decoded bytes whose byte at ``fail_at`` is damaged: a read that would
+    return it raises ``CorruptionError``, as a codec or the CRC would."""
+
+    def __init__(self, fail_at: int) -> None:
+        self.fail_at = fail_at
+        self.pos = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1, /) -> bytes:
+        end = 200 if size < 0 else min(200, self.pos + size)
+        if self.pos <= self.fail_at < end:
+            raise CorruptionError("damaged")
+        data = bytes(end - self.pos)
+        self.pos = end
+        return data
+
+    def readinto(self, b: Any, /) -> int:
+        data = self.read(len(b))
+        b[: len(data)] = data
+        return len(data)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        assert whence == io.SEEK_SET
+        self.pos = offset
+        return offset
+
+
+def _confirmed_after_100(fail_at: int) -> Any:
+    return zip_reader._UnconfirmedZipCryptoStream(
+        cast(Any, _BreaksAt(fail_at)),
+        payload_complete=lambda: True,
+        confirmed_after=100,
+    )
+
+
+def test_unconfirmed_stream_splits_no_read_after_a_forward_seek() -> None:
+    """A read after a forward seek cannot confirm, so it is not cut at the confirm
+    point: a ``readinto`` fills the whole buffer."""
+    stream = _confirmed_after_100(fail_at=1000)
+    stream.seek(50)
+    assert stream.readinto(bytearray(150)) == 150
+
+
+@pytest.mark.parametrize(
+    ("fail_at", "steps", "expected"),
+    [
+        # The read is split at the confirm point, so the failure lands after it.
+        pytest.param(150, [("read", -1)], CorruptionError, id="read-all-past"),
+        pytest.param(110, [("read", 120)], CorruptionError, id="read-spans-past"),
+        pytest.param(90, [("read", 120)], EncryptionError, id="read-spans-before"),
+        # A short readinto at the confirm point, then the failure after it.
+        pytest.param(
+            150, [("readinto", 150), ("readinto", 150)], CorruptionError, id="readinto"
+        ),
+        # A forward seek decodes nothing a read returned: no confirmation.
+        pytest.param(
+            150, [("seek", 120), ("read", -1)], EncryptionError, id="seek-past-prefix"
+        ),
+        # Nor does a read that starts past what reads from the start decoded.
+        pytest.param(
+            150,
+            [("seek", 120), ("read", 10), ("read", -1)],
+            EncryptionError,
+            id="read-after-seek-past-prefix",
+        ),
+        # A seek back inside what reads decoded keeps counting from there.
+        pytest.param(
+            150,
+            [("read", 50), ("seek", 10), ("read", 60), ("read", -1)],
+            CorruptionError,
+            id="seek-back-inside",
+        ),
+    ],
+)
+def test_unconfirmed_stream_counts_only_what_reads_from_the_start_decoded(
+    fail_at: int, steps: list[tuple[str, int]], expected: type[Exception]
+) -> None:
+    """A lone password counts as confirmed once reads from the start decoded
+    ``confirmed_after`` bytes without a failure; a forward seek does not count."""
+    stream = _confirmed_after_100(fail_at)
+    got: list[int] = []
+    with pytest.raises(expected) as caught:
+        for call, arg in steps:
+            if call == "read":
+                got.append(len(stream.read(arg)))
+            elif call == "readinto":
+                got.append(stream.readinto(bytearray(arg)))
+            else:
+                stream.seek(arg)
+    if expected is CorruptionError:
+        assert not isinstance(caught.value, EncryptionError)
+    if steps[0][0] == "readinto":
+        assert got == [100]
 
 
 # ZipCrypto members decode through the shared codec layer.

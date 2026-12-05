@@ -502,198 +502,90 @@ def open_archive(
 ) -> ForwardArchiveReader:
     """Open an archive for reading.
 
-    ``streaming=False`` (the default) opens for random access. ``streaming=True``
-    promises forward-only, single-pass access and disables the random-access methods.
-    Both need a source that can seek, and give the same members, metadata and errors.
+    ``source`` is a path, a directory (opened as a pseudo-archive of its files), a
+    binary file object, an ``fsspec.core.OpenFile``, or an ordered sequence of paths,
+    streams or ``OpenFile`` objects that together form a multi-volume archive. A ``str``
+    is always a local path, never a URL. A file object is read from its current position,
+    which counts as offset 0, and must be blocking: a non-blocking one that has nothing
+    ready raises ``BlockingIOError``. The user docs ("What you can open", "Remote
+    archives") cover volume discovery and how an ``OpenFile`` is read.
 
-    ``pipe=True`` is a mode of its own for a source that can be read only once, such
-    as a pipe, a socket or an HTTP response. It reads the source once, from its
-    current position to its end, as a pipe carrying the same bytes is read, **whether
-    or not the source can seek**, so what it gives depends on the flag and never on
-    the object. It implies ``streaming=True``, and ``streaming=`` has no effect with
-    it. Pipe mode differs from reading the same bytes from a file in ways listed in
-    the user docs ("Reading from a pipe"): fewer formats, a ZIP member's permissions
-    and symlink flag known only at the end of the pass, more data lost before damage,
-    and detection that sees only the start of the stream. A directory path cannot be
-    read as a pipe and raises ``ArchiveyUsageError``. A source that cannot seek
-    without ``pipe=True`` raises ``StreamNotSeekableError`` in both modes.
+    The format is detected from the content, then the name, unless ``format=`` names
+    it.
 
-    The return type follows the access mode: :class:`~archivey.ArchiveReader` for the
-    default ``streaming=False``, and :class:`~archivey.ForwardArchiveReader`, which
-    lacks ``members()``, ``get()``, ``open()`` and ``read()``, for ``streaming=True``
-    or a flag whose value is known only at run time. A type checker then flags a
-    random-access call on a streaming reader. Every reader is an ``ArchiveReader`` at
-    run time; the difference is in the annotations only.
+    **Access mode.** ``streaming=False`` (the default) opens for random access and
+    returns an :class:`~archivey.ArchiveReader`. ``streaming=True`` promises one forward
+    pass and returns a :class:`~archivey.ForwardArchiveReader`, which lacks
+    ``members()``, ``get()``, ``open()`` and ``read()``. ``pipe=True``, or a
+    ``streaming`` value known only at run time, is annotated the same way; every reader
+    is an ``ArchiveReader`` at run time, so the difference is in the annotations only.
+    Both modes need a source that can seek, and give the same members, metadata and
+    errors. ``pipe=True`` reads the source once, from its current position to its end,
+    the way a pipe is read, whether or not it can seek; it implies ``streaming=True``
+    and reads fewer formats (user docs, "Reading from a pipe"). Without ``pipe=True``,
+    a source that cannot seek raises ``StreamNotSeekableError``.
 
-    By default member streams are forward-only, one may be open at a time, and reader
-    operations do not overlap. Two keyword flags opt into more, each unlocking one
-    specific trap:
+    **Opt-ins.** By default a member stream is forward-only, one may be open at a time,
+    and reader calls do not overlap.
 
-    - ``seekable_members=True`` — ``seek()`` on a member stream from random
-      ``open()`` works. Without it, ``seek()`` raises
-      ``io.UnsupportedOperation``. A backward seek may re-decompress from the
-      start when there is no index or accelerator. A ``stream_members()``
-      stream never seeks, with or without this flag.
-    - ``concurrent_operations=True`` — any number of member streams may be open at
-      once, and ``open()``, ``read()``, ``get()``, ``members()``,
-      ``members_report()``, ``members_report_if_available()`` and iteration may run
-      at the same time from several threads, on every format. Each member stream
-      belongs to one thread at a time, and the member list is built once while the
-      other callers wait for it. Overlap is correct, not always cheaper. Without it,
-      a second ``open()`` while a stream is open raises ``ArchiveyUsageError``, and
-      the reader and its open stream belong to one thread at a time.
+    - ``seekable_members=True``: ``seek()`` works on a stream from ``open()``;
+      without it ``seek()`` raises ``io.UnsupportedOperation``. A backward seek may
+      decompress again from the start. A ``stream_members()`` stream never seeks.
+    - ``concurrent_operations=True``: any number of member streams may be open, and
+      ``open()``, ``read()``, ``get()``, ``members()``, ``members_report()`` and
+      iteration may run from several threads at once. Each member stream belongs to
+      one thread at a time. It does not make a solid archive cheaper to read out of
+      order. Without it, a second ``open()`` while a stream is open raises
+      ``ArchiveyUsageError``.
 
     In both modes ``stream_members()``, ``extract_all()`` and ``verify_all()`` have the
-    reader to themselves: while one runs, ``open()``, ``read()``, ``get()``,
-    ``members()``, ``members_report()``, iteration and any other pass raise
-    ``ArchiveyUsageError``, and a pass raises when it starts if another
-    call is running or a stream from ``open()`` is still open. ``format``, ``info``,
-    ``cost``, ``diagnostics``, ``member in reader`` and
-    ``members_report_if_available()`` stay readable beside a pass.
+    reader to themselves: any other reading call during a pass raises
+    ``ArchiveyUsageError``, and a pass raises when it starts if another call is running
+    or a stream from ``open()`` is still open. ``format``, ``info``, ``cost``,
+    ``diagnostics``, ``member in reader`` and ``members_report_if_available()`` stay
+    readable beside a pass. ``close()`` never
+    waits for another thread: a running call raises ``ArchiveyUsageError`` at its next
+    check, and the archive is released when the last call returns. The user docs
+    ("Several members at once") give the full rules.
 
-    ``close()`` marks the reader closed and returns, in both modes: it never waits for
-    another thread. A call still running raises ``ArchiveyUsageError`` at its next
-    check, a member stream still open raises ``ValueError``, and the archive is
-    released when the last running call returns.
+    **Settings.** ``config`` holds how archivey handles the archive: limits, policies,
+    accelerators and encodings. ``None`` uses
+    :data:`~archivey.config.DEFAULT_ARCHIVEY_CONFIG`. One config can serve every call.
+    ``encoding`` is deprecated since 0.6.0 in favour of the config's
+    ``fallback_encoding``; it warns, applies to this call alone, and goes in 0.7.0. A
+    format that does not read it records ``ENCODING_ARGUMENT_UNUSED``.
 
-    ``open_stream`` uses the same vocabulary for the single-stream case
-    (``open_stream(..., seekable=True)``); concurrency is meaningless there, so it has
-    no counterpart. Declared concurrency does **not** gate solid open-order cost — see
-    ``AccessCost`` / ``stream_members()``.
+    **Callbacks.** ``on_diagnostic`` is called with each diagnostic the policy collects
+    or raises, detection's included. ``on_source_read`` is called with a
+    :class:`~archivey.types.SourceProgress` as archivey reads the archive's own file:
+    about once per ``source_read_step`` bytes (1 MiB by default; ``0`` reports every
+    read) for a local source, and around each range request for an ``OpenFile``. Both
+    run on the thread whose call needs them. An exception raised in ``on_source_read``
+    propagates out of that read and out of every later read of the file. A reader
+    opened with ``parent=`` that names neither callback uses its parent's, and its
+    ``SourceProgress.nest_level`` is one more. The user docs ("Showing progress")
+    cover what is and isn't reported.
 
-    ``streaming=True`` combined with ``concurrent_operations=True`` is rejected
-    (``ArchiveyUsageError``): a forward-only pass cannot fan out.
+    ``password`` is one password, an ordered sequence of candidates (most likely
+    first, since each wrong one costs a key derivation), or a provider callable called
+    when a password is needed. A concrete password given for a format with no
+    encryption, such as TAR, is ignored and recorded as ``PASSWORD_ARGUMENT_UNUSED``.
 
-    ``config`` supplies library tuning knobs (accelerator modes, the diagnostic
-    policy, default extraction limits, and listing resource limits via
-    ``listing_limits``). ``None`` selects the module default
-    :data:`~archivey.config.DEFAULT_ARCHIVEY_CONFIG`. A config holds settings only, so one
-    config can serve every call.
+    ``parent`` is the reader this archive was found in. The new reader keeps its own
+    limits and joins its parent's nest, which is also held to three totals from the
+    outermost reader's config: ``ListingLimits.max_members``, ``DecoderLimits.max_ratio``
+    times the outermost archive's size, and ``DecoderLimits.max_nest_decoded_bytes``.
+    A child's config can tighten those totals, never loosen them; with no ``config``
+    the child uses its parent's. A chain holds at most nine archives; opening a tenth
+    raises :exc:`~archivey.exceptions.UnsupportedFeatureError`.
 
-    ``on_diagnostic`` is called with each diagnostic the policy collects or raises, as
-    it is emitted, detection's included.
-
-    ``on_source_read`` is called with a :class:`~archivey.types.SourceProgress` as
-    archivey reads the archive's own file. A local file or stream reports about once
-    per ``source_read_step`` bytes read (1 MiB by default). ``source_read_step=0``
-    reports every read, so :attr:`SourceProgress.read_start
-    <archivey.types.SourceProgress.read_start>` and ``position`` give the range of each
-    read: a log of the regions of the file read. A URL source (an
-    ``fsspec.core.OpenFile``) reports before and after each range request, and over
-    HTTP about once per MiB of the answer as it comes in. Detection's reads count. It
-    runs on the thread that read, and an exception it raises propagates out of that
-    read: raising is how a caller stops a slow read. Every later read of the file raises
-    it again, and ``extract_all(on_problem="continue")`` stops on it rather than
-    counting it as one member's failure. A read on a thread archivey started (the RAR
-    volume feeder) does not call it: the latest such report is kept and delivered on
-    the caller's next read of the archive or of the member being read. Reports in
-    between are merged, so ``requests`` may skip numbers. Each reader reports the bytes
-    it reads from its own source (for a nested reader, the member it was opened on). A
-    split set found beside a stub, and the track files of a ``.cue`` sheet, report as
-    the file they stand in for. Bytes that an external program (``unrar``) or the RAR
-    reader's own volume reads take from a path directly are not reported.
-
-    A reader opened with ``parent=`` that names neither callback reports to its
-    parent's, with or without a ``config`` of its own, and its
-    :attr:`SourceProgress.nest_level <archivey.types.SourceProgress.nest_level>` is one
-    more than its parent's. A member stream passed without ``parent=`` is a file of its
-    own, at level 0. To tell apart nested archives open at the same time, give each its
-    own callback, such as ``on_source_read=functools.partial(on_read, name)``. A reader
-    that reports to its parent's ``on_source_read`` also takes its parent's
-    ``source_read_step``, unless this call passes one. The deprecated
-    ``ArchiveyConfig.on_diagnostic`` field still works; the keyword wins over it.
-
-    ``parent`` is the reader this archive was read from, when the caller found it
-    inside another archive: open or closed, a reader ``open_archive`` returned. The new
-    reader joins the parent's nest. It keeps every limit it would have on its own, and
-    the whole nest is also held to three totals set by its outermost reader's config:
-    ``ListingLimits.max_members``, ``DecoderLimits.max_ratio`` times the outermost
-    archive's size, and ``DecoderLimits.max_nest_decoded_bytes``. With no ``config``,
-    the reader uses its parent's. A child's config can tighten those totals, never
-    loosen them. A nest holds at most nine archives in a chain; the tenth raises
-    :exc:`~archivey.exceptions.UnsupportedFeatureError`. ``None`` (the default) starts
-    a new nest.
-
-    ``salvage=True`` reads a damaged archive further than the default does. Where damage
-    stops the member list, the reader searches forward for the next header that passes
-    the format's own checks and lists the members it finds there, each with the
-    diagnostic ``MEMBER_FOUND_BY_SCAN``; each range it steps over is recorded as
-    ``ARCHIVE_REGION_SKIPPED``. Every member the default lists comes first and
-    unchanged, and the listing still ends in the error that ends it without salvage. A
-    found member's header passed its checks, but nothing proves it belongs to this
-    archive, so do not use ``salvage=True`` to decide what an archive holds or whether
-    it is safe. :class:`~archivey.config.SalvageLimits` (``config.salvage_limits``) caps the
-    search. Salvage needs a seekable source, so ``streaming=True`` is refused. A format
-    without a salvage search, or whose search cannot run on a nested archive read
-    forward only, is read as without it and records ``SALVAGE_UNAVAILABLE``. An archive
-    archivey opens inside another one (a ``.deb``'s ``data.tar``) salvages when the
-    outer one does; one opened with ``parent=`` salvages when that call says so.
-
-    The format is auto-detected from the source's magic bytes (then its extension) unless
-    ``format=`` is passed explicitly. A directory path opens as a directory pseudo-archive.
-    A non-seekable stream keeps the bytes detection peeked in a replay prefix that the
-    backend's first reads drain, so detection never consumes bytes the backend needs.
-    A stream must be blocking: when a non-blocking one has nothing ready (its ``read``
-    returns ``None``), opening or reading raises ``BlockingIOError``, not an archivey
-    error.
-
-    A seekable stream source is taken to hold the archive **starting at its current
-    position**: detection peeks from there and restores the position, and the opener
-    then rebases a mid-positioned stream to a zero origin so every backend sees the
-    archive begin at ``tell() == 0`` (an archive embedded mid-file works uniformly,
-    without manual slicing).
-
-    ``encoding`` is deprecated since 0.6.0: pass
-    ``config=ArchiveyConfig(fallback_encoding=...)``, which does the same and reaches
-    the archives opened inside this one too. Passing ``encoding`` warns and replaces
-    the config's ``fallback_encoding`` for this call alone; a format that does not
-    read it (7z, a directory, a single-file source) records
-    ``ENCODING_ARGUMENT_UNUSED``. archivey 0.7.0 removes it.
-
-    ``source`` may be an ordered sequence of paths or binary streams that together form
-    a multi-volume archive (7z concatenates volumes; RAR opens volume 1 and lets
-    ``unrar`` resolve siblings). A length-1 sequence is treated as a single source.
-
-    ``source`` may also be an ``fsspec.core.OpenFile``, the object
-    ``fsspec.open(url, **options)`` returns, alone or in a volume sequence. archivey does
-    not enter it: it reads the archive by range requests on the ``OpenFile``'s file
-    system, and plans their sizes itself, so listing an archive or reading one member
-    fetches little more than the bytes it needs. An ``OpenFile`` opened with a mode
-    other than ``"rb"`` raises :class:`ArchiveyUsageError`. One opened with a
-    ``compression=`` is read through fsspec's decompressing stream, with no range
-    requests, and logs a warning: pass ``compression=None`` for a codec archivey decodes
-    itself, and it reads by range. A ``str`` is always a local path, never a URL.
-
-    ``password`` accepts a single value, an ordered sequence of candidate passwords, or
-    a provider callable. List the most likely password first — especially for 7z, where
-    each wrong candidate pays an expensive key derivation.
-
-    With multiple candidates (or a provider), formats whose per-open password check is
-    weak may need a confirmation read before a candidate is accepted. For traditional
-    ZipCrypto this is usually cheap: compressed members are confirmed from a bounded
-    decompressed prefix. **STORED** ZipCrypto members are the niche exception — roughly
-    1/256 of wrong passwords pass the one-byte open check, and with no decompressor to
-    reject garbage the reader must scan the member once (CRC over every surviving
-    candidate in parallel) to decide. That full pass is rare in practice (multiple
-    passwords *and* a colliding wrong candidate *and* a STORED member) but can matter
-    for very large stored members. With a single password there is no confirmation
-    read, so a wrong ZipCrypto password that passes the one-byte check fails on the
-    member's own read, as an ``EncryptionError`` saying the password may be wrong or
-    the member corrupt.
-
-    A password supplied for a *format* with no encryption at all (TAR, ISO, a
-    directory, the single-file compressed streams) is **accepted, not refused** — it is
-    a resource offered, not a claim about this archive. A concrete password (a string,
-    bytes, or a list of them) is recorded as ``PASSWORD_ARGUMENT_UNUSED``; a provider
-    callable is not, because it is only a way to ask for a password, and such a format
-    never asks. That is what lets a batch job pass one keyring at every archive. The
-    check is per format, made before any header is read: an unencrypted ZIP, 7z or RAR
-    records nothing, because those formats can use a password. Diagnostics also log
-    at ``WARNING`` by default, so a job passing a password list will log once per
-    archive of a format without encryption; silence it with
-    ``ArchiveyConfig(diagnostic_policy=DiagnosticPolicy(ignore={
-    DiagnosticCode.PASSWORD_ARGUMENT_UNUSED}))``, which keeps the count without the log
-    line.
+    ``salvage=True`` reads past damage that ends the default listing: it searches for
+    the next header that passes the format's checks and adds the members found there,
+    flagged ``MEMBER_FOUND_BY_SCAN``, after every member the default lists. The listing
+    still ends in the default's error. Nothing proves a found member belongs to the
+    archive, so never use it to decide what an archive holds or whether it is safe.
+    ``config.salvage_limits`` caps the search. It needs a seekable source; a format
+    with no salvage search reads as usual and records ``SALVAGE_UNAVAILABLE``.
 
     Reader calls made after the open raise the same ``ReadError`` subclasses for damage,
     a wrong password or a missing link target that shows only when a member is read.
