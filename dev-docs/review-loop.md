@@ -379,14 +379,13 @@ says `stop`, schedules an hourly follow-up in itself: a thread automation in the
 app or on ChatGPT web, the `schedule` tool (`/schedule`) in Antigravity. Each follow-up
 runs `--status` again and rechecks when the ready label is back, through
 `--next --only-ready`, which checks again before it checks anything out. Both apply the
-dashboard's rule, reading the approval time from the Opus review rather than the loop's
-closing comment, which comes seconds later: for a recheck, the latest Opus round
-approved after the model's review, and the label went on after that approval. It stops
-watching on `stop` (merged, closed, approved, sweep or waiver label, no longer deep, or
-three rounds spent) or after three days of `wait`. The Codex CLI and IDE extension
-cannot schedule a follow-up; there the recheck runs by number later. Codex's GitHub
-event triggers are not used: they start a new conversation per event, and run only on
-ChatGPT web and mobile.
+dashboard's rule, with the same clock (the loop's closing comment) and waiting while
+either time is missing: for a recheck, the latest Opus round approved after the model's
+review, and the label went on after that approval. It stops watching on `stop` (merged,
+closed, approved, sweep or waiver label, no longer deep, or three rounds spent) or after
+three days of `wait`. The Codex CLI and IDE extension cannot schedule a follow-up; there
+the recheck runs by number later. Codex's GitHub event triggers are not used: they start
+a new conversation per event, and run only on ChatGPT web and mobile.
 
 **From a terminal** where the Codex CLI or the Antigravity CLI is signed in, the same
 script runs many pull requests in one command, one after another:

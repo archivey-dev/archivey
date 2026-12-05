@@ -572,6 +572,8 @@ def test_a_scheduled_recheck_checks_again_when_it_prepares(monkeypatch):
         lambda path: (
             events
             if "/events" in path
+            else [closing(2, "conditional", CLOSED)]
+            if "/comments" in path
             else [{**r, "user": {"login": "davitf"}} for r in RECHECK]
         ),
     )
@@ -583,3 +585,72 @@ def test_a_scheduled_recheck_checks_again_when_it_prepares(monkeypatch):
     job, note = batch.prepare(7, CODEX, None, only_ready=True)
     assert job is None
     assert note == "wait: cold-review: codex went on before Opus approved; skipped"
+
+
+# --- Codex recheck: the dashboard's clock, not the review's -------------------------
+
+
+def closing(n: int, verdict: str, at: str, login: str = "github-actions[bot]") -> dict:
+    return {
+        "user": {"login": login},
+        "body": f"<!-- archivey-review-round n={n} sha={HEAD} verdict={verdict} -->\n\nRound",
+        "created_at": at,
+    }
+
+
+#: The Opus review is at 03:00:00 (`OPUS`); the loop's closing comment comes later.
+CLOSED = "2026-12-01T03:00:07Z"
+
+
+def test_the_closing_comment_time_is_read_like_the_dashboard_reads_it():
+    comments = [
+        closing(1, "changes", "2026-11-30T00:00:00Z"),
+        closing(2, "conditional", CLOSED),
+    ]
+    assert batch.closing_round_at(comments) == CLOSED
+    # The latest round decides; one that does not approve gives no time.
+    assert (
+        batch.closing_round_at(
+            [*comments, closing(3, "changes", "2026-12-01T05:00:00Z")]
+        )
+        == ""
+    )
+    # Anyone can comment: only the workflow's markers count.
+    assert (
+        batch.closing_round_at([closing(2, "approved", CLOSED, login="someone")]) == ""
+    )
+    # Same answer as the dashboard on the same comments.
+    nodes = [
+        {
+            "author": {"login": "github-actions"},
+            "body": c["body"],
+            "createdAt": c["created_at"],
+        }
+        for c in comments
+    ]
+    assert dash._opus_approved_at({"comments": {"nodes": nodes}}) == CLOSED
+
+
+def test_a_label_between_the_opus_review_and_its_closing_comment_is_not_ready():
+    p = opened("risk: deep", "ok:opus", LABEL)
+    between = "2026-12-01T03:00:03Z"
+    want = "cold-review: codex went on before Opus approved"
+    assert (
+        batch.select_reason(p, RECHECK, "codex", label_at=between, closed_at=CLOSED)
+        == want
+    )
+    assert batch.watch_state(p, RECHECK, "codex", between, CLOSED) == ("wait", want)
+    after = "2026-12-01T03:00:30Z"
+    assert batch.watch_state(p, RECHECK, "codex", after, CLOSED)[0] == "ready"
+
+
+def test_a_recheck_waits_while_either_time_is_missing():
+    p = opened("risk: deep", "ok:opus", LABEL)
+    assert batch.watch_state(p, RECHECK, "codex", "", CLOSED) == (
+        "wait",
+        "cannot tell when cold-review: codex went on",
+    )
+    assert batch.watch_state(p, RECHECK, "codex", "2026-12-01T04:00:00Z", "") == (
+        "wait",
+        "Opus has not approved since codex's last review",
+    )

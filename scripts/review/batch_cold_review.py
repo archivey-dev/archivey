@@ -226,9 +226,8 @@ def fork_reason(pr: dict) -> str | None:
 
 def opus_approved_at(reviews: list[dict]) -> str:
     """When the loop's latest Opus round was posted, if it approved (conditional
-    included); else ``""``. The PR dashboard's `_opus_approved_at` applies the same
-    rule but takes the time of the loop's closing comment, posted seconds after the
-    review, so a label put on inside that gap is ready here and removed there."""
+    included); else ``""``. For a recheck's label, `select_reason` uses the loop's
+    closing comment instead (`closing_round_at`), as the PR dashboard does."""
     rounds = sorted(
         (r.get("submitted_at") or "", r.get("body") or "")
         for r in reviews
@@ -263,6 +262,39 @@ def opus_approved_since(reviews: list[dict], reviewer: Reviewer) -> bool:
     return bool(approved) and approved > own_last_review_at(reviews, reviewer)
 
 
+#: The review loop's closing comment (`review_loop_gate.py`), which the PR dashboard
+#: reads for when Opus approved. GraphQL drops the `[bot]` that REST shows.
+ROUND_MARKER = "<!-- archivey-review-round "
+WORKFLOW_AUTHORS = frozenset({"github-actions[bot]", "github-actions"})
+APPROVING_ROUND = frozenset({"clean", "approved", "conditional"})
+_FIELD = re.compile(r"(\w+)=(\S+)")
+
+
+def closing_round_at(comments: list[dict]) -> str:
+    """When the loop's last round closed, if it approved (conditional included); else
+    ``""``. The same marker and rule as the PR dashboard's `_opus_approved_at`, so the
+    watcher and the dashboard accept the same recheck labels."""
+    rounds = []
+    for c in comments:
+        if (c.get("user") or {}).get("login") not in WORKFLOW_AUTHORS:
+            continue
+        line = (c.get("body") or "").split("\n", 1)[0]
+        if line.startswith(ROUND_MARKER):
+            fields = dict(_FIELD.findall(line))
+            if fields.get("n", "").isdigit():
+                rounds.append((int(fields["n"]), c.get("created_at") or "", fields))
+    if not rounds:
+        return ""
+    _, at, fields = max(rounds, key=lambda r: r[0])
+    return at if fields.get("verdict", "").rstrip("->") in APPROVING_ROUND else ""
+
+
+def recheck_times(number: int, model: str) -> tuple[str, str]:
+    """``(label_at, closed_at)`` for `select_reason`, read from GitHub."""
+    comments = gh_pages(f"repos/{REPO}/issues/{number}/comments")
+    return ready_label_time(number, model), closing_round_at(comments)
+
+
 def ready_label_time(number: int, model: str) -> str:
     """When the model's `READY_LABEL` last went on, from the issue's events."""
     label = ready_label(model)
@@ -278,12 +310,19 @@ def ready_label_time(number: int, model: str) -> str:
 
 
 def select_reason(
-    pr: dict, reviews: list[dict], model: str, label_at: str = ""
+    pr: dict,
+    reviews: list[dict],
+    model: str,
+    label_at: str | None = None,
+    closed_at: str | None = None,
 ) -> str | None:
     """Why `--auto` leaves this pull request out, or ``None`` to review it.
 
-    `label_at`, when known, is when the ready label went on: for a recheck it must come
-    after the Opus approval, the rule the PR dashboard enforces by taking it off."""
+    For a recheck, `label_at` (when the ready label went on) and `closed_at` (when the
+    loop's approving round closed, `closing_round_at`) apply the PR dashboard's rule:
+    the round closed after the model's review, and the label went on after that. A
+    time read and found missing (``""``) waits. ``None`` means not read (unit tests,
+    and the review's own time stands in for `closed_at`)."""
     if reason := fork_reason(pr):
         return reason
     labels = {lb["name"] for lb in pr.get("labels", [])}
@@ -310,9 +349,15 @@ def select_reason(
         return "no ok:opus yet"
     if not opus_approved_since(reviews, REVIEWERS[model]):
         return f"Opus has not approved since {model}'s last review"
-    recheck = own_last_review_at(reviews, REVIEWERS[model])
-    if recheck and label_at and label_at < opus_approved_at(reviews):
-        return f"{ready_label(model)} went on before Opus approved"
+    own_at = own_last_review_at(reviews, REVIEWERS[model])
+    if own_at:
+        approved = opus_approved_at(reviews) if closed_at is None else closed_at
+        if not approved or approved <= own_at:
+            return f"Opus has not approved since {model}'s last review"
+        if label_at == "":
+            return f"cannot tell when {ready_label(model)} went on"
+        if label_at is not None and label_at < approved:
+            return f"{ready_label(model)} went on before Opus approved"
     if not any((r.get("body") or "").startswith(PROOF_HEADING) for r in reviews):
         return "no proof pass yet"
     if already_reviewed(reviews, model, pr["head"]["sha"]):
@@ -323,7 +368,11 @@ def select_reason(
 
 
 def watch_state(
-    pr: dict, reviews: list[dict], model: str, label_at: str = ""
+    pr: dict,
+    reviews: list[dict],
+    model: str,
+    label_at: str | None = None,
+    closed_at: str | None = None,
 ) -> tuple[str, str]:
     """`--status`: what a conversation that posted this model's review does next.
 
@@ -346,7 +395,7 @@ def watch_state(
         return "stop", "already read at the sweep"
     if found := labels & set(SECOND_MODEL_LABELS):
         return "stop", f"already has {', '.join(sorted(found))}"
-    if reason := select_reason(pr, reviews, model, label_at):
+    if reason := select_reason(pr, reviews, model, label_at, closed_at):
         # These do not clear up by waiting for the label.
         return ("stop" if reason in ("not deep", "never merges") else "wait"), reason
     return "ready", f"round {round_number(reviews, REVIEWERS[model])} of {MAX_ROUNDS}"
@@ -358,8 +407,9 @@ def status(reviewer: Reviewer, prs: list[int]) -> int:
         pr = gh_json(f"repos/{REPO}/pulls/{number}")
         assert isinstance(pr, dict)
         reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{number}/reviews"))
-        label_at = ready_label_time(number, reviewer.key)
-        state, reason = watch_state(pr, reviews, reviewer.key, label_at)
+        state, reason = watch_state(
+            pr, reviews, reviewer.key, *recheck_times(number, reviewer.key)
+        )
         print(f"#{number}: {state}: {reason}")
     return 0
 
@@ -699,8 +749,9 @@ def prepare(
         return None, f"{reason}; skipped, since the agent would run its code here"
     reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{number}/reviews"))
     if only_ready:
-        label_at = ready_label_time(number, reviewer.key)
-        state, reason = watch_state(pr, reviews, reviewer.key, label_at)
+        state, reason = watch_state(
+            pr, reviews, reviewer.key, *recheck_times(number, reviewer.key)
+        )
         if state != "ready":
             return None, f"{state}: {reason}; skipped"
     if already_reviewed(reviews, reviewer.key, head):
@@ -954,9 +1005,7 @@ def auto_select(model: str, *, quiet: bool = False) -> list[int]:
                 print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
             continue
         reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{pr['number']}/reviews"))
-        reason = select_reason(
-            pr, reviews, model, ready_label_time(pr["number"], model)
-        )
+        reason = select_reason(pr, reviews, model, *recheck_times(pr["number"], model))
         if not quiet:
             print(f"#{pr['number']}: {reason or 'to review'} · {pr['title'][:70]}")
         if reason is None:
