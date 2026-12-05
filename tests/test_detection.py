@@ -209,7 +209,7 @@ def test_comic_extension_content_wins_with_conflict(
     tmp_path: Path, name: str, kind: str, expected: ArchiveFormat
 ) -> None:
     from archivey.diagnostics import DiagnosticCode
-    from archivey.internal.backends.rar.parser import RAR_ID
+    from archivey.internal.backends.rar.headers import RAR_ID
 
     payloads = {
         "zip": _zip_bytes(),

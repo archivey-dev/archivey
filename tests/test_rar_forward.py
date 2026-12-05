@@ -39,7 +39,7 @@ from archivey.internal.backends.rar import (
     rolling as rl,
 )
 from archivey.internal.backends.rar.forward import ForwardSource, ForwardSpan
-from archivey.internal.backends.rar.parser import _RAR3_FILE_SOLID
+from archivey.internal.backends.rar.rar3 import _RAR3_FILE_SOLID
 from archivey.internal.backends.rar.unrar import unrar_reads_rolling_volumes
 from archivey.internal.hashing.blake2sp import blake2sp as blake2sp_digest
 from tests.conftest import (

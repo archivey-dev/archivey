@@ -36,7 +36,7 @@ from archivey.exceptions import (
     ResourceLimitError,
 )
 from archivey.internal.backends.rar import parser as rar_parser
-from archivey.internal.backends.rar.parser import RarArchive
+from archivey.internal.backends.rar.headers import RarArchive
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.reader import ArchiveReader
 from archivey.types import ArchiveMember, ExtractionStatus, MemberType

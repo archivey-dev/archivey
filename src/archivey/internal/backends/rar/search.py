@@ -34,13 +34,17 @@ import zlib
 from collections.abc import Callable
 
 from archivey.exceptions import CorruptionError
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.rar3 import (
     _RAR3_FILE,
     _RAR3_FILE_EXTTIME,
     _RAR3_FILE_LARGE,
     _RAR3_FILE_SALT,
     _RAR3_MAIN,
     _RAR3_SUB,
+    _parse_rar3_file_header,
+    rar3_main_crc_end,
+)
+from archivey.internal.backends.rar.rar5 import (
     _RAR5_ENCRYPTION,
     _RAR5_ENDARC,
     _RAR5_FILE,
@@ -48,9 +52,7 @@ from archivey.internal.backends.rar.parser import (
     _RAR5_SERVICE,
     RAR5_HEADER_SIZE_VINT_MAX_BYTES,
     RAR5_VINT_MAX_BYTES,
-    _parse_rar3_file_header,
     load_vint,
-    rar3_main_crc_end,
 )
 from archivey.internal.salvage import HeaderSearch
 

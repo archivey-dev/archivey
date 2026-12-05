@@ -7,7 +7,7 @@ to agree on how far forward to look for it:
 
 * :func:`archivey.internal.detection.detect_format` — the SFX scan that turns an
   executable-shaped prefix into ``(format, payload_offset)``;
-* ``rar.parser._find_sfx_header`` — the RAR parser's own scan, which is what makes
+* ``rar.headers._find_sfx_header`` — the RAR parser's own scan, which is what makes
   forced ``format=RAR`` work on an SFX file;
 * ``sevenzip.parser.find_signature_offset`` — the 7z equivalent;
 * ``zip_local_walk.LocalHeaderWalk`` — the forward ZIP walk's scan for its first local

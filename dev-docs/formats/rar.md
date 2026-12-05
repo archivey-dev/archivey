@@ -628,7 +628,7 @@ is still not an old-scheme set; stub-follow owns that shape.
 
 ### 2.2 Open and list
 
-`rar/parser.py` parses RAR5 `QO` copies then walks, skipping FILE headers already
+`rar/rar5.py` parses RAR5 `QO` copies then walks, skipping FILE headers already
 in the map; no `unrar`, no `rarfile`. `reader.get()` and name lookup are served
 from that table. FILE headers QO omitted are parsed. §1.1.
 
@@ -1981,11 +1981,12 @@ need `-qo+` or live AUTO; the gap and what would close it are in
   [`access-mode-and-cost`](../../openspec/specs/access-mode-and-cost/spec.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
   [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
-- Code: `internal/backends/rar/parser.py` (headers, both generations, volumes, header
-  crypto) · `rar/reader.py` (member mapping, solid demux, temp materialization, exit
-  mapping) · `rar/unrar.py` (binary discovery, argv construction) ·
-  `internal/backends/rar/detect.py` (SFX hit validator) · `internal/volumes.py` (sibling
-  discovery, shared with 7z and ZIP)
+- Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
+  `rar/rar5.py` (the two header walks) · `rar/headers.py` (what both walks share) ·
+  `rar/crypto.py` (header crypto) · `rar/reader.py` (member mapping, solid demux, temp
+  materialization, exit mapping) · `rar/unrar.py` (binary discovery, argv construction)
+  · `internal/backends/rar/detect.py` (SFX hit validator) · `internal/volumes.py`
+  (sibling discovery, shared with 7z and ZIP)
 - Decisions: ADR [0002](../decisions/0002-native-rar-metadata-unrar-data.md) (native
   metadata, `unrar` data) · ADR [0016](../decisions/0016-committed-rar-corpus-fixtures.md)
   (committed corpus fixtures) · ADR [0003](../decisions/0003-member-streams-opt-in.md)

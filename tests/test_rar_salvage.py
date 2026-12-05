@@ -54,7 +54,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar.parser import RarMemberInfo
+from archivey.internal.backends.rar.headers import RarMemberInfo
 from archivey.internal.backends.rar.search import (
     LostStartFinder,
     Rar3Finder,
@@ -1202,20 +1202,20 @@ class _Work:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from archivey.internal.backends.rar import (
-            parser as rar_parser,
+            headers as rar_headers,
             search as rar_search,
         )
 
         self.read = 0
         self.scanned = 0
-        read_at = rar_parser._RarSalvage.read_at
+        read_at = rar_headers._RarSalvage.read_at
 
         def counting_read(salvage: object, offset: int, size: int) -> bytes:
             data = read_at(salvage, offset, size)  # type: ignore[arg-type]
             self.read += len(data)
             return data
 
-        monkeypatch.setattr(rar_parser._RarSalvage, "read_at", counting_read)
+        monkeypatch.setattr(rar_headers._RarSalvage, "read_at", counting_read)
         for finder in (rar_search.Rar5Finder, rar_search.Rar3Finder):
             self._count_scan(monkeypatch, finder)
 
@@ -1370,16 +1370,16 @@ def test_a_lost_start_buffers_no_more_candidates_than_the_listing_takes(
     """Unconfirmed RAR 1.5-4 candidates wait for the version to be known: at most
     ``max_members + 1`` of them are kept (with the confirmed header after them), and
     their listing fails as a longer one would."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import rar3 as rar_rar3
 
     kept: list[int] = []
-    lose_main = rar_parser._Rar3Walk.lose_main
+    lose_main = rar_rar3._Rar3Walk.lose_main
 
     def spy(walk: object, start: int, found: list[int], **kwargs: object) -> None:
         kept.append(len(found))
         lose_main(walk, start, found, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(rar_parser._Rar3Walk, "lose_main", spy)
+    monkeypatch.setattr(rar_rar3._Rar3Walk, "lose_main", spy)
     unit = _rar3_file_header(b"a", b"x") + b"x" + b"\xff\xfe"
     config = ArchiveyConfig(listing_limits=ListingLimits(max_members=10))
     # The run ends in a header that the end block after its data confirms.
@@ -1459,7 +1459,7 @@ def test_a_lost_boundary_on_a_directory_still_refuses() -> None:
     """The member right after lost bytes is a directory with its solid flag clear:
     it has no data, so the decoder does not restart there. The solid member after it
     still continues a stream through the lost bytes, and is refused."""
-    from archivey.internal.backends.rar.parser import RarFound
+    from archivey.internal.backends.rar.headers import RarFound
 
     with open_archive(_RAR / "solid_groups__.rar", salvage=True) as reader:
         members = reader.members_report().members
@@ -1732,7 +1732,9 @@ def test_a_volume_merge_keeps_what_the_walk_left_apart() -> None:
     the walk did, and does not refuse the set as a mismatched split."""
     from dataclasses import replace
 
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import (
+        parser as rar_parser,
+    )
 
     with open(_RAR / "tinyvol_cut.part1.rar", "rb") as f:
         first = rar_parser.parse_rar_archive(f)
@@ -1799,8 +1801,11 @@ def test_an_unconfirmed_member_is_never_joined(which: str) -> None:
     join nothing."""
     from dataclasses import replace
 
-    from archivey.internal.backends.rar import parser as rar_parser
-    from archivey.internal.backends.rar.parser import RarFound
+    from archivey.internal.backends.rar import (
+        headers as rar_headers,
+        parser as rar_parser,
+    )
+    from archivey.internal.backends.rar.headers import RarFound
 
     with open(_RAR / "tinyvol_cut.part1.rar", "rb") as f:
         a, b = rar_parser.parse_rar_archive(f).members
@@ -1811,9 +1816,9 @@ def test_an_unconfirmed_member_is_never_joined(which: str) -> None:
         first.found = unconfirmed
     else:
         second.found = unconfirmed
-    members = rar_parser._MemberList()
+    members = rar_headers._MemberList()
     members.append(first)
-    rar_parser._emit_walked_member(
+    rar_headers._emit_walked_member(
         members, second, max_members=None, max_metadata_bytes=None
     )
     assert len(members) == 2

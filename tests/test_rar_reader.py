@@ -49,17 +49,16 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.headers import (
     RAR5_ID,
     RAR5_QO_UNMATCHED_COPIES,
     RAR_ID,
     RarArchive,
     RarMemberInfo,
-    _decode_rar3_unicode_name,
-    load_vint,
-    parse_rar_archive,
-    parse_rar_volumes,
 )
+from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
+from archivey.internal.backends.rar.rar3 import _decode_rar3_unicode_name
+from archivey.internal.backends.rar.rar5 import load_vint
 from archivey.internal.external.cli import terminate_process
 from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
@@ -1608,7 +1607,7 @@ def test_password_probe_of_unknown_size(
 def test_stored_member_whose_encryption_is_unknown_keeps_its_declared_size() -> None:
     """A header walk that stopped with extra area unread may have missed the record
     that says the member is ciphertext, whose packed size is padded: not settled."""
-    from archivey.internal.backends.rar.parser import _settle_unknown_stored_size
+    from archivey.internal.backends.rar.headers import _settle_unknown_stored_size
 
     with open_archive(_fixture("basic_nonsolid__.rar")) as archive:
         raw = archive.members()[0]._raw
@@ -1977,7 +1976,7 @@ def test_rar15_and_rar2_comments_match_rarfile(name: str) -> None:
 
 def _rar3_old_comment_subblock(text: bytes) -> bytes:
     """Build an old-style stored COMMENT subblock with its CRC16."""
-    from archivey.internal.backends.rar.parser import _crc32
+    from archivey.internal.backends.rar.headers import _crc32
 
     comment_body = (
         struct.pack(
@@ -2005,9 +2004,9 @@ def test_rar3_stored_old_style_main_comment_needs_no_unrar(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A stored legacy comment is listed natively with no binary on PATH."""
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.headers import _crc32
+    from archivey.internal.backends.rar.rar3 import (
         _RAR3_MAIN_COMMENT,
-        _crc32,
         rar3_main_crc_end,
     )
 
@@ -2071,27 +2070,27 @@ def test_rar3_parser_drops_encrypted_old_style_comment(
     A stored comment with only the SALT flag used to be taken as plaintext whenever
     its CRC16 matched, which a crafted archive can arrange.
     """
-    from archivey.internal.backends.rar import parser as rp
+    from archivey.internal.backends.rar import rar3 as rp_rar3
 
     payload = b"secret comment"
     body = (
-        rp._S_COMMENT_HDR.pack(
+        rp_rar3._S_COMMENT_HDR.pack(
             len(payload), 29, compress_type, zlib.crc32(payload) & 0xFFFF
         )
         + payload
     )
     block = (
-        rp._S_BLK_HDR.pack(
-            0, rp._RAR3_OLD_COMMENT, flag, rp._S_BLK_HDR.size + len(body)
+        rp_rar3._S_BLK_HDR.pack(
+            0, rp_rar3._RAR3_OLD_COMMENT, flag, rp_rar3._S_BLK_HDR.size + len(body)
         )
         + body
     )
-    assert rp._parse_rar3_old_comment_subblocks(block, 0, encoding=None) is None
+    assert rp_rar3._parse_rar3_old_comment_subblocks(block, 0, encoding=None) is None
 
 
 def test_rar3_service_comment_maps_to_member_comment() -> None:
     """RAR3's existing solid CMT attachment reaches ArchiveMember.comment."""
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_SOLID
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_SOLID
 
     main_hdr, end_hdr = _rar3_main_and_end()
     comment = b"member comment"
@@ -2116,7 +2115,7 @@ def test_rar3_service_comment_is_weighed_by_the_walk_as_it_attaches() -> None:
     """A ``CMT`` comment reaches its member after the member was weighed, so the walk
     weighs it as it attaches: ``item.txt`` (8 + 8 bytes) and its 14-byte comment
     make 30, refused at 29 by the walk itself and listed at 30."""
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_SOLID
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_SOLID
 
     main_hdr, end_hdr = _rar3_main_and_end()
     comment = b"member comment"
@@ -2199,7 +2198,7 @@ def test_rar3_service_comment_text_encoding(
 
 def test_rar3_old_style_comment_is_not_guessed_as_utf16() -> None:
     """A RAR 1.5-2.x COMMENT subblock is always 8-bit text (``DoGetComment``)."""
-    from archivey.internal.backends.rar.parser import _parse_rar3_old_comment_subblocks
+    from archivey.internal.backends.rar.rar3 import _parse_rar3_old_comment_subblocks
 
     text = b"caf\xe9 ok!"
     block = _rar3_old_comment_subblock(text)
@@ -2212,7 +2211,7 @@ def test_rar3_old_style_comment_is_cut_at_the_first_nul() -> None:
     The stored subblock and the compressed one (``rar_reader``, after ``unrar``
     unpacks it) both go through ``_decode_comment_text``.
     """
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.rar3 import (
         _decode_comment_text,
         _parse_rar3_old_comment_subblocks,
     )
@@ -2258,10 +2257,7 @@ _CP1251_COMMENT = "Привет мир"
 def test_rar3_comments_decode_with_explicit_encoding(
     stored: bytes, encoding: str | None, expected: str, archive_comment_form: str
 ) -> None:
-    from archivey.internal.backends.rar.parser import (
-        _RAR3_FILE_COMMENT,
-        _RAR3_FILE_SOLID,
-    )
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_COMMENT, _RAR3_FILE_SOLID
 
     main_hdr, end_hdr = _rar3_main_and_end()
     if archive_comment_form == "main-subblock":
@@ -2330,18 +2326,20 @@ def test_rar3_compressed_comments_take_explicit_encoding(
     walks ``_resolve_rar3_comment`` for the MAIN and the member comment without a
     RAR 1.5-4 writer.
     """
-    from archivey.internal.backends.rar import parser as rp
+    from archivey.internal.backends.rar import rar3 as rp_rar3
 
     unpacked = _CP1251_COMMENT.encode("cp1251") + b"\0rest"
     crc16 = zlib.crc32(unpacked) & 0xFFFF
-    body = rp._S_COMMENT_HDR.pack(len(unpacked), 29, 0x33, crc16) + b"\x00" * 16
+    body = rp_rar3._S_COMMENT_HDR.pack(len(unpacked), 29, 0x33, crc16) + b"\x00" * 16
     subblock = (
-        rp._S_BLK_HDR.pack(0, rp._RAR3_OLD_COMMENT, 0, rp._S_BLK_HDR.size + len(body))
+        rp_rar3._S_BLK_HDR.pack(
+            0, rp_rar3._RAR3_OLD_COMMENT, 0, rp_rar3._S_BLK_HDR.size + len(body)
+        )
         + body
     )
     member = _rar3_file_block(
         b"m.txt",
-        flags=rp._RAR3_FILE_COMMENT,
+        flags=rp_rar3._RAR3_FILE_COMMENT,
         pack_lo=0,
         unp_lo=0,
         trailing_subblock=subblock,
@@ -2402,7 +2400,8 @@ def test_rar5_comment_service_stays_archive_only() -> None:
 
 def test_extract_version_20_payload_accepted() -> None:
     """Craft a RAR3 archive whose payload FILE declares extract version 20."""
-    from archivey.internal.backends.rar.parser import _RAR3_LONG_BLOCK, _crc32
+    from archivey.internal.backends.rar.headers import _crc32
+    from archivey.internal.backends.rar.rar3 import _RAR3_LONG_BLOCK
 
     name = b"x.txt"
     payload = b"hi"
@@ -2473,11 +2472,8 @@ def _rar3_file_block(
     sits after the CRC-covered fields, which is where RAR 1.5/2.x put it. ``salt``
     is the 8-byte field the SALT flag adds after the name, inside the CRC.
     """
-    from archivey.internal.backends.rar.parser import (
-        _RAR3_FILE_LARGE,
-        _RAR3_LONG_BLOCK,
-        _crc32,
-    )
+    from archivey.internal.backends.rar.headers import _crc32
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_LARGE, _RAR3_LONG_BLOCK
 
     file_fields = struct.pack(
         "<LLBLLBBHL",
@@ -2503,7 +2499,7 @@ def _rar3_file_block(
 
 
 def _rar3_main_and_end() -> tuple[bytes, bytes]:
-    from archivey.internal.backends.rar.parser import _crc32
+    from archivey.internal.backends.rar.headers import _crc32
 
     main_without_crc = struct.pack("<BHH", 0x73, 0, 7 + 6) + b"\x00" * 6
     main_hdr = struct.pack("<H", _crc32(main_without_crc) & 0xFFFF) + main_without_crc
@@ -2514,7 +2510,7 @@ def _rar3_main_and_end() -> tuple[bytes, bytes]:
 
 def _rar3_next_volume_end() -> bytes:
     """An ENDARC block whose flags say another volume follows."""
-    from archivey.internal.backends.rar.parser import _crc32
+    from archivey.internal.backends.rar.headers import _crc32
 
     end_without_crc = struct.pack("<BHH", 0x7B, 0x0001, 7)
     return struct.pack("<H", _crc32(end_without_crc) & 0xFFFF) + end_without_crc
@@ -2526,20 +2522,22 @@ def _rar3_compressed_comment_subblock(unpacked_size: int) -> bytes:
     The packed bytes are junk: the tests below never let ``unrar`` see them. Only the
     declared ``unpacked_size`` matters, which is what the listing budget weighs.
     """
-    from archivey.internal.backends.rar import parser as rp
+    from archivey.internal.backends.rar import rar3 as rp_rar3
 
-    body = rp._S_COMMENT_HDR.pack(unpacked_size, 29, 0x33, 0) + b"\x00" * 16
+    body = rp_rar3._S_COMMENT_HDR.pack(unpacked_size, 29, 0x33, 0) + b"\x00" * 16
     return (
-        rp._S_BLK_HDR.pack(0, rp._RAR3_OLD_COMMENT, 0, rp._S_BLK_HDR.size + len(body))
+        rp_rar3._S_BLK_HDR.pack(
+            0, rp_rar3._RAR3_OLD_COMMENT, 0, rp_rar3._S_BLK_HDR.size + len(body)
+        )
         + body
     )
 
 
 def _rar3_main_with_comment(subblock: bytes) -> bytes:
     """A RAR3 MAIN header carrying an old-style COMMENT subblock (RAR 1.5-2.x)."""
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.headers import _crc32
+    from archivey.internal.backends.rar.rar3 import (
         _RAR3_MAIN_COMMENT,
-        _crc32,
         rar3_main_crc_end,
     )
 
@@ -2560,7 +2558,7 @@ def _rar3_commented_archive(
 
     ``archive_comment_size`` also gives the MAIN header a compressed comment.
     """
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_COMMENT
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_COMMENT
 
     main_hdr, end_hdr = _rar3_main_and_end()
     if archive_comment_size is not None:
@@ -2754,7 +2752,7 @@ def test_rar3_compressed_member_service_comment_is_weighed_as_it_attaches(
     weighs its declared size, here larger than its 8 packed bytes: ``item.txt``
     (8 + 8 bytes) and a 14-byte comment make 30, refused at 29 by the walk itself
     and listed at 30."""
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_SOLID
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_SOLID
 
     text = b"member comment"
     main_hdr, end_hdr = _rar3_main_and_end()
@@ -2837,7 +2835,7 @@ def test_rar3_compressed_service_comment_over_rar_maximum_is_dropped(
 ) -> None:
     """``rar`` writes no comment over 256 KiB. One that declares more is dropped
     by the walk: not weighed against the budget, not decoded."""
-    from archivey.internal.backends.rar.parser import RAR3_MAX_COMMENT_SIZE
+    from archivey.internal.backends.rar.rar3 import RAR3_MAX_COMMENT_SIZE
 
     main_hdr, end_hdr = _rar3_main_and_end()
     blob = (
@@ -2858,7 +2856,7 @@ def test_rar3_compressed_service_comment_at_rar_maximum_is_decoded(
 ) -> None:
     """A compressed ``CMT`` that declares exactly 256 KiB is kept by the walk and
     decoded once: the cap is inclusive."""
-    from archivey.internal.backends.rar.parser import RAR3_MAX_COMMENT_SIZE
+    from archivey.internal.backends.rar.rar3 import RAR3_MAX_COMMENT_SIZE
 
     main_hdr, end_hdr = _rar3_main_and_end()
     blob = (
@@ -2898,7 +2896,7 @@ def test_rar3_compressed_service_comment_with_oversized_packed_data_is_dropped(
     bounds. One whose packed data is larger than the cap is dropped by the walk:
     its packed bytes are not read, kept or handed to ``unrar``. Otherwise a small
     declared size would let archive-sized packed bytes past ``max_metadata_bytes``."""
-    from archivey.internal.backends.rar.parser import RAR3_MAX_COMMENT_SIZE
+    from archivey.internal.backends.rar.rar3 import RAR3_MAX_COMMENT_SIZE
 
     packed = b"\x00" * (RAR3_MAX_COMMENT_SIZE + 1)
     main_hdr, end_hdr = _rar3_main_and_end()
@@ -2927,7 +2925,7 @@ def test_rar3_compressed_service_comments_weighed_by_packed_bytes(
     weighs them when they are more than the declared size. Here each of 20 solid
     ``CMT`` headers declares 1 byte over 1000 packed bytes: refused at a 10 000
     byte budget, which their declared sizes (20 bytes) would pass."""
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_SOLID
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_SOLID
 
     main_hdr, end_hdr = _rar3_main_and_end()
     parts = [RAR_ID, main_hdr]
@@ -2954,7 +2952,7 @@ def test_rar3_salted_compressed_service_comment_is_not_decoded(
     """A ``CMT`` header with the SALT flag and no PASSWORD flag passes the walk's
     encryption test; its flags reach ``decompress_rar3_blob``, which refuses it
     before building an archive or running ``unrar``."""
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_SALT
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_SALT
 
     spawned: list[object] = []
 
@@ -2993,7 +2991,7 @@ def test_rar3_large_packed_member_skips_full_64bit_size() -> None:
     (0 bytes) would misparse that second header as a member; skipping the full 4 GiB
     lands past EOF, so exactly one member is seen.
     """
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_LARGE
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_LARGE
 
     main_hdr, end_hdr = _rar3_main_and_end()
     big = _rar3_file_block(
@@ -3009,7 +3007,7 @@ def test_rar3_large_packed_member_skips_full_64bit_size() -> None:
 def test_rar3_mismatched_split_continuation_is_corruption() -> None:
     """F6: a SPLIT_BEFORE continuation that names a different file after a non-split
     member must not be silently merged into the previous member."""
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_SPLIT_BEFORE
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_SPLIT_BEFORE
 
     main_hdr, end_hdr = _rar3_main_and_end()
     first = _rar3_file_block(b"a.txt", flags=0, pack_lo=0, unp_lo=0)
@@ -3024,7 +3022,7 @@ def test_rar3_mismatched_split_continuation_is_corruption() -> None:
 def test_rar3_same_name_split_before_without_split_after_is_corruption() -> None:
     """F6: same filename + SPLIT_BEFORE still rejects when the previous part was not
     marked SPLIT_AFTER (not a genuine volume continuation)."""
-    from archivey.internal.backends.rar.parser import _RAR3_FILE_SPLIT_BEFORE
+    from archivey.internal.backends.rar.rar3 import _RAR3_FILE_SPLIT_BEFORE
 
     main_hdr, end_hdr = _rar3_main_and_end()
     first = _rar3_file_block(b"a.txt", flags=0, pack_lo=0, unp_lo=0)
@@ -3039,7 +3037,7 @@ def test_rar3_same_name_split_before_without_split_after_is_corruption() -> None
 def test_rar3_split_after_then_different_name_is_corruption() -> None:
     """F6: a SPLIT_AFTER part followed by SPLIT_BEFORE with a different name is not a
     continuation — reject rather than fold the unrelated member's size/CRC in."""
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.rar3 import (
         _RAR3_FILE_SPLIT_AFTER,
         _RAR3_FILE_SPLIT_BEFORE,
     )
@@ -3062,7 +3060,7 @@ def test_rar3_matching_split_continuation_merges() -> None:
     Three volumes, so every continuation after the second compares against the
     volume the member started in, not the one before it.
     """
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.rar3 import (
         _RAR3_FILE_SPLIT_AFTER,
         _RAR3_FILE_SPLIT_BEFORE,
     )
@@ -3132,7 +3130,7 @@ def test_rar5_hostile_packed_size_is_corruption() -> None:
 
 def test_rar5_out_of_range_windowstime_is_tolerated() -> None:
     """Atheris: hostile FILETIME must not raise raw ValueError from fromtimestamp."""
-    from archivey.internal.backends.rar.parser import _load_windowstime
+    from archivey.internal.backends.rar.rar5 import _load_windowstime
 
     # FILETIME ticks far beyond datetime's year range.
     buf = struct.pack("<II", 0xFFFFFFFF, 0x7FFFFFFF)
@@ -3143,7 +3141,7 @@ def test_rar5_out_of_range_windowstime_is_tolerated() -> None:
 
 def test_rar5_zero_windowstime_is_unset() -> None:
     """FILETIME ticks=0 follows the shared helper's unset rule (None, not 1601)."""
-    from archivey.internal.backends.rar.parser import _load_windowstime
+    from archivey.internal.backends.rar.rar5 import _load_windowstime
 
     dt, pos = _load_windowstime(struct.pack("<II", 0, 0), 0)
     assert dt is None
@@ -3163,7 +3161,7 @@ def _pack_dos(year: int, month: int, day: int, hour: int, minute: int, sec: int)
 
 def test_parse_rar5_xtime_keeps_ctime_and_atime_with_ns() -> None:
     """RAR5 extra 0x03: HAS_CTIME / HAS_ATIME are stored, including unix-ns words."""
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.rar5 import (
         _RAR5_XTIME_HAS_ATIME,
         _RAR5_XTIME_HAS_CTIME,
         _RAR5_XTIME_HAS_MTIME,
@@ -3196,7 +3194,7 @@ def test_parse_rar5_xtime_keeps_ctime_and_atime_with_ns() -> None:
 
 
 def test_parse_rar5_xtime_mtime_only_leaves_ctime_atime_none() -> None:
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.rar5 import (
         _RAR5_XTIME_HAS_MTIME,
         _RAR5_XTIME_UNIXTIME,
         _RAR5_XTIME_UNIXTIME_NS,
@@ -3213,7 +3211,7 @@ def test_parse_rar5_xtime_mtime_only_leaves_ctime_atime_none() -> None:
 
 def test_parse_rar5_xtime_second_record_without_flags_keeps_ctime_atime() -> None:
     """A later 0x03 extra with tflags=0 must not wipe ctime/atime from an earlier one."""
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.rar5 import (
         _RAR5_XTIME_HAS_ATIME,
         _RAR5_XTIME_HAS_CTIME,
         _RAR5_XTIME_HAS_MTIME,
@@ -3239,7 +3237,7 @@ def test_parse_rar5_xtime_second_record_without_flags_keeps_ctime_atime() -> Non
 
 def test_parse_rar5_xtime_truncated_ns_does_not_raise() -> None:
     """HAS_MTIME|UNIXTIME_NS with a FILETIME and no ns word lists, modified=None."""
-    from archivey.internal.backends.rar.parser import (
+    from archivey.internal.backends.rar.rar5 import (
         _RAR5_XTIME_HAS_MTIME,
         _RAR5_XTIME_UNIXTIME_NS,
         _parse_rar5_xtime,
@@ -3255,7 +3253,7 @@ def test_parse_rar5_xtime_truncated_ns_does_not_raise() -> None:
 
 def test_parse_rar3_ext_time_slot_order_is_mtime_ctime_atime() -> None:
     """RAR3 EXTTIME nibbles: >>12 mtime, >>8 ctime, >>4 atime (UnRAR / rarfile)."""
-    from archivey.internal.backends.rar.parser import _parse_rar3_ext_time
+    from archivey.internal.backends.rar.rar3 import _parse_rar3_ext_time
     from archivey.internal.timestamps import dos_to_datetime as _parse_dos_time
 
     dos_mtime = _pack_dos(2020, 1, 15, 12, 0, 0)
@@ -3381,7 +3379,7 @@ def test_created_or_ctime_follows_host_os(
 
 def test_rar_reader_masks_hostile_unix_mode() -> None:
     """Atheris: huge RAR5 mode vint must not OverflowError in ``stat.S_IMODE``."""
-    from archivey.internal.backends.rar.parser import RarMemberInfo
+    from archivey.internal.backends.rar.headers import RarMemberInfo
     from archivey.internal.backends.rar.reader import RarReader
 
     info = RarMemberInfo(
@@ -4384,10 +4382,8 @@ def test_rar_parser_omitted_max_members_matches_listing_limits_default() -> None
     # Default is bound at def time; monkeypatching ListingLimits cannot exercise it.
     from inspect import signature
 
-    from archivey.internal.backends.rar.parser import (
-        _DEFAULT_MAX_MEMBERS,
-        parse_rar_volumes,
-    )
+    from archivey.internal.backends.rar.headers import _DEFAULT_MAX_MEMBERS
+    from archivey.internal.backends.rar.parser import parse_rar_volumes
 
     assert _DEFAULT_MAX_MEMBERS == ListingLimits().max_members
     assert signature(parse_rar_archive).parameters["max_members"].default == (
@@ -4443,7 +4439,7 @@ def test_rar_unlimited_lifts_member_cap() -> None:
 def test_fix_rar3_astral_truncation() -> None:
     """RAR3 compresses names as UTF-16, which truncates non-BMP chars to a PUA/surrogate
     code unit; the 8-bit name field is preferred when it recovers the real character."""
-    from archivey.internal.backends.rar.parser import _fix_rar3_astral_truncation
+    from archivey.internal.backends.rar.rar3 import _fix_rar3_astral_truncation
 
     # U+1F600 truncated to U+F600 in the UTF-16 name; the UTF-8 8-bit name recovers it.
     truncated = "emoji_\uf600.txt"
@@ -4716,7 +4712,7 @@ def test_rar5_header_size_vint_is_bounded() -> None:
 @pytest.mark.timeout(30)
 def test_rar5_qo_non_file_records_parse_in_linear_time() -> None:
     """Non-FILE QO records (2 MiB of SERVICE copies) parse under the timeout."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import rar5 as rar_rar5
 
     hdr = bytes([2, 3, 0])  # hdrlen=2, type=SERVICE, flags=0
     cached = zlib.crc32(hdr).to_bytes(4, "little") + hdr
@@ -4724,7 +4720,7 @@ def test_rar5_qo_non_file_records_parse_in_linear_time() -> None:
     size = bytes([len(qbody)])
     rec = zlib.crc32(size + qbody).to_bytes(4, "little") + size + qbody
     payload = rec * (2 * 1024 * 1024 // len(rec))
-    result = rar_parser._parse_rar5_qo_payload(
+    result = rar_rar5._parse_rar5_qo_payload(
         payload, 10**9, 0, max_members=None, max_metadata_bytes=None
     )
     assert result is None
@@ -4734,7 +4730,7 @@ def test_qo_overlapping_spans_are_rejected() -> None:
     """Inconsistent QO spans must not be trusted for the skip-walk."""
     from types import SimpleNamespace
 
-    from archivey.internal.backends.rar.parser import _qo_spans_consistent
+    from archivey.internal.backends.rar.rar5 import _qo_spans_consistent
 
     first = SimpleNamespace(header_offset=100, data_offset=150, compress_size=80)
     second = SimpleNamespace(header_offset=200, data_offset=220, compress_size=10)
@@ -5167,23 +5163,32 @@ def test_open_unrar_p_missing_stdout_pipe_is_typed(
 
 def _count_packed_skips(path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
     """Return ``(skip_count, member_count)`` for one ``parse_rar_archive`` call."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import (
+        headers as rar_headers,
+        parser as rar_parser,
+        rar3 as rar_rar3,
+        rar5 as rar_rar5,
+    )
 
     skips = 0
-    original = rar_parser._seek_after_packed
+    original = rar_headers._seek_after_packed
 
     def counting(source: object, data_offset: int, add_size: int) -> object:
         nonlocal skips
         skips += 1
         return original(source, data_offset, add_size)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(rar_parser, "_seek_after_packed", counting)
+    # Each walk binds the helper by name, so patch it where the walks look it up.
+    walks = (rar_rar3, rar_rar5)
+    for walk in walks:
+        monkeypatch.setattr(walk, "_seek_after_packed", counting)
     try:
         with path.open("rb") as handle:
             archive = rar_parser.parse_rar_archive(handle)
         return skips, len(archive.members)
     finally:
-        monkeypatch.setattr(rar_parser, "_seek_after_packed", original)
+        for walk in walks:
+            monkeypatch.setattr(walk, "_seek_after_packed", original)
 
 
 def _rar_a(
@@ -5292,7 +5297,7 @@ def test_qo_listing_stored_read_and_comment(tmp_path: Path) -> None:
 def test_unreadable_qo_falls_back_to_file_walk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import rar5 as rar_rar5
 
     files = {f"f{i}.txt": f"body-{i}\n".encode() for i in range(5)}
     archive_path = _rar_a(tmp_path / "fb", "fb.rar", files, ["-m0", "-qo+"])
@@ -5302,13 +5307,13 @@ def test_unreadable_qo_falls_back_to_file_walk(
     broken = tmp_path / "broken.rar"
     broken.write_bytes(data)
     calls: list[object] = []
-    original = rar_parser._parse_rar5_qo_payload
+    original = rar_rar5._parse_rar5_qo_payload
 
     def wrapping(*args: object, **kwargs: object) -> object:
         calls.append(None)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(rar_parser, "_parse_rar5_qo_payload", wrapping)
+    monkeypatch.setattr(rar_rar5, "_parse_rar5_qo_payload", wrapping)
     with open_archive(broken) as archive:
         listed = {m.name for m in archive.members() if m.is_file}
         assert listed == set(files)
@@ -5319,13 +5324,13 @@ def test_unreadable_qo_falls_back_to_file_walk(
 @requires_binary("rar")
 def test_qo_over_max_members_raises_not_unusable(tmp_path: Path) -> None:
     """An over-limit QO raises ResourceLimitError; it is not swallowed as unusable."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import headers as rar_headers, rar5 as rar_rar5
 
     files = {f"f{i}.txt": f"body-{i}\n".encode() for i in range(5)}
     archive_path = _rar_a(tmp_path / "lim", "lim.rar", files, ["-m0", "-qo+"])
     with archive_path.open("rb") as source:
         assert source.read(len(RAR5_ID)) == RAR5_ID
-        parsed = rar_parser._read_rar5_block(source)
+        parsed = rar_rar5._read_rar5_block(source)
         assert parsed is not None
         (
             block_type,
@@ -5338,12 +5343,12 @@ def test_qo_over_max_members_raises_not_unusable(tmp_path: Path) -> None:
             add_size,
             extra_size,
         ) = parsed
-        assert block_type == rar_parser._RAR5_MAIN
-        qopen = rar_parser._rar5_locator_qopen_abs(hdata, extra_size, header_offset)
+        assert block_type == rar_rar5._RAR5_MAIN
+        qopen = rar_rar5._rar5_locator_qopen_abs(hdata, extra_size, header_offset)
         assert qopen is not None
-        rar_parser._seek_after_packed(source, data_offset, add_size)
+        rar_headers._seek_after_packed(source, data_offset, add_size)
         with pytest.raises(ResourceLimitError, match="max_members"):
-            rar_parser._try_list_via_rar5_qo(
+            rar_rar5._try_list_via_rar5_qo(
                 source,
                 qopen_abs=qopen,
                 volume_index=0,
@@ -5373,13 +5378,13 @@ def test_auto_qo_lists_small_files_omitted_from_cache(tmp_path: Path) -> None:
 
 def _rar5_block_ranges(path: Path) -> list[tuple[int, int, int]]:
     """Return ``(block_type, header_offset, packed_end)`` for each RAR5 block."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import headers as rar_headers, rar5 as rar_rar5
 
     ranges: list[tuple[int, int, int]] = []
     with path.open("rb") as source:
         assert source.read(len(RAR5_ID)) == RAR5_ID
         while True:
-            parsed = rar_parser._read_rar5_block(source)
+            parsed = rar_rar5._read_rar5_block(source)
             if parsed is None:
                 break
             (
@@ -5394,20 +5399,20 @@ def _rar5_block_ranges(path: Path) -> list[tuple[int, int, int]]:
                 _extra_size,
             ) = parsed
             ranges.append((block_type, header_offset, data_offset + add_size))
-            if block_type == rar_parser._RAR5_ENDARC:
+            if block_type == rar_rar5._RAR5_ENDARC:
                 break
-            rar_parser._seek_after_packed(source, data_offset, add_size)
+            rar_headers._seek_after_packed(source, data_offset, add_size)
     return ranges
 
 
 def _rar5_qo_data_offset(path: Path) -> int:
     """Packed-data start of the QO SERVICE, or raise if none."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import headers as rar_headers, rar5 as rar_rar5
 
     with path.open("rb") as source:
         assert source.read(len(RAR5_ID)) == RAR5_ID
         while True:
-            parsed = rar_parser._read_rar5_block(source)
+            parsed = rar_rar5._read_rar5_block(source)
             if parsed is None:
                 break
             (
@@ -5421,8 +5426,8 @@ def _rar5_qo_data_offset(path: Path) -> int:
                 add_size,
                 extra_size,
             ) = parsed
-            if block_type == rar_parser._RAR5_SERVICE:
-                member = rar_parser._parse_rar5_file_block(
+            if block_type == rar_rar5._RAR5_SERVICE:
+                member = rar_rar5._parse_rar5_file_block(
                     hdata,
                     pos,
                     block_flags=block_flags,
@@ -5433,21 +5438,21 @@ def _rar5_qo_data_offset(path: Path) -> int:
                     add_size=add_size,
                     volume_index=0,
                 )
-                if member.filename == rar_parser._RAR5_QO_NAME:
+                if member.filename == rar_rar5._RAR5_QO_NAME:
                     return data_offset
-            if block_type == rar_parser._RAR5_ENDARC:
+            if block_type == rar_rar5._RAR5_ENDARC:
                 break
-            rar_parser._seek_after_packed(source, data_offset, add_size)
+            rar_headers._seek_after_packed(source, data_offset, add_size)
     raise AssertionError("no QO SERVICE")
 
 
 def _qo_cached_filenames(path: Path) -> set[str]:
     """Filenames stored in QO (not the local FILE headers AUTO omitted)."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import headers as rar_headers, rar5 as rar_rar5
 
     with path.open("rb") as source:
         assert source.read(len(RAR5_ID)) == RAR5_ID
-        parsed = rar_parser._read_rar5_block(source)
+        parsed = rar_rar5._read_rar5_block(source)
         assert parsed is not None
         (
             block_type,
@@ -5460,11 +5465,11 @@ def _qo_cached_filenames(path: Path) -> set[str]:
             add_size,
             extra_size,
         ) = parsed
-        assert block_type == rar_parser._RAR5_MAIN
-        qopen = rar_parser._rar5_locator_qopen_abs(hdata, extra_size, header_offset)
+        assert block_type == rar_rar5._RAR5_MAIN
+        qopen = rar_rar5._rar5_locator_qopen_abs(hdata, extra_size, header_offset)
         assert qopen is not None
-        rar_parser._seek_after_packed(source, data_offset, add_size)
-        listed = rar_parser._try_list_via_rar5_qo(
+        rar_headers._seek_after_packed(source, data_offset, add_size)
+        listed = rar_rar5._try_list_via_rar5_qo(
             source,
             qopen_abs=qopen,
             volume_index=0,
@@ -5521,7 +5526,7 @@ def _qo_with_unmatched_copy(path: Path) -> bytes:
     consistent, so QO is still used: ``a.txt`` is listed from its own header and
     ``b.txt`` from its copy. The payload keeps its length, zero-padded at the end as
     the QO parser allows, so no header changes."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import headers as rar_headers, rar5 as rar_rar5
 
     data = bytearray(path.read_bytes())
     archive = parse_rar_archive(io.BytesIO(bytes(data)), use_qo=False)
@@ -5531,13 +5536,13 @@ def _qo_with_unmatched_copy(path: Path) -> bytes:
     with path.open("rb") as source:
         source.seek(len(RAR5_ID))
         while True:
-            parsed = rar_parser._read_rar5_block(source)
+            parsed = rar_rar5._read_rar5_block(source)
             assert parsed is not None
             header_offset, data_offset, add_size = parsed[4], parsed[6], parsed[7]
             if data_offset == payload_at:
                 qo_header, payload_size = header_offset, add_size
                 break
-            rar_parser._seek_after_packed(source, data_offset, add_size)
+            rar_headers._seek_after_packed(source, data_offset, add_size)
     payload = bytes(data[payload_at : payload_at + payload_size])
     records: list[tuple[int, bytes]] = []
     pos = 0
@@ -5643,16 +5648,16 @@ def test_an_unmatched_qo_copy_is_kept_past_the_damaged_header_cap(
     """The cap counts headers whose walk did not finish, and its overflow message
     says so; the QO entry is not one, so neither the walk nor the volume merge
     turns it away or counts it there."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import headers as rar_headers
 
-    monkeypatch.setattr(rar_parser, "_MAX_DAMAGED_SERVICE_HEADERS", 0)
+    monkeypatch.setattr(rar_headers, "_MAX_DAMAGED_SERVICE_HEADERS", 0)
     data = _qo_with_unmatched_copy(_qo_two_member_archive(tmp_path))
     archive = parse_rar_archive(io.BytesIO(data), use_qo=True)
     (entry,) = archive.damaged_service_headers
     assert entry.skipped_header_records[0][0] == RAR5_QO_UNMATCHED_COPIES
     assert archive.damaged_service_headers_omitted == 0
-    merged: list[rar_parser.DamagedServiceHeader] = []
-    assert rar_parser._append_damaged_service_header(merged, entry)
+    merged: list[rar_headers.DamagedServiceHeader] = []
+    assert rar_headers._append_damaged_service_header(merged, entry)
     assert merged == [entry]
 
 
@@ -5765,7 +5770,7 @@ def test_qo_listing_matches_file_walk_with_comment(tmp_path: Path) -> None:
 @requires_binary("rar")
 def test_rar_a_rewrites_qo_and_lists_the_new_member(tmp_path: Path) -> None:
     """``rar a`` rewrites QO at a new tail; the added member is not FILE-after-QO."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import rar5 as rar_rar5
 
     first = {"a.txt": b"alpha\n"}
     archive_path = _rar_a(tmp_path / "incr", "incr.rar", first, ["-m0", "-qo+"])
@@ -5782,8 +5787,8 @@ def test_rar_a_rewrites_qo_and_lists_the_new_member(tmp_path: Path) -> None:
         pytest.skip(f"rar cannot add: {result.stderr!r}")
 
     ranges = _rar5_block_ranges(archive_path)
-    file_starts = [h for t, h, _ in ranges if t == rar_parser._RAR5_FILE]
-    service_starts = [h for t, h, _ in ranges if t == rar_parser._RAR5_SERVICE]
+    file_starts = [h for t, h, _ in ranges if t == rar_rar5._RAR5_FILE]
+    service_starts = [h for t, h, _ in ranges if t == rar_rar5._RAR5_SERVICE]
     assert file_starts
     assert service_starts
     assert max(file_starts) < min(service_starts)
@@ -5804,7 +5809,7 @@ def test_rar_a_rewrites_qo_and_lists_the_new_member(tmp_path: Path) -> None:
 @requires_binary("rar")
 def test_file_header_after_qo_is_still_listed(tmp_path: Path) -> None:
     """A FILE after QO (crafted; not the ``rar a`` path) is adopted, not dropped."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import rar5 as rar_rar5
 
     host = _rar_a(tmp_path / "host", "host.rar", {"a.txt": b"alpha\n"}, ["-m0", "-qo+"])
     donor = _rar_a(
@@ -5812,10 +5817,10 @@ def test_file_header_after_qo_is_still_listed(tmp_path: Path) -> None:
     )
     donor_ranges = _rar5_block_ranges(donor)
     file_range = next(
-        (h, end) for t, h, end in donor_ranges if t == rar_parser._RAR5_FILE
+        (h, end) for t, h, end in donor_ranges if t == rar_rar5._RAR5_FILE
     )
     host_ranges = _rar5_block_ranges(host)
-    endarc_at = next(h for t, h, _ in host_ranges if t == rar_parser._RAR5_ENDARC)
+    endarc_at = next(h for t, h, _ in host_ranges if t == rar_rar5._RAR5_ENDARC)
     spliced = tmp_path / "spliced.rar"
     host_bytes = host.read_bytes()
     donor_bytes = donor.read_bytes()
@@ -5825,10 +5830,10 @@ def test_file_header_after_qo_is_still_listed(tmp_path: Path) -> None:
         + host_bytes[endarc_at:]
     )
     file_starts = [
-        h for t, h, _ in _rar5_block_ranges(spliced) if t == rar_parser._RAR5_FILE
+        h for t, h, _ in _rar5_block_ranges(spliced) if t == rar_rar5._RAR5_FILE
     ]
     service_starts = [
-        h for t, h, _ in _rar5_block_ranges(spliced) if t == rar_parser._RAR5_SERVICE
+        h for t, h, _ in _rar5_block_ranges(spliced) if t == rar_rar5._RAR5_SERVICE
     ]
     assert file_starts[-1] > service_starts[0]
 

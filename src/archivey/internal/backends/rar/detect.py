@@ -14,17 +14,13 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from archivey.exceptions import CorruptionError
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID, _crc32
+from archivey.internal.backends.rar.rar3 import (
     _RAR3_MAIN,
-    _RAR5_ENCRYPTION,
-    _RAR5_MAIN,
     _S_BLK_HDR,
-    RAR5_ID,
-    RAR_ID,
-    _crc32,
-    load_vint,
     rar3_main_crc_end,
 )
+from archivey.internal.backends.rar.rar5 import _RAR5_ENCRYPTION, _RAR5_MAIN, load_vint
 from archivey.internal.sfx import HitOutcome
 
 # MAIN has 6 reserved bytes after the block header. Real MAIN headers are tens of bytes.

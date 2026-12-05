@@ -45,7 +45,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.rar.detect import validate_rar_main_header
-from archivey.internal.backends.rar.parser import RAR5_ID, RAR_ID
+from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
 from archivey.internal.backends.rar.reader import RarReadBackend
 from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
@@ -735,9 +735,9 @@ def test_sfx_max_is_one_shared_bound() -> None:
     """RAR, 7z, the forward ZIP walk and detection bind to the same constant, not
     drifting copies."""
     from archivey.internal.backends import zip_local_walk
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import headers as rar_headers
 
-    assert rar_parser.SFX_MAX is SFX_MAX
+    assert rar_headers.SFX_MAX is SFX_MAX
     assert zip_local_walk.SFX_MAX is SFX_MAX
 
 

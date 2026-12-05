@@ -3,7 +3,8 @@
 Module split:
 
 - :mod:`.detect` — validates a RAR signature hit for format detection
-- :mod:`.parser` — metadata, offsets, encryption headers, multi-volume merge
+- :mod:`.parser` — picks the header walk per volume, multi-volume merge; the walks
+  are :mod:`.rar3` and :mod:`.rar5`, their shared records :mod:`.headers`
 - :mod:`.crypto` — password normalisation, key derivation, header decryption
 - :mod:`.unrar` — find and spawn RARLAB ``unrar p`` (password on stdin;
   ``-n./member``)
@@ -107,15 +108,13 @@ from archivey.internal.backends.rar.crypto import (
     rar5_hash_key,
 )
 from archivey.internal.backends.rar.detect import validate_rar_main_header
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.headers import (
     _RAR3_M0,
-    _RAR5_XENC_AES256,
     _RAR5_XREDIR_REPARSE_POINTS,
     NEED_FIRST_VOLUME_MSG,
     RAR3_UOW_NAME,
     RAR5_ID,
     RAR5_QO_UNMATCHED_COPIES,
-    RAR5_UNPLACED_BYTES,
     RAR_ID,
     RAR_SERVICE_HEADER_CRC,
     DamagedServiceHeader,
@@ -124,16 +123,19 @@ from archivey.internal.backends.rar.parser import (
     RarFound,
     RarMemberInfo,
     RarOwner,
-    _check_rar5_password,
     _Rar3Comment,
     _rar5_redirect_target,
     comment_metadata_bytes,
-    decode_rar3_cmt_text,
     header_metadata_bytes,
     mark_missing_next_volume,
-    parse_rar_archive,
-    parse_rar_volumes,
     walked_members,
+)
+from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
+from archivey.internal.backends.rar.rar3 import decode_rar3_cmt_text
+from archivey.internal.backends.rar.rar5 import (
+    _RAR5_XENC_AES256,
+    RAR5_UNPLACED_BYTES,
+    _check_rar5_password,
 )
 from archivey.internal.backends.rar.rolling import (
     RollingVolumes,
@@ -526,7 +528,7 @@ def _restarts_decoder(info: RarMemberInfo) -> bool:
     no data and restarts nothing. A damaged header (``damaged_header``) counts as no
     restart here, the cautious side for a password (one the read did not need at
     worst): its flag may be the damaged byte. The parser's walk marks members by the
-    same rule (``rar.parser._restarts_solid``); a RAR 1.3-1.5 member's flag is
+    same rule (``rar.headers._restarts_solid``); a RAR 1.3-1.5 member's flag is
     already settled here (``_settle_rar15_solid``). :meth:`RarReader._lost_chain_error`
     asks where the decoder restarts and reads a damaged header's flag as written."""
     return not info.file_solid and not info.is_directory and info.damaged_header is None
@@ -984,7 +986,7 @@ def _size_left_unknown(info: RarMemberInfo) -> bool:
 
     RAR5 marks such a part with the "unpacked size unknown" flag, and the parse
     settles the flag when a later part, or a plaintext stored member's packed size,
-    gives the size (``rar.parser._settle_unknown_stored_size``). What is left is a
+    gives the size (``rar.headers._settle_unknown_stored_size``). What is left is a
     compressed or encrypted member whose every part kept the flag. No known writer
     leaves one (``rar a -v -si`` sizes the last part), so it is a crafted archive's.
     Its header value (``0x7FFFFFFF7FFFFFFF`` from ``rar -si``) is a placeholder, not a
@@ -1189,7 +1191,7 @@ def _tweaked_hash_key(
 def _psw_check_usable(enc: RarEncryptionInfo) -> bool:
     """Whether ``enc`` carries a PswCheck that can tell a right password from a wrong one.
 
-    Mirrors the shape test :func:`rar.parser._check_rar5_password` applies before it
+    Mirrors the shape test :func:`rar.rar5._check_rar5_password` applies before it
     derives a key: twelve bytes whose last four are the SHA-256 prefix of the first
     eight. RAR4 records and a damaged check have none, and a candidate cannot be
     judged before ``unrar`` runs. It does not mirror that function's ``kdf_count``
@@ -3859,7 +3861,7 @@ class RarReader(BaseArchiveReader):
         """Refuse names and comments whose weight, together, exceeds the metadata budget.
 
         The header walk has already held each member list to ``max_metadata_bytes``
-        as it was built (``rar.parser._append_member``), which bounds the memory of
+        as it was built (``rar.headers._append_member``), which bounds the memory of
         the walk. This check is the total for the archive as it will be listed: it
         weighs every member of the final list again (``header_metadata_bytes``) and
         adds the archive comment, before any comment is decoded. It recomputes rather

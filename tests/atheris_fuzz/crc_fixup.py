@@ -283,7 +283,7 @@ def _rar3_ext_time_end(hdata: bytes, pos: int) -> int | None:
 
 
 def _rar3_file_crc_pos(hdata: bytes, flags: int, *, is_service: bool) -> int | None:
-    """Mirror ``rar.parser._parse_rar3_file_header`` CRC coverage end, or ``None``."""
+    """Mirror ``rar.rar3._parse_rar3_file_header`` CRC coverage end, or ``None``."""
     pos = _S_RAR3_BLK.size
     if flags & _RAR3_LONG_BLOCK:
         if pos + 4 > len(hdata):

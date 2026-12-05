@@ -253,7 +253,7 @@ _FOUND_OFFSET_BYTES = 64
 _AMBIGUOUS_FIELDS_NAMED = 3
 
 # How many followed damaged headers the end-of-pass error names; the rest it counts
-# (the same limit as rar.parser._NAMED_DAMAGES).
+# (the same limit as rar.headers._NAMED_DAMAGES).
 _NAMED_DAMAGES = 4
 
 # GNU tar's incremental dumps store a directory as a ``D`` (dumpdir) entry, whose data
