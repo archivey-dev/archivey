@@ -1,7 +1,8 @@
 """Diagnostics the RAR reader reports, as plain functions.
 
 Each takes the reader's diagnostic collector and archive name, plus only the reader
-state it reads (the parsed archive, whether it is a volume set, the salvage request):
+state it reads (the parsed archive, whether it is a volume set, the salvage request,
+whether trailing bytes belong to a PE program):
 header records a walk dropped or stopped on, damaged service headers, end-of-archive
 blocks that are damaged or missing, trailing data, salvage findings, an unknown RAR5
 redirect, and a member read in a solid archive after damage, which

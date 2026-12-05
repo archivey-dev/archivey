@@ -1984,9 +1984,9 @@ need `-qo+` or live AUTO; the gap and what would close it are in
 - Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
   `rar/rar5.py` (the two header walks) · `rar/headers.py` (what both walks share) ·
   `rar/crypto.py` (header crypto) · `rar/diagnostics.py` (the reader's diagnostic
-  emitters) · `rar/reader.py` (member mapping, solid demux, temp
-  materialization, exit mapping) · `rar/unrar.py` (binary discovery, argv construction)
-  · `internal/backends/rar/detect.py` (SFX hit validator) · `internal/volumes.py`
+  emitters) · `rar/reader.py` (member mapping, solid demux, temp materialization, exit
+  mapping) · `rar/unrar.py` (binary discovery, argv construction) ·
+  `internal/backends/rar/detect.py` (SFX hit validator) · `internal/volumes.py`
   (sibling discovery, shared with 7z and ZIP)
 - Decisions: ADR [0002](../decisions/0002-native-rar-metadata-unrar-data.md) (native
   metadata, `unrar` data) · ADR [0016](../decisions/0016-committed-rar-corpus-fixtures.md)
