@@ -20,7 +20,8 @@ for your first read or your recheck, and posting your review takes it off. After
 rounds of yours on one pull request, the maintainer decides; the script skips it.
 
 The conversation that reviewed a pull request also does its rechecks: after posting, it
-watches for the label to come back and rechecks then ("Watching for your recheck").
+schedules an hourly check for the label and rechecks when it comes back ("Watching for
+your recheck"), in itself if it can and otherwise in a standalone scheduled task.
 
 ## Before anything
 
@@ -80,23 +81,32 @@ script hands it your earlier findings and the commit you last read.
      instead, no longer deep, or your three rounds are spent: then the maintainer
      decides). Do not watch it.
    - `wait` or `ready`: watch it, as in step 2.
-2. Schedule a follow-up that comes back to this conversation every hour, and ends by
-   itself after three days (72 runs). Do not start a new conversation for it: the
-   recheck belongs to the conversation that did the first read.
-   - **Codex:** ask the app to schedule a task in this chat (a thread automation) with a
-     one-hour interval, ending three days from now if the app lets you set an end. The
-     Codex app and ChatGPT on the web can do this; the Codex CLI and the IDE extension
-     cannot.
-   - **Antigravity:** use your built-in `schedule` tool (what `/schedule` does) with a
-     recurring schedule, `0 * * * *`, capped at 72 runs. It lives as long as this
-     conversation; it does not survive closing it.
-   - If you cannot schedule a follow-up here, tell the user in one line that the
-     recheck of the pull request needs `$cold-review 1917` (or "the cold review of
-     1917") once its label is back, and stop.
-   Write the follow-up's prompt so it stands on its own and names the repository and
-   the pull requests: "In archivey-dev/archivey, run step 3 of the cold-review skill's
-   'Watching for your recheck' (`.agents/skills/cold-review/SKILL.md`) for pull request
-   1917, as codex. Stop after <date three days from now>."
+2. Schedule an hourly follow-up that stops after three days (72 runs). Try these in
+   order and use the first that works. Telling the user to recheck by hand is the last
+   resort, not the answer to "I cannot schedule in this chat".
+   - **In this conversation (best: it keeps your first read).**
+     - Codex: ask the app to schedule a task inside this chat (a thread automation),
+       every hour. Only the Codex app and ChatGPT on the web have this, and even there
+       some sessions do not get the tool that attaches a task to the current chat
+       (openai/codex issue 28650).
+     - Antigravity: use your built-in `schedule` tool (what `/schedule` does) with
+       `0 * * * *`, capped at 72 runs. It lasts only as long as this conversation.
+   - **Codex only, if the task cannot attach to this chat: a standalone scheduled
+     task.** Create a scheduled task that starts a new chat on each run, every hour, in
+     this repository (local project or a worktree, either works). Use the same prompt
+     as below. A new chat loses your first read, but the script hands it your earlier
+     findings and the commit you last read, which is what a recheck needs. Tell the user
+     in one line that the watch runs as a standalone task they can see under Scheduled.
+   - **Only if neither works** (Codex CLI, IDE extension, no scheduling tool at all):
+     tell the user in one line that the recheck needs `$cold-review 1917` (or "the cold
+     review of 1917") once its label is back, and stop.
+   Write the follow-up's prompt so it stands on its own, works the same in this chat or
+   a new one, and carries its own end date: "In archivey-dev/archivey, run step 3 of
+   the cold-review skill's 'Watching for your recheck'
+   (`.agents/skills/cold-review/SKILL.md`) for pull request 1917, as codex. After
+   <date and time three days from now, UTC>, do nothing except end this scheduled task
+   (or ask the user to delete it from Scheduled if you cannot)." Put every pull request
+   you posted on in one follow-up, not one follow-up each.
 3. On each follow-up: in the main checkout, run `git fetch origin main` and
    `git checkout --detach origin/main`, then the same `--status` command. If the fetch
    or the GitHub read fails (no network or no sign-in in an unattended run), end the
@@ -111,7 +121,7 @@ script hands it your earlier findings and the commit you last read.
      If the fixes changed the design or most of the pull request, review the whole
      diff again instead. If two are `ready`, do them one after the other.
    - `stop`: drop it from the follow-up and tell the user in one line why.
-   End the follow-up (delete the thread automation, or cancel the schedule) when no
+   End the follow-up (delete the scheduled task, or cancel the schedule) when no
    pull request is left to watch, or when three days pass with every one of them still
    at `wait`; then tell the user in one line which pull requests you stopped watching.
 
