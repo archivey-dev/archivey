@@ -75,14 +75,9 @@ from typing import BinaryIO, Literal, NamedTuple
 from archivey.config import ArchiveyConfig, RarDecompressor, RarOptions, SpoolLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.diagnostics import (
-    ArchiveEofContext,
     DiagnosticCode,
     DigestContext,
     MemberHeaderDamageContext,
-    MemberHeaderRecordContext,
-    SalvageScanContext,
-    SalvageUnavailableContext,
-    UnknownMemberTypeContext,
 )
 from archivey.exceptions import (
     ArchiveyError,
@@ -108,19 +103,25 @@ from archivey.internal.backends.rar.crypto import (
     rar5_hash_key,
 )
 from archivey.internal.backends.rar.detect import validate_rar_main_header
+from archivey.internal.backends.rar.diagnostics import (
+    emit_end_block_damaged,
+    emit_end_block_missing,
+    emit_header_record_diagnostics,
+    emit_member_found,
+    emit_salvage_unavailable,
+    emit_service_header_diagnostics,
+    emit_trailing_data,
+    emit_unknown_redirect,
+    report_unchecked_after_damage,
+)
 from archivey.internal.backends.rar.headers import (
     _RAR3_M0,
     _RAR5_XREDIR_REPARSE_POINTS,
     NEED_FIRST_VOLUME_MSG,
-    RAR3_UOW_NAME,
     RAR5_ID,
-    RAR5_QO_UNMATCHED_COPIES,
     RAR_ID,
-    RAR_SERVICE_HEADER_CRC,
-    DamagedServiceHeader,
     RarArchive,
     RarEncryptionInfo,
-    RarFound,
     RarMemberInfo,
     RarOwner,
     _Rar3Comment,
@@ -134,7 +135,6 @@ from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_v
 from archivey.internal.backends.rar.rar3 import decode_rar3_cmt_text
 from archivey.internal.backends.rar.rar5 import (
     _RAR5_XENC_AES256,
-    RAR5_UNPLACED_BYTES,
     _check_rar5_password,
 )
 from archivey.internal.backends.rar.rolling import (
@@ -201,7 +201,7 @@ from archivey.internal.external.unar import (
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.listing_limits import check_metadata_budget
-from archivey.internal.logs import backends as logger, integrity as integrity_logger
+from archivey.internal.logs import integrity as integrity_logger
 from archivey.internal.naming import (
     emit_member_name_normalized,
     normalize_member_name,
@@ -670,21 +670,6 @@ _RAR_METHOD_MAX = 0x35  # RAR M5
 _RAR_ENCDATA_FLAG_TWEAKED_CHECKSUMS = 0x02
 _RAR5_XREDIR_WINDOWS_JUNCTION = 3
 
-
-# What ``MEMBER_FOUND_BY_SCAN`` says confirmed a member a header search reached, by
-# ``RarFound.check``.
-_FOUND_CHECK_TEXT = {
-    "crc32": "its header passes its own CRC-32",
-    "after_data": (
-        "the position after its data confirms it (a header that passes its CRC16, "
-        "an end block, or the end of the volume)"
-    ),
-    "followed": (
-        "its header fails its CRC, and the walk followed its sizes to a position "
-        "that confirms them, as the default walk does"
-    ),
-    "none": "nothing after its data confirms it, so its sizes are unchecked",
-}
 
 # Read step for the confirmation pass over a cut-short member's stored bytes
 # (``RarReader._confirm_unsettled_plaintext``). Matches the verifier's own drain
@@ -1901,15 +1886,6 @@ def _open_unar_blob_pipe(
     )
 
 
-# What a service header's payload would have answered, for the diagnostic that
-# reports one whose walk stopped: the payload is then refused, because a header
-# nobody finished reading may be hiding the record that says it is ciphertext.
-_SERVICE_PAYLOAD_LOST = {
-    "CMT": "the archive comment",
-    "QO": "the quick-open index",
-}
-
-
 # A member with no owner record: all four owner fields ``None``.
 _NO_OWNER = RarOwner(None, None, None, None)
 
@@ -1953,7 +1929,7 @@ class RarReader(BaseArchiveReader):
         decode compressed comments; build the members and link RAR5 file copies to
         their sources (:meth:`_resolve_file_copies`); note a member no direct read
         serves under ``RarDecompressor.NONE``; price each member's dictionary memory;
-        and report damaged service headers (:meth:`_emit_service_header_diagnostics`,
+        and report damaged service headers (:func:`.diagnostics.emit_service_header_diagnostics`,
         which a strict policy turns into a refusal). No member data is decoded here; the
         one decode at open is a compressed RAR 1.5-4 comment
         (:meth:`_resolve_rar3_comment`).
@@ -2113,7 +2089,10 @@ class RarReader(BaseArchiveReader):
             ):
                 # A set whose plain volumes salvage already searched: only the
                 # volumes with encrypted headers are read without it.
-                self._emit_salvage_unavailable(
+                emit_salvage_unavailable(
+                    self._diagnostics_collector,
+                    self._archive_name,
+                    self._salvage_mode,
                     "some of its volumes have encrypted headers, and archivey has no "
                     "header search for encrypted RAR headers, so those volumes are "
                     "read as they are without salvage; the volumes with plain "
@@ -2121,14 +2100,17 @@ class RarReader(BaseArchiveReader):
                     whole=False,
                 )
             else:
-                self._emit_salvage_unavailable(
+                emit_salvage_unavailable(
+                    self._diagnostics_collector,
+                    self._archive_name,
+                    self._salvage_mode,
                     "its headers are encrypted, and archivey has no header search "
                     "for encrypted RAR headers, so the archive is read as it is "
-                    "without salvage"
+                    "without salvage",
                 )
         # A lone archive stored as a resource of the PE program it sits in: bytes
         # after that resource are the rest of the program, not data after the
-        # archive (``_emit_trailing_data``). Decided here, while nothing else reads
+        # archive (``emit_trailing_data``). Decided here, while nothing else reads
         # the source, and only when the walk found such bytes.
         self._program_tail = self._trailing_in_program(program_resources)
         self._choose_unrar_volume_paths()
@@ -2193,7 +2175,9 @@ class RarReader(BaseArchiveReader):
         # SERVICE headers (``CMT``, ``QO``) are not members, so the walk above never
         # reaches them, and a damaged one would otherwise report nothing under any
         # policy.
-        self._emit_service_header_diagnostics()
+        emit_service_header_diagnostics(
+            self._diagnostics_collector, self._archive_name, self._archive
+        )
 
     def _source_copy_notes(self, source: ArchiveSource) -> tuple[str, ...]:
         """The open-time cost notes the source's shape calls for.
@@ -3732,49 +3716,24 @@ class RarReader(BaseArchiveReader):
                 archive_name=self._archive_name,
                 source_format=ArchiveFormat.RAR,
             )
-        self._emit_end_block_missing()
-        self._emit_end_block_damaged()
-        self._emit_trailing_data()
+        emit_end_block_missing(
+            self._diagnostics_collector, self._archive_name, self._archive, self._in_set
+        )
+        emit_end_block_damaged(
+            self._diagnostics_collector, self._archive_name, self._archive, self._in_set
+        )
+        emit_trailing_data(
+            self._diagnostics_collector,
+            self._archive_name,
+            self._archive,
+            self._in_set,
+            self._program_tail,
+        )
 
     @property
     def _in_set(self) -> bool:
         """Whether this archive is a volume set, which decides how diagnostics name it."""
         return self._archive.is_volume or self._volume_count > 1
-
-    def _emit_end_block_damaged(self) -> None:
-        """Report each volume whose end-of-archive block failed its header CRC.
-
-        The block sits after the last member, so the listing keeps every member and
-        they read normally; this is reported after them, once per damaged block,
-        and a ``RAISE`` disposition refuses after delivery. ``observed_bytes`` is
-        where the block starts in its volume. The walk did not follow the damaged
-        block's next-volume flag, so a set continued past that volume only where a
-        member's own header said its data continues.
-        """
-        for index, offset in sorted(self._archive.end_block_damaged_volumes.items()):
-            if self._in_set:
-                detail = (
-                    f"the end-of-archive block of volume {index + 1}, at byte "
-                    f"{offset}, fails its header CRC. Its flags were not used, so "
-                    f"its next-volume flag was not followed."
-                )
-            else:
-                detail = (
-                    f"the end-of-archive block at byte {offset} fails its header CRC."
-                )
-            self._diagnostics_collector.emit(
-                code=DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING,
-                message=f"RAR archive is damaged after its last member: {detail}",
-                context=ArchiveEofContext(
-                    archive_name=self._archive_name,
-                    format="rar",
-                    expected_marker="end_of_archive_block",
-                    expected_bytes=0,
-                    observed_bytes=offset,
-                    observed_kind="nonzero",
-                ),
-                logger=logger,
-            )
 
     def _trailing_in_program(self, resources: ProgramResources | None) -> bool:
         """Whether a lone archive's trailing bytes follow the PE program resource the
@@ -3785,76 +3744,6 @@ class RarReader(BaseArchiveReader):
             return False
         return resources.explains(
             trailing.archive_end, trailing.archive_end + trailing.offset
-        )
-
-    def _emit_trailing_data(self) -> None:
-        """Report each volume with a non-zero byte after its end-of-archive block.
-
-        ``ARCHIVE_TRAILING_DATA`` with ``expected_marker="zeros_to_eof"``, as after a
-        TAR trailer or a 7z next header: a warning by default, refused under
-        ``DiagnosticPolicy.STRICT`` (DR-3), once per volume. Zero padding is silent,
-        since ``rar`` pads volumes with zeros. ``unrar`` says nothing about these
-        bytes; 7-Zip warns "There are data after the end of archive" for any tail,
-        zeros included. ``observed_bytes`` counts from the end of that volume's end
-        block. Not reported for a lone archive stored as a PE program resource when
-        the byte follows that resource (``_program_tail``): it is the rest of the
-        program.
-        """
-        for index, trailing in sorted(self._archive.trailing_data_volumes.items()):
-            if self._program_tail:
-                continue
-            offset = trailing.offset
-            where = f"volume {index + 1} of the set" if self._in_set else "RAR archive"
-            self._diagnostics_collector.emit(
-                code=DiagnosticCode.ARCHIVE_TRAILING_DATA,
-                message=(
-                    f"{where[0].upper()}{where[1:]} continues past its end-of-archive "
-                    f"block: a non-zero byte appears {offset} bytes after it. The "
-                    "listing does not account for it (this file may hold something "
-                    "appended to the archive)."
-                ),
-                context=ArchiveEofContext(
-                    archive_name=self._archive_name,
-                    format="rar",
-                    expected_marker="zeros_to_eof",
-                    expected_bytes=0,
-                    observed_bytes=offset,
-                    observed_kind="nonzero",
-                ),
-                logger=logger,
-            )
-
-    def _emit_end_block_missing(self) -> None:
-        """Report RAR5 volumes that end without their end-of-archive block.
-
-        RAR5 writers always close a volume with that block, so a walk that reaches
-        end of file without it most likely stopped at a cut on a header boundary: the
-        bytes list as a shorter, complete-looking archive. Emitted once, after the
-        members, the way TAR reports a missing trailer, so the listing still
-        completes and a ``RAISE`` disposition refuses it after delivery.
-        """
-        missing = self._archive.end_block_missing_volumes
-        if not missing:
-            return
-        if self._in_set:
-            where = "volume(s) " + ", ".join(str(index + 1) for index in missing)
-        else:
-            where = "the archive"
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING,
-            message=(
-                f"RAR archive may be truncated: {where} ended without the "
-                f"end-of-archive block RAR5 writers always write."
-            ),
-            context=ArchiveEofContext(
-                archive_name=self._archive_name,
-                format="rar",
-                expected_marker="end_of_archive_block",
-                expected_bytes=0,
-                observed_bytes=0,
-                observed_kind="absent",
-            ),
-            logger=logger,
         )
 
     def _check_header_metadata_budget(self) -> None:
@@ -4065,7 +3954,16 @@ class RarReader(BaseArchiveReader):
         under a strict collector, so this must run before ``_to_member`` returns.
         """
         if info.found is not None:
-            self._emit_member_found(info, info.found, member, index)
+            emit_member_found(
+                self._diagnostics_collector,
+                self._archive_name,
+                self._in_set,
+                self._salvage_mode,
+                info,
+                info.found,
+                member,
+                index,
+            )
         emit_member_name_normalized(
             self._diagnostics_collector,
             member=member,
@@ -4073,7 +3971,14 @@ class RarReader(BaseArchiveReader):
             archive_name=self._archive_name,
             member_id=index,
         )
-        self._emit_header_record_diagnostics(info, member.name, member, index)
+        emit_header_record_diagnostics(
+            self._diagnostics_collector,
+            self._archive_name,
+            info,
+            member.name,
+            member,
+            index,
+        )
         if info.is_directory and (member.size or member.compressed_size):
             # rar writes directories with no data and unrar skips any it finds (its
             # directory branch returns before the data). Say so; a read delivers it.
@@ -4081,7 +3986,9 @@ class RarReader(BaseArchiveReader):
         if EXTRA_SPECIAL_FILE_TYPE in member.extra and member.type is MemberType.FILE:
             self._emit_special_file_has_data(member, index)
         if info.has_unknown_redirect():
-            self._emit_unknown_redirect(info, member, index)
+            emit_unknown_redirect(
+                self._diagnostics_collector, self._archive_name, info, member, index
+            )
         if info.rar3_fallback_encoding is not None:
             self._emit_name_fallback_encoding(
                 member, index, codec=info.rar3_fallback_encoding, format_label="RAR"
@@ -4116,72 +4023,6 @@ class RarReader(BaseArchiveReader):
                 attach_to_member=True,
                 logger=integrity_logger,
             )
-
-    def _emit_salvage_unavailable(self, why: str, *, whole: bool = True) -> None:
-        """Record ``SALVAGE_UNAVAILABLE`` for an archive salvage cannot search, or
-        (``whole=False``) for the part of a set it cannot search."""
-        if self._salvage_mode.repeat:
-            # A repeat reader: the first reader of this archive recorded it.
-            return
-        effect = "has no effect" if whole else "has only part of its effect"
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.SALVAGE_UNAVAILABLE,
-            message=f"salvage=True {effect} on this RAR archive: {why}.",
-            context=SalvageUnavailableContext(
-                archive_name=self._archive_name,
-                format=ArchiveFormat.RAR.display_name,
-                # The closest reason: archivey has no search for encrypted headers.
-                reason="no_salvage_search",
-            ),
-            logger=logger,
-        )
-
-    def _emit_member_found(
-        self, info: RarMemberInfo, found: RarFound, member: ArchiveMember, index: int
-    ) -> None:
-        """``MEMBER_FOUND_BY_SCAN`` for a member salvage listed past damage."""
-        if self._salvage_mode.repeat:
-            # A repeat reader (``SalvageRequest.repeat``): the first reader of this
-            # archive flagged the member.
-            return
-        volume_index = info.volume_index if self._in_set else None
-        where = f"byte {found.offset}"
-        if volume_index is not None:
-            where += f" of volume {volume_index + 1}"
-        if found.method == "next_volume":
-            message = (
-                f"Salvage listed RAR member {quoted(member.name)} from its header at "
-                f"{where}: the walk reached that volume only because salvage read on "
-                "past damage in an earlier volume."
-            )
-            unchecked: tuple[str, ...] = ()
-        else:
-            check = _FOUND_CHECK_TEXT[found.check]
-            message = (
-                f"Salvage found RAR member {quoted(member.name)} by a header search, "
-                f"at {where}; {check}. Nothing says it belongs at this level of the "
-                "archive (it may be a member of an archive stored inside another "
-                "member)."
-            )
-            unchecked = ("position",)
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_FOUND_BY_SCAN,
-            message=message,
-            context=SalvageScanContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=index,
-                format=ArchiveFormat.RAR.display_name,
-                method=found.method,
-                offset=found.offset,
-                confirmed=found.confirmed,
-                unchecked=unchecked,
-                volume_index=volume_index,
-            ),
-            member=member,
-            attach_to_member=True,
-            logger=integrity_logger,
-        )
 
     def _lost_chain_error(
         self, member: ArchiveMember, info: RarMemberInfo
@@ -5385,7 +5226,9 @@ class RarReader(BaseArchiveReader):
             # A file copy reads its source's bytes (_open_file_copy).
             self._report_member_read(source)
         if _unchecked_after_damage(raw):
-            self._report_unchecked_after_damage(member, raw)
+            report_unchecked_after_damage(
+                self._diagnostics_collector, self._archive_name, member, raw
+            )
         if raw.damaged_header is None:
             return
         volume, offset = raw.damaged_header
@@ -5410,258 +5253,6 @@ class RarReader(BaseArchiveReader):
             member=member,
             logger=integrity_logger,
         )
-
-    def _report_unchecked_after_damage(
-        self, member: ArchiveMember, raw: RarMemberInfo
-    ) -> None:
-        """See :meth:`_report_member_read`."""
-        if raw.after_damaged_header == "unconfirmed":
-            raise CorruptionError(
-                f"RAR member {quoted(member.name)} has no checksum and follows, in a "
-                "solid archive, a member salvage listed from a header nothing "
-                "confirms: that header may be a false one, so this member's bytes may "
-                "come out wrong.",
-                archive_name=self._archive_name,
-                member_name=member.name,
-                source_format=ArchiveFormat.RAR,
-            )
-        if raw.after_damaged_header == "service":
-            raise CorruptionError(
-                f"RAR member {quoted(member.name)} has no checksum and follows a "
-                "damaged service header in a solid archive: unrar skips that "
-                "header's data, so this member's bytes would come out wrong.",
-                archive_name=self._archive_name,
-                member_name=member.name,
-                source_format=ArchiveFormat.RAR,
-            )
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.DIGEST_UNVERIFIABLE,
-            message=(
-                f"RAR member {quoted(member.name)} has no checksum and follows, in a "
-                "solid archive, a member listed from a damaged header or found by "
-                "salvage past damage, so nothing checks that its bytes decoded right."
-            ),
-            context=DigestContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=member.member_id,
-                algorithm="",
-                reason="after_damaged_header",
-            ),
-            member=member,
-            logger=integrity_logger,
-        )
-
-    def _emit_unknown_redirect(
-        self, info: RarMemberInfo, member: ArchiveMember, member_id: int
-    ) -> None:
-        """Report ``MEMBER_TYPE_UNKNOWN`` for a RAR5 redirect of a type this reader
-        does not know. ``unrar`` warns too ("Unknown extra field") and skips it."""
-        assert info.file_redir is not None
-        stored_type = str(info.file_redir[0])
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_TYPE_UNKNOWN,
-            message=(
-                f"RAR member {quoted(member.name)} is a redirect of the unknown type "
-                f"{stored_type}: it holds no data, so it is listed as OTHER and not "
-                "extracted, as unrar skips it."
-            ),
-            context=UnknownMemberTypeContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=member_id,
-                stored_type=stored_type,
-                size=member.size,
-            ),
-            member=member,
-            attach_to_member=True,
-        )
-
-    def _emit_header_record_diagnostics(
-        self,
-        info: RarMemberInfo | DamagedServiceHeader,
-        name: str,
-        member: ArchiveMember | None,
-        member_id: int | None = None,
-    ) -> None:
-        """Report what a RAR5 extra-area walk dropped, and why it stopped, a
-        RAR 1.5-4 ``UOW`` owner header that held no owner, and a ``QO`` header whose
-        FILE copies matched no header the walk reached.
-
-        ``member`` is ``None`` for a SERVICE header (``CMT``, ``QO``), which is not
-        a listed member and so has nothing to attach to. It still comes through
-        here: the same leniency applies to its header, and the argument for
-        dropping a record rather than refusing the archive is that the diagnostic
-        is emitted and ``ARCHIVE_INTEGRITY_CODES`` makes a strict policy refuse.
-        A service header that said nothing was the one place that argument did not
-        hold.
-
-        The two cases do not get the same words. A member's is about a member that
-        was listed; a service header's is about a header that is in no listing, and
-        what a reader wants to know is which of the archive's own answers went
-        missing with it. Sharing the wording named ``CMT`` as a member the caller
-        could then not find, and never mentioned the comment it had withheld. The
-        context follows the same split: ``member_name`` is empty and ``member_id``
-        is ``None`` for a service header, because there is no member to name. For a
-        member, ``member_id`` is its position in the walk, the id registration stamps.
-        """
-        self._emit_skipped_records(info.skipped_header_records, name, member, member_id)
-        stop_reason = info.header_walk_stop_reason
-        if stop_reason is not None:
-            self._emit_header_walk_stopped(name, member, member_id, stop_reason)
-
-    def _emit_skipped_records(
-        self,
-        records: tuple[tuple[str, int | None, str], ...],
-        name: str,
-        member: ArchiveMember | None,
-        member_id: int | None = None,
-    ) -> None:
-        """One diagnostic for each of ``records``, a header's dropped records
-        (``_emit_header_record_diagnostics``)."""
-        attach = member is not None
-        context_name = name if member is not None else ""
-        for record, record_id, reason in records:
-            named = record if record_id is None else f"{record} ({record_id})"
-            if record == RAR5_UNPLACED_BYTES:
-                message = (
-                    f"This RAR5 member's header has {reason}, which no writer "
-                    "leaves; they were not read, as unrar does not read them."
-                    if member is not None
-                    else f"This archive's {name} service header has {reason}, "
-                    "which no writer leaves; they were not read."
-                )
-            elif record == RAR_SERVICE_HEADER_CRC:
-                message = (
-                    f"This archive's {name} service header has {reason}. The walk "
-                    "went past it by its sizes, which the next header confirmed, and "
-                    "nothing in it was read, as unrar skips it."
-                )
-            elif record == RAR5_QO_UNMATCHED_COPIES:
-                message = (
-                    f"This archive's {name} quick-open service header holds "
-                    f"{reason}. rar writes no copy that matches no header, so this "
-                    "record is damaged or crafted. The listing comes from the "
-                    "headers the walk read, which is what unrar lists too."
-                )
-            elif record == RAR3_UOW_NAME:
-                message = (
-                    f"This member's RAR 1.5-4 UOW owner header has {reason}, so "
-                    "unrar applies no owner from it; the member is listed without one."
-                )
-            elif member is not None:
-                message = (
-                    f"RAR5 extra record {named} is malformed and was dropped "
-                    f"({reason}); the member is listed without what it carried."
-                )
-            else:
-                message = (
-                    f"RAR5 extra record {named} in this archive's {name} "
-                    f"service header is malformed and was dropped ({reason}); "
-                    f"the header was read without what it carried."
-                )
-            self._diagnostics_collector.emit(
-                code=DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED,
-                message=message,
-                context=MemberHeaderRecordContext(
-                    archive_name=self._archive_name,
-                    member_name=context_name,
-                    member_id=member_id,
-                    record=record,
-                    record_id=record_id,
-                    reason=reason,
-                ),
-                member=member,
-                attach_to_member=attach,
-                logger=logger,
-            )
-
-    def _emit_header_walk_stopped(
-        self,
-        name: str,
-        member: ArchiveMember | None,
-        member_id: int | None,
-        stop_reason: str,
-    ) -> None:
-        """Report a header whose extra-area walk stopped before its end."""
-        attach = member is not None
-        context_name = name if member is not None else ""
-        # One diagnostic saying the header was abandoned, rather than one per
-        # record past the cap — emitting per record is the cost the cap exists
-        # to avoid. Without this a caller sees the capped list and cannot tell
-        # it is the whole story. ``list_truncated`` is what they read.
-        #
-        # The reason comes from the walk because four different faults end it
-        # and only one of them is the cap. It is also the only thing that
-        # explains why the member may be reported encrypted when nothing in
-        # its listing says so, so naming a fault that did not happen costs
-        # more here than it would on an ordinary skip.
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED,
-            message=(
-                f"This RAR5 member's header was not read to the end because "
-                f"{stop_reason}; it is listed from what was read before that."
-                if member is not None
-                else f"This archive's {name} service header was not read to "
-                f"the end because {stop_reason}, so "
-                f"{_SERVICE_PAYLOAD_LOST.get(name, 'its payload')} was not used."
-            ),
-            context=MemberHeaderRecordContext(
-                archive_name=self._archive_name,
-                member_name=context_name,
-                member_id=member_id,
-                record="",
-                record_id=None,
-                reason=stop_reason,
-                list_truncated=True,
-            ),
-            member=member,
-            attach_to_member=attach,
-            logger=logger,
-        )
-
-    def _emit_service_header_diagnostics(self) -> None:
-        """Report the SERVICE headers (``CMT``, ``QO``) whose walk did not finish,
-        and a ``QO`` header whose copies matched no header the walk reached.
-
-        Emitted after the members, so the two kinds are not interleaved in file
-        order: a strict policy raises at emit time, so it refuses on a member's
-        fault first even where the damaged service header came earlier in the file
-        — a ``CMT`` sits right after MAIN, so that is the usual layout. Real file
-        order would need each header's offset, which ``DamagedServiceHeader``
-        deliberately does not keep.
-
-        The parser caps how many unfinished headers it keeps, so the count of the
-        rest is reported too: a cap that silently swallowed the remainder would reopen the hole this
-        reporting exists to close.
-        """
-        for damaged in self._archive.damaged_service_headers:
-            self._emit_header_record_diagnostics(damaged, damaged.name, None)
-        omitted = self._archive.damaged_service_headers_omitted
-        if omitted:
-            self._diagnostics_collector.emit(
-                code=DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED,
-                message=(
-                    f"{omitted} further RAR5 service header(s) in this archive "
-                    f"were not read to the end and are not described "
-                    f"individually; an archive with this many damaged service "
-                    f"headers is crafted rather than merely damaged."
-                ),
-                context=MemberHeaderRecordContext(
-                    archive_name=self._archive_name,
-                    member_name="",
-                    member_id=None,
-                    record="",
-                    record_id=None,
-                    reason="too many damaged service headers to describe",
-                    # Not ``list_truncated``: that flag marks the diagnostic
-                    # reporting that one header's own record list was cut short,
-                    # and this one is behind no header at all. What was cut short
-                    # here is the list of headers, which the message says.
-                    list_truncated=False,
-                ),
-                logger=logger,
-            )
 
     def _payload_verify_args(
         self, member: ArchiveMember
