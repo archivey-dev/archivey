@@ -54,15 +54,14 @@ from archivey.exceptions import (
 from archivey.formats import ArchiveFormat
 from archivey.internal.backends.rar.copy_sources import FileCopySources
 from archivey.internal.backends.rar.forward import ForwardSource, ForwardSpan
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.headers import (
     ForwardMember,
     ForwardWalk,
     RarArchive,
     RarMemberInfo,
     _Rar3Comment,
-    open_forward_walk,
-    public_walk_errors,
 )
+from archivey.internal.backends.rar.parser import open_forward_walk, public_walk_errors
 from archivey.internal.backends.rar.reader import (
     _NO_DICTIONARY,
     RarReader,

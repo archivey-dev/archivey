@@ -7,8 +7,8 @@ The shared search driver (:mod:`archivey.internal.salvage`) asks a format for a
 - :class:`Rar3Finder` finds a RAR 1.5-4 ``FILE`` or ``SUB`` header (and ``MAIN`` at a
   lost start) that passes its CRC16.
 
-Before a CRC is hashed, each finder checks only what the walk in
-:mod:`~archivey.internal.backends.rar.parser` would also reject: the RAR5 header-size
+Before a CRC is hashed, each finder checks only what the walks in
+:mod:`.rar3` and :mod:`.rar5` would also reject: the RAR5 header-size
 vint is 1 to ``RAR5_HEADER_SIZE_VINT_MAX_BYTES`` (3) bytes for both, as the RAR5
 technical note and ``unrar`` 7 require. Neither puts a condition on the header flags or
 on a field value the walk lists (method, dictionary size, host OS), because a filter
@@ -34,13 +34,17 @@ import zlib
 from collections.abc import Callable
 
 from archivey.exceptions import CorruptionError
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.rar3 import (
     _RAR3_FILE,
     _RAR3_FILE_EXTTIME,
     _RAR3_FILE_LARGE,
     _RAR3_FILE_SALT,
     _RAR3_MAIN,
     _RAR3_SUB,
+    _parse_rar3_file_header,
+    rar3_main_crc_end,
+)
+from archivey.internal.backends.rar.rar5 import (
     _RAR5_ENCRYPTION,
     _RAR5_ENDARC,
     _RAR5_FILE,
@@ -48,9 +52,7 @@ from archivey.internal.backends.rar.parser import (
     _RAR5_SERVICE,
     RAR5_HEADER_SIZE_VINT_MAX_BYTES,
     RAR5_VINT_MAX_BYTES,
-    _parse_rar3_file_header,
     load_vint,
-    rar3_main_crc_end,
 )
 from archivey.internal.salvage import HeaderSearch
 

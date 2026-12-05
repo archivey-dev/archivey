@@ -29,12 +29,9 @@ from archivey.internal.backends.rar.crypto import (
     convert_crc_to_mac,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar.parser import (
-    RarEncryptionInfo,
-    RarMemberInfo,
-    _check_rar5_password,
-    parse_rar_archive,
-)
+from archivey.internal.backends.rar.headers import RarEncryptionInfo, RarMemberInfo
+from archivey.internal.backends.rar.parser import parse_rar_archive
+from archivey.internal.backends.rar.rar5 import _check_rar5_password
 from archivey.internal.backends.rar.reader import _crc_is_tweaked, _member_hashes
 from archivey.internal.backends.rar.unrar import (
     _password_arg,

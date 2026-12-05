@@ -39,17 +39,15 @@ from archivey.internal.backends.rar.crypto import (
     _normalize_password_utf8,
     _normalize_password_utf16le,
 )
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.headers import _RAR3_FILE_PASSWORD, _RAR3_M0, RAR_ID
+from archivey.internal.backends.rar.rar3 import (
     _RAR3_FILE,
-    _RAR3_FILE_PASSWORD,
     _RAR3_FILE_SALT,
     _RAR3_LONG_BLOCK,
-    _RAR3_M0,
     _RAR3_MAIN,
     _S_BLK_HDR,
     _S_FILE_HDR,
     RAR3_MAX_COMMENT_SIZE,
-    RAR_ID,
 )
 from archivey.internal.external.cli import (
     spawn_for_stdout,

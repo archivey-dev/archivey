@@ -52,7 +52,7 @@ from archivey.exceptions import (
     TruncatedError,
     exception_detail,
 )
-from archivey.internal.backends.rar.parser import load_vint
+from archivey.internal.backends.rar.rar5 import load_vint
 from archivey.internal.backends.rar.synthetic import (
     _RAR3_ENDARC,
     _RAR3_ENDARC_FLAGS,

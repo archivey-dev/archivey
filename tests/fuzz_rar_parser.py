@@ -16,7 +16,8 @@ from random import Random
 import pytest
 
 from archivey import ArchiveyError
-from archivey.internal.backends.rar.parser import RAR5_ID, RAR_ID, parse_rar_archive
+from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
+from archivey.internal.backends.rar.parser import parse_rar_archive
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("ARCHIVEY_FUZZ") != "1",

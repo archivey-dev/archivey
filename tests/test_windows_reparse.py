@@ -36,7 +36,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends import directory_reader
 from archivey.internal.backends.rar import parser as rar_parser
-from archivey.internal.backends.rar.parser import RarArchive, RarMemberInfo
+from archivey.internal.backends.rar.headers import RarArchive, RarMemberInfo
 from archivey.internal.backends.rar.reader import _rar_member_extra_and_link
 from archivey.internal.backends.zip_reader import ZipReader
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES

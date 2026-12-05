@@ -29,11 +29,13 @@ from archivey.internal.backends.rar.crypto import (
     rar5_hash_key,
 )
 from archivey.internal.backends.rar.parser import (
-    _check_rar5_password,
-    _rar5_dictionary_size,
     _settle_rar15_solid,
     parse_rar_archive,
     parse_rar_volumes,
+)
+from archivey.internal.backends.rar.rar5 import (
+    _check_rar5_password,
+    _rar5_dictionary_size,
 )
 from archivey.internal.backends.rar.synthetic import solid_chain
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache

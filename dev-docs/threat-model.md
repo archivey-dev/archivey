@@ -513,7 +513,7 @@ data its pass keeps for link targets beside it.
   one `unrar` spawn each) and its packed bytes (held until the decode), and checks the
   sum against `max_metadata_bytes` before decoding any. RAR5 quick-open records that
   are not FILE never become members; their bound is `_RAR5_QO_PAYLOAD_MAX` (16 MiB,
-  `internal/backends/rar/parser.py`) and their parse is linear.
+  `internal/backends/rar/rar5.py`) and their parse is linear.
 - ISO checks both caps while its parsers build the trees, inside `open_archive`
   (`internal/backends/iso9660.py`, `udf.py`). Every directory tree of the image is
   parsed there, several times its stored size in Python objects per record, so the

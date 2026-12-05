@@ -32,7 +32,7 @@ from archivey.internal.backends.rar import (
     rolling as rl,
     synthetic as rs,
 )
-from archivey.internal.backends.rar.parser import RarMemberInfo
+from archivey.internal.backends.rar.headers import RarMemberInfo
 from archivey.internal.backends.rar.reader import RarReader
 from archivey.internal.backends.rar.unrar import unrar_reads_rolling_volumes
 from tests.conftest import requires_binary, requires_unrar_cli

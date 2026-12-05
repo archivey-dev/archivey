@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.headers import (
     RarArchive,
     RarMemberInfo,
     walked_members,

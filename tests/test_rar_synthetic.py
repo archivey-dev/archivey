@@ -31,11 +31,8 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar import reader as rr, synthetic as rs
 from archivey.internal.backends.rar.crypto import RarKdfCache
-from archivey.internal.backends.rar.parser import (
-    RarArchive,
-    RarMemberInfo,
-    parse_rar_archive,
-)
+from archivey.internal.backends.rar.headers import RarArchive, RarMemberInfo
+from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.backends.rar.reader import RarReader
 from archivey.internal.backends.rar.unrar import open_unrar_p
 from archivey.internal.streams.streamtools.solid import SolidBlockReader
