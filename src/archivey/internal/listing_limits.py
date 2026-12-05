@@ -288,6 +288,14 @@ class ListingLimitTracker:
         self.metadata_bytes = next_bytes
         self._kept_bytes += nbytes
 
+    def release_kept(self, nbytes: int) -> None:
+        """Take off ``nbytes`` of what :meth:`keep` charged, which the reader has
+        closed: a stream it keeps no longer."""
+        assert 0 <= nbytes <= self._kept_bytes, (nbytes, self._kept_bytes)
+        self.metadata_bytes -= nbytes
+        self._kept_bytes -= nbytes
+        self._uncharge_outward(nbytes)
+
     def account_archive_comment(self, comment: str | None) -> None:
         """Charge the archive's comment to ``max_metadata_bytes``, once per listing."""
         if self._archive_comment_counted:
