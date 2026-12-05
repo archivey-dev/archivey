@@ -120,7 +120,7 @@ data:
 | ZIP | `zip_parser.py` (structure), `zip_reader.py` (seekable), `zip_local_walk.py` + `zip_forward_reader.py` (front to back, for pipes), `zipcrypto.py`, `zip_aes.py`, `zip_detect.py` | internal |
 | TAR | `tar_parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar_reader.py` | internal |
 | 7z | `sevenzip/parser.py`, `sevenzip/pipeline.py` (the coder graph), `sevenzip/reader.py`, `sevenzip/methods.py`, `sevenzip/aes.py`, `sevenzip/detect.py` | internal |
-| RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
+| RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/diagnostics.py` (the reader's diagnostic emitters), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
 | Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec | internal |
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
 | DMG | `udif.py`: recognized so detection can name it, then refused | internal |
