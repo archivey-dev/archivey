@@ -1663,6 +1663,34 @@ def test_a_walk_started_over_keeps_each_members_reports(
     assert DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING in codes["\xc7c.txt"]
 
 
+@pytest.mark.parametrize("directory", [(1, 0, 2), (0, 1, 2)], ids=["out", "in"])
+def test_a_build_that_fails_keeps_the_kept_copy_current(
+    directory: tuple[int, ...],
+) -> None:
+    """A callback raises while the second member is typed, so a streaming pass keeps
+    only the first ``dup``. The directory's current copy, the second ``dup``, was not
+    kept, so the first stays current, whatever the directory's order."""
+    hand = _Hand()
+    hand.local(b"dup", b"one")
+    hand.local(b"\x80c.txt", b"two")
+    hand.local(b"dup", b"three")
+
+    def fail(diagnostic: archivey.diagnostics.Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING:
+            raise RuntimeError("callback")
+
+    yielded = []
+    with (
+        archivey.open_archive(
+            io.BytesIO(hand.directory(*directory)), streaming=True, on_diagnostic=fail
+        ) as reader,
+        pytest.raises(RuntimeError, match="callback"),
+    ):
+        for member, _stream in reader.stream_members():
+            yielded.append(member)
+    assert [(m.name, m.is_current) for m in yielded] == [("dup", True)]
+
+
 def test_a_walk_started_over_keeps_the_duplicate_reports_of_earlier_copies() -> None:
     """The directory lists ``x\u202e`` first and the copies of ``dup`` out of data
     order. The first listing stops at ``x\u202e``, after the first copy was listed;

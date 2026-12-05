@@ -2346,7 +2346,13 @@ class ZipReader(BaseArchiveReader):
         self._NAMES_FINAL_AT_REGISTRATION = False
         members: list[ArchiveMember] = []
         for member_id, slot in enumerate(order):
-            member = build(member_id, slot)
+            try:
+                member = build(member_id, slot)
+            except BaseException:
+                # The build failed (damage, a strict refusal or a raising callback):
+                # only the members before this one are kept.
+                self._keep_current_in(members, names, last)
+                raise
             if member_id < len(names) and last[names[member_id]] != member_id:
                 member.is_current = False
             members.append(member)
