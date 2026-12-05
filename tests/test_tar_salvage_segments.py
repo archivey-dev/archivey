@@ -820,20 +820,24 @@ def test_closing_the_reader_closes_every_segment_stream() -> None:
 
 
 def _listing_started_over(
-    data: bytes, **kwargs: Any
+    data: bytes, times: int = 1, **kwargs: Any
 ) -> tuple[list[str], ArchiveyError | None]:
-    """The listing of a walk started over after a callback raised once, at the first
-    ``MEMBER_FOUND_BY_SCAN``, and discarded the first walk."""
+    """The listing of a walk started over ``times`` times: each time a callback
+    raised at the first ``MEMBER_FOUND_BY_SCAN`` and discarded the walk."""
     raised: list[Diagnostic] = []
 
-    def stop_once(diagnostic: Diagnostic) -> None:
-        if diagnostic.code is DiagnosticCode.MEMBER_FOUND_BY_SCAN and not raised:
+    def stop(diagnostic: Diagnostic) -> None:
+        if (
+            diagnostic.code is DiagnosticCode.MEMBER_FOUND_BY_SCAN
+            and len(raised) < times
+        ):
             raised.append(diagnostic)
-            raise RuntimeError("stop once")
+            raise RuntimeError("stop")
 
-    with _open(data, on_diagnostic=stop_once, **kwargs) as reader:
-        with pytest.raises(RuntimeError, match="stop once"):
-            reader.members_report()
+    with _open(data, on_diagnostic=stop, **kwargs) as reader:
+        for _ in range(times):
+            with pytest.raises(RuntimeError, match="stop"):
+                reader.members_report()
         report = reader.members_report()
     return [m.name for m in report.members], report.error
 
@@ -851,6 +855,22 @@ def test_a_walk_started_over_pays_for_its_segments_again() -> None:
     data = _damaged(2, 6)
     fresh = _listing(data, **kwargs)
     again = _listing_started_over(data, **kwargs)
+    assert again[0] == fresh[0]
+    assert type(again[1]) is type(fresh[1])
+
+
+def test_walks_started_over_keep_one_charge_per_segment() -> None:
+    # Each walk started over mounts the later segments again, in place of the
+    # streams it closed: what they keep is charged once, not once per walk.
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=140_000))
+    kwargs: dict[str, Any] = {
+        "config": config,
+        "salvage": True,
+        "format": ArchiveFormat.TAR_BZ2,
+    }
+    data = _damaged(2, 6)
+    fresh = _listing(data, **kwargs)
+    again = _listing_started_over(data, times=3, **kwargs)
     assert again[0] == fresh[0]
     assert type(again[1]) is type(fresh[1])
 

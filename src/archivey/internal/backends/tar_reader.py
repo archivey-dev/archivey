@@ -1015,6 +1015,9 @@ class TarReader(BaseArchiveReader):
         # ratio (one running total over the listing, design §7).
         self._segment_tally: ReadRatioTally | None = None
         self._trials = 0
+        # How many later segments' kept streams are charged to max_metadata_bytes:
+        # once per segment number in the reader's life (_next_segment).
+        self._segments_kept = 0
         try:
             self._stream = self._open_byte_stream(
                 source, format, streaming, member_streams=member_streams
@@ -1735,8 +1738,10 @@ class TarReader(BaseArchiveReader):
         """Before a walk started over: unmount the later segments the last walk
         found, with their phases and the decoded bytes they counted toward the
         ratio. The walk finds each again through the segment search, which charges
-        its search, its trial decodes and its kept stream again, and records the
-        bytes between, as a fresh walk does (the base replays each record once)."""
+        its search and its trial decodes again and records the bytes between, as a
+        fresh walk does (the base replays each record once). Its kept stream takes
+        the place of the closed one, so its charge to ``max_metadata_bytes``, made
+        once per segment number, stands (:meth:`_next_segment`)."""
         if self._segments is None:
             return
         self._segments.unmount_later()
@@ -1810,10 +1815,14 @@ class TarReader(BaseArchiveReader):
                 salvage.limit_reached = True
                 salvage.codec_limit = True
             return None
-        # The segment's stream stays open with the reader: charge what it keeps.
-        self._listing_tracker.keep(
-            _SEGMENT_BYTES, "the streams of the salvage walk's stream segments"
-        )
+        # The segment's stream stays open with the reader: charge what it keeps,
+        # once per segment number. A walk started over closes the streams it
+        # mounts again (_forget_segments), so the charge for them stands.
+        if segment.number - 1 > self._segments_kept:
+            self._listing_tracker.keep(
+                _SEGMENT_BYTES, "the streams of the salvage walk's stream segments"
+            )
+            self._segments_kept = segment.number - 1
         view = SharedView(
             self._source_for_segments(),
             0,
