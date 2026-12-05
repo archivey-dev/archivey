@@ -28,7 +28,7 @@ On-disk layout this module walks::
 :class:`~archivey.internal.volumes.ConcatenatedFile`). Member **payload** decode is
 ``unrar`` via :mod:`.unrar` / :mod:`.reader`.
 
-RAR3 SHA-1 / string-to-key and Unicode filename decompression are adapted from
+RAR3 Unicode filename decompression is adapted from
 ``rarfile`` 4.3 (https://github.com/markokr/rarfile), Copyright (c) 2005-2024
 Marko Kreen, used under the ISC License (see the notice at the bottom of this file).
 """
@@ -6492,7 +6492,7 @@ def _parse_rar5_file_encryption(xdata: bytes, pos: int) -> RarEncryptionInfo:
 
 # ---------------------------------------------------------------------------
 # ISC License notice for algorithms adapted from rarfile
-# (RAR3 SHA-1 / string-to-key and Unicode filename decompression above)
+# (RAR3 Unicode filename decompression above; SHA-1 / S2K are in crypto.py)
 # ---------------------------------------------------------------------------
 #
 # Copyright (c) 2005-2024 Marko Kreen <markokr@gmail.com>

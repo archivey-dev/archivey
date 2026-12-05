@@ -4,6 +4,10 @@ The password normalisation RAR3 and RAR5 apply, their key-derivation functions
 (RAR3's SHA-1 S2K, RAR5's PBKDF2-HMAC-SHA256) behind a per-reader cache, the AES-CBC
 stream that decrypts an encrypted header, and RAR5's ``ConvertHashToMAC``. The header
 walks (``rar.parser``) and the reader (``rar.reader``) call these.
+
+RAR3 SHA-1 / string-to-key are adapted from ``rarfile`` 4.3
+(https://github.com/markokr/rarfile), Copyright (c) 2005-2024 Marko Kreen, used under
+the ISC License (see the notice at the bottom of this file).
 """
 
 from __future__ import annotations
@@ -385,3 +389,23 @@ def convert_blake2sp_to_mac(digest: bytes, hash_key: bytes) -> bytes:
     if len(digest) != 32:
         raise ValueError(f"BLAKE2sp digest must be 32 bytes, got {len(digest)}")
     return hmac.new(hash_key, digest, hashlib.sha256).digest()
+
+
+# ---------------------------------------------------------------------------
+# ISC License notice for algorithms adapted from rarfile
+# (RAR3 SHA-1 / string-to-key above)
+# ---------------------------------------------------------------------------
+#
+# Copyright (c) 2005-2024 Marko Kreen <markokr@gmail.com>
+#
+# Permission to use, copy, modify, and/or distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
