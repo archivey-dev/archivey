@@ -2,9 +2,9 @@
 
 Module split:
 
-- :mod:`.sevenzip_methods` — method-id registry / :class:`MethodKind`
-- :mod:`.sevenzip_parser` — signature + header property tree → :class:`SevenZipArchive`
-- :mod:`.sevenzip_pipeline` — folder coder plan/execute + encoded-header decode
+- :mod:`.methods` — method-id registry / :class:`MethodKind`
+- :mod:`.parser` — signature + header property tree → :class:`SevenZipArchive`
+- :mod:`.pipeline` — folder coder plan/execute + encoded-header decode
 - this module — passwords, member list, solid-folder demux, CRC/encryption mapping,
   and the archive-open flow (:func:`load_sevenzip_archive`), which lives here because
   decrypting an encoded header needs the password candidates
@@ -55,12 +55,12 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.backends.sevenzip_aes import SevenZipKeyCache
-from archivey.internal.backends.sevenzip_detect import (
+from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
+from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
 )
-from archivey.internal.backends.sevenzip_methods import is_aes, lookup
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip.methods import is_aes, lookup
+from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
     ZEROED_START_ERROR,
@@ -87,7 +87,7 @@ from archivey.internal.backends.sevenzip_parser import (
     start_header_is_zero,
     unpack_signature_header,
 )
-from archivey.internal.backends.sevenzip_pipeline import (
+from archivey.internal.backends.sevenzip.pipeline import (
     aes_tail_confirms,
     check_aes_tail_sizes,
     decode_encoded_header,
@@ -95,7 +95,7 @@ from archivey.internal.backends.sevenzip_pipeline import (
     folder_aes_tail,
     open_folder_pipeline,
 )
-from archivey.internal.backends.sevenzip_salvage import (
+from archivey.internal.backends.sevenzip.salvage import (
     EndHeaderFind,
     TailBudget,
     header_parses_to_end,
@@ -104,7 +104,7 @@ from archivey.internal.backends.sevenzip_salvage import (
     search_tail_crc,
     zeroed_start_candidates,
 )
-from archivey.internal.backends.sevenzip_salvage_walk import (
+from archivey.internal.backends.sevenzip.salvage_walk import (
     ContentStream,
     DecoderCap,
     ReadAt,
@@ -408,7 +408,7 @@ def _password_to_kdf_bytes(password: bytes) -> bytes:
 HEADER_PASSWORD_REJECTED = "Password(s) rejected for the 7z header"
 
 # Omitting max_members on the archive-level entry point means the ListingLimits
-# default, as in sevenzip_parser and rar_parser. None is the explicit UNLIMITED opt-out.
+# default, as in sevenzip.parser and rar_parser. None is the explicit UNLIMITED opt-out.
 _DEFAULT_MAX_MEMBERS = ListingLimits().max_members
 _DEFAULT_MAX_METADATA_BYTES = ListingLimits().max_metadata_bytes
 
@@ -446,7 +446,7 @@ def load_sevenzip_archive(
     ``fp`` starts at the signature header. ``max_members`` and ``max_metadata_bytes``
     are the reader's ``ListingLimits``; both hold at open (``None`` disables one).
     ``will_read`` takes the next-header range hint
-    (:func:`~archivey.internal.backends.sevenzip_parser.read_signature_and_next_header`).
+    (:func:`~archivey.internal.backends.sevenzip.parser.read_signature_and_next_header`).
     ``budget`` draws each decode of an encoded header, before it runs.
     """
     signature = read_signature_and_next_header(fp, will_read=will_read)

@@ -33,7 +33,7 @@ import pytest
 import archivey
 from archivey.config import AcceleratorMode, ArchiveyConfig, DecoderLimits
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
-from archivey.internal.backends import sevenzip_parser
+from archivey.internal.backends.sevenzip import parser as sevenzip_parser
 from tests.conftest import (
     importorskip,
     requires,

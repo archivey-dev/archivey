@@ -339,7 +339,7 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     # Fast path, and the common one since the source boundary makes every
     # archive source full-count: one read satisfied the ask, so hand back
     # the inner's own object instead of copying it. On a large read — a whole
-    # decoded 7z folder in ``sevenzip_pipeline`` — that is 1x peak memory where
+    # decoded 7z folder in ``sevenzip.pipeline`` — that is 1x peak memory where
     # copying out was 3x.
     if len(data) == n:
         return data

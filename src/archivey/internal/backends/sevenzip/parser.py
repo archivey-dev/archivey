@@ -11,7 +11,7 @@ On-disk layout this parser assumes::
     [ packed streams … ]                 # from offset 32 + pack_pos (from header)
     [ next header at 32 + nextHeaderOffset ]
         either kHeader (plain property tree)
-        or kEncodedHeader (another packed folder; decode in sevenzip_pipeline)
+        or kEncodedHeader (another packed folder; decode in sevenzip.pipeline)
 
 Plain header (property-tagged nesting)::
 
@@ -36,7 +36,7 @@ The words the whole 7z backend uses:
 
 Call graph: ``read_signature_and_next_header`` → ``parse_header_block`` → (maybe
 ``EncodedHeader``) → ``materialize_archive``. End-to-end open with encoded-header
-decode lives in :func:`sevenzip_reader.load_sevenzip_archive`.
+decode lives in :func:`sevenzip.reader.load_sevenzip_archive`.
 
 In-memory header walking uses a byte cursor over ``memoryview`` (not ``BytesIO``);
 ``read_signature_and_next_header`` stays on the real file stream.
@@ -58,7 +58,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.sevenzip_methods import (
+from archivey.internal.backends.sevenzip.methods import (
     METHOD_COPY,
     is_aes,
     lookup,
@@ -153,7 +153,7 @@ class SevenZipCoder:
 
     ``method`` is the on-disk method id (COPY's id when the header gives an empty
     one), looked up in
-    :mod:`~archivey.internal.backends.sevenzip_methods`. ``properties`` is the
+    :mod:`~archivey.internal.backends.sevenzip.methods`. ``properties`` is the
     method's own parameter blob (dictionary size, AES salt and IV, ...), parsed only
     when the folder is decoded.
     """
@@ -643,7 +643,7 @@ def find_signature_offset(fp: BinaryIO, *, limit: int = SFX_MAX) -> int:
     the RAR parser and ``detect_format`` use), which is what makes forced
     ``format=SEVEN_Z`` work on a stub the way forced ``format=RAR`` already does.
     A candidate that fails
-    :func:`~archivey.internal.backends.sevenzip_detect.validate_sevenzip_signature_header`
+    :func:`~archivey.internal.backends.sevenzip.detect.validate_sevenzip_signature_header`
     is skipped while a later ``VALID`` hit is sought; if none validate, the first
     identified candidate is used so a damaged or empty payload still reaches the
     parser.
@@ -663,9 +663,9 @@ def find_signature_offset(fp: BinaryIO, *, limit: int = SFX_MAX) -> int:
         if is_cut_signature(head, (MAGIC_7Z,)):
             raise cut_signature_error("7z", len(head))
         fp.seek(start)
-        # Imported here: sevenzip_detect imports this module for the signature-header
+        # Imported here: sevenzip.detect imports this module for the signature-header
         # constants and unpack_signature_header.
-        from archivey.internal.backends.sevenzip_detect import (
+        from archivey.internal.backends.sevenzip.detect import (
             validate_sevenzip_signature_header,
         )
 
@@ -1050,7 +1050,7 @@ def folder_unpack_size(folder: SevenZipFolder) -> int:
 def folder_is_encrypted(folder: SevenZipFolder) -> bool:
     """Whether any coder in the folder is 7z AES.
 
-    Lives here (not in ``sevenzip_methods``) so it can be typed against the folder
+    Lives here (not in ``sevenzip.methods``) so it can be typed against the folder
     dataclass: the registry module is a pure leaf and must not import these types.
 
     Uses :func:`is_aes` (id + aliases) rather than ``lookup()`` — listing hot path
@@ -1240,7 +1240,7 @@ def _read_folder(cur: _Cursor) -> SevenZipFolder:
     """Read one folder's coders, bind pairs and packed in-stream indices.
 
     The graph is validated here (see the comment above the bind pairs). Whether the
-    decoder can run its shape is decided later, by ``sevenzip_pipeline.plan_folder``.
+    decoder can run its shape is decided later, by ``sevenzip.pipeline.plan_folder``.
     ``unpack_sizes`` and the CRC are filled in by :func:`_read_unpack_info`.
     """
     num_coders = cur.uint64()

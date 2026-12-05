@@ -47,11 +47,11 @@ from archivey.exceptions import (
 from archivey.internal.backends.rar_detect import validate_rar_main_header
 from archivey.internal.backends.rar_parser import RAR5_ID, RAR_ID
 from archivey.internal.backends.rar_reader import RarReadBackend
-from archivey.internal.backends.sevenzip_detect import (
+from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
 )
-from archivey.internal.backends.sevenzip_parser import MAGIC_7Z, find_signature_offset
-from archivey.internal.backends.sevenzip_reader import SevenZipReadBackend
+from archivey.internal.backends.sevenzip.parser import MAGIC_7Z, find_signature_offset
+from archivey.internal.backends.sevenzip.reader import SevenZipReadBackend
 from archivey.internal.backends.zip_detect import validate_zip_local_header
 from archivey.internal.backends.zip_reader import ZipReadBackend
 from archivey.internal.password import _PasswordCandidates

@@ -119,7 +119,7 @@ data:
 | --- | --- | --- |
 | ZIP | `zip_parser.py` (structure), `zip_reader.py` (seekable), `zip_local_walk.py` + `zip_forward_reader.py` (front to back, for pipes), `zipcrypto.py`, `zip_aes.py`, `zip_detect.py` | internal |
 | TAR | `tar_parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar_reader.py` | internal |
-| 7z | `sevenzip_parser.py`, `sevenzip_pipeline.py` (the coder graph), `sevenzip_reader.py`, `sevenzip_methods.py`, `sevenzip_aes.py`, `sevenzip_detect.py` | internal |
+| 7z | `sevenzip/parser.py`, `sevenzip/pipeline.py` (the coder graph), `sevenzip/reader.py`, `sevenzip/methods.py`, `sevenzip/aes.py`, `sevenzip/detect.py` | internal |
 | RAR | `rar_parser.py` (all metadata, RAR 1.5 to 5), `rar_reader.py`, `rar_unrar.py` and `rar_unar.py` (the external programs), `rar_synthetic.py`, `rar_copy_sources.py`, `rar_detect.py` | internal |
 | Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec | internal |
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
@@ -135,7 +135,7 @@ adapter does the rest.
 
 The largest files are the formats with the most history and the most variants:
 `rar_reader.py` (~5,900 lines) and `rar_parser.py` (~4,300), `zip_reader.py` (~4,700)
-plus the forward reader (~2,700), `iso_reader.py` (~2,900), `sevenzip_reader.py`
+plus the forward reader (~2,700), `iso_reader.py` (~2,900), `sevenzip/reader.py`
 (~2,300). Size here usually means corner cases with a test each, not tangled design.
 
 ## `internal/streams/`: bytes

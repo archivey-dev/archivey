@@ -274,10 +274,10 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.streams.streamtools.readahead.ReadAheadStream": (
         "assigns every field close() reads before DelegatingStream.__init__"
     ),
-    "archivey.internal.backends.sevenzip_reader._FolderChecks": (
+    "archivey.internal.backends.sevenzip.reader._FolderChecks": (
         "DelegatingStream.__init__ first; close() reads nothing assigned after it"
     ),
-    "archivey.internal.backends.sevenzip_reader._FolderEndCheck": (
+    "archivey.internal.backends.sevenzip.reader._FolderEndCheck": (
         "no __init__ of its own; close() is DelegatingStream's"
     ),
     "archivey.internal.backends.rar_reader._SolidPassPipe": (
@@ -343,10 +343,10 @@ _CLOSE_STATE_FIRST = {
     ),
     "archivey.internal.streams.respawn.RespawnStream": "plain assignments only",
     "archivey.internal.backends.rar_copy_sources._TeeBlock": "plain assignments only",
-    "archivey.internal.backends.sevenzip_pipeline._DecodedPastSizeCheck": (
+    "archivey.internal.backends.sevenzip.pipeline._DecodedPastSizeCheck": (
         "plain assignments only"
     ),
-    "archivey.internal.backends.sevenzip_reader._ReadAheadStream": (
+    "archivey.internal.backends.sevenzip.reader._ReadAheadStream": (
         "plain assignments only"
     ),
     "archivey.internal.external.unar.UnarOutputStream": (

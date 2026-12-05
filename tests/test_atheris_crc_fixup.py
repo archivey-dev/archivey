@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from archivey.exceptions import ArchiveyError, CorruptionError
-from archivey.internal.backends.sevenzip_reader import load_sevenzip_archive
+from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
 from tests.atheris_fuzz.crc_fixup import (
     fixup_sevenzip_header_crcs,
     fixup_zip_local_and_cd_crc,

@@ -40,13 +40,16 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import sevenzip_salvage, sevenzip_salvage_walk
-from archivey.internal.backends.sevenzip_parser import SIGNATURE_HEADER_SIZE
-from archivey.internal.backends.sevenzip_salvage import (
+from archivey.internal.backends.sevenzip import (
+    salvage as sevenzip_salvage,
+    salvage_walk as sevenzip_salvage_walk,
+)
+from archivey.internal.backends.sevenzip.parser import SIGNATURE_HEADER_SIZE
+from archivey.internal.backends.sevenzip.salvage import (
     R3_WORK_FACTOR,
     one_byte_candidates,
 )
-from archivey.internal.backends.sevenzip_salvage_walk import (
+from archivey.internal.backends.sevenzip.salvage_walk import (
     LEAD_WORK_FACTOR,
     BytesReader,
     CachedReader,

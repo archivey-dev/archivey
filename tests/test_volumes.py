@@ -30,7 +30,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal import volumes as volumes_mod
-from archivey.internal.backends.sevenzip_reader import _infer_nameless_member_name
+from archivey.internal.backends.sevenzip.reader import _infer_nameless_member_name
 from archivey.internal.backends.zip_detect import is_zip_split_segment_name
 from archivey.internal.source import ArchiveSource
 from archivey.internal.volumes import (

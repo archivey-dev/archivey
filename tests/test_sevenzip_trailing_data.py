@@ -18,7 +18,7 @@ from archivey import open_archive
 from archivey.config import ArchiveyConfig
 from archivey.diagnostics import ArchiveEofContext, DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip.parser import (
     PlainHeader,
     materialize_archive,
     parse_header_block,

@@ -34,7 +34,7 @@ from archivey.internal.backends.rar_parser import (
     rar5_hash_key,
 )
 from archivey.internal.backends.rar_synthetic import solid_chain
-from archivey.internal.backends.sevenzip_aes import SevenZipKeyCache
+from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 from tests.corruption_util import raises_corruption_not_truncation
 

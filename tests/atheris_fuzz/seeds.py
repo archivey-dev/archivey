@@ -81,7 +81,7 @@ def _adversarial_seeds(*suffixes: str) -> list[bytes]:
 
 
 def sevenzip_seeds() -> list[bytes]:
-    from archivey.internal.backends.sevenzip_parser import MAGIC_7Z
+    from archivey.internal.backends.sevenzip.parser import MAGIC_7Z
 
     tiny = [
         b"",

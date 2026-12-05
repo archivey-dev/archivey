@@ -15,7 +15,7 @@ import pytest
 from archivey import open_archive
 from archivey.config import ArchiveyConfig, DecoderLimits
 from archivey.exceptions import ResourceLimitError
-from archivey.internal.backends.sevenzip_aes import SevenZipKeyCache
+from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.config import KeyDerivationBudget
 from tests.conftest import requires, requires_binary
 

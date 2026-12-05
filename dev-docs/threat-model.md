@@ -492,7 +492,7 @@ data its pass keeps for link targets beside it.
   KB per entry, released when the pass completes and held by the reader when it raises
   (the residual below).
 - 7z checks `max_members` while parsing, at `open_archive`
-  (`internal/backends/sevenzip_parser.py`, the `max_members` checks on folders, unpack
+  (`internal/backends/sevenzip/parser.py`, the `max_members` checks on folders, unpack
   streams, their sum and `num_files`). Member-scaled counts are also checked against the
   header buffer size (`CorruptionError`), because some counts (`NumUnpackStreams` with
   no sizes or CRCs) read no bytes per entry, and a count of 2^40 would otherwise allocate
@@ -504,7 +504,7 @@ data its pass keeps for link targets beside it.
   keep the same 64. A larger cap let a small header drive the planner and the nested
   decode streams into a raw `RecursionError`.
 - 7z decodes one encoded-header layer and raises `CorruptionError` if the result is
-  another encoded header (`internal/backends/sevenzip_parser.py`
+  another encoded header (`internal/backends/sevenzip/parser.py`
   `parse_decoded_header`); a COPY header that decodes to itself would otherwise loop.
   An encoded header must have exactly one folder, as in 7-Zip, and its unpack size is
   capped at `MAX_NEXT_HEADER_SIZE` (64 MiB) before any buffer is allocated.
@@ -770,7 +770,7 @@ built, on `open()` and `read()` as well as extraction. A 7z folder can hold seve
 decoders live at once: a BCJ2 folder runs all its branch decoders (three as 7-Zip writes
 it, four if a crafted folder codes `rc`), and the stages of a linear chain are stacked
 streams (`LZMA2 → Copy → LZMA2` keeps two dictionaries live). So for every folder with
-more than one such decoder, `internal/backends/sevenzip_pipeline.py`
+more than one such decoder, `internal/backends/sevenzip/pipeline.py`
 `open_folder_pipeline` checks their summed LZMA dictionaries, PPMd sizes and zstd windows
 against the same cap before building any. A zstd window is in the frame header, not the
 coder properties, so only the first frame's counts, and only when the zstd coder reads a
@@ -837,7 +837,7 @@ no password matches, which costs 4.4 s per member per candidate (0.013 s at the 
 2026-10-07; `2**27` from 2026-09-23) bounds summed declared rounds per open archive. `internal/config.py`
 `KeyDerivationBudget.spend` charges a cache miss before the derivation runs, since the
 derivation runs in `hashlib` and cannot be interrupted. The caches
-(`internal/backends/sevenzip_aes.py` `SevenZipKeyCache`, `rar_parser.py` `RarKdfCache`)
+(`internal/backends/sevenzip/aes.py` `SevenZipKeyCache`, `rar_parser.py` `RarKdfCache`)
 make an honest archive cost one or two derivations. RAR3 is charged its fixed `2**18`;
 makeself openssl's fixed 10 000 PBKDF2 rounds are charged per payload, salt and
 candidate, cached on the reader (`makeself_reader.py` `_derive`), because a crafted
