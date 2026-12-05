@@ -70,9 +70,10 @@ request's.
 After you post, the implementer fixes your findings, Opus approves the fixes, and only
 then the implementer puts your label back (the PR dashboard takes off a recheck label
 put on before Opus approved the fixes, and `--status` does not call it ready). You do
-that recheck in this same conversation, so it already has your first read. If this
-conversation is gone, a new one does the recheck by number (`$cold-review 1917`): the
-script hands it your earlier findings and the commit you last read.
+that recheck in this same conversation where the app allows it (step 2), so it already
+has your first read. Otherwise, or if this conversation is gone, a new one does it by
+number (`$cold-review 1917`): the script hands it your earlier findings and the commit
+you last read.
 
 1. Run `python3 scripts/review/batch_cold_review.py codex --status 1917` (your model,
    the pull request you posted on; name several if you posted on several). Each line
@@ -93,7 +94,8 @@ script hands it your earlier findings and the commit you last read.
        `0 * * * *`, capped at 72 runs. It lasts only as long as this conversation.
    - **Codex only, if the task cannot attach to this chat: a standalone scheduled
      task.** Create a scheduled task that starts a new chat on each run, every hour, in
-     this repository (local project or a worktree, either works). Use the same prompt
+     this repository, on a new worktree rather than the local project, so its job file
+     does not collide with a cold review the user starts by hand. Use the same prompt
      as below. A new chat loses your first read, but the script hands it your earlier
      findings and the commit you last read, which is what a recheck needs. Tell the user
      in one line that the watch runs as a standalone task they can see under Scheduled.
@@ -107,7 +109,8 @@ script hands it your earlier findings and the commit you last read.
    <date and time three days from now, UTC>, do nothing except end this scheduled task
    (or ask the user to delete it from Scheduled if you cannot)." Put every pull request
    you posted on in one follow-up, not one follow-up each.
-3. On each follow-up: in the main checkout, run `git fetch origin main` and
+3. On each follow-up: in the checkout this run started in (the main checkout, or the
+   standalone task's worktree), run `git fetch origin main` and
    `git checkout --detach origin/main`, then the same `--status` command. If the fetch
    or the GitHub read fails (no network or no sign-in in an unattended run), end the
    follow-up and tell the user in one line that the recheck of 1917 needs
@@ -115,11 +118,13 @@ script hands it your earlier findings and the commit you last read.
    - `wait`: do nothing and say nothing.
    - `ready`: recheck it, steps 1 to 4 of "Reviewing one pull request", running
      `python3 scripts/review/batch_cold_review.py codex --next --only-ready 1917` in
-     step 1. `--only-ready` checks again and skips it if it is no longer ready. The
-     script gives you your earlier findings and the commits since your last read:
-     check each finding against the new head, then read the fix diff for regressions.
-     If the fixes changed the design or most of the pull request, review the whole
-     diff again instead. If two are `ready`, do them one after the other.
+     step 1. If `--next` refuses because another job is open, do nothing this run and
+     try again next hour; never remove the other job's file. `--only-ready` checks again
+     and skips it if it is no longer ready. The script gives you your earlier findings
+     and the commits since your last read: check each finding against the new head, then
+     read the fix diff for regressions. If the fixes changed the design or most of the
+     pull request, review the whole diff again instead. If two are `ready`, do them one
+     after the other.
    - `stop`: drop it from the follow-up and tell the user in one line why.
    End the follow-up (delete the scheduled task, or cancel the schedule) when no
    pull request is left to watch, or when three days pass with every one of them still

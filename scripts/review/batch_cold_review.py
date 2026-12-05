@@ -12,9 +12,10 @@ Inside a Codex or Antigravity conversation, with no CLI to start, the agent runs
 two halves itself: `--next` checks out the next pull request and prints the prompt,
 and `--post` posts the result. `cold_review_paste_prompt.md` is what the maintainer
 pastes, and the PR dashboard shows it under its "Cold review queue".
-`--status N` then tells the same conversation whether its recheck of pull request N
-is `ready` (the ready label is back), to `wait` for, or over (`stop`), so it can watch
-for the label and recheck itself (`.agents/skills/cold-review/SKILL.md`).
+`--status N` then tells the conversation (or scheduled task) watching pull request N
+whether its recheck is `ready` (the ready label is back), to `wait` for, or over
+(`stop`), so it can watch for the label and recheck itself
+(`.agents/skills/cold-review/SKILL.md`).
 
 Each pull request gets a clean slate: its own detached git worktree at the head commit,
 and a new non-interactive agent process (`codex exec --ephemeral`, `agy -p`), so
