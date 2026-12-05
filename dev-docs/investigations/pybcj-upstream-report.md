@@ -221,18 +221,18 @@ so the rows say where a `pybcj` stage was built at all, not only where 2 GiB was
 | `BCJ` + `Copy` | the member's unpack size | yes |
 | `BCJ` + `LZMA2` | *(none built)* | **no** |
 
-`BCJ` + `LZMA2` was exempt because `sevenzip_pipeline._plan_lzma_family` folds the branch
-filter into one liblzma chain there (`[FILTER_X86, FILTER_LZMA2]`). Confirmed at full size:
-the same 2.1 GiB payload written with `7z a -m0=BCJ -m1=LZMA2` read back through archivey
-in 28 s to a SHA-256 matching the source. The other pairs staged BCJ separately: LZMA1
-because of the BPO-21872 truncation `formats/7z.md` §2.3 documents, the rest because
-liblzma will not run a raw chain whose only filter is a BCJ
+`BCJ` + `LZMA2` was exempt because `sevenzip.pipeline._plan_lzma_family` folds the
+branch filter into one liblzma chain there (`[FILTER_X86, FILTER_LZMA2]`). Confirmed at
+full size: the same 2.1 GiB payload written with `7z a -m0=BCJ -m1=LZMA2` read back
+through archivey in 28 s to a SHA-256 matching the source. The other pairs staged BCJ
+separately: LZMA1 because of the BPO-21872 truncation `formats/7z.md` §2.3 documents,
+the rest because liblzma will not run a raw chain whose only filter is a BCJ
 (`lzma.LZMADecompressor(FORMAT_RAW, [{"id": FILTER_X86}])` raises
 `LZMAError: Invalid or unsupported options`).
 
 With `pybcj`, `reader.open(member)` on a 2 GiB-plus member raised the builtin
-`OverflowError` from `sevenzip_pipeline.open_folder_pipeline` → `_execute_stage`, before a
-byte was read; listing worked. `OverflowError` is not an `ArchiveyError`, and
+`OverflowError` from `sevenzip.pipeline.open_folder_pipeline` → `_execute_stage`, before
+a byte was read; listing worked. `OverflowError` is not an `ArchiveyError`, and
 `SevenZipReader._translate_exception` maps only `EOFError`, so `except ArchiveyError`
 missed a failure on a valid archive. A crafted archive reaches the same call more cheaply,
 since a header may declare a multi-GiB unpack size behind a few hundred bytes of pack

@@ -59,7 +59,7 @@ extension — and the uncued one runs last but for the extension. Both report `P
 with `detected_by="sfx_scan"` and a `payload_offset`.
 
 `SFX_MAX` is shared by four call sites on purpose: the detector, `rar_parser`'s own scan,
-`sevenzip_parser`'s, and the forward ZIP walk's (`zip_local_walk`, for a ZIP read from a
+`sevenzip.parser`'s, and the forward ZIP walk's (`zip_local_walk`, for a ZIP read from a
 stream it cannot seek). The walk keeps its own scan loop because it must put back every
 byte after the header it finds, which `scan_for_magic` does not return; it uses the same
 window, `VALIDATOR_PEEK_MAX` allowance and validator. Separate bounds drift, and a stub the RAR parser accepts but
