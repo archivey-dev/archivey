@@ -194,7 +194,7 @@ def unrar_refusal() -> str | None:
     RAR data with ``rar_decompressor="unrar"`` needs exactly what it accepts.
     """
     from archivey.exceptions import PackageNotInstalledError
-    from archivey.internal.backends.rar_unrar import find_rarlab_unrar
+    from archivey.internal.backends.rar.unrar import find_rarlab_unrar
 
     try:
         find_rarlab_unrar()
@@ -211,7 +211,7 @@ def unrar_cli_refusal() -> str | None:
     :func:`unrar_refusal` alone is not enough: it also accepts ``rar`` 6.0+ when
     ``unrar`` is missing or a lookalike, and the test would then run the wrong program.
     """
-    from archivey.internal.backends.rar_unrar import find_rarlab_unrar
+    from archivey.internal.backends.rar.unrar import find_rarlab_unrar
 
     on_path = shutil.which("unrar")
     if on_path is None:
@@ -291,7 +291,7 @@ def unrar_reads_from_pipes() -> bool:
     """Whether archivey reads a RAR archive from a non-seekable source here: that takes
     RARLAB ``unrar`` 7.00 or later (``RarForwardReader``)."""
     from archivey.exceptions import ArchiveyError
-    from archivey.internal.backends.rar_unrar import unrar_reads_rolling_volumes
+    from archivey.internal.backends.rar.unrar import unrar_reads_rolling_volumes
 
     try:
         return unrar_reads_rolling_volumes()
@@ -499,7 +499,7 @@ def _put_winrar_on_path() -> None:
     then skip or fail its RAR data tests; with the folder on ``PATH`` they run as on a
     machine where ``unrar`` is installed there. Child processes inherit it too.
     """
-    from archivey.internal.backends.rar_unrar import winrar_install_candidates
+    from archivey.internal.backends.rar.unrar import winrar_install_candidates
 
     folders = dict.fromkeys(os.path.dirname(p) for p in winrar_install_candidates())
     if folders:
@@ -521,7 +521,7 @@ def _no_winrar_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
 
     The fallback's own tests restore it with ``monkeypatch.setattr``.
     """
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
 
     monkeypatch.setattr(rar_unrar, "winrar_install_candidates", list)
 
@@ -642,7 +642,7 @@ def unrar_mask_route(monkeypatch: pytest.MonkeyPatch) -> None:
     for a stream source. The tests of that route and of the whole-archive copy use
     this, since no small fixture has such a member.
     """
-    from archivey.internal.backends.rar_reader import RarReader
+    from archivey.internal.backends.rar.reader import RarReader
 
     monkeypatch.setattr(RarReader, "_synthetic_entry", lambda self, *args: None)
     monkeypatch.setattr(RarReader, "_nonsolid_pass_batches", lambda self: [])
@@ -650,8 +650,8 @@ def unrar_mask_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def no_rolling_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read RAR as an ``unrar`` older than rolling volumes (``rar_rolling``) does:
+    """Read RAR as an ``unrar`` older than rolling volumes (``rar.rolling``) does:
     a stream source's large member and solid pass are copied whole."""
-    from archivey.internal.backends.rar_reader import RarReader
+    from archivey.internal.backends.rar.reader import RarReader
 
     monkeypatch.setattr(RarReader, "_rolling_ok", lambda self: False)

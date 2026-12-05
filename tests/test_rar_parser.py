@@ -20,7 +20,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.parser import (
     RarKdfCache,
     _check_rar5_password,
     _HeaderDecryptStream,
@@ -33,7 +33,7 @@ from archivey.internal.backends.rar_parser import (
     rar5_data_key,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar_synthetic import solid_chain
+from archivey.internal.backends.rar.synthetic import solid_chain
 from archivey.internal.backends.sevenzip_aes import SevenZipKeyCache
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 from tests.corruption_util import raises_corruption_not_truncation
@@ -239,7 +239,7 @@ def test_encrypted_header_plaintext_tell_breaks_the_walk(
     the file, so the walk lists file1.txt and reports a cut in the header that starts at
     byte 114.
     """
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import parser as rar_parser
 
     orig_tell = rar_parser._HeaderDecryptStream.tell
 
@@ -317,7 +317,7 @@ _TINYVOL_HP = [f"tinyvol_hp.part{n}.rar" for n in range(1, 5)]
 
 def _count_rar5_derivations(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Record the round count of every RAR5 PBKDF2 the parser runs."""
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import parser as rar_parser
 
     rounds: list[int] = []
     real = rar_parser.pbkdf2_hmac
@@ -369,7 +369,7 @@ def test_kdf_cache_carries_header_keys_between_parses(
     The reader parses once per password candidate, and a caller that passes its
     own cache shares header keys with its member reads.
     """
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import parser as rar_parser
 
     rounds = _count_rar5_derivations(monkeypatch)
     rar3_calls: list[bytes] = []

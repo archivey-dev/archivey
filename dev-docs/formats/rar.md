@@ -380,7 +380,7 @@ last member and a damaged MAIN header are unchanged (the end block rule above, a
 `CorruptionError` at open).
 
 *From a pipe* (maintainer, 2026-11-21). The forward source keeps its last 4 MiB for a
-seek back (`rar_forward.KEEP_BYTES`), so a pipe follows a damaged header exactly as a
+seek back (`rar.forward.KEEP_BYTES`), so a pipe follows a damaged header exactly as a
 file does while the damaged member's data and the confirming header fit in that. A
 longer check stops the walk at the damaged header, and the error says a file would go
 on past it (`_forward_hold_note`). Nothing unconfirmed is listed from a pipe.
@@ -599,8 +599,9 @@ the scan needles for a prefixed archive, deliberately rather than their shared
 `Rar!\x1a\x07` prefix: matching each id separately resolves RAR4 vs RAR5 at the
 hit instead of re-reading to disambiguate.
 
-The hit validator (`internal/backends/rar_detect.py`) is the **main header that follows the marker**,
-and it is checksummed, which makes it a stronger validator than ZIP's field-range checks:
+The hit validator (`internal/backends/rar/detect.py`) is the **main header that follows
+the marker**, and it is checksummed, which makes it a stronger validator than ZIP's
+field-range checks:
 
 - **RAR5** — read the first block's declared length (capped at 64 KiB for identity, well
   under the parser's 2 MiB header cap), verify its CRC32, then require the block type to be
@@ -614,7 +615,7 @@ Everything else about finding an archive behind a stub — the cue tiers, the 2 
 `SFX_MAX`, why validation is the correctness gate and the cue only a cost gate — is shared
 and lives on [`topics/prefixed-archives.md`](../topics/prefixed-archives.md). RAR's own
 residue is the two-needle choice above, the CRC-checked validator, and the fact that
-`SFX_MAX` is shared with `rar_parser`'s *own* stub scan so the parser and the detector
+`SFX_MAX` is shared with `rar.parser`'s *own* stub scan so the parser and the detector
 cannot disagree about how far to look.
 
 A self-extracting **and** split RAR set (`rv.part1.sfx`, `rv.part2.rar`, …) is joined
@@ -627,7 +628,7 @@ is still not an old-scheme set; stub-follow owns that shape.
 
 ### 2.2 Open and list
 
-`rar_parser.py` parses RAR5 `QO` copies then walks, skipping FILE headers already
+`rar/parser.py` parses RAR5 `QO` copies then walks, skipping FILE headers already
 in the map; no `unrar`, no `rarfile`. `reader.get()` and name lookup are served
 from that table. FILE headers QO omitted are parsed. §1.1.
 
@@ -949,7 +950,7 @@ solid or not) returns the source's bytes, verified by the source's digest; `unra
 no member names and `unar` emit nothing for a copy, so the copy has no place in a solid
 pass's pipe. A solid pass (`stream_members()`, extraction) keeps each source a later copy
 reads as its pipe passes it, read by the caller or not, and serves the copies from that
-(`rar_copy_sources.py`): a named open of the source would decode the solid stream again
+(`rar/copy_sources.py`): a named open of the source would decode the solid stream again
 from its start, so fifty copies of a 1 KiB file behind 100 MiB of solid data decoded
 about 5 GiB in 51 decompressor runs, and now decode 100 MiB in one. Up to 8 MiB per pass
 is kept in memory (a tuning constant, not a caller limit) and the rest in a temporary
@@ -1256,13 +1257,13 @@ reimplemented, and the UnRAR licence forbids using its source to try.
 ### 2.6 From a non-seekable source
 
 `RarReadBackend.open_read` hands a source that cannot seek to `RarForwardReader`
-(`internal/backends/rar_forward_reader.py`); only `streaming=True` gets there. It reuses
+(`internal/backends/rar/forward_reader.py`); only `streaming=True` gets there. It reuses
 the seekable reader's member building, verification and solid-pass demultiplexing
 (`_drive_solid_pass`), and replaces the open and the data path:
 
 - **The walk is the same code.** `_Rar5Walk.walk()` and `_Rar3Walk.walk()` are
   generators that yield each FILE member before its data is skipped; `run()` drains them
-  for the seekable parse. The source is `ForwardSource` (`rar_forward.py`): a seek
+  for the seekable parse. The source is `ForwardSource` (`rar/forward.py`): a seek
   forward reads and drops, a seek back lands in the last 4 MiB read, anything else
   raises. Every committed fixture is walked from a pipe in `tests/test_rar_forward.py`
   against the seekable walk.
@@ -1271,7 +1272,7 @@ the seekable reader's member building, verification and solid-pass demultiplexin
   candidates is found by starting the walk again, in the bytes the source still holds. A
   volume of a set, `unar`, and a missing or older `unrar` are refused with
   `StreamNotSeekableError`.
-- **One `unrar` run per pass, fed rolling volumes** (§2.3, `rar_rolling.py`). Volume 1
+- **One `unrar` run per pass, fed rolling volumes** (§2.3, `rar/rolling.py`). Volume 1
   is written on the caller's thread; `unrar` starts on the first member read, or when
   the listing needs a member past volume 1. From then on the feeder thread writes the
   volumes, and the walk runs on it. A member is queued to the caller once the walk has
@@ -1333,7 +1334,7 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 ### 2.7 Salvage mode
 
 `open_archive(salvage=True)` (`openspec/changes/salvage-rar-search/design.md`). Where
-the walk stops on damage, `rar_search` searches forward through the shared driver
+the walk stops on damage, `rar.search` searches forward through the shared driver
 (`internal/salvage.search_forward`) and the walk reads on from the header it finds.
 
 - **Finders.** RAR5: a header that passes its CRC-32. Headers over 4 KiB get their CRC
@@ -1404,7 +1405,7 @@ no longer holds for `unar`. Measurements and the reasons are in
 [`alternative-rar-decompressors.md`](../investigations/alternative-rar-decompressors.md)
 §2026-09-26 measurements, and the upstream defect in
 [`known-issues.md`](../known-issues.md) §MacPaw `unar`; the process layer is
-`internal/external/`, the RAR policy `internal/backends/rar_unar.py`. CI's macOS leg now
+`internal/external/`, the RAR policy `internal/backends/rar/unar.py`. CI's macOS leg now
 runs the fixture parity test against the Homebrew bottle. The upstream report is still
 not filed. The rest of this paragraph is the 2026-09-01 reasoning.
 
@@ -1752,7 +1753,7 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
     alone (§2.3), so only the target's own count applies.
   - **Not counted.** A stored member, a directory, and a RAR5 redirect (hardlink, file
     copy, symlink), which carry no data to decode (`uses_no_dictionary` in
-    `rar_unar.py`; stored headers from `rar -m0` declare 0 anyway). They add nothing to
+    `rar/unar.py`; stored headers from `rar -m0` declare 0 anyway). They add nothing to
     the window or the decoded bytes. A RAR3 symlink does count: its target is compressed
     data. A compressed RAR 1.5-4 comment, which `unrar` or `unar` decodes at open:
     RAR3/4 dictionaries top out at 4 MiB (the 3-bit field over a 64 KiB base), and
@@ -1801,8 +1802,9 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
     refusal (exit 2, "No files to extract") would need mapping to
     `ResourceLimitError`.
 
-  Code: `RarMemberInfo.dictionary_size` (parser), `unar_dictionary_costs` (`rar_unar.py`),
-  `_unrar_dictionary_costs` and `RarReader._check_dictionary_memory` (`rar_reader.py`).
+  Code: `RarMemberInfo.dictionary_size` (parser), `unar_dictionary_costs`
+  (`rar/unar.py`), `_unrar_dictionary_costs` and `RarReader._check_dictionary_memory`
+  (`rar/reader.py`).
 
 - **Settled (0.4.0): the glob-concatenation refusal.** No read builds a mask that selects
   other members, so there is no concatenation to refuse; the refusal and its config flag
@@ -1811,14 +1813,14 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
 
 - **Settled (0.4.0): the stream-source copy is small.** A read copies the member's
   packed bytes (nonsolid) or its solid stream up to the member into a synthetic archive
-  with placeholder names (`internal/backends/rar_synthetic.py`); a pass copies batches
+  with placeholder names (`internal/backends/rar/synthetic.py`); a pass copies batches
   or runs of streams, and the whole archive only in the fallbacks §2.3 lists. Every copy
   is charged to `SpoolLimits.max_bytes`. Design and measurements:
   `openspec/changes/archive/2026-11-27-rar-synthetic-archives` (PR 1151). With `unrar`
   7.00 or later, the copies that would be whole (over 64 MiB, a member or solid chain
   the limit has no room for, a stream-source solid pass of several runs or whose whole
   copy does not fit) are written as rolling volumes instead
-  (`internal/backends/rar_rolling.py`): `unrar -vp` prompts before each next volume and
+  (`internal/backends/rar/rolling.py`): `unrar -vp` prompts before each next volume and
   holds none open at the prompt, so one volume is on disk at a time. A non-last part
   carries no checksum (`MergeArchive` checks a part only against one its header holds),
   every part is at least a quarter of a volume (one decoder read takes bytes from one
@@ -1979,10 +1981,11 @@ need `-qo+` or live AUTO; the gap and what would close it are in
   [`access-mode-and-cost`](../../openspec/specs/access-mode-and-cost/spec.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
   [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
-- Code: `internal/backends/rar_parser.py` (headers, both generations, volumes, header
-  crypto) · `rar_reader.py` (member mapping, solid demux, temp materialization, exit
-  mapping) · `rar_unrar.py` (binary discovery, argv construction) · `internal/backends/rar_detect.py`
-  (SFX hit validator) · `internal/volumes.py` (sibling discovery, shared with 7z and ZIP)
+- Code: `internal/backends/rar/parser.py` (headers, both generations, volumes, header
+  crypto) · `rar/reader.py` (member mapping, solid demux, temp materialization, exit
+  mapping) · `rar/unrar.py` (binary discovery, argv construction) ·
+  `internal/backends/rar/detect.py` (SFX hit validator) · `internal/volumes.py` (sibling
+  discovery, shared with 7z and ZIP)
 - Decisions: ADR [0002](../decisions/0002-native-rar-metadata-unrar-data.md) (native
   metadata, `unrar` data) · ADR [0016](../decisions/0016-committed-rar-corpus-fixtures.md)
   (committed corpus fixtures) · ADR [0003](../decisions/0003-member-streams-opt-in.md)

@@ -33,6 +33,7 @@ from archivey.internal.streams.archive_stream import (
     compose_translators,
     raise_translated,
 )
+from archivey.internal.streams.codecs import core_handler
 from archivey.internal.streams.codecs.base import (
     _DEFAULT_PARAMS,
     AnyStreamFormat,
@@ -62,7 +63,6 @@ from archivey.internal.streams.codecs.ppmd_codec import PpmdCodec
 from archivey.internal.streams.codecs.snappy_codec import SnappyCodec
 from archivey.internal.streams.codecs.stored_codec import StoredCodec
 from archivey.internal.streams.codecs.text_codecs import Base64Codec, UuCodec
-from archivey.internal.streams.codecs.unix_compress_codec import UnixCompressCodec
 from archivey.internal.streams.codecs.zip_legacy_codec import (
     DclImplodeCodec,
     ImplodeCodec,
@@ -113,7 +113,7 @@ _STREAM_CODECS: list[StreamCodec] = [
     ZstdCodec(),
     Lz4Codec(),
     BrotliCodec(),
-    UnixCompressCodec(),
+    core_handler.unix_compress(),
     PpmdCodec(),
     Deflate64Codec(),
     ShrinkCodec(),

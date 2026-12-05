@@ -1,7 +1,7 @@
 """RAR policy for the ``unar`` data path: what ``unar`` may read, and where its bytes land.
 
 The process layer is :mod:`archivey.internal.external.unar` and knows nothing about RAR.
-This module holds the RAR facts that decide how :mod:`.rar_reader` uses it, all taken
+This module holds the RAR facts that decide how :mod:`.reader` uses it, all taken
 from the native parse before any process starts:
 
 - **Entry indexes.** ``unar -i`` addresses an entry by its position in ``lsar``'s list,
@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.parser import (
     RarArchive,
     RarMemberInfo,
     walked_members,

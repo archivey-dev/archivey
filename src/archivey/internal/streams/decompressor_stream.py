@@ -1709,6 +1709,14 @@ class DecompressorStream(ReadOnlyIOStream):
         (``codecs.segments``)."""
         return getattr(self._decoder, "damaged_unit_bit", None)
 
+    def damaged_unit_offset(self) -> int | None:
+        """With :meth:`damaged_unit_bit`, the offset in this stream's output where
+        the unit that failed starts, when the decoder knows it (an xz block, from
+        the blocks walked before it); ``None`` otherwise. Salvage turns it into a
+        segment's known decoded offset when the stream's structure gives the failed
+        unit's size (``codecs.segments``)."""
+        return getattr(self._decoder, "damaged_unit_offset", None)
+
     def _frames_unchecked_now(self) -> bool:
         """Whether a frame seen so far carries no check (``find_frame_watch``)."""
         if self._frame_checks.unchecked:

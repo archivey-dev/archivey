@@ -12,6 +12,9 @@ Inside a Codex or Antigravity conversation, with no CLI to start, the agent runs
 two halves itself: `--next` checks out the next pull request and prints the prompt,
 and `--post` posts the result. `cold_review_paste_prompt.md` is what the maintainer
 pastes, and the PR dashboard shows it under its "Cold review queue".
+`--status N` then tells the same conversation whether its recheck of pull request N
+is `ready` (the ready label is back), to `wait` for, or over (`stop`), so it can watch
+for the label and recheck itself (`.agents/skills/cold-review/SKILL.md`).
 
 Each pull request gets a clean slate: its own detached git worktree at the head commit,
 and a new non-interactive agent process (`codex exec --ephemeral`, `agy -p`), so
@@ -31,8 +34,9 @@ carries a `MARKER` naming the model and the commit it read.
 `--auto` and `--next` pick the pull requests that carry the model's `READY_LABEL`
 (`cold-review: codex`, `cold-review: antigravity`), which the implementer puts on when
 the head is ready for that model's round (`address-review-findings` §7). As guards
-(`select_reason`): open and not a draft, `risk: deep`, `ok:opus` on, an Opus approval
-newer than the model's last review, the proof pass done, no second model's `ok:` label
+(`select_reason`): open and not a draft, `risk: deep`, `ok:opus` on, the latest Opus
+round approving and newer than the model's last review (for a recheck, the label put on
+after that approval), the proof pass done, no second model's `ok:` label
 yet, no `second-model: waived` or sweep label, nothing that says the code is still
 moving (`review` label, `needs-decision`), and fewer than `MAX_ROUNDS` rounds by this
 model. Oldest first, so a stack's base goes before its children.
@@ -80,6 +84,7 @@ SWEPT_LABEL = "second-model: swept"
 NOT_READY_LABELS = ("review", "needs-decision", "no-review")
 PROOF_HEADING = "## Proof pass"
 _OPUS_APPROVING_ROUND = re.compile(r"^## Round \d+ · ✅[^\n]*\n+\*\*Claude Code\*\*")
+_OPUS_ROUND = re.compile(r"^## Round \d+ · [^\n]*\n+\*\*Claude Code\*\*")
 #: A model's first cold read and the two rechecks `dev-docs/review-loop.md` allows.
 MAX_ROUNDS = 3
 #: The label the implementer puts on when a pull request's head is ready for this
@@ -219,26 +224,23 @@ def fork_reason(pr: dict) -> str | None:
     return f"head is in {repo or 'a deleted fork'}, not {REPO}"
 
 
-def opus_approved_since(reviews: list[dict], reviewer: Reviewer) -> bool:
-    """Whether an approving Opus loop round came after this model's latest review.
-
-    After a second model's findings the fixes go through the Opus loop before its
-    recheck (`dev-docs/review-loop.md`, step 5), and `ok:opus` stays on through a push
-    of fixes until the next round closes, so the label alone does not show it. A head
-    that only adds a conditional approval's fixes needs no new round, so the check is
-    by order, not by commit."""
-    own = re.compile(rf"^## Round \d+ · [^\n]*\n+\*\*{reviewer.name}\*\*")
-    opus_at = max(
-        (
-            r.get("submitted_at") or ""
-            for r in reviews
-            if _OPUS_APPROVING_ROUND.match(r.get("body") or "")
-        ),
-        default=None,
+def opus_approved_at(reviews: list[dict]) -> str:
+    """When the loop's latest Opus round was posted, if it approved (conditional
+    included); else ``""``. For a recheck's label, `select_reason` uses the loop's
+    closing comment instead (`closing_round_at`), as the PR dashboard does."""
+    rounds = sorted(
+        (r.get("submitted_at") or "", r.get("body") or "")
+        for r in reviews
+        if _OPUS_ROUND.match(r.get("body") or "")
     )
-    if opus_at is None:
-        return False
-    own_at = max(
+    if not rounds or not _OPUS_APPROVING_ROUND.match(rounds[-1][1]):
+        return ""
+    return rounds[-1][0]
+
+
+def own_last_review_at(reviews: list[dict], reviewer: Reviewer) -> str:
+    own = re.compile(rf"^## Round \d+ · [^\n]*\n+\*\*{reviewer.name}\*\*")
+    return max(
         (
             r.get("submitted_at") or ""
             for r in reviews
@@ -246,11 +248,81 @@ def opus_approved_since(reviews: list[dict], reviewer: Reviewer) -> bool:
         ),
         default="",
     )
-    return opus_at > own_at
 
 
-def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
-    """Why `--auto` leaves this pull request out, or ``None`` to review it."""
+def opus_approved_since(reviews: list[dict], reviewer: Reviewer) -> bool:
+    """Whether the loop's latest Opus round approved, after this model's latest review.
+
+    After a second model's findings the fixes go through the Opus loop before its
+    recheck (`dev-docs/review-loop.md`, step 5), and `ok:opus` stays on through a push
+    of fixes until the next round closes, so the label alone does not show it. A head
+    that only adds a conditional approval's fixes needs no new round, so the check is
+    by order, not by commit."""
+    approved = opus_approved_at(reviews)
+    return bool(approved) and approved > own_last_review_at(reviews, reviewer)
+
+
+#: The review loop's closing comment (`review_loop_gate.py`), which the PR dashboard
+#: reads for when Opus approved. GraphQL drops the `[bot]` that REST shows.
+ROUND_MARKER = "<!-- archivey-review-round "
+WORKFLOW_AUTHORS = frozenset({"github-actions[bot]", "github-actions"})
+APPROVING_ROUND = frozenset({"clean", "approved", "conditional"})
+_FIELD = re.compile(r"(\w+)=(\S+)")
+
+
+def closing_round_at(comments: list[dict]) -> str:
+    """When the loop's last round closed, if it approved (conditional included); else
+    ``""``. The same marker and rule as the PR dashboard's `_opus_approved_at`, so the
+    watcher and the dashboard accept the same recheck labels."""
+    rounds = []
+    for c in comments:
+        if (c.get("user") or {}).get("login") not in WORKFLOW_AUTHORS:
+            continue
+        line = (c.get("body") or "").split("\n", 1)[0]
+        if line.startswith(ROUND_MARKER):
+            fields = dict(_FIELD.findall(line))
+            if fields.get("n", "").isdigit():
+                rounds.append((int(fields["n"]), c.get("created_at") or "", fields))
+    if not rounds:
+        return ""
+    _, at, fields = max(rounds, key=lambda r: r[0])
+    return at if fields.get("verdict", "").rstrip("->") in APPROVING_ROUND else ""
+
+
+def recheck_times(number: int, model: str) -> tuple[str, str]:
+    """``(label_at, closed_at)`` for `select_reason`, read from GitHub."""
+    comments = gh_pages(f"repos/{REPO}/issues/{number}/comments")
+    return ready_label_time(number, model), closing_round_at(comments)
+
+
+def ready_label_time(number: int, model: str) -> str:
+    """When the model's `READY_LABEL` last went on, from the issue's events."""
+    label = ready_label(model)
+    return max(
+        (
+            ev.get("created_at") or ""
+            for ev in gh_pages(f"repos/{REPO}/issues/{number}/events")
+            if ev.get("event") == "labeled"
+            and (ev.get("label") or {}).get("name") == label
+        ),
+        default="",
+    )
+
+
+def select_reason(
+    pr: dict,
+    reviews: list[dict],
+    model: str,
+    label_at: str | None = None,
+    closed_at: str | None = None,
+) -> str | None:
+    """Why `--auto` leaves this pull request out, or ``None`` to review it.
+
+    For a recheck, `label_at` (when the ready label went on) and `closed_at` (when the
+    loop's approving round closed, `closing_round_at`) apply the PR dashboard's rule:
+    the round closed after the model's review, and the label went on after that. A
+    time read and found missing (``""``) waits. ``None`` means not read (unit tests,
+    and the review's own time stands in for `closed_at`)."""
     if reason := fork_reason(pr):
         return reason
     labels = {lb["name"] for lb in pr.get("labels", [])}
@@ -259,10 +331,10 @@ def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
         return "draft"
     if "never merge" in title.lower() or "do not merge" in title.lower():
         return "never merges"
-    if ready_label(model) not in labels:
-        return f"no {ready_label(model)} label"
     if "risk: deep" not in labels:
         return "not deep"
+    if ready_label(model) not in labels:
+        return f"no {ready_label(model)} label"
     if WAIVER_LABEL in labels:
         return "second model waived"
     if SWEEP_LABEL in labels:
@@ -277,6 +349,15 @@ def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
         return "no ok:opus yet"
     if not opus_approved_since(reviews, REVIEWERS[model]):
         return f"Opus has not approved since {model}'s last review"
+    own_at = own_last_review_at(reviews, REVIEWERS[model])
+    if own_at:
+        approved = opus_approved_at(reviews) if closed_at is None else closed_at
+        if not approved or approved <= own_at:
+            return f"Opus has not approved since {model}'s last review"
+        if label_at == "":
+            return f"cannot tell when {ready_label(model)} went on"
+        if label_at is not None and label_at < approved:
+            return f"{ready_label(model)} went on before Opus approved"
     if not any((r.get("body") or "").startswith(PROOF_HEADING) for r in reviews):
         return "no proof pass yet"
     if already_reviewed(reviews, model, pr["head"]["sha"]):
@@ -284,6 +365,53 @@ def select_reason(pr: dict, reviews: list[dict], model: str) -> str | None:
     if round_number(reviews, REVIEWERS[model]) > MAX_ROUNDS:
         return f"{model} rechecks spent; the maintainer decides"
     return None
+
+
+def watch_state(
+    pr: dict,
+    reviews: list[dict],
+    model: str,
+    label_at: str | None = None,
+    closed_at: str | None = None,
+) -> tuple[str, str]:
+    """`--status`: what a conversation that posted this model's review does next.
+
+    ``ready``: the ready label is back and the head is ready for the recheck. ``wait``:
+    not yet (the implementer is still fixing, or Opus has not approved the fixes).
+    ``stop``: no more rounds of this model will be picked, so stop watching.
+    """
+    if pr.get("state", "open") != "open":
+        return "stop", "merged" if pr.get("merged_at") else "closed"
+    labels = {lb["name"] for lb in pr.get("labels", [])}
+    if reason := fork_reason(pr):
+        return "stop", reason
+    if round_number(reviews, REVIEWERS[model]) > MAX_ROUNDS:
+        return "stop", f"{model} rechecks spent; the maintainer decides"
+    if WAIVER_LABEL in labels:
+        return "stop", "second model waived"
+    if SWEEP_LABEL in labels:
+        return "stop", "left to the feature sweep"
+    if SWEPT_LABEL in labels:
+        return "stop", "already read at the sweep"
+    if found := labels & set(SECOND_MODEL_LABELS):
+        return "stop", f"already has {', '.join(sorted(found))}"
+    if reason := select_reason(pr, reviews, model, label_at, closed_at):
+        # These do not clear up by waiting for the label.
+        return ("stop" if reason in ("not deep", "never merges") else "wait"), reason
+    return "ready", f"round {round_number(reviews, REVIEWERS[model])} of {MAX_ROUNDS}"
+
+
+def status(reviewer: Reviewer, prs: list[int]) -> int:
+    """Print `#N: ready|wait|stop: reason` per pull request."""
+    for number in prs:
+        pr = gh_json(f"repos/{REPO}/pulls/{number}")
+        assert isinstance(pr, dict)
+        reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{number}/reviews"))
+        state, reason = watch_state(
+            pr, reviews, reviewer.key, *recheck_times(number, reviewer.key)
+        )
+        print(f"#{number}: {state}: {reason}")
+    return 0
 
 
 # --- Diff anchors -------------------------------------------------------------------
@@ -607,15 +735,25 @@ def own_history(
 
 
 def prepare(
-    number: int, reviewer: Reviewer, workdir: str | None
+    number: int, reviewer: Reviewer, workdir: str | None, *, only_ready: bool = False
 ) -> tuple[Job | None, str]:
-    """Check the pull request out into a new worktree, or say why it is skipped."""
+    """Check the pull request out into a new worktree, or say why it is skipped.
+
+    `only_ready` (`--only-ready`, a watcher's scheduled recheck): skip it unless
+    `watch_state` says ``ready`` now. Without it a number is reviewed as asked, which is
+    how the maintainer runs a fourth round."""
     pr = gh_json(f"repos/{REPO}/pulls/{number}")
     assert isinstance(pr, dict)
     head = pr["head"]["sha"]
     if reason := fork_reason(pr):
         return None, f"{reason}; skipped, since the agent would run its code here"
     reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{number}/reviews"))
+    if only_ready:
+        state, reason = watch_state(
+            pr, reviews, reviewer.key, *recheck_times(number, reviewer.key)
+        )
+        if state != "ready":
+            return None, f"{state}: {reason}; skipped"
     if already_reviewed(reviews, reviewer.key, head):
         return None, f"{reviewer.key} already reviewed {head[:8]}, skipped"
     root = Path(git("rev-parse", "--show-toplevel").strip())
@@ -799,7 +937,9 @@ def open_job_note(root: Path, reviewer: Reviewer) -> str | None:
     )
 
 
-def next_job(reviewer: Reviewer, prs: list[int], workdir: str | None) -> int:
+def next_job(
+    reviewer: Reviewer, prs: list[int], workdir: str | None, only_ready: bool = False
+) -> int:
     """`--next`: check out the first pull request that needs this model and print the
     review prompt, with the `--post` command to run at the end."""
     root = Path(git("rev-parse", "--show-toplevel").strip())
@@ -808,7 +948,7 @@ def next_job(reviewer: Reviewer, prs: list[int], workdir: str | None) -> int:
         return 2
     candidates = prs or auto_select(reviewer.key, quiet=True)
     for number in candidates:
-        job, note = prepare(number, reviewer, workdir)
+        job, note = prepare(number, reviewer, workdir, only_ready=only_ready)
         if job is None:
             print(f"#{number}: {note}", file=sys.stderr)
             continue
@@ -865,7 +1005,7 @@ def auto_select(model: str, *, quiet: bool = False) -> list[int]:
                 print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
             continue
         reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{pr['number']}/reviews"))
-        reason = select_reason(pr, reviews, model)
+        reason = select_reason(pr, reviews, model, *recheck_times(pr["number"], model))
         if not quiet:
             print(f"#{pr['number']}: {reason or 'to review'} · {pr['title'][:70]}")
         if reason is None:
@@ -912,10 +1052,24 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="inside an agent: post the result of the review --next started",
     )
+    ap.add_argument(
+        "--only-ready",
+        action="store_true",
+        help="with --next: skip a pull request that --status would not call ready",
+    )
+    ap.add_argument(
+        "--status",
+        nargs="+",
+        type=int,
+        metavar="PR",
+        help="after posting: is the recheck of these pull requests ready, waiting or over",
+    )
     args = ap.parse_args(argv)
     reviewer = REVIEWERS[args.reviewer]
+    if args.status:
+        return status(reviewer, args.status)
     if args.next:
-        return next_job(reviewer, list(args.prs), args.workdir)
+        return next_job(reviewer, list(args.prs), args.workdir, args.only_ready)
     if args.post:
         return post_job(reviewer, args.model, args.no_post)
     if (

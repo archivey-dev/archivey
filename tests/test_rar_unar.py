@@ -39,7 +39,11 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import rar_parser, rar_reader, rar_unar
+from archivey.internal.backends.rar import (
+    parser as rar_parser,
+    reader as rar_reader,
+    unar as rar_unar,
+)
 from archivey.internal.external import cli, unar
 from tests.conftest import requires_binary
 from tests.corruption_util import raises_corruption_not_truncation

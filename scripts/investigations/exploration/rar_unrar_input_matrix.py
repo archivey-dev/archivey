@@ -228,7 +228,7 @@ def volume_modes(unrar: str, parts: list[Path]) -> list[dict]:
 def emission_policy(unrar: str, archive: Path) -> list[dict]:
     """Per member: stored packed/unpacked size vs bytes ``unrar p`` actually emits."""
     sys.path.insert(0, str(REPO / "src"))
-    from archivey.internal.backends.rar_parser import parse_rar_archive
+    from archivey.internal.backends.rar.parser import parse_rar_archive
 
     with archive.open("rb") as handle:
         parsed = parse_rar_archive(handle)

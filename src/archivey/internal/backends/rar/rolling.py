@@ -1,6 +1,6 @@
 """Feed ``unrar`` a synthetic RAR archive as volumes written one at a time.
 
-A synthetic archive (:mod:`rar_synthetic`) is one file that holds every byte a read
+A synthetic archive (:mod:`.synthetic`) is one file that holds every byte a read
 needs. For a large member of a stream source that copy is the whole member, and over
 ``SpoolLimits.max_bytes`` it is refused. Here the same members are written as a volume
 set instead, and only one volume is on disk at a time:
@@ -52,8 +52,8 @@ from archivey.exceptions import (
     TruncatedError,
     exception_detail,
 )
-from archivey.internal.backends.rar_parser import load_vint
-from archivey.internal.backends.rar_synthetic import (
+from archivey.internal.backends.rar.parser import load_vint
+from archivey.internal.backends.rar.synthetic import (
     _RAR3_ENDARC,
     _RAR3_ENDARC_FLAGS,
     _RAR3_FILE_LARGE,
@@ -75,7 +75,7 @@ from archivey.internal.backends.rar_synthetic import (
     _vint,
     signature,
 )
-from archivey.internal.backends.rar_unrar import (
+from archivey.internal.backends.rar.unrar import (
     open_unrar_p,
 )
 from archivey.internal.external.cli import terminate_process
@@ -152,7 +152,7 @@ def end_volume_header(version: int, *, more: bool) -> bytes:
 def part_header(
     version: int, header: bytes, *, data_size: int, before: bool, after: bool
 ) -> bytes:
-    """``header``, a synthetic member header (:func:`rar_synthetic.patch_header`), for
+    """``header``, a synthetic member header (:func:`rar.synthetic.patch_header`), for
     one part of the member: ``data_size`` packed bytes, split ``before`` and/or
     ``after`` this part.
 
@@ -310,7 +310,7 @@ class RollingVolumes:
     Not splitting what fits keeps every header that follows a member (a RAR 1.5-4
     ``UOW`` owner or ``CMT`` comment) in the walk before the member's data ends a
     volume, which a reader of a non-seekable source relies on
-    (``rar_forward_reader``). The part rule is what ``unrar`` needs:
+    (``rar.forward_reader``). The part rule is what ``unrar`` needs:
 
     - One read of its decoder takes bytes from one part only (``UnpRead``: it asks
       for the next volume only when a read finds the part empty). A decoder that
@@ -649,7 +649,7 @@ def start_rolling_unrar(
 ) -> tuple[subprocess.Popen[bytes], BinaryIO, VolumeFeeder]:
     """Write the first volume of ``volumes``, unless the caller has written it, and
     start ``unrar p -vp`` on it, with a :class:`VolumeFeeder` that writes the rest. The
-    other arguments are :func:`~archivey.internal.backends.rar_unrar.open_unrar_p`'s;
+    other arguments are :func:`~archivey.internal.backends.rar.unrar.open_unrar_p`'s;
     ``opener`` is that function, or the caller's name for it.
 
     The caller owns the process (stop it, then :meth:`VolumeFeeder.join`) and closes

@@ -2,15 +2,16 @@
 
 Module split:
 
-- :mod:`.rar_detect` — validates a RAR signature hit for format detection
-- :mod:`.rar_parser` — metadata, offsets, encryption headers, multi-volume merge
-- :mod:`.rar_unrar` — find and spawn RARLAB ``unrar p`` (password on stdin; ``-n./member``)
-- :mod:`.rar_unar` — the refusals and pipe layout when the caller selects ``unar``
+- :mod:`.detect` — validates a RAR signature hit for format detection
+- :mod:`.parser` — metadata, offsets, encryption headers, multi-volume merge
+- :mod:`.unrar` — find and spawn RARLAB ``unrar p`` (password on stdin;
+  ``-n./member``)
+- :mod:`.unar` — the refusals and pipe layout when the caller selects ``unar``
   (``RarOptions.decompressor``); the process itself is
   :mod:`archivey.internal.external.unar`
-- :mod:`.rar_synthetic` — small RAR files holding only the headers and packed bytes
+- :mod:`.synthetic` — small RAR files holding only the headers and packed bytes
   one read needs, so ``unrar`` neither walks nor copies the whole archive
-- :mod:`.rar_copy_sources` — keeps the bytes a solid pass decodes for the RAR5 file
+- :mod:`.copy_sources` — keeps the bytes a solid pass decodes for the RAR5 file
   copies that read them later
 - this module — ``BaseArchiveReader``: list from the parser; member **data** via unrar,
   or via ``unar`` when selected
@@ -30,7 +31,7 @@ Data-open shapes, under ``unrar``:
   through :class:`SolidBlockReader` and cut by offset
   (``RarReader._drive_solid_pass``). Over a stream source whose packed members
   pass one run, with an ``unrar`` that reads rolling volumes, one ``unrar`` run fed
-  the members as volumes (:mod:`.rar_rolling`); with an older one, when the pass
+  the members as volumes (:mod:`.rolling`); with an older one, when the pass
   splits into runs (``RarReader._solid_pass_run_plan``), one ``unrar`` run per run of
   whole solid streams (:class:`_SolidPassPipe`); otherwise one pipe over a copy of
   the whole archive
@@ -41,7 +42,7 @@ Data-open shapes, under ``unrar``:
 
 Under ``unar`` the direct views are the same, but no synthetic archive is built:
 ``open()`` runs ``unar -i <index>``, and a solid pass runs one ``unar`` over every entry,
-or over the readable ones by index when some are refused (:mod:`.rar_unar`). Both read
+or over the readable ones by index when some are refused (:mod:`.unar`). Both read
 the whole archive, from a private directory that holds its volumes linked or copied
 (``RarReader._unar_archive_path``).
 
@@ -96,9 +97,9 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.backends.rar_copy_sources import FileCopySources
-from archivey.internal.backends.rar_detect import validate_rar_main_header
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.copy_sources import FileCopySources
+from archivey.internal.backends.rar.detect import validate_rar_main_header
+from archivey.internal.backends.rar.parser import (
     _RAR3_M0,
     _RAR5_XENC_AES256,
     _RAR5_XREDIR_REPARSE_POINTS,
@@ -131,12 +132,12 @@ from archivey.internal.backends.rar_parser import (
     rar5_hash_key,
     walked_members,
 )
-from archivey.internal.backends.rar_rolling import (
+from archivey.internal.backends.rar.rolling import (
     RollingVolumes,
     VolumeFeeder,
     start_rolling_unrar,
 )
-from archivey.internal.backends.rar_synthetic import (
+from archivey.internal.backends.rar.synthetic import (
     HeaderKeys,
     SyntheticArchive,
     SyntheticMember,
@@ -150,7 +151,7 @@ from archivey.internal.backends.rar_synthetic import (
     read_stored_header,
     solid_chain,
 )
-from archivey.internal.backends.rar_unar import (
+from archivey.internal.backends.rar.unar import (
     REFUSE_NON_ASCII_PASSWORD,
     UNAR_PURPOSE,
     UnarRarPolicy,
@@ -159,7 +160,7 @@ from archivey.internal.backends.rar_unar import (
     unar_dictionary_costs,
     uses_no_dictionary,
 )
-from archivey.internal.backends.rar_unrar import (
+from archivey.internal.backends.rar.unrar import (
     UNAR_BY_POSITION_HINT,
     decompress_rar3_blob,
     find_rarlab_unrar,
@@ -308,10 +309,10 @@ def _rar_member_copy_notes(
 ) -> tuple[str, ...]:
     """Open-time caveat for a stream source of an archive read with ``unrar``.
 
-    Each read ``unrar`` serves copies a synthetic archive (``rar_synthetic``), not
+    Each read ``unrar`` serves copies a synthetic archive (``rar.synthetic``), not
     the whole archive: one member's packed bytes, or for a ``solid`` archive its
     solid stream up to the member, and a few whole streams at a time for a pass.
-    With ``rolling`` (``unrar`` reads rolling volumes, ``rar_rolling``), the copies
+    With ``rolling`` (``unrar`` reads rolling volumes, ``rar.rolling``), the copies
     that would be large or not fit are written as volumes, one on disk at a time.
     """
     if source.path is not None or source.volume_paths:
@@ -522,7 +523,7 @@ def _restarts_decoder(info: RarMemberInfo) -> bool:
     no data and restarts nothing. A damaged header (``damaged_header``) counts as no
     restart here, the cautious side for a password (one the read did not need at
     worst): its flag may be the damaged byte. The parser's walk marks members by the
-    same rule (``rar_parser._restarts_solid``); a RAR 1.3-1.5 member's flag is
+    same rule (``rar.parser._restarts_solid``); a RAR 1.3-1.5 member's flag is
     already settled here (``_settle_rar15_solid``). :meth:`RarReader._lost_chain_error`
     asks where the decoder restarts and reads a damaged header's flag as written."""
     return not info.file_solid and not info.is_directory and info.damaged_header is None
@@ -689,7 +690,7 @@ _CONFIRM_CHUNK_BYTES = 64 * 1024
 # (openspec ``rar-synthetic-archives``, D1): copying 200 MiB took twice as long as
 # decoding it. Below it the copy is cheaper than ``unrar``'s walk of every header.
 _SYNTHETIC_IN_PLACE_THRESHOLD = 64 * 1024 * 1024
-# The size of one rolling volume (``rar_rolling``). A copy over
+# The size of one rolling volume (``rar.rolling``). A copy over
 # ``_SYNTHETIC_IN_PLACE_THRESHOLD`` packed bytes, or one over the spool limit, is fed
 # to ``unrar`` this many bytes at a time instead, so only one volume is on disk.
 # Measured: a volume switch costs 0.14 ms.
@@ -980,7 +981,7 @@ def _size_left_unknown(info: RarMemberInfo) -> bool:
 
     RAR5 marks such a part with the "unpacked size unknown" flag, and the parse
     settles the flag when a later part, or a plaintext stored member's packed size,
-    gives the size (``rar_parser._settle_unknown_stored_size``). What is left is a
+    gives the size (``rar.parser._settle_unknown_stored_size``). What is left is a
     compressed or encrypted member whose every part kept the flag. No known writer
     leaves one (``rar a -v -si`` sizes the last part), so it is a crafted archive's.
     Its header value (``0x7FFFFFFF7FFFFFFF`` from ``rar -si``) is a placeholder, not a
@@ -1185,7 +1186,7 @@ def _tweaked_hash_key(
 def _psw_check_usable(enc: RarEncryptionInfo) -> bool:
     """Whether ``enc`` carries a PswCheck that can tell a right password from a wrong one.
 
-    Mirrors the shape test :func:`rar_parser._check_rar5_password` applies before it
+    Mirrors the shape test :func:`rar.parser._check_rar5_password` applies before it
     derives a key: twelve bytes whose last four are the SHA-256 prefix of the first
     eight. RAR4 records and a damaged check have none, and a candidate cannot be
     judged before ``unrar`` runs. It does not mirror that function's ``kdf_count``
@@ -1209,9 +1210,9 @@ def _plain_unrar_text(raw: RarMemberInfo, *, rar5: bool, name_max: int) -> str |
     (RAR5), a NUL or ``:``, a leading ``/``, or an empty, ``.`` or ``..`` component.
     A RAR 1.5-4 ``\\`` is a separator and reads as ``/``. A RAR5 history row gets
     its ``;n`` suffix, as ``unrar -ver`` names it; a RAR 1.5-4 one already stores it
-    in the name (as :func:`rar_synthetic.placeholder_mask` assumes). A name, with
+    in the name (as :func:`rar.synthetic.placeholder_mask` assumes). A name, with
     that suffix, longer than ``name_max`` UTF-16 units
-    (:func:`rar_unrar.unrar_plain_name_max`) is not plain: ``unrar`` keeps only a
+    (:func:`rar.unrar.unrar_plain_name_max`) is not plain: ``unrar`` keeps only a
     prefix of it.
     """
     stored = raw.orig_filename
@@ -1759,7 +1760,7 @@ class _SolidRead:
 
 
 class _RollingRead:
-    """A read whose ``unrar`` runs are fed rolling volumes (``rar_rolling``): no file
+    """A read whose ``unrar`` runs are fed rolling volumes (``rar.rolling``): no file
     is kept between runs, and each run writes its members again from the source.
 
     ``entries`` makes the members of one run, in order; ``mask`` names the member
@@ -2064,7 +2065,7 @@ class RarReader(BaseArchiveReader):
     ) -> None:
         """The open steps after the per-reader state: the parse and the member table
         (:meth:`__init__` lists them). The forward reader replaces them
-        (``rar_forward_reader``)."""
+        (``rar.forward_reader``)."""
         archive_name = self._archive_name
         if not source.seekable():
             # ``RarReadBackend.open_read`` routes such a source to the forward reader.
@@ -2142,7 +2143,7 @@ class RarReader(BaseArchiveReader):
             info.is_encrypted for info in self._archive.members
         )
         if self._archive.has_header_encryption:
-            # The headers were decrypted to list the archive (``rar_parser``).
+            # The headers were decrypted to list the archive (``rar.parser``).
             note_crypto_use(self._usage)
         self._behind_encryption = self._members_behind_encryption()
         if self._in_set:
@@ -2946,7 +2947,7 @@ class RarReader(BaseArchiveReader):
         supplied one, encrypted archive or not. Passing that on made every ``unrar``
         spawn carry a password the archive has no use for — which is how a password
         that cannot be handed to ``unrar`` at all (see
-        :func:`rar_unrar._password_stdin_bytes`) stopped a plain archive from opening.
+        :func:`rar.unrar._password_stdin_bytes`) stopped a plain archive from opening.
 
         The gate is the whole archive rather than the member being read, and
         deliberately so: on a solid archive a plain member's block can sit behind an
@@ -3855,7 +3856,7 @@ class RarReader(BaseArchiveReader):
         """Refuse names and comments whose weight, together, exceeds the metadata budget.
 
         The header walk has already held each member list to ``max_metadata_bytes``
-        as it was built (``rar_parser._append_member``), which bounds the memory of
+        as it was built (``rar.parser._append_member``), which bounds the memory of
         the walk. This check is the total for the archive as it will be listed: it
         weighs every member of the final list again (``header_metadata_bytes``) and
         adds the archive comment, before any comment is decoded. It recomputes rather
@@ -5081,7 +5082,7 @@ class RarReader(BaseArchiveReader):
         goes can fill it in as each member is listed. ``on_pipe`` is given the
         function that starts the process (or returns the running one's output), for
         a pass whose listing has to read that output itself
-        (``rar_forward_reader``). Such a pass may start the process to list, so
+        (``rar.forward_reader``). Such a pass may start the process to list, so
         the ``_pipe`` promise below holds only for a pass without ``on_pipe``.
 
         ``wrap_member`` wraps the slice of a member placed by offset, before the
@@ -6836,7 +6837,7 @@ class RarReader(BaseArchiveReader):
             return _SolidRead(self, stream, mask)
 
     def _rolling_ok(self) -> bool:
-        """Whether reads may be fed rolling volumes (``rar_rolling``): ``unrar`` is the
+        """Whether reads may be fed rolling volumes (``rar.rolling``): ``unrar`` is the
         program, and a version they were measured on. Asked once per reader."""
         ok = self._rolling_volumes
         if ok is None:
@@ -7446,7 +7447,7 @@ class RarReadBackend(ReadBackend):
     SFX_PARSER_SCANS = True
     SUPPORTS_PASSWORD = True
     USES_ENCODING = True  # for RAR 1.5-4 names stored as 8-bit bytes
-    # Salvage mode searches past damage for the next header (``rar_search``). It
+    # Salvage mode searches past damage for the next header (``rar.search``). It
     # needs a seekable source: ``RarForwardReader`` (an archive inside another one)
     # records SALVAGE_UNAVAILABLE instead.
     SUPPORTS_SALVAGE = True
@@ -7486,7 +7487,7 @@ class RarReadBackend(ReadBackend):
         if not source.seekable():
             # Only pipe=True gets here with such a source (open_archive refuses
             # one in every other mode). Imported here: that module builds on this one.
-            from archivey.internal.backends.rar_forward_reader import (
+            from archivey.internal.backends.rar.forward_reader import (
                 RarForwardReader,
             )
 

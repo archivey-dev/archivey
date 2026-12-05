@@ -1786,14 +1786,16 @@ class RestartableDecompressor(Decompressor, Protocol):
     """
 
     def block_starts(self) -> list[BlockStart]:
-        r"""The blocks begun since the last call, in input order, each with its offsets
-        from this decompressor's first input and output byte. A block with no output may
-        be reported or left out, and a block may be reported before its output comes, or
-        past the output a call capped by ``max_length`` returned. Both offsets are
-        non-negative ``int`` values, ``input_offset`` no larger than the input fed so
-        far, and ``state`` a small plain value (:class:`BlockStart`); archivey raises
-        ``ArchiveyUsageError`` for any other, whether or not it keeps the
-        block. A block may be reported before its output; archivey holds at most 64
+        r"""The blocks not reported yet, in input order, each with its offsets from this
+        decompressor's first input and output byte: those begun since the last call, and
+        any held back from an earlier call until its ``state`` was known (a block whose
+        state depends on data after it). A block with no output may be reported or left
+        out, and a block may be reported before its output comes, past the output a call
+        capped by ``max_length`` returned, or after its output, in a later call. Both
+        offsets are non-negative ``int`` values, ``input_offset`` no larger than the
+        input fed so far, and ``state`` a small plain value (:class:`BlockStart`);
+        archivey raises ``ArchiveyUsageError`` for any other, whether or not it keeps
+        the block. A block may be reported before its output; archivey holds at most 64
         such blocks at once, and a block reported while 64 are held is not kept on
         that pass. A block whose ``output_offset`` is past the output its stream ends
         with raises ``ArchiveyUsageError`` when the stream ends."""

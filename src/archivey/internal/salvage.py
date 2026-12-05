@@ -30,7 +30,7 @@ import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from archivey.diagnostics import (
     DiagnosticCode,
@@ -282,6 +282,9 @@ class SalvageState:
         # (``codecs.segments``): the bytes their finder examined, and the work.
         self.segment_scanned = 0
         self.trial_work = 0
+        # Per layer and volume, what a codec read of its input's structure (the xz
+        # index), kept across that layer's segment searches (``codecs.segments``).
+        self.structures: dict[tuple[str, int | None], dict[str, Any]] = {}
         # Set once max_search_bytes stops a search; every later search stops at once.
         self.limit_reached = False
         # Where that search stopped: nothing at or after it is listed. A search in a

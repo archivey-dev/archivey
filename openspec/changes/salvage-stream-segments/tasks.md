@@ -42,12 +42,15 @@ sizes, data), and its diagnostics a subset.
   a stream from its start (its combined CRC checked); any other block decodes as level
   9, which accepts every block size. The decoder names the bit of the block that
   failed (`DecompressorStream.damaged_unit_bit`), where the search starts.
-- [ ] 1.4a Driver rules every codec uses: a structure target is trial-decoded, and on
-  failure the search runs from `u + 1`; a failed candidate claims its bytes only when a
-  size field lands on a header that passes; the lost size excludes the prefix a failed
-  unit handed out; a size no check covers is a hint, never a known offset. Moved to PR
-  4: bzip2 has no structure step and stores no sizes, so PR 1 would have no codec to
-  test them with.
+- [x] 1.4a Driver rules every codec uses: a structure target is trial-decoded, and on
+  failure the search runs from `u + 1` (`StructuredCodec.jump`); a size no check covers
+  is a hint, never a known offset (`StructuredCodec.decoded_start`). Done in PR 4 with
+  xz. Not built: a failed candidate claiming its bytes when its size field lands on a
+  header that passes. Claiming only saves search time, and the xz finder's CRC-32 makes
+  false candidates inside a damaged block rare; recall is unchanged without it. The lost
+  size's prefix rule is met by `decoded_start` being the failed unit's start plus its
+  whole stored size, in the stream's offsets: the prefix it handed out stays in the
+  segment it was read in.
 - [x] 1.5 Segment streams: offsets from the segment's start, unit starts as seek points,
   per-segment `CheckedSpans`; standard-library decoders only; `process_isolation`.
 - [x] 1.6 Tests: damage matrix on a generated `.bz2` (zeroed 4 KiB, odd-length gap, byte
@@ -113,17 +116,30 @@ walks come in PR 2b, with a codec to test them on.
 
 ## 4. xz (PR 4)
 
-- [ ] 4.1 Structure step from the index (CRC-32), known offsets.
-- [ ] 4.2 Anchored block-header finder at any byte; header CRC-32; stream headers as
+- [x] 4.1 Structure step from the index (CRC-32), known offsets: the block after the
+  failed one, or the next stream's header after a stream's last block; an index block
+  at a found segment's start gives its offset too.
+- [x] 4.2 Anchored block-header finder at any byte; header CRC-32; stream headers as
   restart points.
-- [ ] 4.3 Check type from the stream header, the footer, or else each type tried in the
-  order the distance to the next block suggests, the first that verifies taken;
-  `Check=None` only at distance 0; the last block tries every type; decode behind a
-  synthetic stream header (`_XzBlockResume`).
-- [ ] 4.4 Lost block size from its header's sizes, confirmed by the next block.
-- [ ] 4.5 Tests: `xz -T2 --block-size=128KiB` fixtures with each damage kind, index
-  intact and index lost; `Check=None`; a region deleted before the next block header;
-  a damaged last block; a single-block `.xz` gains nothing.
+- [x] 4.3 Check type from the stream header or the index's footer, or else each type
+  tried in the order the distance to the next block header (or index) suggests, then
+  the file's first stream header's type, the first that verifies taken; `Check=None`
+  only at distance 0; decode behind a synthetic stream header, closed by an index made
+  for the one block, so a pass proves where the block ends (`decode_one_block`).
+  Segments read through `_XzSegmentResume`, which stops liblzma at the index and goes
+  on past the footer into later streams.
+- [x] 4.4 Lost block size from its header's sizes, confirmed by the next block.
+  `DecompressorStream.damaged_unit_offset` gives the failed block's decoded start;
+  callers pass it as `find_next_segment(failed_decoded=...)`.
+- [x] 4.5 Tests (`tests/test_salvage_segments_xz.py`): multi-block fixtures with each
+  damage kind, index intact and index lost, sizes stored and not; `xz -T2
+  --block-size=128KiB` (skips without `xz`); each check type, `Check=None` included; a
+  region deleted before the next block header; a damaged last block; a damaged index;
+  a single-block `.xz` gains nothing.
+- The failed unit: `XzDecoder.damaged_unit_bit` from the blocks walked ahead of
+  liblzma. liblzma can raise before handing out a block's last byte, so the walked
+  blocks it did not hand out past are decoded alone, in order, and the first that
+  fails is named.
 
 ## 5. gzip, BGZF, mgzip (PR 5)
 

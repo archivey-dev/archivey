@@ -24,8 +24,8 @@ import pytest
 from archivey import ArchiveyConfig, open_archive
 from archivey.config import RarOptions
 from archivey.exceptions import PackageNotInstalledError
-from archivey.internal.backends import rar_reader, rar_unrar
-from archivey.internal.backends.rar_reader import RarReader
+from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
+from archivey.internal.backends.rar.reader import RarReader
 from tests.conftest import requires_binary
 from tests.test_audit_rar_iso_dir import (
     _fixture,

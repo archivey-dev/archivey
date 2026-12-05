@@ -24,8 +24,8 @@ from archivey.exceptions import (
     DiagnosticRaisedError,
     TruncatedError,
 )
-from archivey.internal.backends.rar_forward import KEEP_BYTES
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.forward import KEEP_BYTES
+from archivey.internal.backends.rar.parser import (
     RarArchive,
     parse_rar_archive,
     parse_rar_volumes,
@@ -1171,7 +1171,7 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
     the damaged byte."""
     from types import SimpleNamespace
 
-    from archivey.internal.backends.rar_reader import RarReader
+    from archivey.internal.backends.rar.reader import RarReader
 
     def member(
         *,

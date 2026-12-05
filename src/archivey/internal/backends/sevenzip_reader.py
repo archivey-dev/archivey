@@ -408,7 +408,7 @@ def _password_to_kdf_bytes(password: bytes) -> bytes:
 HEADER_PASSWORD_REJECTED = "Password(s) rejected for the 7z header"
 
 # Omitting max_members on the archive-level entry point means the ListingLimits
-# default, as in sevenzip_parser and rar_parser. None is the explicit UNLIMITED opt-out.
+# default, as in sevenzip_parser and rar.parser. None is the explicit UNLIMITED opt-out.
 _DEFAULT_MAX_MEMBERS = ListingLimits().max_members
 _DEFAULT_MAX_METADATA_BYTES = ListingLimits().max_metadata_bytes
 
