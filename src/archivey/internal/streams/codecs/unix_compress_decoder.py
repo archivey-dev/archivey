@@ -1,31 +1,26 @@
-"""Unix-compress (``.Z``) LZW decoder for :class:`~.decompressor_stream.DecompressorStream`.
+"""Unix ``compress`` (``.Z``, LZW) decoded in Python: the decoder
+:class:`~.unix_compress_codec.UnixCompressHandler` uses when archivey-speedups' ``lzw``
+kernel cannot run (``CodecCall.speedup``), and archivey-speedups' Python twin.
 
-Opened via :class:`~.codecs.UnixCompressCodec`. The LZW kernel is adapted from
-`uncompresspy` (https://github.com/kYwzor/uncompresspy), Copyright (c) 2025 Tiago
-Gomes, used under the BSD 3-Clause License (see the notice at the bottom of this
-file). CLEAR boundaries become seek points; forward decode never needs a seekable
-source.
+:class:`Decompressor` has the kernel's interface
+(:class:`archivey.speedups.LzwDecompressor`): the :class:`lzma.LZMADecompressor`
+interface plus ``flush()``, since the format has no end marker, and the CLEAR codes it
+passed. :class:`LzwState` decodes. ZIP's Shrink decoder shares the long-entry layout
+(:func:`_expand`).
+
+This module uses public archivey names only, as a codec outside archivey would: it
+leaves core with the ``.Z`` codec (``openspec/changes/plugin-platform``).
+
+The LZW kernel is adapted from `uncompresspy` (https://github.com/kYwzor/uncompresspy),
+Copyright (c) 2025 Tiago Gomes, used under the BSD 3-Clause License (see the notice at
+the bottom of this file).
 """
 
 from __future__ import annotations
 
-import os
-from collections.abc import Callable, Sequence
-from typing import BinaryIO
+from collections.abc import Sequence
 
-from archivey.exceptions import CorruptionError, TruncatedError, UnsupportedFeatureError
-from archivey.internal import kernels
-from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.kernels import LzwDecompressor
-from archivey.internal.overrides import override
-from archivey.internal.streams.decompressor_stream import (
-    BaseDecoder,
-    DecodeOut,
-    DecompressorStream,
-    SeekPoint,
-    truncated_message,
-)
-from archivey.types import OptionalLibrary
+from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 
 _INITIAL_CODE_WIDTH = 9
 _MAX_CODE_WIDTH = 16  # classic compress / ncompress format ceiling
@@ -147,8 +142,8 @@ class LzwState:
     """Push LZW decoder: ``feed`` / ``flush`` → ``(bytes, segment_units)``.
 
     Each CLEAR ends a segment unit ``(decompressed_size, compressed_size)`` measured
-    from the previous CLEAR (or from just after the header). Absolute offsets and
-    :class:`SeekPoint` registration belong to the stream wrapper.
+    from the previous CLEAR (or from just after the header). :class:`Decompressor`
+    turns them into offsets.
 
     Format errors raise :class:`CorruptionError` directly (same pattern as native
     xz/lzip). Unknown reserved header flags and a maximum code width over 16 raise
@@ -697,143 +692,209 @@ class LzwState:
         return bytes(output), units
 
 
-class UnixCompressDecoder(BaseDecoder):
-    """One pass of an LZW stream through ``lzw.Decompressor``
-    (:func:`archivey.internal.kernels.lzw`), its CLEAR codes as seek points."""
+def _raw_bytes(data: bytes | bytearray | memoryview) -> bytes:
+    """The bytes of ``data`` in order, as the kernel copies them from any buffer: a
+    view of wider items or with a stride gives its bytes, not its items. The buffer
+    itself is read, never ``__bytes__``; anything but a buffer raises ``memoryview``'s
+    ``TypeError``, as the kernel does."""
+    return data if type(data) is bytes else memoryview(data).tobytes()
 
-    @property
-    @override
-    def holds_back_errors(self) -> bool:
-        # A bad code raises only once the bytes before it are handed out.
-        return True
+
+class Decompressor:
+    """An LZW stream decoder. ``max_width`` and ``block_mode`` describe a stream
+    without its 3-byte header (both or neither); ``nine_bit_widens`` fixes the layout
+    a full 9-bit table takes (``None``: probe the stream).
+
+    ``max_length`` bounds what each call returns, ``flush()`` included. A bad code
+    after some output returns the bytes decoded before it, and the error raises from
+    the next call."""
+
+    __slots__ = (
+        "_clear_at",
+        "_clear_offsets",
+        "_fed",
+        "_flushed",
+        "_header_in_stream",
+        "_held",
+        "_state",
+        "total_out",
+    )
 
     def __init__(
         self,
-        make: Callable[..., LzwDecompressor],
         *,
-        comp_cursor: int,
-        decomp_cursor: int,
         max_width: int | None = None,
         block_mode: bool | None = None,
         nine_bit_widens: bool | None = None,
     ) -> None:
-        self._make = make
-        # A decoder made at a CLEAR is given the header's parameters and starts after
-        # the header; one made at the start reads the header.
-        self._header_committed = max_width is not None
-        self._d = make(
-            max_width=max_width, block_mode=block_mode, nine_bit_widens=nine_bit_widens
-        )
-        # The decoder counts from where it starts.
-        self._comp_origin = comp_cursor
-        self._decomp_origin = decomp_cursor
-        self._max_width = max_width
-        self._block_mode = block_mode
-
-    def recreate(self, point: SeekPoint, inner: BinaryIO) -> UnixCompressDecoder:
-        del inner
-        if self._max_width is not None and self._block_mode is not None:
-            return UnixCompressDecoder(
-                self._make,
-                comp_cursor=point.compressed_offset,
-                decomp_cursor=point.decompressed_offset,
-                max_width=self._max_width,
-                block_mode=self._block_mode,
-                nine_bit_widens=self._d.nine_bit_widens,
+        # As in the package, ``max_width`` needs ``block_mode``, and a lone
+        # ``block_mode`` is ignored (the header is read from the stream).
+        if max_width is not None and block_mode is None:
+            raise ValueError(
+                "give block_mode with max_width (a stream without its header)"
             )
-        return UnixCompressDecoder(
-            self._make,
-            comp_cursor=point.compressed_offset,
-            decomp_cursor=point.decompressed_offset,
+        if max_width is not None and not 9 <= max_width <= 16:
+            raise ValueError("max_width is outside 9 to 16")
+        self._state = LzwState(
+            max_width=max_width,
+            block_mode=block_mode if max_width is not None else None,
+            nine_bit_widens=nine_bit_widens,
         )
+        # Output decoded past the last call's ``max_length``.
+        self._held = memoryview(b"")
+        self._flushed = False
+        self._header_in_stream = max_width is None
+        # Where the last CLEAR's segment ends: (input, output) offsets.
+        self._clear_at = (0, 0)
+        self._clear_offsets: list[tuple[int, int]] = []
+        self._fed = 0  # bytes passed to decompress()
+        self.total_out = 0
 
-    def feed(self, chunk: bytes, max_length: int = -1) -> DecodeOut:
-        data = self._d.decompress(chunk, max_length)
-        return DecodeOut(data, self._points())
-
-    def flush(self) -> DecodeOut:
-        data = self._d.flush()
-        points = self._points()
-        if not self._d.eof:
-            # The final pass met a bad code after these bytes, and the decoder raises
-            # it from its next call: keep it for after them.
-            try:
-                more = self._d.flush()
-            except Exception as exc:  # noqa: BLE001 - the decoder's error, raised later
-                self._pending_error = exc
-            else:
-                data += more
-                points += self._points()
-        truncation = self._d.truncation
-        if truncation is not None:
-            self._pending_error = TruncatedError(
-                f"{truncated_message('unix-compress (.Z)')} ({truncation})"
-            )
-        return DecodeOut(data, points)
+    # ── Properties ───────────────────────────────────────────────────────────────────
 
     @property
-    def finished(self) -> bool:
-        return self._d.eof
+    def eof(self) -> bool:
+        return self._flushed and self._state.is_finished() and not self._held
 
     @property
-    @override
     def needs_input(self) -> bool:
-        # At its end the decoder takes no more calls (``decompress`` raises
-        # ``EOFError``), so the stream must not feed it ``b""``: it counts as needing
-        # input, and the stream reads its own end and finishes.
-        return self._d.eof or self._d.needs_input
+        return not self._flushed and not self._held and self._state.needs_input
 
-    def _points(self) -> list[SeekPoint]:
-        points: list[SeekPoint] = []
-        if not self._header_committed:
-            params = self._d.header_params
-            if params is None:
-                return points
-            self._max_width, self._block_mode = params
-            self._header_committed = True
-            # Refine origin: resume after the 3-byte header (same decompressed offset).
-            points.append(SeekPoint(0, _HEADER_SIZE))
-        for comp, decomp in self._d.clear_offsets:
-            point = SeekPoint(self._decomp_origin + decomp, self._comp_origin + comp)
-            # Consecutive CLEARs (zero decompressed output between them) share a
-            # decompressed_offset; keep the later compressed resume point only.
-            if points and points[-1].decompressed_offset == point.decompressed_offset:
-                points[-1] = point
+    @property
+    def unused_data(self) -> bytes:
+        # The stream ends where its input ends: nothing follows it.
+        return b""
+
+    @property
+    def truncation(self) -> str | None:
+        """After ``flush()``, what showed that the stream was cut short, else
+        ``None``."""
+        return self._state.truncation
+
+    @property
+    def header_params(self) -> tuple[int, bool] | None:
+        """The header's maximum code width and block mode, once read (or as given)."""
+        return self._state.header_params
+
+    @property
+    def nine_bit_widens(self) -> bool | None:
+        return self._state.nine_bit_widens
+
+    @property
+    def clear_offsets(self) -> list[tuple[int, int]]:
+        """The CLEAR codes the last call passed, as (input offset, output offset)
+        pairs counted as ``total_in`` and ``total_out`` count: where a decoder made
+        with this stream's ``header_params`` can start with a fresh dictionary. Each
+        call reports only its own."""
+        return list(self._clear_offsets)
+
+    @property
+    def total_in(self) -> int:
+        """Input bytes used: those passed in, less what the decoder holds undecoded."""
+        return self._fed - self._state.held_input
+
+    # ── Decoding ─────────────────────────────────────────────────────────────────────
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        if self.eof:
+            raise EOFError("End of stream already reached")
+        if self._flushed:
+            raise ValueError("decompress() after flush()")
+        data = _raw_bytes(data)
+        self._clear_offsets = []
+        first: list[tuple[int, int]] = []
+        if data:
+            state = self._state
+            self._fed += len(data)
+            if self._held:
+                # Output from an earlier call is still owed: queue the input and
+                # decode no more until it drains.
+                state.queue(data)
             else:
-                points.append(point)
-        return points
+                # A feed with no room decodes at most one entry: mostly it queues.
+                out, units = state.feed(data, 0)
+                self._held = memoryview(out)
+                self._note_units(units)
+            first = self._clear_offsets
+            self._clear_offsets = []
+        out = self._produce(max_length)
+        self._clear_offsets = first + self._clear_offsets
+        return out
 
+    def close(self) -> None:
+        """Nothing to give back: this decoder runs in this process."""
 
-def UnixCompressDecompressorStream(
-    path: str | os.PathLike[str] | BinaryIO,
-    *,
-    collector: DiagnosticCollector | None = None,
-    seekable: bool = True,
-    excluded: frozenset[OptionalLibrary],
-    isolated: bool,
-) -> DecompressorStream:
-    """Seekable unix-compress stream: CLEAR → :class:`SeekPoint` when indexing is on.
+    def flush(self, max_length: int = -1) -> bytes:
+        """Mark the end of the input and return the rest of the output, at most
+        ``max_length`` bytes a call; ``eof`` is true once all of it is returned."""
+        self._flushed = True
+        return self._produce(max_length)
 
-    The LZW decoder is :func:`archivey.internal.kernels.lzw`'s for ``excluded`` (the
-    call's excluded libraries) and ``isolated`` (``ProcessIsolation.NATIVE_DECODERS``).
-    """
-    make = kernels.lzw(excluded, isolated=isolated).Decompressor
+    def _note_units(self, units: list[tuple[int, int]]) -> None:
+        if (
+            self._clear_at == (0, 0)
+            and self._header_in_stream
+            and self._state.header_params is not None
+        ):
+            self._clear_at = (_HEADER_SIZE, 0)
+        comp, decomp = self._clear_at
+        for unit_decomp, unit_comp in units:
+            comp += unit_comp
+            decomp += unit_decomp
+            self._clear_offsets.append((comp, decomp))
+        self._clear_at = (comp, decomp)
 
-    def make_decoder(point: SeekPoint, inner: BinaryIO) -> UnixCompressDecoder:
-        del inner
-        return UnixCompressDecoder(
-            make,
-            comp_cursor=point.compressed_offset,
-            decomp_cursor=point.decompressed_offset,
-        )
+    def _step(self, budget: int) -> bytes:
+        """One decoder step: decode under ``budget``, or after ``flush()`` with less
+        than one code left, run the final pass."""
+        state = self._state
+        if self._flushed and state.needs_input:
+            out, units = state.flush()
+        else:
+            before = state.held_input
+            out, units = state.feed(b"", budget)
+            if self._flushed and not out and state.held_input == before:
+                # Nothing moved: what is left is the final pass's to finish.
+                more, more_units = state.flush()
+                out, units = more, units + more_units
+        self._note_units(units)
+        return out
 
-    return DecompressorStream(
-        path,
-        make_decoder=make_decoder,
-        collector=collector,
-        codec_name="unix_compress",
-        seekable=seekable,
-    )
+    def _produce(self, max_length: int) -> bytes:
+        """Up to ``max_length`` bytes: held output first, then what the decoder
+        decodes."""
+        want = -1 if max_length < 0 else max_length
+        self._clear_offsets = []
+        parts: list[bytes] = []
+        got = 0
+        state = self._state
+        while True:
+            held = self._held
+            if held:
+                n = len(held) if want < 0 else min(len(held), want - got)
+                parts.append(bytes(held[:n]))
+                got += n
+                self._held = held[n:]
+            if 0 <= want <= got:
+                break
+            done = state.is_finished() if self._flushed else state.needs_input
+            if done:
+                break
+            try:
+                more = self._step(-1 if want < 0 else want - got)
+            except CorruptionError:
+                if got:
+                    # The bytes before the error come first; it raises again next.
+                    break
+                raise
+            self._held = memoryview(more)
+            if not more and not self._flushed:
+                break
+        out = b"".join(parts)
+        self.total_out += len(out)
+        return out
 
 
 # ---------------------------------------------------------------------------

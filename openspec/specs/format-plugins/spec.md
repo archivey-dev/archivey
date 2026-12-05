@@ -529,7 +529,8 @@ codec off, and `FormatInfo.from_plugin` SHALL be true for a format that uses it.
 
 A `CodecHandler` with `restart_points = True` SHALL return a decompressor with
 `block_starts()` (`archivey.formats.RestartableDecompressor`), which reports each block
-it begins as a `BlockStart` with offsets from its own first input and output byte and a
+it begins, in the call that began it or a later one once its state is known, as a
+`BlockStart` with offsets from its own first input and output byte and a
 `state` that is `None`, a `bool`, `int`, `float`, `str` or `bytes`, or a tuple of those,
 taking at most 256 bytes of memory by a fixed charge at least what CPython spends (a
 tuple's slots counted before its items, a str that is not ASCII at 4 bytes a character),
@@ -567,6 +568,7 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | a seek into the first block | the decompressor is built with no `restart` |
 | a second decode reports a kept block at another input offset | `CorruptionError` |
 | a call returns 192 one-byte blocks with their output | 191 seek points, none left out |
+| every block reported only at the stream's end, after its output | each is a seek point; a seek back into block 5 restarts there |
 | a block reported past its stream's output, seekable or forward | `ArchiveyUsageError` when the stream ends |
 | a restart call with a plain-value state | pickles and round-trips |
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |

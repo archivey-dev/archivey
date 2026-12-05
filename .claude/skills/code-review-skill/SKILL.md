@@ -128,7 +128,10 @@ its list, live in that script.
   deep pull request needs a Codex, Cursor or Antigravity review that approves, after the
   Opus pass, before it merges (maintainer, 2026-11-22; Antigravity added 2026-11-24),
   shown by its `ok:<model>` label (§6 "The approval label"), unless the maintainer put
-  `second-model: waived` on it.
+  `second-model: waived` on it, or the implementer put `second-model: sweep` on it
+  because a feature-end sweep owes the read (`dev-docs/review-loop.md`, "Per pull
+  request or at the sweep"). Check that label against that section's rule: a change to
+  the public API or a shared layer keeps its own read, and a wrong label is a 🟡.
   This tier is not a commissioned deep review: `deep-reviews.md` does not apply.
   Everything in Standard, plus [`threat-model.md`](../../../dev-docs/threat-model.md)
   and [`security-review-guide.md`](reference/security-review-guide.md), and the security

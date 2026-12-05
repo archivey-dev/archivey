@@ -547,3 +547,32 @@ def test_a_block_past_the_streams_output_is_refused_at_its_end(seekable: bool) -
             ) as stream,
         ):
             stream.read()
+
+
+class _LateDecompressor(BlockDecompressor):
+    """Reports no block until the stream ends, then every one: each in a later call
+    than the one that returned its output, as a codec does whose block state is known
+    only after the block (a 9-bit ``.Z`` stream's layout)."""
+
+    def block_starts(self) -> list[BlockStart]:
+        return super().block_starts() if self.eof else []
+
+
+class _LateHandler(BlockHandler):
+    def decompressor(self, call: CodecCall) -> RestartableDecompressor:
+        BlockHandler.calls.append(call)
+        return _LateDecompressor(call.restart)
+
+
+def test_a_block_reported_after_its_output_is_still_a_seek_point() -> None:
+    BlockHandler.calls.clear()
+    with registration_scope():
+        register_codec(_LateHandler)
+        with open_stream(
+            io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=True
+        ) as stream:
+            assert stream.read() == _DATA
+            target = _OUT[5] + 3
+            stream.seek(target)
+            assert stream.read(4) == _DATA[target : target + 4]
+    assert BlockHandler.calls[-1].restart == BlockStart(_IN[5], _OUT[5], 5)

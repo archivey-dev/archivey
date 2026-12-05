@@ -4,11 +4,12 @@ name: PR dashboard
 # tier, review rounds, open review threads, approvals got/needed (and commits since each),
 # CI, conflict or behind main, the pull request it is stacked on, and what waits on the
 # maintainer. `scripts/review/pr_dashboard.py` reads GitHub and writes the issue; its
-# docstring says where each column comes from. It only reads pull requests and only
-# writes that one issue, second models' `ok:` labels, and the `approvals` commit status on each pull request's head:
-# success once the `ok:<model>` labels cover what the tier needs (the script's
-# `approvals_status`). Branch protection can require that status. Pin the issue once by
-# hand after the first run creates it.
+# docstring says where each column comes from. It reads pull requests and writes only
+# that one issue, second models' `ok:` labels and stale `cold-review: <model>` labels on
+# pull requests (the reason for `pull-requests: write`), and the `approvals` commit
+# status on each pull request's head: success once the `ok:<model>` labels cover what
+# the tier needs (the script's `approvals_status`). Branch protection can require that
+# status. Pin the issue once by hand after the first run creates it.
 #
 # It runs on the events that change a row, and every 30 minutes as a backstop for those
 # that raise no event here (a CI run finishing, `main` moving under a pull request, a
@@ -44,7 +45,9 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  # Write, for the second models' `ok:` labels: adding a label to a pull request through
+  # the issues API needs it, and `issues: write` alone gets HTTP 403.
+  pull-requests: write
   issues: write
   checks: read
   statuses: write

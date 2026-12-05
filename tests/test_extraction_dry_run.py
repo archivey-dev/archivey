@@ -815,6 +815,31 @@ def test_existing_contents_meet_the_overwrite_policy_alike(
     _run_existing_case(held, members, overwrite, streaming, tmp_path)
 
 
+# RENAME numbers a file before its last suffix: a suffix that itself looks numbered
+# must not hide the names RENAME tries, held in dest.
+_NUMBERED_SUFFIX_CASES: dict[
+    str, tuple[dict[str, object], list[tuple[str, str, object]]]
+] = {
+    "rename-past-a-numbered-suffix": (
+        {"invoice.rev (2)": b"mine", "invoice (1).rev (2)": b"mine too"},
+        [("invoice.rev (2)", "file", b"theirs")],
+    ),
+    "rename-inside-a-directory-past-a-numbered-suffix": (
+        {"d/v.tar (3)": b"mine", "d/v (1).tar (3)": b"mine", "d/v (2).tar (3)": b"m"},
+        [("d/v.tar (3)", "file", b"theirs"), ("d/v.tar (3)", "file", b"again")],
+    ),
+}
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize("case", _existing_case_params(_NUMBERED_SUFFIX_CASES))
+def test_rename_past_a_numbered_suffix_is_met_alike(
+    case: str, streaming: bool, tmp_path: Path
+) -> None:
+    held, members = _NUMBERED_SUFFIX_CASES[case]
+    _run_existing_case(held, members, OverwritePolicy.RENAME, streaming, tmp_path)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
 @pytest.mark.parametrize("overwrite", list(OverwritePolicy))
@@ -1108,8 +1133,9 @@ def test_numbered_name_held_under_another_normalization_is_copied_in(
 ) -> None:
     # On a filesystem that compares names normalization-insensitively (APFS), a
     # RENAME of the composed name "á" finds the decomposed "á (1)" taken. The
-    # dry run copies it in, under the name dest holds it by. Such a filesystem is
-    # simulated: dest's lookups fold names as ``_fold`` does.
+    # dry run copies it in when RENAME tries "á (1)", under the name dest holds it
+    # by. Such a filesystem is simulated: dest's lookups fold names as ``_fold``
+    # does.
     composed = unicodedata.normalize("NFC", "á")
     decomposed = unicodedata.normalize("NFD", "á")
     dest = tmp_path / "out"
@@ -1127,7 +1153,7 @@ def test_numbered_name_held_under_another_normalization_is_copied_in(
 
     with dry_run_module.scratch_for(dest) as dry:
         monkeypatch.setattr(os.path, "lexists", lexists)
-        dry._bring(dry.scratch, composed)
+        dry.bring_in_candidate(dry.scratch_given / f"{composed} (1)")
         monkeypatch.undo()
         assert os.listdir(dry.scratch) == [f"{decomposed} (1)"]
 

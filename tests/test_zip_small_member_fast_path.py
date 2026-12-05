@@ -19,9 +19,11 @@ from collections.abc import Callable
 
 import pytest
 
-from archivey import open_archive
-from archivey.exceptions import SourceChangedError
+from archivey import ArchiveyConfig, open_archive
+from archivey.config import AcceleratorMode
+from archivey.exceptions import PackageNotInstalledError, SourceChangedError
 from archivey.internal.backends import zip_reader
+from archivey.internal.streams.codecs import deflate_family_codec
 
 
 def _zip_bytes() -> bytes:
@@ -238,3 +240,45 @@ def test_an_error_from_the_source_reads_the_same(
         general = outcome()
     assert fast == general
     assert general[2] == "x.txt"
+
+
+def test_a_small_deflate_member_honours_rapidgzip_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``use_rapidgzip=ON`` is honoured or raises (DR-11), for a member small enough
+    for the fast path too: it takes the general path, which selects rapidgzip."""
+    monkeypatch.setattr(deflate_family_codec, "_rapidgzip_present", lambda _: False)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("tiny", b"data")
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
+    with (
+        open_archive(io.BytesIO(buf.getvalue()), config=config) as ar,
+        pytest.raises(PackageNotInstalledError),
+    ):
+        ar.read("tiny")
+
+
+def test_the_fast_path_checks_the_crc_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The member's verifier checks the CRC as the caller reads; the fast path does
+    not compute it a second time over the same bytes."""
+    payload = b"small stored member"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("entry.txt", payload)
+    checked: list[int] = []
+    real_crc32 = zlib.crc32
+
+    def counting_crc32(data: bytes, value: int = 0) -> int:
+        if bytes(data) in (payload, payload[:1], payload[1:]):
+            checked.append(len(data))
+        return real_crc32(data, value)
+
+    monkeypatch.setattr(zlib, "crc32", counting_crc32)
+    with (
+        open_archive(io.BytesIO(buf.getvalue())) as ar,
+        ar.open("entry.txt") as stream,
+    ):
+        assert stream.read(1) == payload[:1]
+        assert stream.read() == payload[1:]
+    assert sum(checked) == len(payload), checked
