@@ -1003,15 +1003,20 @@ nothing to report.
 
 For AES, a wrong password fails fast on the 2-byte verification value with no bytes
 returned; a tampered ciphertext fails on the HMAC at the terminal read, as
-`CorruptionError` whether one password or several were tried. Every candidate that
-reached the HMAC had passed the 16-bit check, so damage is the likelier cause. A partial
-read then `close()` is quiet — HMAC is a content verdict, not teardown
+`CorruptionError` whether one password or several were tried. The terminal read is the
+member's, not the decrypt stage's: a codec can read the whole ciphertext to answer the
+first read, so under a codec the stage leaves its HMAC to the member's end
+(`WinZipAesCodecEnd`), or to a codec read that makes a finding about the bytes (damage
+or an unsupported setting), and a STORED stage checks it on its own last read. Every
+candidate that reached the HMAC had passed the 16-bit check, so damage is the likelier
+cause. A partial read then `close()` is quiet — HMAC is a content verdict, not teardown
 ([ADR 0014](../decisions/0014-integrity-verdicts-from-reads-not-close.md)). AE-1
 surfaces and verifies `crc32` alongside the HMAC; AE-2 surfaces neither. Under
 `seekable_members=True` an AES member seeks by restarting CTR at the target's block. A
 seek that jumps gives up the AE-1 CRC once a read passes it, but never the HMAC: the
-read that returns the last byte reads the ciphertext the seeks skipped (no decryption)
-and completes the HMAC.
+read that checks it reads the ciphertext the seeks skipped (no decryption) and completes
+the HMAC. From a pipe, a sized codec member still checks its HMAC on the codec's read of
+the stage's last byte, which can be the first read (tracked internally).
 
 An unknown method id lists fine and raises `UnsupportedFeatureError` on read — never
 guessed output. A missing optional package raises `PackageNotInstalledError` naming the

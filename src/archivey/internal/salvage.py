@@ -287,8 +287,11 @@ class SalvageState:
         self.structures: dict[tuple[str, int | None], dict[str, Any]] = {}
         # Set once max_search_bytes stops a search; every later search stops at once.
         self.limit_reached = False
-        # Where that search stopped: nothing at or after it is listed.
+        # Where that search stopped: nothing at or after it is listed. A search in a
+        # later stream segment counts it from that segment's first byte, and names
+        # the segment.
         self.limit_at: int | None = None
+        self.limit_segment: int | None = None
         # Per layer, per volume of a set and per segment of a damaged stream, the
         # first candidate position no search has examined yet.
         self._positions: dict[tuple[str, int | None, int | None], int] = {}
@@ -445,8 +448,10 @@ class SalvageState:
         names another bound that stopped it, in place of ``max_search_bytes``. It is
         made whatever the count of records, as ``report_limit`` is: it says why the
         listing stops. ``limit_at`` keeps ``stopped_at``: a format that found members
-        past it before (TAR's first pass) lists none of them."""
+        past it before (TAR's first pass) lists none of them. ``limit_segment`` keeps
+        ``segment``, the stream segment whose offsets ``limit_at`` counts in."""
         self.limit_at = stopped_at
+        self.limit_segment = segment
         if stopped_at > examined_from:
             stop = f"stopped at offset {stopped_at}, after the bytes it examined"
         else:
