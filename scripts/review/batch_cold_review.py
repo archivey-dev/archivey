@@ -820,9 +820,23 @@ def prompt_for(job: Job, reviewer: Reviewer, result_path: str, where: str) -> st
 def publish(
     job: Job, reviewer: Reviewer, result: dict, model: str | None, no_post: bool
 ) -> None:
-    """Post the review (or, with `no_post`, print it) and remove the worktree."""
+    """Post the review (or, with `no_post`, print it) and remove the worktree.
+
+    Two runs in different checkouts (a standalone scheduled task in its own worktree
+    and a cold review started by hand) can both prepare the same head, since the job
+    file only keeps runs in one checkout apart. So this checks again, just before it
+    posts, that no review of this model covers the head, and otherwise drops the result
+    without spending a round or touching the label. Two runs posting within the same
+    few seconds can still both post; that window is accepted."""
     root = Path(job.root)
     reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{job.number}/reviews"))
+    if already_reviewed(reviews, reviewer.key, job.head):
+        print(
+            f"#{job.number}: {reviewer.key} already reviewed {job.head[:8]} in another"
+            " run; this result was not posted"
+        )
+        git("worktree", "remove", "--force", job.work, cwd=root)
+        return
     diff = git(*DIFF_ARGS, job.base, job.head, cwd=root)
     comments = gh_pages(f"repos/{REPO}/pulls/{job.number}/comments")
     ids = next_ids(

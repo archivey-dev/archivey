@@ -98,11 +98,15 @@ you last read.
        `0 * * * *`, capped at 72 runs. It lasts only as long as this conversation.
    - **Codex only, if the task cannot attach to this chat: a standalone scheduled
      task.** Create a scheduled task that starts a new chat on each run, every hour, in
-     this repository, on a new worktree rather than the local project, so its job file
-     does not collide with a cold review the user starts by hand. Use the same prompt
-     as below. A new chat loses your first read, but the script hands it your earlier
-     findings and the commit you last read, which is what a recheck needs. Tell the user
-     in one line that the watch runs as a standalone task they can see under Scheduled.
+     this repository, on a new worktree if the app offers one (otherwise the local
+     project: step 3 waits while another job is open there). Use the same prompt as
+     below. A new chat loses your first read, but the script hands it your earlier
+     findings and the commit you last read, which is what a recheck needs. Then check
+     the saved task as for the in-chat one: it must show that it starts a new chat.
+     If your scheduling tool has no setting for that, or the saved task shows
+     `existing_chat` or no mode, delete it and go to the next bullet; do not announce a
+     watch you could not confirm. Otherwise tell the user in one line that the watch
+     runs as a standalone task they can see under Scheduled.
    - **Only if neither works** (Codex CLI, IDE extension, no scheduling tool at all):
      tell the user in one line that the recheck needs `$cold-review 1917` (or "the cold
      review of 1917") once its label is back, and stop.
@@ -129,10 +133,14 @@ you last read.
      read the fix diff for regressions. If the fixes changed the design or most of the
      pull request, review the whole diff again instead. If two are `ready`, do them one
      after the other.
-   - `stop`: drop it from the follow-up and tell the user in one line why.
-   End the follow-up (delete the scheduled task, or cancel the schedule) when no
-   pull request is left to watch, or when three days pass with every one of them still
-   at `wait`; then tell the user in one line which pull requests you stopped watching.
+   - `stop`: if you can edit the follow-up's saved prompt, take the pull request out
+     of it and tell the user in one line why. If you cannot (a standalone task's run
+     usually cannot), say nothing about it: the next run's `--status` says `stop`
+     again, and a run that says nothing about a `stop` sends no repeated notice.
+   End the follow-up (delete the scheduled task, or cancel the schedule) when every
+   pull request in it is at `stop`, or at the end date in its prompt; then tell the user
+   in one line which pull requests you stopped watching. If you cannot end it, ask the
+   user in that line to delete it from Scheduled.
 
 When you review more than one pull request in this conversation, start each one fresh.
 Do not carry findings, assumptions or code you read from one pull request into the next;

@@ -654,3 +654,30 @@ def test_a_recheck_waits_while_either_time_is_missing():
         "wait",
         "Opus has not approved since codex's last review",
     )
+
+
+def test_posting_skips_a_head_another_run_already_reviewed(monkeypatch, capsys):
+    """Two runs in different checkouts (a standalone scheduled task in its worktree and
+    a cold review started by hand) can both prepare the same head. The one that posts
+    second must not spend another round on it, nor touch the label."""
+    marker = {
+        "user": {"login": "davitf"},
+        "body": "## Round 1\n" + batch.MARKER.format(model="codex", sha=HEAD),
+        "submitted_at": "2026-12-01T05:00:00Z",
+    }
+    monkeypatch.setattr(
+        batch, "gh_pages", lambda path: [marker] if "/reviews" in path else []
+    )
+    calls: list[tuple] = []
+    monkeypatch.setattr(batch, "git", lambda *a, **k: calls.append(a) or "")
+
+    def refuse(*a, **k):
+        raise AssertionError("posted or relabelled a head this model already reviewed")
+
+    monkeypatch.setattr(batch, "post_review", refuse)
+    monkeypatch.setattr(batch, "remove_ready_label", refuse)
+    job = batch.Job(number=7, title="t", head=HEAD, base=BASE, root="/r", work="/r/w")
+    result = {"verdict": "approve", "summary": "s", "findings": []}
+    batch.publish(job, CODEX, result, None, False)
+    assert "already reviewed" in capsys.readouterr().out
+    assert calls == [("worktree", "remove", "--force", "/r/w")]
