@@ -92,6 +92,9 @@ _DRAIN_CALL = 1 << 20
 # The slices a block is fed in to find where it ends (``_recover_block``): the bytes
 # of the last one are then fed one at a time.
 _RECOVER_SLICE = 4096
+# The bits the first marker scan of a decode covers; each later one covers as many as
+# all the scans before it (``_scan``).
+_SCAN_FIRST = 8 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,8 +165,11 @@ def find_markers(
     order."""
     hits: dict[int, tuple[int, int]] = {}
     low = max(0, first_bit // 8)
+    # A match at index ``i`` is a marker at bit ``(i - 1) * 8 + shift``, before
+    # ``end_bit`` only while ``i <= end_bit // 8``: the search reads no further.
+    high = max(low, end_bit // 8 + 1 + len(_PATTERNS[0][2]))
     for magic, shift, pattern in _PATTERNS:
-        index = data.find(pattern, low)
+        index = data.find(pattern, low, high)
         while index != -1:
             bit = (index - 1) * 8 + shift
             if bit >= end_bit:
@@ -172,7 +178,7 @@ def find_markers(
                 marker = marker_at(data, bit)
                 if marker is not None and marker[0] == magic:
                     hits[bit] = marker
-            index = data.find(pattern, index + 1)
+            index = data.find(pattern, index + 1, high)
     return [(bit, *hits[bit]) for bit in sorted(hits)]
 
 
@@ -230,6 +236,8 @@ class Bzip2BlockDecompressor:
         # Every marker that starts before this bit and ends inside the input so far is
         # in ``_candidates`` or was dealt with.
         self._scanned = 0
+        # Where the first scan starts: the scans' step grows from it (``_scan``).
+        self._scan_origin = 0
         self._candidates: deque[tuple[int, int, int]] = deque()
         # Where the first marker is: right after the header, or a resumed block.
         self._first_marker: int | None = HEADER_BITS
@@ -276,6 +284,7 @@ class Bzip2BlockDecompressor:
         self._shift = state.bit
         self._fed = state.bit
         self._scanned = state.bit
+        self._scan_origin = state.bit
         self._first_marker = state.bit
         self._level = state.level
         self._combined = state.combined
@@ -421,9 +430,13 @@ class Bzip2BlockDecompressor:
         return True
 
     def _scan(self) -> None:
-        """Queue the markers that start from ``_scanned`` and end inside the input."""
+        """Queue the markers that start from ``_scanned`` and end inside the input, in
+        the next ``_SCAN_FIRST`` bits, or as many bits as were scanned before, if
+        more. A decode that fails a few bytes in scans about that far, not the whole
+        input it was handed, and a long one still scans in few steps."""
         end = self._input_end()
-        last = end - MARKER_BITS + 1
+        step = max(_SCAN_FIRST, self._scanned - self._scan_origin)
+        last = min(end - MARKER_BITS + 1, self._scanned + step)
         if last <= self._scanned:
             return
         found = find_markers(

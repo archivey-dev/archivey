@@ -49,6 +49,7 @@ PR; so does the rule that a failed unit's size field is a hint, not a known offs
 
 from __future__ import annotations
 
+import io
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
@@ -93,16 +94,19 @@ __all__ = [
     "Trial",
     "find_next_segment",
     "open_segment",
+    "segment_codec",
 ]
 
-# The first window of a search; each later one doubles, up to ``WINDOW_SIZE``. The next
-# unit after a damaged one is usually close: a bzip2 block is at most about 1 MB of
-# input.
-_FIRST_WINDOW = 64 << 10
+# The first window of a search; each later one doubles, up to ``WINDOW_SIZE``. Small,
+# so a search that finds a unit in its first bytes scans little past it: a file of
+# many tiny segments scans about each byte once, not one window per segment.
+_FIRST_WINDOW = 1 << 10
 # The input a trial decode is fed first, and the most one call is fed: each call
 # after the first doubles it. A false candidate usually fails in its first bytes
 # (``bz2`` refuses its tables), so a trial charges the search budget little for it.
 _TRIAL_FIRST_CHUNK = 1 << 10
+# The read buffer of a segment's view of the codec input (``open_segment``).
+_READ_BUFFER = 8 << 10
 _TRIAL_CHUNK = 64 << 10
 # The pure check of a block header (``_plausible_block``) reads this much first, and
 # at most ``_HEADER_CHECK_MAX``.
@@ -200,10 +204,16 @@ class SegmentCodec(Protocol):
         ...
 
     def open(
-        self, source: BinaryIO, segment: StreamSegment, config: StreamConfig
+        self,
+        source: BinaryIO,
+        segment: StreamSegment,
+        config: StreamConfig,
+        *,
+        repeat_verdict: bool = True,
     ) -> BinaryIO:
         """The decoded bytes of ``segment``, from its first byte, read from the
-        seekable codec input ``source``."""
+        seekable codec input ``source``. ``repeat_verdict`` as for
+        ``open_codec_stream``."""
         ...
 
 
@@ -338,11 +348,16 @@ def open_segment(
     source: BinaryIO,
     segment: StreamSegment,
     config: StreamConfig,
+    *,
+    repeat_verdict: bool = True,
 ) -> BinaryIO:
     """Read ``segment`` of the seekable codec input ``source``: a stream whose offsets
     count from the segment's first byte, whose seek points are its unit starts, and
-    whose read raises where the codec raises (design §1)."""
-    return codec.open(source, segment, config)
+    whose read raises where the codec raises (design §1). ``repeat_verdict=False``, as
+    for ``open_codec_stream``, raises each error as the decoder raises it: a container
+    walk reads the segment only through views, and a repeated verdict would drop the
+    prefix of a read that reaches the damage."""
+    return codec.open(source, segment, config, repeat_verdict=repeat_verdict)
 
 
 class _Bzip2Segments:
@@ -422,7 +437,12 @@ class _Bzip2Segments:
         return Trial(None, fed, work=work)
 
     def open(
-        self, source: BinaryIO, segment: StreamSegment, config: StreamConfig
+        self,
+        source: BinaryIO,
+        segment: StreamSegment,
+        config: StreamConfig,
+        *,
+        repeat_verdict: bool = True,
     ) -> BinaryIO:
         from archivey.internal.streams.codecs import Codec
         from archivey.internal.streams.codecs.registry import stream_codec
@@ -461,8 +481,13 @@ class _Bzip2Segments:
             )
 
         def engine() -> BinaryIO:
+            # A read buffer of a set size: a salvage walk keeps each segment's stream
+            # open with the reader, and the default buffer (128 KiB from Python 3.15)
+            # would be most of what it keeps. The decoder reads in larger slices,
+            # past the buffer.
+            raw = SlicingStream(source, segment.compressed_start)
             return DecompressorStream(
-                SlicingStream(source, segment.compressed_start),
+                io.BufferedReader(raw, buffer_size=_READ_BUFFER),
                 make_decoder=make_decoder,
                 collector=config.collector,
                 codec_name=codec.stream_name,
@@ -482,6 +507,7 @@ class _Bzip2Segments:
             rewind_warning=None,
             collector=config.collector,
             checks_content=codec.checks_content,
+            repeat_verdict=repeat_verdict,
         )
 
 
@@ -662,3 +688,11 @@ class _SegmentDecoder(FramedDecoder):
 
 
 BZIP2_SEGMENTS: SegmentCodec = _Bzip2Segments()
+
+
+def segment_codec(codec: object) -> SegmentCodec | None:
+    """The :class:`SegmentCodec` of ``codec`` (a ``Codec``), or ``None`` when no
+    segment search is built for it yet."""
+    from archivey.internal.streams.codecs import Codec
+
+    return BZIP2_SEGMENTS if codec == Codec.BZIP2 else None

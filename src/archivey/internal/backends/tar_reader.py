@@ -65,7 +65,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import BinaryIO, Literal, assert_never, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never, cast
 
 from archivey.config import ArchiveyConfig
 from archivey.cost import (
@@ -105,6 +105,7 @@ from archivey.internal.backends.tar_parser import (
     LinkData,
     NameSource,
     PaxValue,
+    SearchSpace,
     TarEnd,
     TarEndKind,
     TarEntry,
@@ -139,14 +140,25 @@ from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.registry import register_reader
-from archivey.internal.salvage import ARCHIVE_LAYER
+from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
 )
 from archivey.internal.streams.callers_source import from_source_callback
-from archivey.internal.streams.checked_spans import find_checked_spans
+from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
+from archivey.internal.streams.codecs.segmented import (
+    SEGMENT_SPAN,
+    SegmentedStream,
+    max_segments,
+)
+from archivey.internal.streams.codecs.segments import (
+    SegmentCodec,
+    find_next_segment,
+    open_segment,
+    segment_codec,
+)
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.resume import (
     ask_resume_offset,
@@ -188,6 +200,9 @@ from archivey.types import (
     Verification,
     _ReadOnlyDict,
 )
+
+if TYPE_CHECKING:
+    from archivey.internal.bomb_tracker import ReadRatioTally
 
 # Read size for the trailing-bytes scan. The tail past the trailer is unbounded (a
 # concatenated archive, a padded record, arbitrary junk), so it is consumed in chunks
@@ -248,6 +263,12 @@ _WALK_BUFFER = 8 * 1024
 # What a salvage walk keeps per found header offset it holds for the second pass
 # (``_TarReader._note_found``): about what CPython keeps for an int in a set.
 _FOUND_OFFSET_BYTES = 64
+# What a later stream segment's stream keeps while the reader is open, once its decoder
+# is given back (``SegmentedStream``): its buffered view of the source, the decode
+# stages around it, its seek points and its kept error: about 23 kB on CPython 3.11,
+# about twice that on free-threaded 3.13. Charged to ``max_metadata_bytes``, so a file
+# of many tiny segments cannot grow memory the listing limits do not see.
+_SEGMENT_BYTES = 32 << 10
 # How many of the other fields one MEMBER_HEADER_AMBIGUOUS report names; it counts
 # the rest. A PAX header can hold a shape for thousands of keys.
 _AMBIGUOUS_FIELDS_NAMED = 3
@@ -813,6 +834,13 @@ class _SalvageWalk:
     # The first offset it dropped from ``known``: a member whose data ends there or
     # past it can no longer be confirmed as in a listing without the limit.
     forgot_from: int | None = None
+    # The default walk's own error, when codec damage ended it (a damaged bzip2
+    # block): the pass ends in it once the later segments are walked.
+    default_error: ArchiveyError | None = None
+    # ``max_search_bytes`` stopped the search for the next segment in the codec's
+    # input: its stop is no offset of the decoded stream, and every member listed
+    # lies before it.
+    codec_limit: bool = False
 
     def search_starts(self, walker: TarWalker) -> None:
         """Before a search: the found chain before it, if not confirmed, changed
@@ -976,6 +1004,20 @@ class TarReader(BaseArchiveReader):
         # (``_SalvageWalk.trusted``): their data ends quietly where the stream ends
         # (TarWalker.open_data, ``quiet_end``).
         self._trusted_spans: set[int] = set()
+        # Salvage over a damaged compressed stream's segments (design §5 of
+        # ``openspec/changes/salvage-stream-segments``): the decoded stream's segments
+        # in one offset space, the codec's segment search, and per later segment the
+        # phase of its 512-byte blocks once a header there proves it.
+        self._segments: SegmentedStream | None = None
+        self._segment_codec: SegmentCodec | None = None
+        self._phases: dict[int, int] = {}
+        # The decoded bytes of every segment and trial decode, for the archive-wide
+        # ratio (one running total over the listing, design §7).
+        self._segment_tally: ReadRatioTally | None = None
+        self._trials = 0
+        # How many later segments' kept streams are charged to max_metadata_bytes:
+        # once per segment number in the reader's life (_next_segment).
+        self._segments_kept = 0
         try:
             self._stream = self._open_byte_stream(
                 source, format, streaming, member_streams=member_streams
@@ -1009,6 +1051,10 @@ class TarReader(BaseArchiveReader):
         try:
             # Never both (see __init__), so the codec stream alone needs the finally.
             self._close_walker_view()
+            if self._segments is not None:
+                # Closes the later segments' streams, not segment 1: that is the
+                # codec stream, closed below.
+                self._segments.close()
             if self._owned_stream is not None:
                 owned, self._owned_stream = self._owned_stream, None
                 owned.close()
@@ -1046,7 +1092,8 @@ class TarReader(BaseArchiveReader):
                 # would fill the first one in a loop, and a loop that reaches a damaged
                 # codec tail raises and drops the bytes already decoded, though the
                 # walk may need none of the tail.
-                return stream
+                segmented = self._segmented(source, stream)
+                return stream if segmented is None else segmented
             # The walker reads 512-byte blocks: a buffer in front makes each one a copy
             # from memory, not a decoder call. It reads the codec once per read, so a
             # cut member's recoverable prefix comes before its TruncatedError.
@@ -1126,13 +1173,16 @@ class TarReader(BaseArchiveReader):
         # A salvage walk reads through a window from its first search on, a plain
         # file's as a codec stream's: both follow the two-pass rule
         # (TarWalker.salvage_search).
-        return TarWalker(
+        walker = TarWalker(
             view,
             seekable=True,
             end=end,
             restarts=restarts,
             owner=self._nest.refusal_stamp,
         )
+        if self._segments is not None:
+            walker.spaces = self._space_of
+        return walker
 
     def _io_guard(self) -> AbstractContextManager[object]:
         return self._handle_lock if self._handle_lock is not None else nullcontext()
@@ -1153,7 +1203,19 @@ class TarReader(BaseArchiveReader):
         parse is damage at the archive's start, such as a lost start (design
         decision 9): the search runs from there at once, so a file in which it finds
         no header fails at open as it does without salvage."""
-        first = self._step(walker)
+        try:
+            first = self._step(walker)
+        except CorruptionError as exc:
+            # A damaged first unit of the codec (design §10): segment 1 holds no
+            # header, and the walk goes on in the next segment.
+            if from_source_callback(exc) or not self._codec_damage(exc, salvage):
+                raise
+            salvage.begin(TarEnd(TarEndKind.REJECTED, 0, reason=str(exc)), None, 0)
+            salvage.default_error = exc
+            found = self._salvage_next(walker, 0, salvage)
+            if found is None:
+                raise
+            return found
         if (
             self._salvage_mode.enabled
             and isinstance(first, TarEnd)
@@ -1260,12 +1322,16 @@ class TarReader(BaseArchiveReader):
             codec is not None
             and member.is_file
             and self._member_data_is_stream_bytes(member)
-            and ask_verification_proofs(codec).content_possible
         ):
-            # The codec's checksum covers this member's bytes, and a walk to the end
-            # runs it (``_raise_members_the_codec_checked``).
-            mark_spanning_checksum(member)
-            self._track_member_level(member)
+            if self._in_later_segment(member):
+                # A later segment cannot reach the stream's whole-stream check
+                # (design §9): only its own units' checks can raise the member.
+                self._track_member_level(member)
+            elif ask_verification_proofs(codec).content_possible:
+                # The codec's checksum covers this member's bytes, and a walk to the
+                # end runs it (``_raise_members_the_codec_checked``).
+                mark_spanning_checksum(member)
+                self._track_member_level(member)
         span = member._raw
         if isinstance(span, TarSpan) and span.sparse is not None:
             self._listing_tracker.account_retained_bytes(
@@ -1342,6 +1408,7 @@ class TarReader(BaseArchiveReader):
             # (``_independent_data``) and walks nothing, so no walk for data needs a
             # quiet state of its own.
             self._salvage_mode.restart()
+            self._forget_segments()
             with self._translated_errors():
                 first = self._first_entry(walker, salvage)
         # A pass reads the data of the member the walk is at through this walker.
@@ -1440,7 +1507,7 @@ class TarReader(BaseArchiveReader):
             finally:
                 walker.make_room = None
             held.sort(key=lambda item: item.found.offset)
-        limit_at = self._salvage_mode.limit_at if self._salvage_mode.enabled else None
+        limit_at = self._limit_at(salvage)
         if salvage.cutoff is not None:
             limit_at = (
                 salvage.cutoff if limit_at is None else min(salvage.cutoff, limit_at)
@@ -1464,6 +1531,9 @@ class TarReader(BaseArchiveReader):
         self._refresh_member_levels()
         if self._salvage_mode.enabled:
             self._salvage_mode.finish()
+        if salvage.default_error is not None:
+            # Codec damage ended the default walk: the pass ends in its error (Q3).
+            raise noting_search_limit(self._salvage_mode, salvage.default_error)
         if salvage.default_end is not None:
             # The pass ends in the default walk's error (Q3), whatever the searches
             # found after it.
@@ -1500,7 +1570,16 @@ class TarReader(BaseArchiveReader):
             with self._translated_errors():
                 return self._step(walker)
         except CorruptionError as exc:
-            if salvage.default_end is None or from_source_callback(exc):
+            if from_source_callback(exc):
+                raise
+            if self._codec_damage(exc, salvage):
+                # Codec damage ends the segment: the search from here meets it
+                # again and moves to the next segment (``_salvage_next``). The
+                # first one is the default walk's own end.
+                if salvage.default_end is None:
+                    salvage.default_error = exc
+                return TarEnd(TarEndKind.REJECTED, walker.position, reason=str(exc))
+            if salvage.default_end is None:
                 raise
             return TarEnd(TarEndKind.REJECTED, walker.position, reason=str(exc))
 
@@ -1529,7 +1608,9 @@ class TarReader(BaseArchiveReader):
         except CorruptionError as exc:
             if from_source_callback(exc):
                 raise
-            return None
+            # Codec damage after the zero block: the search from it moves on to
+            # the next segment.
+            return end.offset if self._codec_damage(exc, salvage) else None
         if clean:
             salvage.clean_end = end.offset
             return None
@@ -1550,14 +1631,18 @@ class TarReader(BaseArchiveReader):
 
         A found header whose chain does not make a member (it does not parse, or
         names data past the end) is passed over: the search goes on at the block
-        after it. Each search first puts back what the found chain before it
-        changed (:meth:`_SalvageWalk.search_starts`). Damage to a codec stream
-        around the tar ends the search, as it ends the default walk.
+        after it, or at the next byte where the walk's phase is not proven. Each
+        search first puts back what the found chain before it changed
+        (:meth:`_SalvageWalk.search_starts`). Damage to a codec stream around the
+        tar ends the search, as it ends the default walk, except where the stream
+        has segments (salvage step 6): in the first pass the search then goes on
+        in the next segment, from its first byte (:meth:`_next_segment`).
         """
         while True:
             salvage.search_starts(walker)
             if end is not None and start >= end:
                 return None
+            self._forget_phase(walker, start)
             try:
                 with self._translated_errors(), self._walk_guard():
                     result = walker.salvage_search(
@@ -1569,9 +1654,26 @@ class TarReader(BaseArchiveReader):
             except CorruptionError as exc:
                 if from_source_callback(exc):
                     raise
-                return None
+                if not self._codec_damage(exc, salvage):
+                    return None
+                origin = self._next_segment(exc, salvage)
+                if origin is None:
+                    return None
+                start = origin
+                continue
             if result.found is None:
-                salvage.limit_reached = result.limit_reached
+                damage = walker.take_search_damage()
+                if (
+                    damage is not None
+                    and not result.limit_reached
+                    and self._codec_damage(damage, salvage)
+                ):
+                    # The segment ends on damage after the bytes searched.
+                    origin = self._next_segment(damage, salvage)
+                    if origin is not None:
+                        start = origin
+                        continue
+                salvage.limit_reached = salvage.limit_reached or result.limit_reached
                 return None
             found = result.found
             self._note_found(found, salvage)
@@ -1584,9 +1686,243 @@ class TarReader(BaseArchiveReader):
                     raise
                 entry = None
             if isinstance(entry, TarEntry):
+                self._realign(walker, found)
                 salvage.found_at = found
                 return entry
-            start = found + BLOCKSIZE
+            start = found + (1 if walker.space(found).phase is None else BLOCKSIZE)
+
+    # Salvage over stream segments (salvage step 6) ---------------------------------
+
+    def _segmented(
+        self, source: ArchiveSource, stream: BinaryIO
+    ) -> SegmentedStream | None:
+        """The random-access walk's stream over a compressed tar's codec stream
+        ``stream``, in salvage mode on a seekable source whose codec has a segment
+        search (bzip2): a :class:`SegmentedStream`, which reads segment 1 as
+        ``stream`` and each later segment the walk finds at an origin of its own.
+        ``None`` otherwise: the walk reads ``stream`` as on main."""
+        from archivey.internal.streams.codecs import codec_for_stream_format
+
+        if not self._salvage_mode.enabled or not source.seekable():
+            return None
+        codec = segment_codec(codec_for_stream_format(self._format.stream))
+        if codec is None:
+            return None
+        self._segment_codec = codec
+        segmented = SegmentedStream(stream)
+        if segmented.checked_spans is not None:
+            # Segment 1's spans are watched already (``_open_byte_stream``).
+            segmented.checked_spans.watch()
+        self._segments = segmented
+        return segmented
+
+    def _space_of(self, offset: int) -> SearchSpace:
+        """The search space of ``offset`` (``TarWalker.spaces``): segment 1 is the
+        decoded stream's own offsets; a later segment counts from its origin, and
+        its phase is that of the header that started the chain the walk is on."""
+        segments = self._segments
+        assert segments is not None
+        number = segments.segment_at(offset)
+        origin = segments.origin(number)
+        if number == 1:
+            return SearchSpace(end=origin + SEGMENT_SPAN)
+        return SearchSpace(
+            origin,
+            number,
+            self._phases.get(number),
+            known=False,
+            end=origin + SEGMENT_SPAN,
+        )
+
+    def _forget_segments(self) -> None:
+        """Before a walk started over: unmount the later segments the last walk
+        found, with their phases and the decoded bytes they counted toward the
+        ratio. The walk finds each again through the segment search, which charges
+        its search and its trial decodes again and records the bytes between, as a
+        fresh walk does (the base replays each record once). Its kept stream takes
+        the place of the closed one, so its charge to ``max_metadata_bytes``, made
+        once per segment number, stands (:meth:`_next_segment`)."""
+        if self._segments is None:
+            return
+        self._segments.unmount_later()
+        self._phases.clear()
+        self._segment_tally = None
+        self._trials = 0
+
+    def _codec_damage(self, exc: BaseException, salvage: _SalvageWalk) -> bool:
+        """Whether ``exc`` is codec damage that ends a segment, to walk on from in the
+        next one: in salvage mode's first pass over a segmented stream. The second
+        pass searches only gaps inside segments, which codec damage ends as it ends a
+        search on main."""
+        segments = self._segments
+        return (
+            segments is not None
+            and salvage.gap is None
+            and segments.failed(exc) is not None
+        )
+
+    def _next_segment(self, exc: BaseException, salvage: _SalvageWalk) -> int | None:
+        """The origin of the segment after the one whose codec damage raised ``exc``,
+        found by the codec's segment search (``codecs.segments``) and mounted on the
+        walk's stream; ``None`` when no unit passes before the input ends, or the
+        search budget ran out. Its phase is not proven: the next search in it runs
+        at every byte offset."""
+        segments = self._segments
+        codec = self._segment_codec
+        assert segments is not None and codec is not None
+        number = segments.failed(exc)
+        assert number is not None
+        if number < segments.count:
+            # A search met this damage again; the next segment is mounted already.
+            return segments.origin(number + 1)
+        bit = segments.failed_bit(number)
+        state = self._salvage_mode
+        if bit is None or state.limit_reached:
+            return None
+        if number >= max_segments():
+            # The next segment's offsets would pass 2**63: stop, and say so.
+            state.limit_reached = True
+            state.record_search_limit(
+                layer=ARCHIVE_LAYER,
+                started_at=bit // 8,
+                examined_from=bit // 8,
+                stopped_at=bit // 8,
+                cause=(
+                    f"the walk has {number} stream segments, as many as their "
+                    "offsets allow"
+                ),
+            )
+            salvage.limit_reached = True
+            salvage.codec_limit = True
+            return None
+        tally = self._ratio_tally()
+        tally.advance(1, segments.reached(1))
+        config = self._outer_codec_config(
+            self._source_for_segments(), False, self._member_streams
+        )
+        segment = find_next_segment(
+            state,
+            codec,
+            self._read_codec_input,
+            after_bit=bit,
+            number=number + 1,
+            layer=ARCHIVE_LAYER,
+            draw=self._draw_trial,
+            config=config,
+        )
+        if segment is None:
+            if state.limit_reached:
+                salvage.limit_reached = True
+                salvage.codec_limit = True
+            return None
+        # The segment's stream stays open with the reader: charge what it keeps,
+        # once per segment number. A walk started over closes the streams it
+        # mounts again (_forget_segments), so the charge for them stands.
+        if segment.number - 1 > self._segments_kept:
+            self._listing_tracker.keep(
+                _SEGMENT_BYTES, "the streams of the salvage walk's stream segments"
+            )
+            self._segments_kept = segment.number - 1
+        view = SharedView(
+            self._source_for_segments(),
+            0,
+            lock=self._io_guard(),
+            probe_source_size=False,
+        )
+        # As the archive's own codec stream: read only through views, where a
+        # repeated verdict would drop the prefix of the read that meets the damage.
+        decoded = open_segment(codec, view, segment, config, repeat_verdict=False)
+        stream = self._codec_stage(decoded, tally=tally, key=segment.number)
+        return segments.mount(segment, stream)
+
+    def _source_for_segments(self) -> ArchiveSource:
+        assert self._source is not None
+        return self._source
+
+    def _read_codec_input(self, offset: int, size: int) -> bytes:
+        """``size`` bytes of the codec's input from ``offset``, fewer only where it
+        ends: what the segment search reads."""
+        view = SharedView(
+            self._source_for_segments(),
+            offset,
+            lock=self._io_guard(),
+            probe_source_size=False,
+        )
+        out = bytearray()
+        while len(out) < size:
+            chunk = read_blocking(view, size - len(out))
+            if not chunk:
+                break
+            out += chunk
+        return bytes(out)
+
+    def _ratio_tally(self) -> ReadRatioTally:
+        from archivey.internal.bomb_tracker import ReadRatioTally
+
+        if self._segment_tally is None:
+            self._segment_tally = ReadRatioTally()
+        return self._segment_tally
+
+    def _draw_trial(self, count: int) -> None:
+        """Count a trial decode's output toward the listing's decoded bytes and the
+        archive-wide ratio, as a segment's read counts (design §7)."""
+        self._trials += 1
+        self._draw_stage_bytes(count, self._ratio_tally(), -self._trials)
+
+    def _realign(self, walker: TarWalker, found: int) -> None:
+        """A header found where the walk's phase is not proven made a member: the
+        chain it starts is walked at its phase (design §5, "a header found by an
+        unaligned search"), until the walk falls back to a search
+        (:meth:`_forget_phase`)."""
+        space = walker.space(found)
+        if space.segment is not None and space.phase is None:
+            self._phases[space.segment] = (found - space.origin) % BLOCKSIZE
+
+    def _forget_phase(self, walker: TarWalker, start: int) -> None:
+        """A search from ``start`` in a later segment runs at every byte offset
+        again: the phase a found header proved holds only for its own chain. A tar
+        stored in a member at an offset that is not a multiple of 512 makes a chain
+        at its own phase, and the outer tar's headers after it are at another."""
+        space = walker.space(start)
+        if space.segment is not None:
+            self._phases.pop(space.segment, None)
+
+    def _in_later_segment(self, member: ArchiveMember) -> bool:
+        """Whether ``member``'s data lies in a segment after the first."""
+        span = member._raw
+        return (
+            self._segments is not None
+            and isinstance(span, TarSpan)
+            and self._segments.segment_at(span.data_offset) > 1
+        )
+
+    def _codec_spans(self) -> CheckedSpans | None:
+        """The checked spans the members' levels are raised from: every segment's,
+        in the walk's offsets, or the codec stream's own."""
+        if self._segments is not None:
+            return self._segments.checked_spans
+        codec = self._owned_codec_stream
+        return find_checked_spans(codec) if codec is not None else None
+
+    def _search_position(self, at: int) -> int:
+        """The search position of the space ``at`` is in, in the walk's offsets."""
+        space = self._walker.space(at)
+        return space.origin + self._salvage_mode.position(
+            self._salvage_layer, None, space.segment
+        )
+
+    def _limit_at(self, salvage: _SalvageWalk) -> int | None:
+        """Where ``max_search_bytes`` stopped a search, in the walk's offsets: nothing
+        found at or past it is listed. ``None`` when it stopped none, or stopped the
+        search for the next segment in the codec's input, past every member found."""
+        state = self._salvage_mode
+        if not state.enabled or state.limit_at is None or salvage.codec_limit:
+            return None
+        segment = state.limit_segment
+        if segment is None:
+            return state.limit_at
+        assert self._segments is not None
+        return self._segments.origin(segment) + state.limit_at
 
     def _note_found(self, found: int, salvage: _SalvageWalk) -> None:
         """Keep the offset of a block the search found for the second pass.
@@ -1793,11 +2129,20 @@ class TarReader(BaseArchiveReader):
         # members the listing's reader found and flagged (``SalvageRequest.repeat``).
         if self._salvage_mode.repeat:
             return
+        space = self._walker.space(found.offset)
+        offset = found.offset - space.origin
+        where = f"at offset {offset}"
+        if space.segment is not None:
+            where += (
+                f" of segment {space.segment} of the {self._salvage_layer} stream "
+                "(counted from the segment's first byte: the size of the bytes lost "
+                "before it is not known)"
+            )
         self._diagnostics_collector.emit(
             code=DiagnosticCode.MEMBER_FOUND_BY_SCAN,
             message=(
                 f"TAR member {quoted(member.name)} was found by salvage's header "
-                f"search at offset {found.offset}, past damage: {found.how}. Nothing "
+                f"search {where}, past damage: {found.how}. Nothing "
                 "says it belongs at this level of the archive (it may be a member "
                 "of an archive stored inside another member)."
             ),
@@ -1807,9 +2152,11 @@ class TarReader(BaseArchiveReader):
                 member_id=index,
                 format=ArchiveFormat.TAR.display_name,
                 method="header_search",
-                offset=found.offset,
+                offset=offset,
                 confirmed=found.confirmed,
                 unchecked=found.unchecked,
+                segment=space.segment,
+                decoded_offset_known=space.known,
             ),
             member=member,
             logger=backends_logger,
@@ -1850,7 +2197,7 @@ class TarReader(BaseArchiveReader):
         stays bounded: it decodes only offsets the ratio guard already judged, and a
         read past the refused offset raises again. No ``revisiting`` block is open, so
         the position is the first pass's own."""
-        stood = self._salvage_mode.position(self._salvage_layer)
+        stood = self._search_position(self._walker.position)
         if held:
             stood = max(stood, held[-1].found.offset + 1)
         self._pass_refused(exc, salvage, stood)
@@ -1982,8 +2329,14 @@ class TarReader(BaseArchiveReader):
             start = max(gap.start, reached)
             salvage.gap = (start, gap_stop)
             confirmed_end: int | None = None
+            space = walker.space(start)
             try:
-                with self._salvage_mode.revisiting(layer, start, gap_stop):
+                with self._salvage_mode.revisiting(
+                    layer,
+                    start - space.origin,
+                    gap_stop - space.origin,
+                    segment=space.segment,
+                ):
                     # A refusal no hold made room for (a header bigger than the
                     # cap, say) ends the pass where it stood, read here before
                     # revisiting puts the first pass's position back.
@@ -2019,7 +2372,7 @@ class TarReader(BaseArchiveReader):
                         if not is_own_refusal(exc, self._nest.refusal_stamp):
                             raise
                         stood = max(
-                            self._salvage_mode.position(layer),
+                            self._search_position(start),
                             out[-1].found.offset + 1 if out else start,
                         )
                         self._pass_refused(exc, salvage, stood)
@@ -3216,8 +3569,7 @@ class TarReader(BaseArchiveReader):
             return
         start = span.data_offset
         end = start + span.stored_size
-        codec = self._owned_codec_stream
-        spans = find_checked_spans(codec) if codec is not None else None
+        spans = self._codec_spans()
         with self._level_lock:
             if self._level_starts and start < self._level_starts[-1]:
                 return  # not in offset order: left to the walk's end
@@ -3248,7 +3600,9 @@ class TarReader(BaseArchiveReader):
                 for member, done in zip(
                     self._level_members, self._level_done, strict=True
                 )
-                if done
+                # A later segment's member never had the whole-stream check to
+                # wait for (design §9).
+                if done and not self._in_later_segment(member)
             }
 
     @override
@@ -3261,10 +3615,9 @@ class TarReader(BaseArchiveReader):
         range is tested against all the checked spans, so a member that two decodes
         covered in two pieces rises too.
         """
-        codec = self._owned_codec_stream
-        if codec is None or not self._level_starts:
+        if self._owned_codec_stream is None or not self._level_starts:
             return
-        spans = find_checked_spans(codec)
+        spans = self._codec_spans()
         if spans is None:
             return
         with self._level_lock:
