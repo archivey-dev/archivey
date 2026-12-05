@@ -803,3 +803,91 @@ def test_a_walk_started_over_lists_what_the_first_walk_listed() -> None:
         report = reader.members_report()
     assert [m.name for m in report.members] == first[0]
     assert type(report.error) is type(first[1])
+
+
+# -- cold review round 1 (C1, C2, C3) ------------------------------------------------
+
+
+def test_closing_the_reader_closes_every_segment_stream() -> None:
+    reader = _open(_damaged(3), salvage=True, format=ArchiveFormat.TAR_BZ2)
+    with reader:
+        reader.members_report()
+        segments = reader._segments
+        assert segments is not None and segments.count >= 2
+        later = list(segments._streams[1:])
+    assert segments.closed
+    assert all(stream.closed for stream in later)
+
+
+def _listing_started_over(
+    data: bytes, **kwargs: Any
+) -> tuple[list[str], ArchiveyError | None]:
+    """The listing of a walk started over after a callback raised once, at the first
+    ``MEMBER_FOUND_BY_SCAN``, and discarded the first walk."""
+    raised: list[Diagnostic] = []
+
+    def stop_once(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_FOUND_BY_SCAN and not raised:
+            raised.append(diagnostic)
+            raise RuntimeError("stop once")
+
+    with _open(data, on_diagnostic=stop_once, **kwargs) as reader:
+        with pytest.raises(RuntimeError, match="stop once"):
+            reader.members_report()
+        report = reader.members_report()
+    return [m.name for m in report.members], report.error
+
+
+def test_a_walk_started_over_pays_for_its_segments_again() -> None:
+    # The first walk found and mounted later segments. A walk started over searches
+    # and charges from zero, so it must find them again, under the same limits, and
+    # stop where a fresh walk stops.
+    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=140_000))
+    kwargs: dict[str, Any] = {
+        "config": config,
+        "salvage": True,
+        "format": ArchiveFormat.TAR_BZ2,
+    }
+    data = _damaged(2, 6)
+    fresh = _listing(data, **kwargs)
+    again = _listing_started_over(data, **kwargs)
+    assert again[0] == fresh[0]
+    assert type(again[1]) is type(fresh[1])
+
+
+def _oversized_header_tar() -> bytes:
+    """The fixture tar with ``dir/file025.txt``'s header declaring 500,000 bytes, more
+    than the segment holds after it, compressed at level 1 with blocks 2 and 6
+    damaged."""
+    tar = _tar()
+    raw = bytearray(tar.raw)
+    at = tar.offsets["dir/file025.txt"]
+    header = bytearray(raw[at : at + BLOCKSIZE])
+    header[124:136] = b"%011o\0" % 500_000
+    header[148:156] = b" " * 8
+    header[148:156] = b"%06o\0 " % sum(header)
+    raw[at : at + BLOCKSIZE] = header
+    blob = bytearray(bz2.compress(bytes(raw), 1))
+    starts = _block_starts(bytes(blob))
+    for block in (2, 6):
+        middle = (starts[block] + starts[block + 1]) // 2
+        blob[middle : middle + 64] = bytes(64)
+    return bytes(blob)
+
+
+def test_a_search_that_meets_codec_damage_searches_the_bytes_before_it() -> None:
+    # file025's size points past the bytes its segment holds, so the walk reads
+    # into the next damage and falls back to a search from the block after its
+    # header. The window holds the intact members after it already: the search
+    # must examine them, though the read that asks for more meets the damage.
+    names, _error = _listing(
+        _oversized_header_tar(), salvage=True, format=ArchiveFormat.TAR_BZ2
+    )
+    lost = _lost(2, 6)
+    expected = [
+        f"dir/file{index:03d}.txt"
+        for index in range(26, 46)
+        if _readable(f"dir/file{index:03d}.txt", lost)
+    ]
+    assert expected
+    assert set(expected) <= set(names)

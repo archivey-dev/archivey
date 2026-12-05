@@ -1916,23 +1916,30 @@ class TarWalker:
         A forward-only walk reads zeros for bytes it has read past and its window no
         longer keeps, then the window, which reads on from the stream.
 
-        On a stream with segments (:attr:`spaces`), codec damage after some bytes ends
-        the read there, as the layer's end would, and is kept for the reader
-        (:meth:`take_search_damage`): a later segment's search examines the bytes
-        before the damage that ends the segment, then the walk moves to the next
-        one."""
+        On a stream with segments (:attr:`spaces`), codec damage ends the read where
+        it is, as the layer's end would, and is kept for the reader
+        (:meth:`take_search_damage`): a segment's search examines the bytes before
+        the damage that ends the segment, those the window holds included, then the
+        walk moves to the next one."""
         if self._seekable:
             self._seek(offset)
             if self.spaces is None:
                 return self._read_header_bytes(size)
-            data = self._read(size)
-            if data and len(data) < size:
-                try:
-                    data += self._read(size - len(data))
-                except CorruptionError as exc:
-                    if from_source_callback(exc):
-                        raise
-                    self._search_damage = exc
+            # The bytes the window holds first: a read that asks for more reads
+            # the codec for the rest, and its damage would drop them with it.
+            window = self._win
+            held = 0 if window is None else max(0, min(size, window.end - offset))
+            data = self._read(held) if held else b""
+            try:
+                while len(data) < size:
+                    more = self._read(size - len(data))
+                    if not more:
+                        break
+                    data += more
+            except CorruptionError as exc:
+                if from_source_callback(exc):
+                    raise
+                self._search_damage = exc
             return data
         window = self._window()
         gap = min(size, max(0, window.start - offset))

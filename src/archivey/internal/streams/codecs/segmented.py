@@ -104,6 +104,11 @@ class _SegmentSpans(CheckedSpans):
         self._origins.append(origin)
         self._spans.append(spans)
 
+    def keep_first(self) -> None:
+        """Drop every segment's spans but segment 1's (:meth:`SegmentedStream.unmount_later`)."""
+        del self._origins[1:]
+        del self._spans[1:]
+
     @override
     def watch(self) -> None:
         self._watching = True
@@ -197,6 +202,21 @@ class SegmentedStream(ReadOnlyIOStream):
             assert isinstance(self.checked_spans, _SegmentSpans)
             self.checked_spans.add_segment(origin, spans)
         return origin
+
+    def unmount_later(self) -> None:
+        """Close and drop every segment after segment 1, as if none had been mounted:
+        a walk started over finds them again, and pays for them again. What segment
+        1's decode met stays: its bytes did not change."""
+        later, self._streams[1:] = self._streams[1:], []
+        del self._segments[1:]
+        del self._reached[1:]
+        self._failed_bits = {n: b for n, b in self._failed_bits.items() if n == 1}
+        if self._failure is not None and self._failure[0] > 1:
+            self._failure = None
+        if isinstance(self.checked_spans, _SegmentSpans):
+            self.checked_spans.keep_first()
+        for stream in later:
+            stream.close()
 
     def reached(self, number: int) -> int:
         """The furthest offset a read of segment ``number`` reached, from its first

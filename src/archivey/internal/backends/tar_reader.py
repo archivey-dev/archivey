@@ -1048,6 +1048,10 @@ class TarReader(BaseArchiveReader):
         try:
             # Never both (see __init__), so the codec stream alone needs the finally.
             self._close_walker_view()
+            if self._segments is not None:
+                # Closes the later segments' streams, not segment 1: that is the
+                # codec stream, closed below.
+                self._segments.close()
             if self._owned_stream is not None:
                 owned, self._owned_stream = self._owned_stream, None
                 owned.close()
@@ -1401,6 +1405,7 @@ class TarReader(BaseArchiveReader):
             # (``_independent_data``) and walks nothing, so no walk for data needs a
             # quiet state of its own.
             self._salvage_mode.restart()
+            self._forget_segments()
             with self._translated_errors():
                 first = self._first_entry(walker, salvage)
         # A pass reads the data of the member the walk is at through this walker.
@@ -1725,6 +1730,19 @@ class TarReader(BaseArchiveReader):
             known=False,
             end=origin + SEGMENT_SPAN,
         )
+
+    def _forget_segments(self) -> None:
+        """Before a walk started over: unmount the later segments the last walk
+        found, with their phases and the decoded bytes they counted toward the
+        ratio. The walk finds each again through the segment search, which charges
+        its search, its trial decodes and its kept stream again, and records the
+        bytes between, as a fresh walk does (the base replays each record once)."""
+        if self._segments is None:
+            return
+        self._segments.unmount_later()
+        self._phases.clear()
+        self._segment_tally = None
+        self._trials = 0
 
     def _codec_damage(self, exc: BaseException, salvage: _SalvageWalk) -> bool:
         """Whether ``exc`` is codec damage that ends a segment, to walk on from in the
