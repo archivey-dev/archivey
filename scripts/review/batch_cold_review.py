@@ -822,8 +822,9 @@ def publish(
 ) -> None:
     """Post the review (or, with `no_post`, print it) and remove the worktree.
 
-    Two runs in different checkouts (a standalone scheduled task in its own worktree
-    and a cold review started by hand) can both prepare the same head, since the job
+    Two runs in different checkouts (a scheduled task that could only run in its own
+    worktree, or a run in a second clone, and a cold review started by hand in the main
+    checkout) can both prepare the same head, since the job
     file only keeps runs in one checkout apart. So this checks again, just before it
     posts, that no review of this model covers the head, and otherwise drops the result
     without spending a round or touching the label. Two runs posting within the same

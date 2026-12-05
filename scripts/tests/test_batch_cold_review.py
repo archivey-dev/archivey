@@ -657,8 +657,9 @@ def test_a_recheck_waits_while_either_time_is_missing():
 
 
 def test_posting_skips_a_head_another_run_already_reviewed(monkeypatch, capsys):
-    """Two runs in different checkouts (a standalone scheduled task in its worktree and
-    a cold review started by hand) can both prepare the same head. The one that posts
+    """Two runs in different checkouts (a scheduled task that could only run in its own
+    worktree, or a run in a second clone, and a cold review started by hand in the main
+    checkout) can both prepare the same head. The one that posts
     second must not spend another round on it, nor touch the label."""
     marker = {
         "user": {"login": "davitf"},
