@@ -7,8 +7,8 @@ The shared search driver (:mod:`archivey.internal.salvage`) asks a format for a
 - :class:`Rar3Finder` finds a RAR 1.5-4 ``FILE`` or ``SUB`` header (and ``MAIN`` at a
   lost start) that passes its CRC16.
 
-Before a CRC is hashed, each finder checks only what the walk in
-:mod:`~archivey.internal.backends.rar.parser` would also reject: the RAR5 header-size
+Before a CRC is hashed, each finder checks only what the walks in
+:mod:`.rar3` and :mod:`.rar5` would also reject: the RAR5 header-size
 vint is 1 to ``RAR5_HEADER_SIZE_VINT_MAX_BYTES`` (3) bytes for both, as the RAR5
 technical note and ``unrar`` 7 require. Neither puts a condition on the header flags or
 on a field value the walk lists (method, dictionary size, host OS), because a filter

@@ -6,6 +6,13 @@ into :class:`~.headers.RarArchive` rows: the FILE block and its extra records
 stored comment, and the quick-open (QO) fast path that lists from the FILE header copies
 the MAIN locator points at. :mod:`.parser` starts the walk; :mod:`.headers` holds what
 it shares with the RAR 1.5-4 walk.
+
+When a stored unencrypted QO is reachable from the locator, listing parses those copies,
+seeks back to after MAIN, and walks. A FILE whose offset is in QO is emitted from the
+copy and skipped (consecutive cached spans chain in memory, then one seek). ``CMT``
+after MAIN is a normal SERVICE on that walk. FILE after QO is kept. Encrypted headers
+are decrypted through :mod:`.crypto`, which uses :mod:`archivey.internal.streams.crypto`
+(never ``cryptography`` directly).
 """
 
 from __future__ import annotations

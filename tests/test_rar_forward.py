@@ -34,6 +34,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar import (
     forward_reader as rar_forward_reader,
+    headers as rh,
     parser as rp,
     reader as rar_reader,
     rolling as rl,
@@ -98,7 +99,7 @@ class _Pipe(io.RawIOBase):
         return out
 
 
-def _fields(member: rp.RarMemberInfo) -> tuple[object, ...]:
+def _fields(member: rh.RarMemberInfo) -> tuple[object, ...]:
     return (
         member.filename,
         member.header_offset,
@@ -258,7 +259,7 @@ def _file_copies(path: Path, password: str | None) -> set[str]:
         return {
             m.name
             for m in reader.members()
-            if isinstance(m._raw, rp.RarMemberInfo) and m._raw.is_file_copy()
+            if isinstance(m._raw, rh.RarMemberInfo) and m._raw.is_file_copy()
         }
 
 

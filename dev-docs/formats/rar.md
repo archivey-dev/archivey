@@ -615,8 +615,8 @@ Everything else about finding an archive behind a stub — the cue tiers, the 2 
 `SFX_MAX`, why validation is the correctness gate and the cue only a cost gate — is shared
 and lives on [`topics/prefixed-archives.md`](../topics/prefixed-archives.md). RAR's own
 residue is the two-needle choice above, the CRC-checked validator, and the fact that
-`SFX_MAX` is shared with `rar.parser`'s *own* stub scan so the parser and the detector
-cannot disagree about how far to look.
+`SFX_MAX` is shared with the parser's *own* stub scan (`rar.headers`) so the parser and
+the detector cannot disagree about how far to look.
 
 A self-extracting **and** split RAR set (`rv.part1.sfx`, `rv.part2.rar`, …) is joined
 from any part — the `.sfx` (or `.exe`) first volume shares the `partN` stem with later
