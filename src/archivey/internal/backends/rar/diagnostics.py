@@ -3,8 +3,11 @@
 Each takes the reader's diagnostic collector and archive name, plus only the reader
 state it reads (the parsed archive, whether it is a volume set, the salvage request):
 header records a walk dropped or stopped on, damaged service headers, end-of-archive
-blocks that are damaged or missing, trailing data, salvage findings, and an unknown
-RAR5 redirect. :class:`~.reader.RarReader` calls them while it lists and reads.
+blocks that are damaged or missing, trailing data, salvage findings, an unknown RAR5
+redirect, and a member read in a solid archive after damage, which
+:func:`report_unchecked_after_damage` refuses with ``CorruptionError`` when the damage
+is unconfirmed or in a service header and reports as unverifiable otherwise.
+:class:`~.reader.RarReader` calls them while it lists and reads.
 """
 
 from __future__ import annotations
@@ -263,8 +266,8 @@ def emit_service_header_diagnostics(
     order would need each header's offset, which ``DamagedServiceHeader``
     deliberately does not keep.
 
-    The parser caps how many unfinished headers it keeps, so the count of the
-    rest is reported too: a cap that silently swallowed the remainder would reopen the hole this
+    The parser caps how many unfinished headers it keeps, so the count of the rest is
+    reported too: a cap that silently swallowed the remainder would reopen the hole this
     reporting exists to close.
     """
     for damaged in archive.damaged_service_headers:
@@ -353,8 +356,8 @@ def emit_trailing_data(
     bytes; 7-Zip warns "There are data after the end of archive" for any tail,
     zeros included. ``observed_bytes`` counts from the end of that volume's end
     block. Not reported for a lone archive stored as a PE program resource when
-    the byte follows that resource (``_program_tail``): it is the rest of the
-    program.
+    the byte follows that resource (``program_tail``, decided by
+    ``RarReader._trailing_in_program``): it is the rest of the program.
     """
     for index, trailing in sorted(archive.trailing_data_volumes.items()):
         if program_tail:
@@ -420,7 +423,7 @@ def emit_end_block_missing(
     )
 
 
-def emit_salvage_unavailable(
+def emit_rar_salvage_unavailable(
     collector: DiagnosticCollector,
     archive_name: str | None,
     salvage_mode: SalvageState,

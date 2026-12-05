@@ -108,7 +108,7 @@ from archivey.internal.backends.rar.diagnostics import (
     emit_end_block_missing,
     emit_header_record_diagnostics,
     emit_member_found,
-    emit_salvage_unavailable,
+    emit_rar_salvage_unavailable,
     emit_service_header_diagnostics,
     emit_trailing_data,
     emit_unknown_redirect,
@@ -1929,10 +1929,10 @@ class RarReader(BaseArchiveReader):
         decode compressed comments; build the members and link RAR5 file copies to
         their sources (:meth:`_resolve_file_copies`); note a member no direct read
         serves under ``RarDecompressor.NONE``; price each member's dictionary memory;
-        and report damaged service headers (:func:`.diagnostics.emit_service_header_diagnostics`,
-        which a strict policy turns into a refusal). No member data is decoded here; the
-        one decode at open is a compressed RAR 1.5-4 comment
-        (:meth:`_resolve_rar3_comment`).
+        and report damaged service headers
+        (:func:`.diagnostics.emit_service_header_diagnostics`, which a strict policy
+        turns into a refusal). No member data is decoded here; the one decode at open is
+        a compressed RAR 1.5-4 comment (:meth:`_resolve_rar3_comment`).
         """
         super().__init__(
             ArchiveFormat.RAR,
@@ -2089,7 +2089,7 @@ class RarReader(BaseArchiveReader):
             ):
                 # A set whose plain volumes salvage already searched: only the
                 # volumes with encrypted headers are read without it.
-                emit_salvage_unavailable(
+                emit_rar_salvage_unavailable(
                     self._diagnostics_collector,
                     self._archive_name,
                     self._salvage_mode,
@@ -2100,7 +2100,7 @@ class RarReader(BaseArchiveReader):
                     whole=False,
                 )
             else:
-                emit_salvage_unavailable(
+                emit_rar_salvage_unavailable(
                     self._diagnostics_collector,
                     self._archive_name,
                     self._salvage_mode,
