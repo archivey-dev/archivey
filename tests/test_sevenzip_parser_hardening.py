@@ -28,12 +28,12 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import (
-    sevenzip_parser,
-    sevenzip_pipeline,
-    sevenzip_reader,
+from archivey.internal.backends.sevenzip import (
+    parser as sevenzip_parser,
+    pipeline as sevenzip_pipeline,
+    reader as sevenzip_reader,
 )
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip.parser import (
     MAGIC_7Z,
     PlainHeader,
     SevenZipArchive,
@@ -42,8 +42,8 @@ from archivey.internal.backends.sevenzip_parser import (
     parse_header_block,
     read_signature_and_next_header,
 )
-from archivey.internal.backends.sevenzip_pipeline import plan_folder
-from archivey.internal.backends.sevenzip_reader import load_sevenzip_archive
+from archivey.internal.backends.sevenzip.pipeline import plan_folder
+from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
 from tests.conftest import requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
 
@@ -538,7 +538,7 @@ def test_zero_bcj_start_offset_needs_no_option() -> None:
 
 
 def test_sevenzip_detect_imports_no_private_parser_names() -> None:
-    from archivey.internal.backends import sevenzip_detect
+    from archivey.internal.backends.sevenzip import detect as sevenzip_detect
 
     tree = ast.parse(Path(sevenzip_detect.__file__).read_text(encoding="utf-8"))
     imported = [
@@ -546,7 +546,7 @@ def test_sevenzip_detect_imports_no_private_parser_names() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
         and node.module
-        and "sevenzip_parser" in node.module
+        and node.module.endswith("sevenzip.parser")
         for alias in node.names
     ]
     assert imported

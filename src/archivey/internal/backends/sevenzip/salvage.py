@@ -33,7 +33,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
     parse_header_prefix,

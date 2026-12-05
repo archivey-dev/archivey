@@ -22,7 +22,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import RarOptions
-from archivey.internal.backends import rar_reader, rar_unrar
+from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
 from archivey.internal.external import unar
 from archivey.types import FormatSupport
 from tests.test_unar_probe import GOOD_UNAR_EXTRACT, _stand_in

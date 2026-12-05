@@ -311,7 +311,7 @@ did not give a resource for the read (``ResourceUnavailableError``: no descripto
 memory or process slot to start ``unrar``) says nothing about the archive, so it does
 not fail the listing either. ``ReadError`` for a command line that is too long cannot
 happen here: a link is read through a placeholder, or through a plain name no longer
-than ``rar_unrar.unrar_plain_name_max``, which keeps the mask within argv limits.
+than ``rar.unrar.unrar_plain_name_max``, which keeps the mask within argv limits.
 Listing and a data pass leave the link targetless and report it
 (``_report_unreadable_link_target``); opening or extracting the link reads it again and
 raises the error itself. ``EncryptionError`` is not here: the backends catch it where

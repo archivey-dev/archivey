@@ -190,13 +190,13 @@ parser, so listing needs no program at all.
 - **A stream source** (a `BytesIO`, a remote object) has no path. Archivey writes a small
   **synthetic RAR** to a temp file for each read: a header it makes, the member's own
   stored header (with the name replaced by `m0`, `m1`, …), its packed bytes copied
-  verbatim, and an end header (`rar_synthetic.py`). For a solid member, the chain from
+  verbatim, and an end header (`rar/synthetic.py`). For a solid member, the chain from
   the start of its solid stream. Before this, the first read from a stream copied the
   whole archive to disk: 1,350 ms to read a 1.2 KB member of a 200 MiB archive from a
   `BytesIO`, against 7 ms from a path. The copies are bounded by `SpoolLimits.max_bytes`.
 - **A non-seekable source** (a pipe, a socket) is read once by `RarForwardReader`
-  (`rar_forward_reader.py`). The header walk runs as the bytes arrive, each member's
-  header and data go into **rolling volumes** (`rar_rolling.py`) of 16 MiB or half the
+  (`rar/forward_reader.py`). The header walk runs as the bytes arrive, each member's
+  header and data go into **rolling volumes** (`rar/rolling.py`) of 16 MiB or half the
   spool limit, and one `unrar -vp` run decodes the pass, asking for each next volume as
   it finishes one. Only one volume is on disk at a time. What a pipe cannot do is in
   [`rar.md`](../formats/rar.md) §2.6.
@@ -275,6 +275,6 @@ and bytes read per operation, and a PR that adds a seek to a common path fails i
 | `open()` on a solid archive decodes the block again | 7z, RAR, compressed TAR | The caller asked for random access; the diagnostic and the cost receipt say what it costs |
 | Index-based seeks trust the index | threat-model O17 | Checking it would mean decoding everything |
 | A seek that jumps pauses the checksum | DR-4a | The skipped bytes were never decoded |
-| RAR from a stream writes small temp files | `rar_synthetic.py` | `unrar` reads only files; copies are bounded by `SpoolLimits` |
+| RAR from a stream writes small temp files | `rar/synthetic.py` | `unrar` reads only files; copies are bounded by `SpoolLimits` |
 | The live ratio check starts late on a pipe | `bomb_tracker.py` | Honest archives with a blank start must pass, as from disk |
 | No trailer detection on a pipe | `detection.py` | The end of a pipe cannot be read and given back |

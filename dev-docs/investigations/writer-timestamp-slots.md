@@ -138,7 +138,7 @@ time.
   `ctime`. The UT third time wins over NTFS when both are present.
 - **TAR** (`tar_reader`): PAX `ctime` is `ctime`; libarchive's
   `LIBARCHIVE.creationtime` is `created`.
-- **7z** (`sevenzip_reader._unix_mode`): a Unix file type (`S_IFMT` bits) in
+- **7z** (`sevenzip.reader._unix_mode`): a Unix file type (`S_IFMT` bits) in
   the attributes' high word marks a Unix writer, so `CTime` goes to
   `ctime`. Otherwise `CTime` is `created`. A special file type counts only with the
   `0x8000` bit, since Windows `STRICTLY_SEQUENTIAL` reads as `S_IFCHR`.

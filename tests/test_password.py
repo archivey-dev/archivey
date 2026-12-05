@@ -18,7 +18,7 @@ import archivey
 from archivey import open_archive
 from archivey.config import PasswordRequest
 from archivey.exceptions import ArchiveyUsageError, EncryptionError
-from archivey.internal.backends.sevenzip_reader import SevenZipReader
+from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.password import (
     _PasswordCandidates,
@@ -582,7 +582,7 @@ def test_a_wrong_zip_password_raises_a_plain_encryption_error(tmp_path: Path) ->
 # Wrong-password wording a raise site may use without the mark: the two unrar
 # exit-code sites, which never feed ``_PasswordCandidates.attempt``.
 _UNMARKED_WRONG_PASSWORD_MESSAGES = {
-    ("internal/backends/rar_reader.py", "Incorrect RAR password or encrypted member"),
+    ("internal/backends/rar/reader.py", "Incorrect RAR password or encrypted member"),
 }
 
 

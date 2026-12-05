@@ -3,7 +3,7 @@
 Format-agnostic. The caller names the archive by path and the entries by ``unar``'s own
 entry indexes, in the order ``lsar`` lists them. This module does not decide which
 archives ``unar`` reads correctly; a backend refuses those before it calls here
-(see :mod:`archivey.internal.backends.rar_unar` for RAR).
+(see :mod:`archivey.internal.backends.rar.unar` for RAR).
 
 The argv is fixed except for the archive path and the optional index list:
 

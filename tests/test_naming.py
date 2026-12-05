@@ -208,7 +208,7 @@ def test_link_target_backslash_is_literal() -> None:
 
 
 def test_infer_member_name_from_archive() -> None:
-    from archivey.internal.backends.sevenzip_reader import _SEVENZIP_STEM_SUFFIX_RE
+    from archivey.internal.backends.sevenzip.reader import _SEVENZIP_STEM_SUFFIX_RE
     from archivey.internal.naming import infer_member_name_from_archive
 
     assert infer_member_name_from_archive(None) == "data"

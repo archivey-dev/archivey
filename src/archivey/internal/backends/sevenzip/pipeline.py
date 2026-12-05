@@ -29,7 +29,7 @@ Two phases: :func:`plan_folder` resolves stages (pure — no I/O); then
 sources. ``SevenZipReader`` calls :func:`open_folder_pipeline` with one view per
 pack stream and gets the folder's whole decoded output, which it slices into
 members. Encoded-header decode also lives here (parser stays structure-only); the
-archive-open flow that uses it is ``load_sevenzip_archive`` in ``sevenzip_reader``.
+archive-open flow that uses it is ``load_sevenzip_archive`` in ``sevenzip.reader``.
 The encoded header stays linear-only: no writer puts BCJ2 there.
 """
 
@@ -49,8 +49,8 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.sevenzip_aes import SevenZipKeyCache
-from archivey.internal.backends.sevenzip_methods import (
+from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
+from archivey.internal.backends.sevenzip.methods import (
     METHOD_DELTA,
     METHOD_LZMA,
     METHOD_LZMA2,
@@ -62,7 +62,7 @@ from archivey.internal.backends.sevenzip_methods import (
     lookup,
     require,
 )
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     EncodedHeader,
     FolderGraph,

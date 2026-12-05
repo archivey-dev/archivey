@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from archivey.exceptions import ArchiveyError, CorruptionError
-from archivey.internal.backends.sevenzip_reader import load_sevenzip_archive
+from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
 from tests.atheris_fuzz.crc_fixup import (
     fixup_sevenzip_header_crcs,
     fixup_zip_local_and_cd_crc,
@@ -181,7 +181,7 @@ def comment_rar4() -> bytes:
 
 
 def test_fixup_rar5_restores_crcs_after_bitflip(basic_rar5: bytes) -> None:
-    from archivey.internal.backends.rar_parser import parse_rar_archive
+    from archivey.internal.backends.rar.parser import parse_rar_archive
     from tests.atheris_fuzz.crc_fixup import fixup_rar_header_crcs
 
     flipped = bytearray(basic_rar5)
@@ -201,7 +201,7 @@ def test_fixup_rar5_restores_crcs_after_bitflip(basic_rar5: bytes) -> None:
 
 
 def test_fixup_rar5_broken_mode_still_rejects(basic_rar5: bytes) -> None:
-    from archivey.internal.backends.rar_parser import parse_rar_archive
+    from archivey.internal.backends.rar.parser import parse_rar_archive
     from tests.atheris_fuzz.crc_fixup import fixup_rar_header_crcs
 
     fixed_broken = fixup_rar_header_crcs(basic_rar5, broken=True)
@@ -210,7 +210,7 @@ def test_fixup_rar5_broken_mode_still_rejects(basic_rar5: bytes) -> None:
 
 
 def test_fixup_rar3_restores_crcs_after_bitflip(basic_rar4: bytes) -> None:
-    from archivey.internal.backends.rar_parser import parse_rar_archive
+    from archivey.internal.backends.rar.parser import parse_rar_archive
     from tests.atheris_fuzz.crc_fixup import fixup_rar_header_crcs
 
     # Corrupt the MAIN block CRC16 (first two bytes after the 7-byte RAR3 magic).
@@ -228,7 +228,7 @@ def test_fixup_rar3_restores_crcs_after_bitflip(basic_rar4: bytes) -> None:
 
 def test_fixup_rar3_comment_archive_crc_pos(comment_rar4: bytes) -> None:
     """Comment subblocks: CRC must not cover the full header_size."""
-    from archivey.internal.backends.rar_parser import parse_rar_archive
+    from archivey.internal.backends.rar.parser import parse_rar_archive
     from tests.atheris_fuzz.crc_fixup import fixup_rar_header_crcs
 
     assert fixup_rar_header_crcs(comment_rar4, broken=False) == comment_rar4

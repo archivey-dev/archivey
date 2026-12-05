@@ -162,10 +162,10 @@ def test_section_table_past_the_prefix_is_scanned_as_today() -> None:
 def test_rejected_overlay_candidate_near_the_window_end_hides_nothing() -> None:
     # Judging the overlay start reads up to the window end; a candidate there that its
     # validator declines must leave the whole window to the forward scan.
-    from archivey.internal.backends.sevenzip_detect import (
+    from archivey.internal.backends.sevenzip.detect import (
         validate_sevenzip_signature_header,
     )
-    from archivey.internal.backends.sevenzip_parser import MAGIC_7Z
+    from archivey.internal.backends.sevenzip.parser import MAGIC_7Z
     from archivey.internal.sfx import scan_for_magic
 
     limit = 4096

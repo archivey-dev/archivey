@@ -137,7 +137,7 @@ _UNKNOWN_REDIRECT: tuple[_File, ...] = (
 )
 
 # A Unix symlink, a hard link and a file copy (``-oi``), each before compressed data in
-# one solid run: ``unar`` must decode the members after them (``rar_unar`` gate).
+# one solid run: ``unar`` must decode the members after them (``rar.unar`` gate).
 _LINKS_BEFORE_DATA: tuple[_File, ...] = (
     _File("a.txt", _hex_lines(b"links-before-data-a", 300)),
     _File("symlink", link_target="a.txt"),

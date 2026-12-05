@@ -164,7 +164,7 @@ was the only way to make a dry run agree with a real run on collisions, links an
 
 ## Layer 5: external programs get a fixed command line
 
-`unrar` and `unar` run with a fixed argument list (`rar_unrar.py`, `external/unar.py`).
+`unrar` and `unar` run with a fixed argument list (`rar/unrar.py`, `external/unar.py`).
 The password goes on stdin, not the command line (except for `unar`, which has no other
 way: an accepted risk). A member name reaches `unrar` only inside an include-mask switch
 `-n./name`, and, since synthetic archives, usually not at all: members are named `m0`,

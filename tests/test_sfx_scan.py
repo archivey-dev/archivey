@@ -14,8 +14,8 @@ from collections.abc import Callable
 
 import pytest
 
-from archivey.internal.backends.rar_parser import RAR5_ID, RAR_ID
-from archivey.internal.backends.sevenzip_parser import MAGIC_7Z
+from archivey.internal.backends.rar.parser import RAR5_ID, RAR_ID
+from archivey.internal.backends.sevenzip.parser import MAGIC_7Z
 from archivey.internal.sfx import (
     MAX_VALIDATED_CANDIDATES,
     ExecutableCue,

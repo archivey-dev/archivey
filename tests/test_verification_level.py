@@ -276,7 +276,7 @@ def _without_the_aes_tail_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep a 7-Zip-written folder unconfirmed. 7-Zip pads AES with zeros, so most of
     its folders confirm on the tail padding (tests/test_sevenzip_aes_tail.py); these
     tests are about one that does not."""
-    import archivey.internal.backends.sevenzip_reader as reader_mod
+    import archivey.internal.backends.sevenzip.reader as reader_mod
 
     monkeypatch.setattr(reader_mod, "aes_tail_confirms", lambda *a, **k: False)
 

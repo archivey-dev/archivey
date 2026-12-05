@@ -54,8 +54,8 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar_parser import RarMemberInfo
-from archivey.internal.backends.rar_search import (
+from archivey.internal.backends.rar.parser import RarMemberInfo
+from archivey.internal.backends.rar.search import (
     LostStartFinder,
     Rar3Finder,
     Rar5Finder,
@@ -417,7 +417,7 @@ def test_concurrent_first_use_of_the_shift_tables(
 ) -> None:
     """Two threads that first need a long CRC at once both get the right one: the
     shift tables are published whole, never one level at a time."""
-    from archivey.internal.backends import rar_search
+    from archivey.internal.backends.rar import search as rar_search
 
     monkeypatch.setattr(rar_search, "_shift_tables", [])
     build = rar_search._tables_from_basis
@@ -988,7 +988,7 @@ def test_a_set_salvaged_in_its_plain_volume_says_so_for_its_encrypted_one(
 
 def test_the_unar_policy_refuses_found_members(tmp_path: Path) -> None:
     """Without a usable ``unar`` too: the policy refuses a found member by name."""
-    from archivey.internal.backends.rar_unar import (
+    from archivey.internal.backends.rar.unar import (
         REFUSE_FOUND_BY_SALVAGE,
         UnarRarPolicy,
     )
@@ -1021,7 +1021,7 @@ def test_a_found_member_over_the_in_place_threshold_reads_from_a_copy(
 ) -> None:
     """``unrar`` reading the original archive stops at the damage, so a found member
     is copied into a synthetic archive whatever its size."""
-    from archivey.internal.backends import rar_reader
+    from archivey.internal.backends.rar import reader as rar_reader
 
     monkeypatch.setattr(rar_reader, "_SYNTHETIC_IN_PLACE_THRESHOLD", 0)
     path = _solid_groups(tmp_path, 100, 110)
@@ -1101,7 +1101,7 @@ def test_crafted_rar3_ext_time_candidates_parse_no_header(
     """A RAR 1.5-4 ``FILE`` candidate with extended times every 8 bytes, each
     declaring a 57 KiB name: the CRC16 is checked before any name is decoded, so no
     candidate is parsed (before the fix each one was, about 10 s per MiB)."""
-    from archivey.internal.backends import rar_search
+    from archivey.internal.backends.rar import search as rar_search
 
     parsed = 0
     parse = rar_search._parse_rar3_file_header
@@ -1201,7 +1201,10 @@ class _Work:
     """Bytes the salvage search reads, and positions each finder scans."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from archivey.internal.backends import rar_parser, rar_search
+        from archivey.internal.backends.rar import (
+            parser as rar_parser,
+            search as rar_search,
+        )
 
         self.read = 0
         self.scanned = 0
@@ -1321,7 +1324,7 @@ def test_an_unconfirmed_rar3_header_keeps_no_comment_past_its_crc(
     """A COMMENT subblock after a FILE header sits past the header's CRC16, so an
     unconfirmed header vouches for none of it: the candidate is listed without a
     comment, and no program runs at open to decode one per candidate."""
-    from archivey.internal.backends import rar_reader
+    from archivey.internal.backends.rar import reader as rar_reader
 
     calls: list[object] = []
 
@@ -1367,7 +1370,7 @@ def test_a_lost_start_buffers_no_more_candidates_than_the_listing_takes(
     """Unconfirmed RAR 1.5-4 candidates wait for the version to be known: at most
     ``max_members + 1`` of them are kept (with the confirmed header after them), and
     their listing fails as a longer one would."""
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import parser as rar_parser
 
     kept: list[int] = []
     lose_main = rar_parser._Rar3Walk.lose_main
@@ -1456,7 +1459,7 @@ def test_a_lost_boundary_on_a_directory_still_refuses() -> None:
     """The member right after lost bytes is a directory with its solid flag clear:
     it has no data, so the decoder does not restart there. The solid member after it
     still continues a stream through the lost bytes, and is refused."""
-    from archivey.internal.backends.rar_parser import RarFound
+    from archivey.internal.backends.rar.parser import RarFound
 
     with open_archive(_RAR / "solid_groups__.rar", salvage=True) as reader:
         members = reader.members_report().members
@@ -1729,7 +1732,7 @@ def test_a_volume_merge_keeps_what_the_walk_left_apart() -> None:
     the walk did, and does not refuse the set as a mismatched split."""
     from dataclasses import replace
 
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import parser as rar_parser
 
     with open(_RAR / "tinyvol_cut.part1.rar", "rb") as f:
         first = rar_parser.parse_rar_archive(f)
@@ -1796,8 +1799,8 @@ def test_an_unconfirmed_member_is_never_joined(which: str) -> None:
     join nothing."""
     from dataclasses import replace
 
-    from archivey.internal.backends import rar_parser
-    from archivey.internal.backends.rar_parser import RarFound
+    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar.parser import RarFound
 
     with open(_RAR / "tinyvol_cut.part1.rar", "rb") as f:
         a, b = rar_parser.parse_rar_archive(f).members
@@ -2025,8 +2028,8 @@ def test_found_rows_leave_the_prefixs_solid_pass_plan_as_it_was(
     plan for the members the default walk lists: ``unar``'s run still selects every
     entry (no 4,000-entry cap), and ``unrar``'s pass over a stream source still
     plans the prefix's solid streams (no whole-source copy)."""
-    from archivey.internal.backends.rar_reader import RarReader
-    from archivey.internal.backends.rar_unar import UnarRarPolicy
+    from archivey.internal.backends.rar.reader import RarReader
+    from archivey.internal.backends.rar.unar import UnarRarPolicy
 
     data = (
         _solid_groups(tmp_path, 100, 110).read_bytes()

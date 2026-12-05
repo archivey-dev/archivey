@@ -471,7 +471,7 @@ def test_no_message_site_rewraps_an_already_escaped_message() -> None:
     """``SomeError(exc.message)`` re-escapes text that was escaped once already.
 
     Not an f-string, so the interpolation guards above never see it — this pattern is
-    how two sites (`zip_reader`, `sevenzip_reader`) kept doubling after the first sweep.
+    how two sites (`zip_reader`, `sevenzip.reader`) kept doubling after the first sweep.
     ``raw_message_of(exc)`` is the form.
     """
     offenders: list[str] = []

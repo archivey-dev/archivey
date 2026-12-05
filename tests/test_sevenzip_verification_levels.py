@@ -199,7 +199,7 @@ def test_a_folder_crc_finds_the_folders_last_file_once(
 ) -> None:
     # Each open asks which file ends the folder. A scan of the folder per open
     # makes a folder's read quadratic in its file count.
-    from archivey.internal.backends.sevenzip_reader import SevenZipReader
+    from archivey.internal.backends.sevenzip.reader import SevenZipReader
 
     files = {f"f{i}": f"file {i}\n".encode() for i in range(50)}
     data = _copy_folder(files, folder_crc=_crc(b"".join(files.values())))
@@ -621,7 +621,7 @@ def test_an_unconfirmed_folder_builds_its_key_anchors_once(
 ) -> None:
     # Seekable reads never confirm the folder, so each open would otherwise walk the
     # folder's member list again: quadratic over a large folder.
-    import archivey.internal.backends.sevenzip_reader as sevenzip_reader_mod
+    import archivey.internal.backends.sevenzip.reader as sevenzip_reader_mod
 
     data = _two_aes_folders(
         {"a1": (_BIG, False), "a2": (_SMALL, True)}, {"b1": (_SMALL, True)}

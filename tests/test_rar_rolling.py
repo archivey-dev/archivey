@@ -27,14 +27,14 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
-from archivey.internal.backends import (
-    rar_reader,
-    rar_rolling as rl,
-    rar_synthetic as rs,
+from archivey.internal.backends.rar import (
+    reader as rar_reader,
+    rolling as rl,
+    synthetic as rs,
 )
-from archivey.internal.backends.rar_parser import RarMemberInfo
-from archivey.internal.backends.rar_reader import RarReader
-from archivey.internal.backends.rar_unrar import unrar_reads_rolling_volumes
+from archivey.internal.backends.rar.parser import RarMemberInfo
+from archivey.internal.backends.rar.reader import RarReader
+from archivey.internal.backends.rar.unrar import unrar_reads_rolling_volumes
 from tests.conftest import requires_binary, requires_unrar_cli
 from tests.test_rar_synthetic import _FIXTURES, _fixture_params, _password
 
@@ -693,7 +693,7 @@ def test_a_source_cut_short_while_feeding_raises_truncated(
 def test_rolling_volumes_need_unrar_7(
     monkeypatch: pytest.MonkeyPatch, version: tuple[int, int]
 ) -> None:
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
 
     found = rar_unrar.find_rarlab_unrar()
     probe = rar_unrar._cached_unrar[found]

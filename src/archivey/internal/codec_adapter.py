@@ -125,19 +125,7 @@ class PluginCodec(StreamCodec):
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        speedups = CallSpeedups(
-            config.excluded_libraries, isolated=config.natives.isolated
-        )
-        call = codec_call(params, config, speedups)
-        try:
-            decompressor = self.handler.decompressor(call)
-        except BaseException:
-            # A traceback can keep what the handler made alive: give it back now.
-            speedups.lease.release()
-            raise
-        # What the handler took through ``call.speedup()``, now or later, is given
-        # back when the stream releases this decompressor (``release_decoder``).
-        return LeasedDecompressor(decompressor, speedups.lease)
+        return handler_decompressor(self.handler, params, config)
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
@@ -183,6 +171,25 @@ class LeasedDecompressor:
             release_decoder(self._plugin)
         finally:
             self._lease.release()
+
+
+def handler_decompressor(
+    handler: CodecHandler, params: CodecParams, config: StreamConfig
+) -> Decompressor:
+    """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
+    the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
+    own table (``codecs/core_handler.py``)."""
+    speedups = CallSpeedups(config.excluded_libraries, isolated=config.natives.isolated)
+    call = codec_call(params, config, speedups)
+    try:
+        decompressor = handler.decompressor(call)
+    except BaseException:
+        # A traceback can keep what the handler made alive: give it back now.
+        speedups.lease.release()
+        raise
+    # What the handler took through ``call.speedup()``, now or later, is given
+    # back when the stream releases this decompressor (``release_decoder``).
+    return LeasedDecompressor(decompressor, speedups.lease)
 
 
 def codec_call(
@@ -350,4 +357,9 @@ def register_plugin_codec(handler: type[CodecHandler]) -> None:
             add_plugin_spellings(pair)
 
 
-__all__ = ["PluginCodec", "plugin_codec_class", "register_plugin_codec"]
+__all__ = [
+    "PluginCodec",
+    "handler_decompressor",
+    "plugin_codec_class",
+    "register_plugin_codec",
+]

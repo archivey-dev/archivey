@@ -358,8 +358,8 @@ def _normalizing(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
         pytest.param("zip", "backends.zip_reader", id="zip"),
         # ISO is read through archivey.formats: the adapter normalizes its names.
         pytest.param("iso", "format_adapter", id="iso", marks=requires("pycdlib")),
-        pytest.param("7z", "backends.sevenzip_reader", id="7z"),
-        pytest.param("rar", "backends.rar_reader", id="rar"),
+        pytest.param("7z", "backends.sevenzip.reader", id="7z"),
+        pytest.param("rar", "backends.rar.reader", id="rar"),
     ],
 )
 def test_typing_time_diagnostics_name_the_member_id(

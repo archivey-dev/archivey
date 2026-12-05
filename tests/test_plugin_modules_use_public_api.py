@@ -30,6 +30,8 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.xar_reader",
     "archivey.internal.backends.pkg_reader",
     "archivey.internal.backends.deb_reader",
+    "archivey.internal.streams.codecs.unix_compress_codec",
+    "archivey.internal.streams.codecs.unix_compress_decoder",
 )
 
 # Modules that leave core in one package, as the plan's packages group them. A module
@@ -44,6 +46,10 @@ SAME_PACKAGE = (
     (
         "archivey.internal.backends.ar_reader",
         "archivey.internal.backends.deb_reader",
+    ),
+    (
+        "archivey.internal.streams.codecs.unix_compress_codec",
+        "archivey.internal.streams.codecs.unix_compress_decoder",
     ),
 )
 

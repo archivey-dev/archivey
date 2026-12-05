@@ -17,10 +17,11 @@ are that reader's helpers:
 - :mod:`.tar_reader` — TAR / compressed TAR (native :mod:`.tar_parser`)
 - :mod:`.directory_reader` — filesystem directory as a pseudo-archive
 - :mod:`.single_file_reader` — bare ``.gz`` / ``.xz`` / … as a one-member archive
-- :mod:`.sevenzip_methods` / ``sevenzip_parser`` / ``sevenzip_pipeline`` /
-  ``sevenzip_reader`` — native 7z (method registry → header parse → folder decode → ABC)
-- :mod:`.rar_parser` / ``rar_unrar`` / ``rar_reader`` — native RAR metadata + ``unrar`` data;
-  ``rar_unar`` — the RAR refusals and pipe layout for the opt-in ``unar`` data path
+- :mod:`.sevenzip.methods` / ``sevenzip.parser`` / ``sevenzip.pipeline`` /
+  ``sevenzip.reader`` — native 7z (method registry → header parse → folder decode → ABC)
+- :mod:`.rar.parser` / ``rar.unrar`` / ``rar.reader`` — native RAR metadata + ``unrar``
+  data; ``rar.unar`` — the RAR refusals and pipe layout for the opt-in ``unar`` data
+  path
 
 These are written against the public plugin API, ``archivey.formats``, as a format
 added from outside would be: a ``*Handler`` declares the format and opens a
@@ -47,14 +48,14 @@ added from outside would be: a ``*Handler`` declares the format and opens a
   containers (:mod:`.apfs`)
 
 Format-specific helpers that are not readers live here too, next to the parser they share
-logic with: the scan-hit validators :mod:`.zip_detect`, :mod:`.sevenzip_detect` and
-:mod:`.rar_detect`, which the readers pass to ``internal/sfx.py``'s scan as ``HitValidator``
-callbacks (the dependency runs from here to ``sfx.py``, never back; ``zip_detect`` also
-carries the split-segment name check ``core.py`` uses), and the ZIP ciphers
-:mod:`.zipcrypto` and :mod:`.zip_aes`. The axis is per format, not per phase: everything
-that supports one format sits together so it can be read and kept in sync at once.
-Format-agnostic detection (``detection.py``, ``detection_workspace.py``, ``sfx.py``)
-stays at the top of ``internal/``.
+logic with: the scan-hit validators :mod:`.zip_detect`, :mod:`.sevenzip.detect` and
+:mod:`.rar.detect`, which the readers pass to ``internal/sfx.py``'s scan as
+``HitValidator`` callbacks (the dependency runs from here to ``sfx.py``, never back;
+``zip_detect`` also carries the split-segment name check ``core.py`` uses), and the ZIP
+ciphers :mod:`.zipcrypto` and :mod:`.zip_aes`. The axis is per format, not per phase:
+everything that supports one format sits together so it can be read and kept in sync at
+once. Format-agnostic detection (``detection.py``, ``detection_workspace.py``,
+``sfx.py``) stays at the top of ``internal/``.
 
 Native 7z and RAR also split parse from decode.
 """

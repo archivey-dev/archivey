@@ -408,7 +408,7 @@ jobs:
           unrar 2>&1 | head -n 3 || true
           # archivey's finder requires the RARLAB banner (not unrar-free / unar / 7z).
           uv run --python ${{ matrix.python-version }} --no-sync python -c \
-            "from archivey.internal.backends.rar_unrar import find_rarlab_unrar; print(find_rarlab_unrar())"
+            "from archivey.internal.backends.rar.unrar import find_rarlab_unrar; print(find_rarlab_unrar())"
 
       # The unar tests must not skip quietly: fail here if archivey would not use the
       # unar on PATH (the source build on Linux, Homebrew's on macOS).
@@ -748,11 +748,14 @@ jobs:
           --with pytest --with pytest-cov --with pytest-timeout
           pytest tests/test_unar_probe.py tests/test_rar_unar.py -q --no-cov -rs
 
-  # Free-threaded correctness. Two stages: the zero-dep core, then the subset of extras
-  # that actually keep the GIL disabled. An extra whose C extension has not declared
-  # free-thread support makes CPython silently *re-enable* the GIL on import, which would
-  # turn this whole job into a GIL-ed run pretending to be a free-threaded one — so the
-  # extras stage asserts the GIL is still off before it runs anything.
+  # Free-threaded correctness. Two legs per interpreter, side by side: the zero-dep core,
+  # and core + the subset of extras that actually keep the GIL disabled. Each runs the
+  # whole suite (about 10 minutes free-threaded); one after the other in a single job
+  # they took 10 to 19 minutes and hit the 20-minute timeout in the merge queue
+  # (2026-12-04). An extra whose C extension has not declared free-thread support makes
+  # CPython silently *re-enable* the GIL on import, which would turn the extras leg into
+  # a GIL-ed run pretending to be a free-threaded one — so that leg asserts the GIL is
+  # still off before it runs anything.
   # Deliberately excluded from [free-threaded] (measured 2026-07-29, CPython 3.13.7t):
   #   pyppmd / inflate64 / brotli / rapidgzip -> import re-enables the GIL
   #   cryptography -> cffi does not support free-threaded 3.13 at all ("Upgrade to
@@ -763,8 +766,12 @@ jobs:
   # 3.15t: no lz4 wheel for it (checked 2026-11-04, lz4 4.4.5), so lz4 builds from
   # source; cryptography ships cp315 wheels since 50.0 and keeps the GIL disabled there,
   # as on 3.14t. 3.15t does not run on pull requests; 3.13t does.
+  # Only `CI gate` is a required check, so the leg names are free. Every leg that is not
+  # `core` takes the extras path, so no axis value can skip both suites.
   free-threaded-concurrency:
-    name: free-threaded-concurrency / py${{ matrix.python }} / core + GIL-safe extras
+    name: >-
+      free-threaded-concurrency / py${{ matrix.python }} /
+      ${{ matrix.install == 'core' && 'core' || 'core + GIL-safe extras' }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
     runs-on: ubuntu-latest
@@ -772,10 +779,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: >-
+        python: >-
           ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"python": "3.13t"}]'
-          || '[{"python": "3.13t"}, {"python": "3.15t"}]') }}
+          && '["3.13t"]'
+          || '["3.13t", "3.15t"]') }}
+        install: [core, extras]
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -786,8 +794,10 @@ jobs:
       - name: Install free-threaded CPython ${{ matrix.python }}
         run: uv python install ${{ matrix.python }}
       - name: Sync zero-dep core
+        if: matrix.install == 'core'
         run: uv sync --python ${{ matrix.python }} --no-dev
       - name: Assert zero-dependency core
+        if: matrix.install == 'core'
         run: uv run --python ${{ matrix.python }} --no-sync python tests/check_zero_dep_core.py
       # The whole suite, not just the concurrent_reader subset: single-threaded
       # free-threaded breakage (dict/list races in shared state, C-API assumptions) shows
@@ -799,29 +809,34 @@ jobs:
       # job hung outright four times on 2026-09-21 with the timeout armed and never
       # fired, which is why that method is set at all.
       # `-n auto` as in the other legs: run single-process, this job was the slowest in
-      # the workflow (two full suites, about 15 minutes).
+      # the workflow.
       - name: Run full suite (core-only)
+        if: matrix.install == 'core'
         run: >
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
           pytest tests/ -q -n auto --timeout=120 -o addopts=
 
       - name: Sync GIL-safe extras
+        if: matrix.install != 'core'
         # [free-threaded] IS this list, so the job now installs the documented extra
         # rather than a hand-maintained copy of it that could drift from the packaging.
         run: uv sync --python ${{ matrix.python }} --no-dev --extra free-threaded
       - name: Assert the GIL is still disabled with those extras
+        if: matrix.install != 'core'
         # Fail loudly if a future release of one of these starts re-enabling the GIL:
         # the job would otherwise keep passing while testing nothing free-threaded.
         # The script reads the package list from the installed archivey's [free-threaded]
         # metadata, so it follows the extra and its per-interpreter markers by itself.
         run: uv run --python ${{ matrix.python }} --no-sync python tests/check_free_threaded_gil.py
       - name: Run full suite + concurrent_reader (GIL-safe extras)
+        if: matrix.install != 'core'
         run: >
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
           pytest tests/ -q -n auto --timeout=120 -o addopts=
       - name: Assert the GIL-re-enabling packages stay unimported
+        if: matrix.install != 'core'
         # pyppmd, inflate64, brotli and rapidgzip re-enable the GIL when imported, so
         # archivey imports each one only when a stream needs it. With all four installed,
         # a fresh interpreter that imports archivey and lists formats must still have the

@@ -59,13 +59,13 @@ def _uses_a_registration_call(path: Path) -> bool:
 
 
 def test_no_backend_module_registers_a_handler_itself() -> None:
-    """Every module in ``backends/``, so that a new reader written against
+    """Every module under ``backends/``, subpackages included, so that a new reader written against
     ``archivey.formats`` needs its entry in the table: one that called
     ``register_builtin_format`` itself would fail here."""
     backends = _module_file("ar_reader").parent
     assert [
-        path.name
-        for path in sorted(backends.glob("*.py"))
+        path.relative_to(backends).as_posix()
+        for path in sorted(backends.rglob("*.py"))
         if _uses_a_registration_call(path)
     ] == []
 

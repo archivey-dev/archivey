@@ -357,7 +357,8 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     Reported once per member, at listing. Salvage only."""
     ARCHIVE_REGION_SKIPPED = "archive_region_skipped"
     """A salvage search (``open_archive(salvage=True)``) stepped over a range of the
-    archive in which no header passed the format's checks, or stopped at a
+    archive in which no header passed the format's checks, stepped over compressed
+    bytes a codec could not decode (a damaged bzip2 block), or stopped at a
     :class:`~archivey.config.SalvageLimits` limit. The range may hold member data nothing
     lists. Reported once per range, at listing. Salvage only."""
     SALVAGE_UNAVAILABLE = "salvage_unavailable"
@@ -367,7 +368,9 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     ``salvage=True``. The context's ``reason`` says which. Reported once, at open."""
     MEMBER_NAME_UNKNOWN = "member_name_unknown"
     """archivey made up this member's name: salvage (``open_archive(salvage=True)``)
-    found its content where no header names it. The name is under ``__salvaged__/``.
+    found its content where no header names it. The name is under ``__salvaged__/``
+    (a 7z packed stream), or the stream's own name with ``.segment-<n>`` after it (a
+    later segment of a damaged single-file stream, such as ``data.txt.segment-0002``).
     The context (``SalvageScanContext``, ``method="content"``) says where the
     content starts and which fields no check covers. Reported once per member, at
     listing, in place of ``MEMBER_FOUND_BY_SCAN``. Salvage only."""
@@ -1547,7 +1550,10 @@ class SalvageScanContext(_JsonSafeContext):
       filter that followed the codec is not known) and ``"size"`` when the size is not
       known;
     - ``"next_volume"``: the normal walk of a later volume of a multi-volume set,
-      which only salvage goes on to after a volume that ended in damage.
+      which only salvage goes on to after a volume that ended in damage;
+    - ``"stream_segment"``: a member the walk reached without a search in a later
+      segment of a compressed stream, after compressed bytes the codec could not
+      decode (``RegionSkippedContext`` with ``reason="undecodable"``).
 
     ``offset`` is where the member's header starts, counted from the start of its
     layer (``RegionSkippedContext.layer``), and in a multi-volume set from the start
@@ -1555,6 +1561,13 @@ class SalvageScanContext(_JsonSafeContext):
     where the content starts. ``volume_index`` is that volume's 0-based position in
     the set (not the format's own volume number), or ``None`` for an archive in one
     file.
+
+    ``segment`` is the stream segment the header or content is in, for a layer that a
+    damaged compressed stream splits into segments: the stream from its start is
+    segment 1, and each run of units the codec decodes after a gap is the next one.
+    ``None`` on a layer without segments. ``decoded_offset_known`` is ``False`` when
+    the decoded size of the bytes lost before that segment is not known: ``offset``
+    then counts from the segment's first byte, not from the stream's start.
 
     ``confirmed`` is ``True`` when the header after the member's data passes the same
     checks, or is the format's clean end. A format whose headers carry a 32-bit check
@@ -1583,12 +1596,19 @@ class SalvageScanContext(_JsonSafeContext):
     member_id: int | None = None
     format: str = ""
     method: Literal[
-        "header_search", "held_link", "header_repair", "content", "next_volume"
+        "header_search",
+        "held_link",
+        "header_repair",
+        "content",
+        "next_volume",
+        "stream_segment",
     ] = "header_search"
     offset: int = 0
     confirmed: bool = False
     unchecked: tuple[str, ...] = ("position",)
     volume_index: int | None = None
+    segment: int | None = None
+    decoded_offset_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -1601,14 +1621,23 @@ class RegionSkippedContext(_JsonSafeContext):
     ``length`` its length in bytes, or ``None`` when it is not known. In a
     multi-volume set ``offset`` counts from the start of the volume
     ``volume_index`` names (its 0-based position in the set); ``volume_index`` is
-    ``None`` for an archive in one file.
+    ``None`` for an archive in one file. ``segment`` and ``decoded_offset_known`` are
+    as in :class:`SalvageScanContext`: on a decoded layer that a damaged stream splits
+    into segments, the segment ``offset`` counts in, and whether it counts from the
+    stream's start (``True``) or from the segment's first byte.
 
     ``reason`` says why the range was skipped:
 
     - ``"no_header"``: no header in the range passes the format's checks.
+    - ``"undecodable"``: compressed bytes from a codec unit (a bzip2 block) that failed
+      its check to the next unit that passes, or to the end of the input when none
+      does. ``layer`` is the layer of the codec's input: ``"archive"`` for a
+      ``.tar.bz2``.
     - ``"search_limit"``: :attr:`SalvageLimits.max_search_bytes
       <archivey.config.SalvageLimits.max_search_bytes>` stopped the search, which started at
-      ``offset``. Nothing after it is listed. ``length`` is ``None``.
+      ``offset``, or, in a search for a stream segment, the bound on the work of trial
+      decodes that failed (four times the bytes searched, plus 1 MiB); the message
+      says which. Nothing after it is listed. ``length`` is ``None``.
     - ``"report_limit"``: the record after the last one
       :attr:`SalvageLimits.max_reported_regions
       <archivey.config.SalvageLimits.max_reported_regions>` allows. ``offset`` is where the
@@ -1622,8 +1651,12 @@ class RegionSkippedContext(_JsonSafeContext):
     layer: str = "archive"
     offset: int = 0
     length: int | None = None
-    reason: Literal["no_header", "search_limit", "report_limit"] = "no_header"
+    reason: Literal["no_header", "undecodable", "search_limit", "report_limit"] = (
+        "no_header"
+    )
     volume_index: int | None = None
+    segment: int | None = None
+    decoded_offset_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -1907,7 +1940,13 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
             DiagnosticCode.MEMBER_FOUND_BY_SCAN: (
                 "method",
                 frozenset(
-                    {"header_search", "held_link", "header_repair", "next_volume"}
+                    {
+                        "header_search",
+                        "held_link",
+                        "header_repair",
+                        "next_volume",
+                        "stream_segment",
+                    }
                 ),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),

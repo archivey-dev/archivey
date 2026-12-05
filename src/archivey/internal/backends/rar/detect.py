@@ -2,7 +2,7 @@
 
 Seven or eight bytes of ``Rar!\\x1a\\x07`` in a stub are not a RAR unless the main
 header after them checks out. Both SFX scans, format detection's (through
-``RarReadBackend.SFX_HIT_VALIDATOR``) and :mod:`.rar_parser`'s own stub scan, hand
+``RarReadBackend.SFX_HIT_VALIDATOR``) and :mod:`.parser`'s own stub scan, hand
 :func:`validate_rar_main_header` a candidate-relative view that holds every byte the
 header needs, up to the detector's budget past its window. A short peek is the source
 ending, or the budget clamping the view, which the detector records; either way the
@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from archivey.exceptions import CorruptionError
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.parser import (
     _RAR3_MAIN,
     _RAR5_ENCRYPTION,
     _RAR5_MAIN,
