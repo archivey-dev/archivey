@@ -1,6 +1,5 @@
 ---
-name: cold-review
-description: |
+name: cold-review description: |
   Cold second-model review of archivey pull requests for Codex or Antigravity. Use when
   asked to run a cold review, review the next pull request in the cold review queue,
   list that queue, or review given pull request numbers.

@@ -32,7 +32,7 @@ from archivey.exceptions import ExtractionError, NameCollisionError
 from archivey.internal import dry_run as dry_run_module
 from archivey.terminal import display_path
 from archivey.types import AbortOn, ExtractionStatus, OverwritePolicy
-from tests.conftest import CPYTHON
+from tests.conftest import CPYTHON, case_sensitive
 from tests.create_adversarial import adversarial_archives
 from tests.extract_util import lock_directories_at_once, open_and_extract
 from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runnable
@@ -1699,3 +1699,124 @@ def test_cli_dry_run_with_dest(tmp_path: Path) -> None:
     assert code == EXIT_OK
     assert "dry run, nothing written: 1 extracted" in err
     assert not dest.exists()
+
+
+def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Python 3.11 on Windows has no ``os.path.isjunction``, and ``lstat`` reports a
+    # junction as a directory: its reparse tag says what it is. Simulated here: the
+    # entry is a plain directory whose ``lstat`` carries the junction's tag.
+    from archivey.internal.windows_reparse import IO_REPARSE_TAG_MOUNT_POINT
+
+    dest = tmp_path / "out"
+    (dest / "j").mkdir(parents=True)
+    junction = os.fspath(dest / "j")
+    real_lstat = os.lstat
+
+    class _Tagged:
+        def __init__(self, st: os.stat_result) -> None:
+            self._st = st
+            self.st_reparse_tag = IO_REPARSE_TAG_MOUNT_POINT
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._st, name)
+
+    def lstat(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        st = real_lstat(path, *args, **kwargs)
+        return _Tagged(st) if os.fspath(path) == junction else st
+
+    copied: list[str] = []
+
+    def copy_link(self: dry_run_module.DryRun, source: Path, path: Path) -> bool:
+        copied.append(source.name)
+        return False
+
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    monkeypatch.setattr(dry_run_module.DryRun, "_copy_link", copy_link)
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(os, "lstat", lstat)
+        dry._copy_in(dest / "j", dry.scratch / "j")
+        monkeypatch.setattr(os, "lstat", real_lstat)
+        assert copied == ["j"]
+
+
+@pytest.mark.parametrize("looked_for", ["a.", "a ", "A. "])
+def test_a_name_win32_trims_is_copied_in_under_the_name_dest_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, looked_for: str
+) -> None:
+    # Win32 trims a trailing dot or space, so the real run's `a.` meets dest's `a`.
+    # The dry run copies `a` in when the pass looks for `a.`. Such a filesystem is
+    # simulated: dest's lookups trim and fold names as Win32 on NTFS does.
+    dest = tmp_path / "out"
+    _put(dest, {"a": b"mine"})
+    real_lexists = os.path.lexists
+
+    def lexists(path) -> bool:
+        if real_lexists(path):
+            return True
+        path = Path(path)
+        if path.parent != dest:
+            return False
+        key = path.name.rstrip(". ").casefold()
+        return any(n.casefold() == key for n in os.listdir(dest))
+
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(os.path, "lexists", lexists)
+        dry._bring(dry.scratch, looked_for)
+        monkeypatch.undo()
+        assert os.listdir(dry.scratch) == ["a"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows trims `a.` to `a`: no twin")
+def test_a_case_variant_is_copied_in_as_the_entry_it_names_beside_a_trimmed_twin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On a filesystem that folds case but does not trim (APFS), `A` finds `a`, and
+    # `a.` is another entry. Folding the trailing dot as well must not make the
+    # dry run copy in `a.` for `A`. Such a filesystem is simulated: dest's lookups
+    # fold case.
+    dest = tmp_path / "out"
+    _put(dest, {"a": b"mine", "a.": None})
+    real_lexists = os.path.lexists
+
+    def lexists(path) -> bool:
+        if real_lexists(path):
+            return True
+        path = Path(path)
+        if path.parent != dest:
+            return False
+        return any(n.casefold() == path.name.casefold() for n in os.listdir(dest))
+
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(os.path, "lexists", lexists)
+        dry._bring(dry.scratch, "A")
+        monkeypatch.undo()
+        assert os.listdir(dry.scratch) == ["a"]
+
+
+def test_a_trimmed_name_finds_its_exact_spelling_before_a_case_variant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Windows directory with case sensitivity on trims `a.` to `a` and finds the
+    # file `a`, not the directory `A`. Such a filesystem is simulated: dest's
+    # lookups trim and compare case exactly.
+    if not case_sensitive(tmp_path):
+        pytest.skip("the filesystem cannot hold both `a` and `A`")
+    dest = tmp_path / "out"
+    _put(dest, {"a": b"mine", "A": None})
+    real_lexists = os.path.lexists
+
+    def lexists(path) -> bool:
+        if real_lexists(path):
+            return True
+        path = Path(path)
+        if path.parent != dest:
+            return False
+        return path.name.rstrip(". ") in os.listdir(dest)
+
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(os.path, "lexists", lexists)
+        dry._bring(dry.scratch, "a.")
+        monkeypatch.undo()
+        assert os.listdir(dry.scratch) == ["a"]

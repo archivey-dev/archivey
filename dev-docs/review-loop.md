@@ -358,8 +358,8 @@ Paste it into a new Codex or Antigravity conversation: the agent runs
 `batch_cold_review.py --next`, which checks out the next pull request in a new worktree
 and prints the review instructions, reviews it, and runs `--post`, which posts the
 review in the shape the dashboard reads. One pull request per conversation, so each
-starts clean; paste it again in a new conversation for the next. Where the agent has
-no `gh`, `--next` reads GitHub without signing in (60 requests an hour, about 16 per
+starts clean; paste it again in a new conversation for the next. Where the agent has no
+`gh`, `--next` reads GitHub without signing in (60 requests an hour, about 16 per
 review) and `--post` prints the review instead. It counts only when posted from the
 maintainer's account, as every second-model review does, so the agent posts it only if
 its GitHub tool posts as that account, and otherwise hands it to the maintainer. One
@@ -410,8 +410,8 @@ same command run later skips them, since each review names the model and commit 
 `--auto` picks the pull requests that carry the model's ready label, oldest first. It
 still checks what the label promises, and skips a pull request without an Opus approval
 newer than the model's last review, a proof pass, or `ok:opus`, with a second model's
-`ok:` label or `second-model: sweep`, with a `review` or `needs-decision` label, or
-with three rounds by this model.
+`ok:` label or `second-model: sweep`, with a `review` or `needs-decision` label, or with
+three rounds by this model.
 
 The agent runs the pull request's tests on the maintainer's machine, with their
 signed-in `gh` and keys in reach, and Antigravity runs without permission prompts. So

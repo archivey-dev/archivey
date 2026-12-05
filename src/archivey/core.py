@@ -505,10 +505,10 @@ def open_archive(
     ``source`` is a path, a directory (opened as a pseudo-archive of its files), a
     binary file object, an ``fsspec.core.OpenFile``, or an ordered sequence of paths,
     streams or ``OpenFile`` objects that together form a multi-volume archive. A ``str``
-    is always a local path, never a URL. A file object is read from its current position,
-    which counts as offset 0, and must be blocking: a non-blocking one that has nothing
-    ready raises ``BlockingIOError``. The user docs ("What you can open", "Remote
-    archives") cover volume discovery and how an ``OpenFile`` is read.
+    is always a local path, never a URL. A file object is read from its current
+    position, which counts as offset 0, and must be blocking: a non-blocking one that
+    has nothing ready raises ``BlockingIOError``. The user docs ("What you can open",
+    "Remote archives") cover volume discovery and how an ``OpenFile`` is read.
 
     The format is detected from the content, then the name, unless ``format=`` names
     it.
@@ -543,10 +543,10 @@ def open_archive(
     ``ArchiveyUsageError``, and a pass raises when it starts if another call is running
     or a stream from ``open()`` is still open. ``format``, ``info``, ``cost``,
     ``diagnostics``, ``member in reader`` and ``members_report_if_available()`` stay
-    readable beside a pass. ``close()`` never
-    waits for another thread: a running call raises ``ArchiveyUsageError`` at its next
-    check, and the archive is released when the last call returns. The user docs
-    ("Several members at once") give the full rules.
+    readable beside a pass. ``close()`` never waits for another thread: a running call
+    raises ``ArchiveyUsageError`` at its next check, and the archive is released when
+    the last call returns. The user docs ("Several members at once") give the full
+    rules.
 
     **Settings.** ``config`` holds how archivey handles the archive: limits, policies,
     accelerators and encodings. ``None`` uses
@@ -573,11 +573,12 @@ def open_archive(
 
     ``parent`` is the reader this archive was found in. The new reader keeps its own
     limits and joins its parent's nest, which is also held to three totals from the
-    outermost reader's config: ``ListingLimits.max_members``, ``DecoderLimits.max_ratio``
-    times the outermost archive's size, and ``DecoderLimits.max_nest_decoded_bytes``.
-    A child's config can tighten those totals, never loosen them; with no ``config``
-    the child uses its parent's. A chain holds at most nine archives; opening a tenth
-    raises :exc:`~archivey.exceptions.UnsupportedFeatureError`.
+    outermost reader's config: ``ListingLimits.max_members``,
+    ``DecoderLimits.max_ratio`` times the outermost archive's size, and
+    ``DecoderLimits.max_nest_decoded_bytes``. A child's config can tighten those totals,
+    never loosen them; with no ``config`` the child uses its parent's. A chain holds at
+    most nine archives; opening a tenth raises
+    :exc:`~archivey.exceptions.UnsupportedFeatureError`.
 
     ``salvage=True`` reads past damage that ends the default listing: it searches for
     the next header that passes the format's checks and adds the members found there,

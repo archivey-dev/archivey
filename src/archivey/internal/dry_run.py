@@ -30,13 +30,14 @@ from typing import BinaryIO, NamedTuple
 
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.filters import (
+    collision_key,
     resolve_or_raise_on_loop,
     strip_absolute_root,
 )
 from archivey.internal.logs import extraction as logger
 from archivey.internal.long_paths import long_path, plain
-from archivey.internal.windows_reparse import entry_is_junction
-from archivey.types import ArchiveMember, ExtractionResult, MemberType
+from archivey.internal.windows_reparse import entry_is_junction, is_junction
+from archivey.types import ArchiveMember, ExtractionPolicy, ExtractionResult, MemberType
 
 # Prefix of the private scratch directory a dry run extracts into. Removed when the run
 # ends, like the temp files atomic writes stage.
@@ -65,6 +66,14 @@ def _dir_copy_mode(mode: int) -> int:
 def _fold(name: str) -> str:
     """``name`` as a case-insensitive, normalizing filesystem compares it."""
     return unicodedata.normalize("NFC", name).casefold()
+
+
+def _trim(name: str) -> str:
+    """``name`` as Win32 also compares it, without a trailing dot or space: the
+    collision map's key under ``STANDARD`` (``collision_key``). Looked up only when
+    ``_fold`` finds nothing (``_bring``): where a filesystem folds case but
+    does not trim, ``a.`` is another entry beside ``a``."""
+    return collision_key(name, ExtractionPolicy.STANDARD)
 
 
 def _with_ancestors(into: set[str], rel: str) -> None:
@@ -292,6 +301,10 @@ class _Listing(NamedTuple):
     present: frozenset[str]
     # Each name by its ``_fold`` key.
     folded: dict[str, str]
+    # Each name by its ``_trim`` key: the last resort of ``_bring``, after the
+    # exact, folded and exactly trimmed spellings. Sort order only breaks a tie
+    # between names that no closer spelling told apart.
+    trimmed: dict[str, str]
 
 
 class ScratchRecord(NamedTuple):
@@ -727,7 +740,16 @@ class DryRun:
         listing = self._listing(directory)
         if listing is None:
             return
-        held = name if name in listing.present else listing.folded.get(_fold(name))
+        # Most exact first: the name itself, then as the filesystem folds case, then
+        # trimmed as Win32 trims it, and only last trimmed and folded too.
+        stripped = name.rstrip(". ") or name
+        held = (
+            name
+            if name in listing.present
+            else listing.folded.get(_fold(name))
+            or (stripped if stripped in listing.present else None)
+            or listing.trimmed.get(_trim(name))
+        )
         if held is not None and (
             held == name or os.path.lexists(long_path(listing.source / name))
         ):
@@ -775,11 +797,15 @@ class DryRun:
                 # The pass then meets none of what it holds.
                 logger.debug("Dry run could not list %r: %s", str(source), exc)
             else:
+                trimmed: dict[str, str] = {}
+                for name in names:
+                    trimmed.setdefault(_trim(name), name)
                 listing = _Listing(
                     source,
                     tuple(names),
                     frozenset(names),
                     {_fold(name): name for name in names},
+                    trimmed,
                 )
         self._listings[directory] = listing
         return listing
@@ -828,10 +854,7 @@ class DryRun:
         meets nothing there, as it does in a directory that cannot be listed."""
         try:
             st = os.lstat(long_path(source))
-            isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
-            if stat.S_ISLNK(st.st_mode) or (
-                isjunction is not None and isjunction(long_path(source))
-            ):
+            if stat.S_ISLNK(st.st_mode) or is_junction(st):
                 if not self._copy_link(source, path):
                     open(long_path(path), "xb").close()
             elif stat.S_ISDIR(st.st_mode):
