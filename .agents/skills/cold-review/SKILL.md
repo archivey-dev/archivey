@@ -89,7 +89,11 @@ you last read.
      - Codex: ask the app to schedule a task inside this chat (a thread automation),
        every hour. Only the Codex app and ChatGPT on the web have this, and even there
        some sessions do not get the tool that attaches a task to the current chat
-       (openai/codex issue 28650).
+       (openai/codex issue 28650). Then check where the saved task points: its mode
+       (`existing_chat`) is not enough, because on PR 1916 a task in that mode opened in
+       another chat. If the app shows the task's chat or thread id, it must be this
+       chat's. If it differs, or you cannot see it, delete the task and use the
+       standalone fallback below.
      - Antigravity: use your built-in `schedule` tool (what `/schedule` does) with
        `0 * * * *`, capped at 72 runs. It lasts only as long as this conversation.
    - **Codex only, if the task cannot attach to this chat: a standalone scheduled
