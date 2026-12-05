@@ -98,8 +98,9 @@ you last read.
        `0 * * * *`, capped at 72 runs. It lasts only as long as this conversation.
    - **Codex only, if the task cannot attach to this chat: a standalone scheduled
      task.** Create a scheduled task that starts a new chat on each run, every hour, in
-     this repository, on a new worktree if the app offers one (otherwise the local
-     project: step 3 waits while another job is open there). Use the same prompt as
+     this repository's local project, not a new worktree, so `--next`'s open-job check
+     also covers a cold review the user starts by hand (if a worktree is the only
+     choice, `--post` still skips a head another run reviewed). Use the same prompt as
      below. A new chat loses your first read, but the script hands it your earlier
      findings and the commit you last read, which is what a recheck needs. Then check
      the saved task as for the in-chat one: it must show that it starts a new chat.
@@ -117,11 +118,10 @@ you last read.
    <date and time three days from now, UTC>, do nothing except end this scheduled task
    (or ask the user to delete it from Scheduled if you cannot)." Put every pull request
    you posted on in one follow-up, not one follow-up each.
-3. On each follow-up: in the checkout this run started in (the main checkout, or the
-   standalone task's worktree), run `git fetch origin main` and
-   `git checkout --detach origin/main`, then the same `--status` command. If the fetch
-   or the GitHub read fails (no network or no sign-in in an unattended run), end the
-   follow-up and tell the user in one line that the recheck of 1917 needs
+3. On each follow-up: in the checkout this run started in, run `git fetch origin main`
+   and `git checkout --detach origin/main`, then the same `--status` command. If the
+   fetch or the GitHub read fails (no network or no sign-in in an unattended run), end
+   the follow-up and tell the user in one line that the recheck of 1917 needs
    `$cold-review 1917` by hand once its label is back.
    - `wait`: do nothing and say nothing.
    - `ready`: recheck it, steps 1 to 4 of "Reviewing one pull request", running
