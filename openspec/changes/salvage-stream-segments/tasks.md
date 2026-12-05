@@ -58,31 +58,44 @@ sizes, data), and its diagnostics a subset.
 
 ## 2. Container walks over segments (PR 2)
 
-- [ ] 2.1 TAR: move to the next segment on codec damage, where `_salvage_next` now ends
-  the search; known or hinted offset: go on at `H`, and search from the segment start
-  when the header there fails; unknown: search from the segment start. A hint becomes
-  known when that header is confirmed.
-- [ ] 2.1a #1774's two passes over segments: gaps, `known`, `clean_end` and `clean_span`
-  per segment; pass 2's rewind to the gap's segment; the re-walk stops at a segment's
-  end.
-- [ ] 2.1b Extended headers across a gap: `x`/`L`/`K` records dropped; `g` by #1774's
-  rule.
-- [ ] 2.2 The phase rule (count-exact codecs, phase proven by a confirmed header),
-  unaligned magic search, realign at the first header, v7 only at a proven phase (and
-  there as on main); also at damage inside a DEFLATE/LZMA1/zstd/LZ4 layer.
-- [ ] 2.3 `TarSpan.segment`; member reads from their segment; a member across a gap
-  reads to the hole and raises.
-- [ ] 2.4 Verification: per-segment checked spans raise members; later-segment members
+PR 2 builds the TAR walk over bzip2's segments. The rules that need a codec bzip2 is
+not (a known or hinted offset, a layer that is not count-exact) and the CPIO and ar
+walks come in PR 2b, with a codec to test them on.
+
+- [x] 2.1 TAR: move to the next segment on codec damage, where `_salvage_next` now ends
+  the search (`SegmentedStream`: one offset space, each later segment from an origin
+  of its own). Unknown offset: search from the segment start at every byte offset for
+  a header with magic, realign at a header that makes a member, for its chain.
+  **Known or hinted offset** (go on at `H`, search from the segment start when the
+  header there fails; a hint becomes known when that header is confirmed): PR 2b, with
+  xz's known offsets (PR 4) to test it on.
+- [x] 2.1a #1774's two passes over segments: gaps, `known`, `clean_end` and
+  `clean_span` in the walk's one offset space, so per segment; pass 2 revisits a gap
+  in its segment's search position, and its rewind is a seek in that segment; the
+  re-walk and pass 2's searches stop at a segment's end (codec damage ends them as on
+  main).
+- [x] 2.1b Extended headers across a gap: `x`/`L`/`K` records dropped (the walk
+  resumes at the found header); `g` by #1774's rule.
+- [ ] 2.2 The phase rule for layers that are not count-exact (DEFLATE, LZMA1, zstd,
+  LZ4): unaligned search at any damage in such a layer. PR 2b. In bzip2's segments
+  the phase is that of the header that started the chain the walk is on (2.1); every
+  search in a later segment is unaligned, so v7 headers there are found only by
+  walking to them.
+- [x] 2.3 A member's segment comes from its offset in the walk's offset space
+  (`SegmentedStream.segment_at`; no `TarSpan` field needed); member reads from their
+  segment; a member across a gap reads to the hole and raises.
+- [x] 2.4 Verification: per-segment checked spans raise members; later-segment members
   are not failures of `verify_all()` for the whole-stream check alone.
-- [ ] 2.5 CPIO and ar: the same phase rule with their steps.
-- [ ] 2.6 Tests on `.tar.bz2` (PR 1's codec) and on a decoded gzip layer with a byte
-  flip that shifts the count; a deb's `data.tar.bz2` on a plain file (segments run)
-  and the same deb with `streaming=True` (no segments, one search); a member at a
-  hinted offset whose header is not confirmed (`"position"` in `unchecked`); the GNU
-  tar oracle where it applies (skips without it).
-- [ ] 2.7 End-to-end caller tests on a damaged `.tar.bz2` (design §12):
+- [ ] 2.5 CPIO and ar: the same phase rule with their steps. PR 2b.
+- [x] 2.6 Tests on `.tar.bz2` (PR 1's codec); a deb's `data.tar.bz2` on a plain file
+  (segments run). **PR 2b**: a decoded gzip layer with a byte flip that shifts the
+  count; the deb read forward only (no segments, one search); a member at a hinted
+  offset whose header is not confirmed (`"position"` in `unchecked`); the GNU tar
+  oracle.
+- [x] 2.7 End-to-end caller tests on a damaged `.tar.bz2` (design §12):
   `members_report()`, `members()` raising, `open()` of a segment-2 member and of a
-  member across the gap, `extract_all(on_error="keep_partial")` and its note.
+  member across the gap, `extract_all(on_problem="keep_partial")` and its note; also
+  a damaged first block named by `format=` (design §10).
 
 ## 3. Single-file segment members (PR 3)
 
