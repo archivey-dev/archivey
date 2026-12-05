@@ -4,6 +4,7 @@ Module split:
 
 - :mod:`.detect` — validates a RAR signature hit for format detection
 - :mod:`.parser` — metadata, offsets, encryption headers, multi-volume merge
+- :mod:`.crypto` — password normalisation, key derivation, header decryption
 - :mod:`.unrar` — find and spawn RARLAB ``unrar p`` (password on stdin;
   ``-n./member``)
 - :mod:`.unar` — the refusals and pipe layout when the caller selects ``unar``
@@ -98,6 +99,13 @@ from archivey.exceptions import (
     raw_message_of,
 )
 from archivey.internal.backends.rar.copy_sources import FileCopySources
+from archivey.internal.backends.rar.crypto import (
+    RarKdfCache,
+    convert_blake2sp_to_mac,
+    convert_crc_to_mac,
+    rar5_data_key,
+    rar5_hash_key,
+)
 from archivey.internal.backends.rar.detect import validate_rar_main_header
 from archivey.internal.backends.rar.parser import (
     _RAR3_M0,
@@ -114,22 +122,17 @@ from archivey.internal.backends.rar.parser import (
     RarArchive,
     RarEncryptionInfo,
     RarFound,
-    RarKdfCache,
     RarMemberInfo,
     RarOwner,
     _check_rar5_password,
     _Rar3Comment,
     _rar5_redirect_target,
     comment_metadata_bytes,
-    convert_blake2sp_to_mac,
-    convert_crc_to_mac,
     decode_rar3_cmt_text,
     header_metadata_bytes,
     mark_missing_next_volume,
     parse_rar_archive,
     parse_rar_volumes,
-    rar5_data_key,
-    rar5_hash_key,
     walked_members,
 )
 from archivey.internal.backends.rar.rolling import (

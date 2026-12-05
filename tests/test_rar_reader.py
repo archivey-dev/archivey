@@ -875,10 +875,10 @@ def test_rar5_reader_derives_each_key_once(
     volume set re-derived the header keys per part. Each derivation costs up to
     ``2**24`` PBKDF2 rounds, at the archive's choosing.
     """
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import crypto as rar_crypto
 
     derived: list[tuple[bytes, int]] = []
-    real = rar_parser.pbkdf2_hmac
+    real = rar_crypto.pbkdf2_hmac
 
     def counting(
         hash_name: str, secret: bytes, salt: bytes, iterations: int, dklen: int
@@ -886,7 +886,7 @@ def test_rar5_reader_derives_each_key_once(
         derived.append((salt, iterations))
         return real(hash_name, secret, salt, iterations, dklen)
 
-    monkeypatch.setattr(rar_parser, "pbkdf2_hmac", counting)
+    monkeypatch.setattr(rar_crypto, "pbkdf2_hmac", counting)
     with open_archive(_fixture(name), password=password) as archive:
         files = [m for m in archive.members() if m.is_file]
         assert files
@@ -5889,7 +5889,7 @@ def test_rar4_password_cut_inside_a_surrogate_pair_is_refused_not_wrong() -> Non
     stdin, which cannot carry half a character.
     """
     from archivey.exceptions import UnsupportedFeatureError
-    from archivey.internal.backends.rar.parser import _normalize_password_utf16le
+    from archivey.internal.backends.rar.crypto import _normalize_password_utf16le
     from archivey.internal.backends.rar.unrar import _password_stdin_bytes
 
     # The native path keeps the lone high surrogate.

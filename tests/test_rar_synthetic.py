@@ -30,9 +30,9 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal.backends.rar import reader as rr, synthetic as rs
+from archivey.internal.backends.rar.crypto import RarKdfCache
 from archivey.internal.backends.rar.parser import (
     RarArchive,
-    RarKdfCache,
     RarMemberInfo,
     parse_rar_archive,
 )
