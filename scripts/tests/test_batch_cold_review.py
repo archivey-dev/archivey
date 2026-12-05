@@ -416,3 +416,241 @@ def test_a_recheck_review_lists_earlier_findings_and_its_scope():
     assert f"scope `{PREV[:8]}..{HEAD[:8]}`" in review["body"]
     assert "- **C1** fixed: in abc" in review["body"]
     assert dash.parse_review(review["body"]) == ("codex", "approve")
+
+
+# --- Watching for the recheck --------------------------------------------------------
+
+
+def opened(*labels: str, state: str = "open", merged: bool = False) -> dict:
+    p = pr(*labels)
+    p["state"] = state
+    p["merged_at"] = "2026-12-02T00:00:00Z" if merged else None
+    return p
+
+
+def test_the_watch_waits_while_the_ready_label_is_off():
+    """After the model's review the label is off until the implementer has fixed the
+    findings and Opus has approved the fixes: the conversation keeps waiting."""
+    p = opened("risk: deep", "ok:opus")
+    assert batch.watch_state(p, [*READY, CODEX_ROUNDS[0]], "codex") == (
+        "wait",
+        "no cold-review: codex label",
+    )
+
+
+def test_the_watch_waits_while_the_fixes_are_still_moving():
+    p = opened("risk: deep", "ok:opus", LABEL, "review")
+    assert batch.watch_state(p, READY, "codex") == ("wait", "labelled review")
+
+
+def test_the_watch_says_ready_when_the_label_is_back():
+    p = opened("risk: deep", "ok:opus", LABEL)
+    reviews = [CODEX_ROUNDS[0], *READY]
+    assert batch.watch_state(p, reviews, "codex") == ("ready", "round 2 of 3")
+
+
+def test_the_watch_stops_once_the_rounds_are_spent():
+    """Even with the label back: the fourth round is the maintainer's call."""
+    p = opened("risk: deep", "ok:opus", LABEL)
+    assert batch.watch_state(p, [*CODEX_ROUNDS, *READY], "codex") == (
+        "stop",
+        "codex rechecks spent; the maintainer decides",
+    )
+
+
+def test_the_watch_stops_when_the_pull_request_is_merged_or_closed():
+    ready = ("risk: deep", "ok:opus", LABEL)
+    assert batch.watch_state(
+        opened(*ready, state="closed", merged=True), READY, "codex"
+    ) == (
+        "stop",
+        "merged",
+    )
+    assert batch.watch_state(opened(*ready, state="closed"), READY, "codex") == (
+        "stop",
+        "closed",
+    )
+
+
+def test_the_watch_stops_when_no_more_rounds_of_this_model_are_wanted():
+    base = ("risk: deep", "ok:opus")
+    for label, want in {
+        "ok:codex": "already has ok:codex",
+        "ok:antigravity": "already has ok:antigravity",
+        "second-model: waived": "second model waived",
+        "second-model: sweep": "left to the feature sweep",
+        "second-model: swept": "already read at the sweep",
+    }.items():
+        assert batch.watch_state(opened(*base, label), READY, "codex") == ("stop", want)
+
+
+def test_status_prints_one_line_per_pull_request(monkeypatch, capsys):
+    p = opened("risk: deep", "ok:opus", LABEL)
+    monkeypatch.setattr(batch, "gh_json", lambda path: p)
+    monkeypatch.setattr(
+        batch, "gh_pages", lambda path: [{**OPUS, "user": {"login": "davitf"}}]
+    )
+    assert batch.main(["codex", "--status", "7"]) == 0
+    assert capsys.readouterr().out == "#7: wait: no proof pass yet\n"
+
+
+def test_the_watch_stops_when_the_pull_request_leaves_the_cold_review_path():
+    """Not deep any more, or marked never to merge: waiting will not bring a recheck."""
+    assert batch.watch_state(
+        opened("risk: standard", "ok:opus", LABEL), READY, "codex"
+    ) == (
+        "stop",
+        "not deep",
+    )
+    p = opened("risk: deep", "ok:opus", LABEL)
+    p["title"] = "Sweep hub (never merge)"
+    assert batch.watch_state(p, READY, "codex") == ("stop", "never merges")
+
+
+# --- The watcher agrees with the dashboard (Codex cold review) ----------------------
+
+#: Codex's first round, before the Opus approval at 12-01T03:00 (`OPUS`).
+RECHECK = [CODEX_ROUNDS[0], *READY]
+
+
+def test_a_recheck_label_put_on_before_opus_approved_is_not_ready():
+    """The dashboard takes such a label off; until it does, the watcher must not
+    recheck either."""
+    p = opened("risk: deep", "ok:opus", LABEL)
+    early = "2026-12-01T02:30:00Z"
+    want = "cold-review: codex went on before Opus approved"
+    assert batch.select_reason(p, RECHECK, "codex", label_at=early) == want
+    assert batch.watch_state(p, RECHECK, "codex", label_at=early) == ("wait", want)
+    late = "2026-12-01T03:30:00Z"
+    assert batch.select_reason(p, RECHECK, "codex", label_at=late) is None
+    assert batch.watch_state(p, RECHECK, "codex", label_at=late)[0] == "ready"
+
+
+def test_a_first_read_label_has_no_approval_order_rule():
+    p = opened("risk: deep", "ok:opus", LABEL)
+    assert (
+        batch.select_reason(p, READY, "codex", label_at="2026-11-01T00:00:00Z") is None
+    )
+
+
+def test_a_later_opus_round_that_does_not_approve_makes_the_recheck_wait():
+    later = {
+        "body": "## Round 3 · 🔄 Request Changes\n\n**Claude Code** · Opus 5.5",
+        "submitted_at": "2026-12-01T05:00:00Z",
+    }
+    p = opened("risk: deep", "ok:opus", LABEL)
+    assert (
+        batch.select_reason(
+            p, [*RECHECK, later], "codex", label_at="2026-12-01T06:00:00Z"
+        )
+        == "Opus has not approved since codex's last review"
+    )
+
+
+def test_the_watch_stops_on_a_downgrade_with_the_label_already_off():
+    p = opened("risk: standard", "ok:opus")
+    assert batch.select_reason(p, READY, "codex") == "not deep"
+    assert batch.watch_state(p, RECHECK, "codex") == ("stop", "not deep")
+
+
+def test_a_scheduled_recheck_checks_again_when_it_prepares(monkeypatch):
+    """`--next --only-ready N` refuses a pull request `--status` would not call ready,
+    before it checks anything out."""
+    p = opened("risk: deep", "ok:opus", LABEL)
+    p["base"] = {"ref": "main"}
+    events = [
+        {
+            "event": "labeled",
+            "label": {"name": LABEL},
+            "created_at": "2026-12-01T02:30:00Z",
+        }
+    ]
+    monkeypatch.setattr(batch, "gh_json", lambda path: p)
+    monkeypatch.setattr(
+        batch,
+        "gh_pages",
+        lambda path: (
+            events
+            if "/events" in path
+            else [closing(2, "conditional", CLOSED)]
+            if "/comments" in path
+            else [{**r, "user": {"login": "davitf"}} for r in RECHECK]
+        ),
+    )
+
+    def no_git(*args, **kwargs):
+        raise AssertionError("checked out a pull request that is not ready")
+
+    monkeypatch.setattr(batch, "git", no_git)
+    job, note = batch.prepare(7, CODEX, None, only_ready=True)
+    assert job is None
+    assert note == "wait: cold-review: codex went on before Opus approved; skipped"
+
+
+# --- Codex recheck: the dashboard's clock, not the review's -------------------------
+
+
+def closing(n: int, verdict: str, at: str, login: str = "github-actions[bot]") -> dict:
+    return {
+        "user": {"login": login},
+        "body": f"<!-- archivey-review-round n={n} sha={HEAD} verdict={verdict} -->\n\nRound",
+        "created_at": at,
+    }
+
+
+#: The Opus review is at 03:00:00 (`OPUS`); the loop's closing comment comes later.
+CLOSED = "2026-12-01T03:00:07Z"
+
+
+def test_the_closing_comment_time_is_read_like_the_dashboard_reads_it():
+    comments = [
+        closing(1, "changes", "2026-11-30T00:00:00Z"),
+        closing(2, "conditional", CLOSED),
+    ]
+    assert batch.closing_round_at(comments) == CLOSED
+    # The latest round decides; one that does not approve gives no time.
+    assert (
+        batch.closing_round_at(
+            [*comments, closing(3, "changes", "2026-12-01T05:00:00Z")]
+        )
+        == ""
+    )
+    # Anyone can comment: only the workflow's markers count.
+    assert (
+        batch.closing_round_at([closing(2, "approved", CLOSED, login="someone")]) == ""
+    )
+    # Same answer as the dashboard on the same comments.
+    nodes = [
+        {
+            "author": {"login": "github-actions"},
+            "body": c["body"],
+            "createdAt": c["created_at"],
+        }
+        for c in comments
+    ]
+    assert dash._opus_approved_at({"comments": {"nodes": nodes}}) == CLOSED
+
+
+def test_a_label_between_the_opus_review_and_its_closing_comment_is_not_ready():
+    p = opened("risk: deep", "ok:opus", LABEL)
+    between = "2026-12-01T03:00:03Z"
+    want = "cold-review: codex went on before Opus approved"
+    assert (
+        batch.select_reason(p, RECHECK, "codex", label_at=between, closed_at=CLOSED)
+        == want
+    )
+    assert batch.watch_state(p, RECHECK, "codex", between, CLOSED) == ("wait", want)
+    after = "2026-12-01T03:00:30Z"
+    assert batch.watch_state(p, RECHECK, "codex", after, CLOSED)[0] == "ready"
+
+
+def test_a_recheck_waits_while_either_time_is_missing():
+    p = opened("risk: deep", "ok:opus", LABEL)
+    assert batch.watch_state(p, RECHECK, "codex", "", CLOSED) == (
+        "wait",
+        "cannot tell when cold-review: codex went on",
+    )
+    assert batch.watch_state(p, RECHECK, "codex", "2026-12-01T04:00:00Z", "") == (
+        "wait",
+        "Opus has not approved since codex's last review",
+    )

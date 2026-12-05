@@ -1,4 +1,4 @@
-Do one cold review of an archivey-dev/archivey pull request, then stop.
+Do one cold review of an archivey-dev/archivey pull request, and its rechecks.
 
 1. In a checkout of archivey-dev/archivey, run `git fetch origin main` and
    `git checkout --detach origin/main`, so the script below is the default branch's copy.
@@ -12,5 +12,8 @@ Do one cold review of an archivey-dev/archivey pull request, then stop.
    because `gh` is not available here, follow what it prints: the review counts only
    when it is posted from the maintainer's GitHub account (davitf), so post it only if
    your GitHub tool posts as that account, and otherwise hand the JSON back to me.
-4. Stop after this one pull request, so the next one starts with a clean slate. Run
-   one such conversation per model at a time on one checkout.
+4. Review no other pull request here, so the next one starts with a clean slate. Do
+   watch for your own recheck of this one: follow "Watching for your recheck" in
+   `.agents/skills/cold-review/SKILL.md`, which schedules a follow-up in this
+   conversation and rechecks when the `cold-review` label comes back. Run one such
+   conversation per model at a time on one checkout.
