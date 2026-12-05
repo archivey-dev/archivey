@@ -1375,7 +1375,10 @@ class ExtractionCoordinator:
         with self._handling(
             original, kind=original.type.value, record=record, cleanup=cleanup
         ):
-            if current_by_name is not None:
+            if current_by_name is not None and original.is_current:
+                # A copy already marked superseded takes nothing back: the backend
+                # knew the current copy before listing it (a ZIP whose directory
+                # lists the copies in another order than their data).
                 self._park_earlier_copies(
                     original.name, current_by_name.pop(original.name, None)
                 )

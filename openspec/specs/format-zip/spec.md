@@ -429,6 +429,30 @@ halts with `DiagnosticRaisedError`.
 | ZipCrypto symlink target fails its integrity check under an unconfirmed password | Listing continues with `link_target=None`; `SYMLINK_TARGET_UNAVAILABLE` with reason `"password_or_damage"` |
 | Encrypted symlink, `read_link_targets=False` | Listing reads no target data; `link_target=None`; no diagnostic |
 
+### Requirement: List ZIP members in data order
+
+A ZIP read from a seekable source SHALL list its members in the order of their local
+headers in the file (data order), the order a forward pass over a non-seekable source
+meets them, in `members()`, `members_report()`, iteration and `stream_members()`
+alike, and a member's id SHALL be its position in that order. Entries over one local
+header SHALL keep the directory's order among themselves, and members a walk over the
+local headers found past a damaged directory SHALL take their place by offset. Of two
+members with one name, the one the directory lists last SHALL be current, set before
+the first member is listed, and a lookup by name SHALL return it;
+`MEMBER_NAME_DUPLICATE` SHALL be reported on the member the directory lists later,
+naming the other. When the walk stops, at a listing limit or a failure, before the
+directory's current copy is kept, that copy SHALL supersede none of the kept copies: of
+the kept copies, the one the directory lists last SHALL be current.
+
+#### Scenario: ZIP directory out of file order
+
+| Archive | Expected |
+| --- | --- |
+| Local entries `a`, `b`, `c`; directory `c`, `a`, `b` | Every read, from a file or a pipe, lists `a`, `b`, `c` with ids 0, 1, 2 |
+| Local entries `dup` ("first"), `other`, `dup` ("second"); directory lists the second `dup` first | Listed in file order; the first `dup` is current, `open("dup")` reads "first", extraction writes "first" (streaming too); `MEMBER_NAME_DUPLICATE` on the first `dup`, naming the second |
+| Local entries `same` ("first"), `same` ("second"), `b`; directory `same` ("first"), `b`, `same` ("second"); `max_metadata_bytes` stops `stream_members()` before the second `same` is kept | The first `same` is yielded with `is_current=True`, then `ResourceLimitError` |
+| A directory in file order | Listed as before |
+
 ### Requirement: Join split and spanned ZIP sets
 
 7-Zip's `-v` byte-splits one finished single-disk ZIP into
@@ -961,7 +985,10 @@ directory at least 46 bytes per declared entry long, SHALL be refused at
 a wrong field (reported as a count mismatch, see above), and the walk charges the
 entries really there: past `max_members` it SHALL raise `ResourceLimitError`. The
 members listed before the limit SHALL read, also when they are opened before the
-listing reaches it.
+listing reaches it. The listing holds the directory's entries until the walk ends (to
+list in data order, see "List ZIP members in data order"), and SHALL weigh the names,
+extra fields and comments it holds against `max_metadata_bytes` as they arrive, raising
+`ResourceLimitError` past it, as a forward pass does.
 
 A forward pass over a non-seekable source has no directory to read first: it SHALL
 charge `max_members` on the local headers as it yields members, and again on the
