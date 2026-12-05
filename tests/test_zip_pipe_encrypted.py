@@ -1442,3 +1442,105 @@ def _padded_deflate(data: bytes) -> bytes:
     stored length (8.5 KB) is out of all proportion to its 10 bytes."""
     body = zlib.compressobj(9, zlib.DEFLATED, -15)
     return b"\x00\x00\x00\xff\xff" * 1700 + body.compress(data) + body.flush()
+
+
+@pytest.mark.parametrize(
+    "compression",
+    [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+    ids=["stored", "deflated"],
+)
+def test_zero_crc_directory_does_not_reject_password_candidates(
+    tmp_path: Path, compression: int
+) -> None:
+    """A directory's zero CRC is its conventional value, not a digest: with several
+    possible passwords, the pass does not reject the right one on it, as the file
+    read does not. (A bit-3 directory gives no stream from a pipe, so only a sized
+    one is confirmed.)"""
+    data = b"directory bytes" * 12
+    raw = bytearray(
+        build_zipcrypto_zip(b"pw", b"dir/", data, compression=compression, check_byte=0)
+    )
+    central = raw.index(b"PK\x01\x02")
+    for offset in (14, central + 16):
+        raw[offset : offset + 4] = bytes(4)
+    path = tmp_path / "directory.zip"
+    path.write_bytes(raw)
+
+    def contents(source: Path | NonSeekableBytesIO, *, pipe: bool) -> bytes:
+        with (
+            archivey.open_archive(
+                source, pipe=pipe, password=["wrong", "pw"]
+            ) as reader,
+            reader.stream_members() as members,
+        ):
+            member, stream = next(members)
+            assert member.hashes == {}
+            assert stream is not None
+            return stream.read()
+
+    expected = contents(path, pipe=False)
+    assert expected == data
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        assert contents(pipe, pipe=True) == expected
+
+
+def test_a_password_probe_counts_toward_max_decoded_bytes() -> None:
+    """A candidate's trial decode counts its decoded bytes toward the listing's cap,
+    as the file read's does: for a symlink, whose target the listing reads, the right
+    password's probe and the target's read pass the cap together, and the pass stops
+    with the same limit."""
+    from archivey.config import ArchiveyConfig, ListingLimits
+    from archivey.exceptions import ResourceLimitError
+
+    raw = build_zipcrypto_zip(b"pw", b"link", b"A" * 3000, unix_mode=0o120777)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=4000))
+
+    def stops(source: object, *, pipe: bool) -> None:
+        with (
+            archivey.open_archive(
+                source, pipe=pipe, password=["wrong", "pw"], config=config
+            ) as reader,
+            pytest.raises(ResourceLimitError, match="max_decoded_bytes"),
+        ):
+            for _member, _stream in reader.stream_members():
+                pass
+
+    stops(io.BytesIO(raw), pipe=False)
+    with NonSeekableBytesIO(raw) as pipe:
+        stops(pipe, pipe=True)
+
+
+@pytest.mark.parametrize(
+    "password", [None, "pw", ["wrong", "pw"]], ids=["plain", "one", "candidates"]
+)
+def test_a_special_entry_with_a_crc_lists_as_from_a_file(password: object) -> None:
+    """A zero-size FIFO entry whose CRC field is not 0 lists as ``OTHER`` with no
+    digest from a pipe, as from a file. Its Unix mode comes with the central
+    directory, after the pass, so a caller who reads the stream the pass yields
+    reads a ``FILE`` and gets its CRC checked (zip.md §2.2.1)."""
+    if password is None:
+        info = zipfile.ZipInfo("fifo")
+        info.create_system = 3
+        info.external_attr = 0o010644 << 16
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(info, b"")
+        raw = bytearray(buf.getvalue())
+    else:
+        raw = bytearray(
+            build_zipcrypto_zip(
+                b"pw", b"fifo", b"", compression=zipfile.ZIP_STORED, unix_mode=0o010644
+            )
+        )
+    central = raw.index(b"PK\x01\x02")
+    for at in (14, central + 16):
+        struct.pack_into("<I", raw, at, 0x00ABCDEF)
+
+    def listed(source: object, *, pipe: bool) -> list[tuple[object, ...]]:
+        with archivey.open_archive(source, pipe=pipe, password=password) as reader:  # type: ignore[arg-type]
+            return [(m.name, m.type, m.hashes) for m in reader.members_report().members]
+
+    expected = listed(io.BytesIO(bytes(raw)), pipe=False)
+    assert expected == [("fifo", archivey.MemberType.OTHER, {})]
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        assert listed(pipe, pipe=True) == expected
