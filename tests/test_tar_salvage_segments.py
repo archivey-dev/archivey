@@ -1015,3 +1015,57 @@ def test_a_walk_started_over_does_not_count_the_streams_it_closed() -> None:
     again = _listing_started_over(data, **kwargs)
     assert again[0] == fresh[0]
     assert type(again[1]) is type(fresh[1])
+
+
+# -- the walk over xz segments ---------------------------------------------------------
+
+
+def _xz_damaged(*blocks: int, block: int = 100_000) -> tuple[bytes, list[int]]:
+    """The fixture tar as a multi-block xz stream (blocks of ``block`` decoded bytes),
+    with 64 bytes zeroed in the middle of each block named; and each block's decoded
+    start."""
+    from tests.test_salvage_segments_xz import _stream
+
+    blob, starts = _stream(_tar().raw, block=block)
+    out = bytearray(blob)
+    for index in blocks:
+        middle = (starts[index][0] + starts[index + 1][0]) // 2
+        out[middle : middle + 64] = bytes(64)
+    return bytes(out), [decoded for _, decoded in starts]
+
+
+def _xz_readable(name: str, damaged: list[tuple[int, int]]) -> bool:
+    tar = _tar()
+    start = tar.offsets[name]
+    end = start + BLOCKSIZE + len(tar.contents[name])
+    return all(end <= lo or start >= hi for lo, hi in damaged)
+
+
+def test_members_past_a_damaged_xz_block_are_listed() -> None:
+    data, starts = _xz_damaged(3)
+    names, error = _listing(data, salvage=True, format=ArchiveFormat.TAR_XZ)
+    assert isinstance(error, CorruptionError)
+    lost = [(starts[3], starts[4])]
+    expected = [n for n in _tar().names if _xz_readable(n, lost)]
+    assert set(expected) <= set(names)
+    assert any(_tar().offsets[n] > starts[4] for n in names)
+
+
+def test_a_later_xz_segment_member_reads_from_its_segment() -> None:
+    data, starts = _xz_damaged(3)
+    tar = _tar()
+    later = next(
+        n
+        for n in tar.names
+        if tar.offsets[n] > starts[4] and _xz_readable(n, [(starts[3], starts[4])])
+    )
+    with _open(data, salvage=True, format=ArchiveFormat.TAR_XZ) as reader:
+        reader.members_report()
+        assert reader.read(later) == tar.contents[later]
+
+
+def test_an_intact_tar_xz_lists_the_same_in_salvage_mode() -> None:
+    data, _starts = _xz_damaged()
+    plain = _listing(data, format=ArchiveFormat.TAR_XZ)
+    salvaged = _listing(data, salvage=True, format=ArchiveFormat.TAR_XZ)
+    assert plain == salvaged == (_tar().names, None)
