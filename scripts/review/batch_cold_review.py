@@ -12,9 +12,10 @@ Inside a Codex or Antigravity conversation, with no CLI to start, the agent runs
 two halves itself: `--next` checks out the next pull request and prints the prompt,
 and `--post` posts the result. `cold_review_paste_prompt.md` is what the maintainer
 pastes, and the PR dashboard shows it under its "Cold review queue".
-`--status N` then tells the same conversation whether its recheck of pull request N
-is `ready` (the ready label is back), to `wait` for, or over (`stop`), so it can watch
-for the label and recheck itself (`.agents/skills/cold-review/SKILL.md`).
+`--status N` then tells the conversation (or scheduled task) watching pull request N
+whether its recheck is `ready` (the ready label is back), to `wait` for, or over
+(`stop`), so it can watch for the label and recheck itself
+(`.agents/skills/cold-review/SKILL.md`).
 
 Each pull request gets a clean slate: its own detached git worktree at the head commit,
 and a new non-interactive agent process (`codex exec --ephemeral`, `agy -p`), so
@@ -54,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -819,9 +821,23 @@ def prompt_for(job: Job, reviewer: Reviewer, result_path: str, where: str) -> st
 def publish(
     job: Job, reviewer: Reviewer, result: dict, model: str | None, no_post: bool
 ) -> None:
-    """Post the review (or, with `no_post`, print it) and remove the worktree."""
+    """Post the review (or, with `no_post`, print it) and remove the worktree.
+
+    Two runs in different checkouts can both prepare the same head, since the job file
+    only keeps runs in one checkout apart: say, a cold review in the clone's review
+    checkout and a run in a second clone. So this checks again, just before it posts,
+    that no review of this model covers the head, and otherwise drops the result
+    without spending a round or touching the label. Two runs posting within the same
+    few seconds can still both post; that window is accepted."""
     root = Path(job.root)
     reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{job.number}/reviews"))
+    if already_reviewed(reviews, reviewer.key, job.head):
+        print(
+            f"#{job.number}: {reviewer.key} already reviewed {job.head[:8]} in another"
+            " run; this result was not posted"
+        )
+        git("worktree", "remove", "--force", job.work, cwd=root)
+        return
     diff = git(*DIFF_ARGS, job.base, job.head, cwd=root)
     comments = gh_pages(f"repos/{REPO}/pulls/{job.number}/comments")
     ids = next_ids(
@@ -918,7 +934,7 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
 
 
 def state_path(root: Path, reviewer: Reviewer) -> Path:
-    """Where `--next` leaves the job for `--post`: in the main checkout, outside the
+    """Where `--next` leaves the job for `--post`: in the review checkout, outside the
     pull request's tree, so the pull request cannot plant it."""
     return root / ".cold-review" / f"{reviewer.key}-job.json"
 
@@ -930,11 +946,40 @@ def open_job_note(root: Path, reviewer: Reviewer) -> str | None:
     state = state_path(root, reviewer)
     if not state.exists():
         return None
-    job = json.loads(state.read_text())
+    job = json.loads(state.read_text() or "{}")
+    if "number" not in job:
+        minutes = int(time.time() - job.get("started", 0)) // 60
+        if minutes >= STALE_RESERVATION_MINUTES:
+            return (
+                f"a --next reserved the job slot here {minutes} minutes ago and never"
+                f" finished: the reservation is stale, probably left by a killed run;"
+                f" remove {state} to free it"
+            )
+        return f"another --next is still starting here ({state}): try again later"
     return (
         f"#{job['number']} is still open in {job['work']}: finish it with --post, or"
         f" remove that worktree and {state} to drop it"
     )
+
+
+#: A reservation older than this was left by a `--next` that was killed while
+#: preparing: `prepare()` takes seconds, never minutes.
+STALE_RESERVATION_MINUTES = 15
+
+
+def reserve_job(root: Path, reviewer: Reviewer) -> bool:
+    """Take this model's job slot in `root`, or say it is taken. Creating the file is
+    the reservation, done before `prepare()` spends seconds on the network, so two
+    overlapping starts in one checkout (a scheduled recheck and a manual run) cannot
+    both pass `open_job_note` and overwrite each other's job."""
+    state = state_path(root, reviewer)
+    state.parent.mkdir(exist_ok=True)
+    try:
+        with state.open("x") as f:
+            f.write(json.dumps({"started": int(time.time())}))
+    except FileExistsError:
+        return False
+    return True
 
 
 def next_job(
@@ -943,30 +988,39 @@ def next_job(
     """`--next`: check out the first pull request that needs this model and print the
     review prompt, with the `--post` command to run at the end."""
     root = Path(git("rev-parse", "--show-toplevel").strip())
-    if note := open_job_note(root, reviewer):
-        print(note, file=sys.stderr)
-        return 2
-    candidates = prs or auto_select(reviewer.key, quiet=True)
-    for number in candidates:
-        job, note = prepare(number, reviewer, workdir, only_ready=only_ready)
-        if job is None:
-            print(f"#{number}: {note}", file=sys.stderr)
-            continue
-        state = state_path(root, reviewer)
-        state.parent.mkdir(exist_ok=True)
-        result = state.with_name(f"{reviewer.key}-result-{number}.json")
-        result.unlink(missing_ok=True)
-        state.write_text(json.dumps(job.__dict__))
-        where = f"Work in `{job.work}`, which is"
-        print(prompt_for(job, reviewer, str(result), where))
+    if not reserve_job(root, reviewer):
+        note = open_job_note(root, reviewer)  # None if the holder freed it meanwhile
         print(
-            "\nWhen the result file is written, go back to the main checkout"
-            f" (`{root}`) and run:\n\n"
-            f"    python3 scripts/review/batch_cold_review.py {reviewer.key} --post"
-            "\n\nIt checks the file and posts the review on the pull request.",
+            note or "another --next held the job slot a moment ago: try again",
+            file=sys.stderr,
         )
+        return 2
+    state = state_path(root, reviewer)
+    job = None
+    try:
+        for number in prs or auto_select(reviewer.key, quiet=True):
+            job, note = prepare(number, reviewer, workdir, only_ready=only_ready)
+            if job is not None:
+                break
+            print(f"#{number}: {note}", file=sys.stderr)
+    except BaseException:
+        state.unlink(missing_ok=True)
+        raise
+    if job is None:
+        state.unlink(missing_ok=True)
+        print("nothing to review")
         return 0
-    print("nothing to review")
+    result = state.with_name(f"{reviewer.key}-result-{job.number}.json")
+    result.unlink(missing_ok=True)
+    state.write_text(json.dumps(job.__dict__))
+    where = f"Work in `{job.work}`, which is"
+    print(prompt_for(job, reviewer, str(result), where))
+    print(
+        "\nWhen the result file is written, go back to the review checkout"
+        f" (`{root}`) and run:\n\n"
+        f"    python3 scripts/review/batch_cold_review.py {reviewer.key} --post"
+        "\n\nIt checks the file and posts the review on the pull request.",
+    )
     return 0
 
 
@@ -977,7 +1031,11 @@ def post_job(reviewer: Reviewer, model: str | None, no_post: bool) -> int:
     if not state.exists():
         print(f"no job: run --next first ({state} is missing)", file=sys.stderr)
         return 2
-    job = Job(**json.loads(state.read_text()))
+    saved = json.loads(state.read_text() or "{}")
+    if "number" not in saved:
+        print(f"no job yet: a --next is still starting ({state})", file=sys.stderr)
+        return 2
+    job = Job(**saved)
     result_file = state.with_name(f"{reviewer.key}-result-{job.number}.json")
     try:
         result = read_result(result_file)
