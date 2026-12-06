@@ -84,6 +84,7 @@ class _TeeBlock(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         data = read_blocking(self._inner, n)
         if data:
             self._feed(self._at, data)

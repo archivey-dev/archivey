@@ -137,6 +137,7 @@ class ZipCryptoDecryptStream(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         if n == 0 or self._logical != self._pos:
             return b""
         data = (
@@ -154,10 +155,12 @@ class ZipCryptoDecryptStream(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         return self._logical
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         target = resolve_seek(
             offset, whence, pos=self._logical, end=lambda: self._length
         )

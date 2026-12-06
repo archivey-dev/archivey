@@ -657,10 +657,12 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         return read_blocking(self._inner, n)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         inner = self._inner
         if whence != io.SEEK_SET:
             return inner.seek(offset, whence)
@@ -706,6 +708,7 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         return self._inner.tell()
 
     @override
@@ -1702,7 +1705,7 @@ class TarReader(BaseArchiveReader):
     ) -> SegmentedStream | None:
         """The random-access walk's stream over a compressed tar's codec stream
         ``stream``, in salvage mode on a seekable source whose codec has a segment
-        search (bzip2): a :class:`SegmentedStream`, which reads segment 1 as
+        search (bzip2, xz): a :class:`SegmentedStream`, which reads segment 1 as
         ``stream`` and each later segment the walk finds at an origin of its own.
         ``None`` otherwise: the walk reads ``stream`` as on main."""
         from archivey.internal.streams.codecs import codec_for_stream_format
