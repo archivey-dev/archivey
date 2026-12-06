@@ -420,6 +420,7 @@ def test_a_link_taking_over_a_placeholder_by_another_spelling_ends_it(
 def test_a_placeholder_taken_over_by_another_spelling_stays_out_of_the_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """When the source then fails, only the link that owns the entry fails with it."""
     write = ExtractionCoordinator._write_file_atomic
 
     def fail_source(self, stream, path, member, **kwargs):
@@ -430,8 +431,40 @@ def test_a_placeholder_taken_over_by_another_spelling_stays_out_of_the_group(
         raise OSError(errno.EIO, "injected source read failure")
 
     monkeypatch.setattr(ExtractionCoordinator, "_write_file_atomic", fail_source)
-    """When the source then fails, only the link that owns the entry fails with it."""
     _dest, (earlier, later) = _extract_aliased(tmp_path, "alias/f")
     assert earlier.status is ExtractionStatus.OVERWRITTEN
     assert later.status is ExtractionStatus.FAILED
     assert later.failure_group_size == 1
+
+
+def test_a_rename_landing_without_hard_links_keeps_the_avoided_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under RENAME on a filesystem without hard links, a member that avoids a held
+    link's placeholder lands on a free name by ``os.replace``. The placeholder it
+    avoided is still the held link's, and the second pass fills it."""
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "s", b"data")
+        _add_hardlink(tar, "F", "s")
+        _add_file(tar, "f", b"bbb")
+
+    # The free-name landing hands back to os.replace, as where os.link fails.
+    monkeypatch.setattr(
+        ExtractionCoordinator, "_land_on_free_name", lambda self, tmp, dest, m: None
+    )
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        archive,
+        dest,
+        members=["F", "f"],
+        policy="standard",
+        overwrite="rename",
+        on_problem="continue",
+    )
+    by_name = {result.member.name: result for result in report.results}
+    assert by_name["F"].status is ExtractionStatus.EXTRACTED
+    assert (dest / "F").read_bytes() == b"data"
+    assert by_name["f"].status is ExtractionStatus.EXTRACTED
+    assert by_name["f"].path is not None
+    assert by_name["f"].path.read_bytes() == b"bbb"
