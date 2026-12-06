@@ -246,6 +246,9 @@ class ArchiveStream(ReadOnlyIOStream):
             else:
                 try:
                     self._verify_read_on(None)
+                except Exception as exc:
+                    self._keep_verify_failure(exc)
+                    raise
                 finally:
                     self._mark_verify_consumed()
             return self.verified
@@ -277,9 +280,15 @@ class ArchiveStream(ReadOnlyIOStream):
         return False
 
     def _verify_raise_again(self) -> None:
-        """Raise again the check failure the consuming ``verify()`` raised, if any.
+        """Raise again the failure the consuming ``verify()`` raised, if any.
 
         A stream class that does not override it raises nothing here.
+        """
+
+    def _keep_verify_failure(self, exc: Exception) -> None:
+        """Keep what the consuming ``verify()`` raised, for :meth:`_verify_raise_again`.
+
+        A stream class that does not override it keeps nothing.
         """
 
     def _mark_verify_consumed(self) -> None:

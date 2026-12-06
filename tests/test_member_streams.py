@@ -337,3 +337,121 @@ def test_reader_close_closes_streams_in_open_order(tmp_path: Path) -> None:
 
     ours = [sid for sid in closed_order if sid in set(opened_order)]
     assert ours == opened_order
+
+
+# --- S79 Codex sweep (hub #1967): member stream edges ---------------------------
+
+
+def _zip_with_bad_crc(payload: bytes = b"unique payload", flip: int = 1) -> io.BytesIO:
+    import zipfile
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as writer:
+        writer.writestr("x", payload)
+    with data.getbuffer() as buffer:
+        buffer[data.getvalue().index(payload)] ^= flip
+    data.seek(0)
+    return data
+
+
+def test_a_second_forward_verify_raises_the_missing_password_again() -> None:
+    """S79-C1: a forward-only verify that failed on a missing password fails the same
+    way when asked again, instead of answering NONE."""
+    from archivey import EncryptionError, open_archive
+    from tests.zipcrypto import build_zipcrypto_zip
+
+    data = build_zipcrypto_zip(b"right", b"x", b"data")
+    with open_archive(io.BytesIO(data)) as reader:
+        streams = reader.stream_members()
+        try:
+            _, stream = next(streams)
+            with pytest.raises(EncryptionError) as first:
+                stream.verify()
+            with pytest.raises(EncryptionError) as second:
+                stream.verify()
+            assert second.value is not first.value
+            assert second.value.args == first.value.args
+        finally:
+            streams.close()
+
+
+def test_read_zero_does_not_open_an_encrypted_member() -> None:
+    """S79-C2: read(0) and an empty readinto are no-ops: no lazy open, no password."""
+    from archivey import EncryptionError, open_archive
+    from tests.zipcrypto import build_zipcrypto_zip
+
+    data = build_zipcrypto_zip(b"right", b"x", b"data")
+    with open_archive(io.BytesIO(data)) as reader:
+        streams = reader.stream_members()
+        try:
+            _, stream = next(streams)
+            assert stream.read(0) == b""
+            assert stream.readinto(bytearray()) == 0
+            with pytest.raises(EncryptionError):
+                stream.read(1)
+        finally:
+            streams.close()
+
+
+def test_read_zero_leaves_a_kept_crc_for_the_next_read_that_asks_for_bytes() -> None:
+    """S79-C2: after a CRC verdict, read(0) is still a no-op; the next read that
+    asks for bytes raises the verdict again."""
+    from archivey import CorruptionError, open_archive
+
+    with open_archive(_zip_with_bad_crc()) as reader, reader.open("x") as stream:
+        with pytest.raises(CorruptionError) as first:
+            stream.read()
+        assert stream.read(0) == b""
+        assert stream.readinto(bytearray()) == 0
+        with pytest.raises(CorruptionError) as second:
+            stream.read(1)
+        assert second.value is not first.value
+
+
+def test_readall_returns_the_failed_chunk_like_read_at_partial_data_all() -> None:
+    """S79-C3: at PartialDataRecovery.ALL, readall() returns the bytes read() would,
+    and the CRC verdict comes from the next read."""
+    from archivey import ArchiveyConfig, CorruptionError, open_archive
+    from archivey.config import PartialDataRecovery
+
+    data = _zip_with_bad_crc(flip=ord("u") ^ ord("U"))
+    config = ArchiveyConfig(recover_partial_data=PartialDataRecovery.ALL)
+    with open_archive(data, config=config) as reader, reader.open("x") as stream:
+        assert stream.readall() == b"Unique payload"
+        with pytest.raises(CorruptionError):
+            stream.read(1)
+
+
+def test_a_source_callback_error_keeps_no_member_context() -> None:
+    """S79-C10: an error ``on_source_read`` raises is the caller's own: the member
+    stream raises it as itself, without stamping the member name or format."""
+    import zipfile
+
+    from archivey import CorruptionError, open_archive
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as writer:
+        writer.writestr("x", b"sample text")
+    data.seek(0)
+    armed = False
+    fault = CorruptionError("callback stopped")
+
+    def on_source_read(_event: object) -> None:
+        if armed:
+            raise fault
+
+    with (
+        open_archive(
+            data,
+            seekable_members=True,
+            on_source_read=on_source_read,
+            source_read_step=0,
+        ) as reader,
+        reader.open("x") as stream,
+    ):
+        armed = True
+        with pytest.raises(CorruptionError) as caught:
+            stream.read(1)
+        assert caught.value is fault
+        assert fault.member_name is None
+        assert fault.source_format is None
