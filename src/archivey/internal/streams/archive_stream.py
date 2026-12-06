@@ -621,25 +621,14 @@ class ArchiveStreamImpl(ArchiveStream):
         # answers ``None`` and leaves the inner alone.
         calls = self._calls
         if calls is None:
-            return self._size_scoped()
+            return self._in_scope(self._inner_size)
         entry = calls.enter_stream_call()
         if entry is REFUSED:
             return None
         try:
-            return self._size_scoped()
+            return self._in_scope(self._inner_size)
         finally:
             calls.exit_stream_call(entry)
-
-    def _size_scoped(self) -> int | None:
-        scope = self._diagnostics_scope
-        if scope is None:
-            return self._inner_size()
-        stack = scope._collector.scope_stack()
-        stack.append(scope)
-        try:
-            return self._inner_size()
-        finally:
-            leave_scope(stack, scope)
 
     def _inner_size(self) -> int | None:
         inner = self._inner
@@ -1003,27 +992,16 @@ class ArchiveStreamImpl(ArchiveStream):
     def read(self, n: int | None = -1, /) -> bytes:
         calls = self._calls
         if calls is None:
-            return self._read_scoped(n)
+            return self._in_scope(self._read, n)
         entry = calls.enter_stream_call()
         if entry is REFUSED:
             self._refuse_call()
         try:
-            out = self._read_scoped(n)
+            out = self._in_scope(self._read, n)
             self._stop_if_closed(calls, "read()")
             return out
         finally:
             calls.exit_stream_call(entry)
-
-    def _read_scoped(self, n: int | None) -> bytes:
-        scope = self._diagnostics_scope
-        if scope is None:
-            return self._read(n)
-        stack = scope._collector.scope_stack()
-        stack.append(scope)
-        try:
-            return self._read(n)
-        finally:
-            leave_scope(stack, scope)
 
     def _read(self, n: int | None) -> bytes:
         """``read`` inside the stream's diagnostic scope, already entered."""
@@ -1123,18 +1101,7 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def read_ahead(self, need: int, n: int, /) -> bytes:
-        return self._counted("read_ahead()", self._read_ahead_scoped, need, n)
-
-    def _read_ahead_scoped(self, need: int, n: int) -> bytes:
-        scope = self._diagnostics_scope
-        if scope is None:
-            return self._read_ahead(need, n)
-        stack = scope._collector.scope_stack()
-        stack.append(scope)
-        try:
-            return self._read_ahead(need, n)
-        finally:
-            leave_scope(stack, scope)
+        return self._counted("read_ahead()", self._in_scope, self._read_ahead, need, n)
 
     def _read_ahead(self, need: int, n: int) -> bytes:
         inner = self._ensure_open()
@@ -1189,18 +1156,7 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        return self._counted("seek()", self._seek_scoped, offset, whence)
-
-    def _seek_scoped(self, offset: int, whence: int) -> int:
-        scope = self._diagnostics_scope
-        if scope is None:
-            return self._seek(offset, whence)
-        stack = scope._collector.scope_stack()
-        stack.append(scope)
-        try:
-            return self._seek(offset, whence)
-        finally:
-            leave_scope(stack, scope)
+        return self._counted("seek()", self._in_scope, self._seek, offset, whence)
 
     def _seek_allowed(self) -> bool:
         """The seekability this handle was built with, settled on first use."""
@@ -1776,7 +1732,20 @@ class ArchiveStreamImpl(ArchiveStream):
         finally:
             super().__del__()
 
+    def _in_scope(self, fn: Callable[..., _T], /, *args: object) -> _T:
+        """``fn(*args)`` inside the stream's diagnostic scope, when it has one."""
+        scope = self._diagnostics_scope
+        if scope is None:
+            return fn(*args)
+        stack = scope._collector.scope_stack()
+        stack.append(scope)
+        try:
+            return fn(*args)
+        finally:
+            leave_scope(stack, scope)
+
     def _close_scoped(self) -> None:
+        # Its own copy of ``_in_scope``: a half-built stream may lack the scope.
         scope = getattr(self, "_diagnostics_scope", None)
         if scope is None:
             self._close()

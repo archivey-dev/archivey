@@ -1388,3 +1388,57 @@ def test_an_exact_size_read_over_a_checking_codec_proves_its_checksum() -> None:
     ) as stream:
         assert stream.read(len(data)) == data
         assert stream.verified is Verification.CHECKSUM
+
+
+def _bz2_member_stream(data: bytes, *, seekable: bool, bounded: bool = False):
+    import bz2
+
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl, _Opened
+    from archivey.internal.streams.codecs.base import Codec
+    from archivey.internal.streams.codecs.registry import open_codec_stream
+
+    codec = open_codec_stream(
+        Codec.BZIP2, io.BytesIO(bz2.compress(data)), seekable=seekable
+    )
+    return ArchiveStreamImpl(
+        _Opened(codec),
+        translate=lambda _e: None,
+        seekable=seekable,
+        expected_size=len(data),
+        size=len(data),
+        bounded=bounded,
+    )
+
+
+def test_an_exact_size_read_after_a_rewind_needs_its_own_end() -> None:
+    """Review K1: the probe's end proof from a tail read does not survive ``seek(0)``.
+
+    Mutation it fails against: ``inner_ended`` kept across ``_rearm``."""
+    data = b"hello world" * 10
+    with _bz2_member_stream(data, seekable=True) as stream:
+        stream.seek(len(data) - 5)
+        assert stream.read(5) == data[-5:]
+        stream.seek(0)
+        assert stream.read(1) == data[:1]
+        assert stream.verified is Verification.LENGTH
+
+
+def test_an_exact_size_read_after_a_seek_is_not_a_checksum_proof() -> None:
+    """Review K2: a seek before the exact read leaves ``verified`` at ``LENGTH``.
+
+    Mutation it fails against: dropping ``self._uninterrupted`` from the A7 clause."""
+    data = b"hello world" * 10
+    with _bz2_member_stream(data, seekable=True) as stream:
+        stream.seek(3)
+        assert stream.read(len(data) - 3) == data[3:]
+        assert stream.verified is Verification.LENGTH
+
+
+def test_an_exact_size_read_over_a_bounded_inner_is_not_a_checksum_proof() -> None:
+    """Review K2: a bounded inner skips the probe, so nothing proves its end.
+
+    Mutation it fails against: dropping ``not self._bounded`` from ``inner_ended``."""
+    data = b"hello world" * 10
+    with _bz2_member_stream(data, seekable=False, bounded=True) as stream:
+        assert stream.read(len(data)) == data
+        assert stream.verified is Verification.LENGTH

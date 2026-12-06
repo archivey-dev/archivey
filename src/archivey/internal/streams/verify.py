@@ -167,8 +167,9 @@ def hasher_factory(
     return None
 
 
-def _probe_past_declared(inner: BinaryIO) -> bytes:
-    """Read one byte past a member's declared size; ``b""`` means the member ends there.
+def _probe_past_declared(inner: BinaryIO) -> bytes | None:
+    """Read one byte past a member's declared size; ``b""`` means the member ends there,
+    and ``None`` that the source was closed first (nothing more, but no end was seen).
 
     A decoder error propagates: the body goes on past the declared size and does not
     decode, which is damage the read must not hand over as clean. The one error that
@@ -186,7 +187,7 @@ def _probe_past_declared(inner: BinaryIO) -> bytes:
         return inner.read(1)
     except ValueError as exc:
         if is_closed_file_error(exc):
-            return b""
+            return None
         raise
 
 
@@ -347,6 +348,10 @@ class MemberVerifier:
         # stream's verification level (``proofs``).
         self._ended_clean = False
         self._digest_matched = False
+        # This run (since the last ``_rearm``) read the inner to its own end: the
+        # over-run probe got ``b""`` from a live inner. Unlike ``_ended_clean``, not
+        # kept across a rewind, so it never vouches for a later run (``inner_ended``).
+        self._probe_found_end = False
         # Where a size-unknown member was seen to end, once a read reached its end at
         # the read frontier. ``None`` until then, and unused with a declared size.
         self._end_seen: int | None = None
@@ -374,6 +379,7 @@ class MemberVerifier:
         self._end_seen = None
         self._read_through_due = None
         self._deferred = None
+        self._probe_found_end = False
 
     def _note_end_seen(self) -> None:
         """Record that a read at the read frontier found the end of a size-unknown member.
@@ -479,10 +485,11 @@ class MemberVerifier:
 
     @property
     def inner_ended(self) -> bool:
-        """Whether the inner was read to its own end: the verifier concluded clean,
-        and either nothing bounded the inner or the over-run probe found ``b""``
-        there. A decoder that checks its content ran that check at that end."""
-        return self._ended_clean and not self._bounded
+        """Whether this run (since the last rewind) read the inner to its own end: the
+        verifier concluded clean and its over-run probe read ``b""`` from the live
+        inner. Not with a bounded inner (no probe) or a source closed before the probe.
+        A decoder that checks its content ran that check at that end."""
+        return self._ended_clean and self._probe_found_end
 
     def proofs(self) -> VerificationProofs:
         """What this verifier has proved, for the stream's verification level."""
@@ -639,12 +646,13 @@ class MemberVerifier:
             # reached the size must not silence it. This probe also drains post-payload
             # authenticators (e.g. WinZip AES HMAC).
             try:
-                past = not self._bounded and _probe_past_declared(inner)
+                past = None if self._bounded else _probe_past_declared(inner)
             except Exception:
                 # The probe's error is the verdict, as a decoder error on a read is:
                 # later reads ask the inner again, and raise it again.
                 self._abandon()
                 raise
+            self._probe_found_end = past == b""
             if past:
                 raise CorruptionError(
                     "Decompressed content exceeds its declared size of "
