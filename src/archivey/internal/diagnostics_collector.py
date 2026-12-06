@@ -195,21 +195,35 @@ class _Replay:
 class _ReplayingBlock:
     """The context manager :meth:`DiagnosticCollector.replaying` returns."""
 
-    __slots__ = ("_collector", "_log", "_thread_id")
+    __slots__ = ("_collector", "_log", "_outer", "_thread_id")
 
     def __init__(self, collector: DiagnosticCollector, log: EmitLog) -> None:
         self._collector = collector
         self._log = log
         self._thread_id = 0
+        self._outer: _Replay | None = None
 
     def __enter__(self) -> None:
-        collector = self._collector
+        replays = self._collector._replays
         self._thread_id = thread_id = threading.get_ident()
         # No lock: see ``DiagnosticCollector._replays``.
-        collector._replays[thread_id] = _Replay(self._log)
+        self._outer = replays.get(thread_id)
+        replays[thread_id] = _Replay(self._log)
 
     def __exit__(self, *exc_info: object) -> None:
-        self._collector._replays.pop(self._thread_id, None)
+        _restore_replay(self._collector._replays, self._thread_id, self._outer)
+
+
+def _restore_replay(
+    replays: dict[int, _Replay], thread_id: int, outer: _Replay | None
+) -> None:
+    """End a replay block: give the thread back the block it was nested in, if any
+    (a nested reader's walk inside an outer reader's step), so the outer step's
+    later emits are still recorded."""
+    if outer is None:
+        replays.pop(thread_id, None)
+    else:
+        replays[thread_id] = outer
 
 
 def nothing_held() -> Exception | None:
@@ -399,11 +413,12 @@ class DiagnosticCollector:
         thread_id = threading.get_ident()
         replays = self._replays
         # No lock: see ``_replays``.
+        outer = replays.get(thread_id)
         replays[thread_id] = _Replay(log)
         try:
             return work()
         finally:
-            replays.pop(thread_id, None)
+            _restore_replay(replays, thread_id, outer)
 
     def deferring_raises(self) -> _DeferringBlock:
         """Hold back this thread's emit raises until the caller can take them.
@@ -754,6 +769,10 @@ class DiagnosticCollector:
         scopes: tuple[DiagnosticScope, ...] = ()
         if open_scopes:
             scopes = tuple(open_scopes)
+            if len(scopes) > 1:
+                # A scope entered twice on this thread (a scoped stream call inside
+                # another) counts and retains the emit once (``summary``).
+                scopes = tuple({id(scope): scope for scope in scopes}.values())
             for scope in scopes:
                 scope._total += 1
                 scope._counts[code] = scope._counts.get(code, 0) + 1
