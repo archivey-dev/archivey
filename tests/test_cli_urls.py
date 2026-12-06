@@ -1513,6 +1513,7 @@ def test_a_reencoded_url_in_a_setup_error_is_redacted(
     error = OSError(f"failed fetching {_SETUP_REENCODED}")
     code, err = _run_with_setup_error(monkeypatch, _SETUP_SIGNED, error)
     assert code == EXIT_FAIL
+    assert "https://example.com/a%2Fb.zip: OSError" in err
     assert "TOPSECRET" not in err
 
 
@@ -1526,4 +1527,30 @@ def test_a_missing_chain_link_at_setup_is_named_after_the_chain(
     )
     assert code == EXIT_FAIL
     assert "cannot open 'simplecache::https://example.com/c.zip'" in err
+    assert "TOPSECRET" not in err
+
+
+def test_a_glob_wrapped_http_error_at_setup_keeps_its_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # fsspec's OpenFile wraps a missing-object error in a second FileNotFoundError
+    # when the path has glob characters, and '?' is one: the HTTP reason underneath
+    # is still the one to report.
+    aiohttp = pytest.importorskip("aiohttp")
+    yarl = pytest.importorskip("yarl")
+    link = "http://127.0.0.1:9/a%2Fb.zip?sig=TOPSECRET"
+    request = aiohttp.RequestInfo(
+        url=yarl.URL(link),
+        method="GET",
+        headers={},  # type: ignore[arg-type]
+        real_url=yarl.URL(link),
+    )
+    status = aiohttp.ClientResponseError(request, (), status=403, message="Forbidden")
+    missing = FileNotFoundError(link)
+    missing.__cause__ = status
+    wrapper = FileNotFoundError("%s not found. The URL contains glob characters", link)
+    wrapper.__cause__ = missing
+    code, err = _run_with_setup_error(monkeypatch, f"zip://x::{link}", wrapper)
+    assert code == EXIT_FAIL
+    assert "zip://x::http://127.0.0.1:9/a%2Fb.zip: HTTP 403 Forbidden" in err
     assert "TOPSECRET" not in err

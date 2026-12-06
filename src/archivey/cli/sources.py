@@ -19,7 +19,7 @@ The CLI never enters the ``OpenFile``, never turns the URL into a ``Path`` and n
 passes ``compression=``: the URL reaches fsspec exactly as typed.
 
 A URL can carry a secret: ``user:password@`` in its authority, or a signature in an
-HTTP query. :func:`display_label` is what the CLI prints for one, and
+HTTP query. :func:`url_label` is what the CLI prints for one, and
 :func:`redact` replaces the exact URL text in third-party error messages before they
 reach the terminal. :func:`display_url` is a copy of the library's internal display
 policy, which the CLI may not import; ``tests/test_cli_urls.py`` pins the two together.
@@ -67,7 +67,8 @@ _run = _Invocation()
 
 
 def reset() -> None:
-    """Forget the URLs resolved so far; ``main()`` calls it around each run."""
+    """Forget this run's remote source, its resolved URLs and redactions; ``main()``
+    calls it around each run."""
     global _run
     _run = _Invocation()
 
@@ -206,11 +207,13 @@ def remote_label() -> str | None:
 
 
 def remote_error_text(exc: OSError) -> str | None:
-    """The message for an ``OSError`` that the resolved URL raised, or ``None``.
+    """The message for an ``OSError`` that this run's remote source raised, or ``None``.
 
-    fsspec back ends raise without a ``filename``, with the URL or the object's path
-    as the whole text. Only an error of that shape is named after the URL: any other
-    filename-less ``OSError`` (a full disk under stdout) did not come from the source.
+    The source counts from the moment fsspec is handed it, so a setup failure counts
+    too. fsspec back ends raise without a ``filename``, with the URL, one link of a
+    chain or the object's path as the whole text. Only an error of that shape is
+    named after the URL: any other filename-less ``OSError`` (a full disk under
+    stdout) did not come from the source.
 
     fsspec's HTTP back end turns every failure to reach the object into
     ``FileNotFoundError(url)`` and chains the real error, so the cause is reported
@@ -230,6 +233,12 @@ def remote_error_text(exc: OSError) -> str | None:
     label = url_label(arg)
     cause = exc.__cause__
     while isinstance(exc, FileNotFoundError) and cause is not None:
+        if isinstance(cause, FileNotFoundError) and cause.__cause__ is not None:
+            # A wrapper: fsspec's OpenFile wraps a missing-object error in another
+            # when the path has glob characters (a signed URL's '?'). Its own cause
+            # still says why.
+            cause = cause.__cause__
+            continue
         if (
             isinstance(cause, FileNotFoundError)
             or getattr(cause, "status", None) == 404
@@ -294,7 +303,7 @@ def url_label(arg: str) -> str:
 
 
 def redact(text: str) -> str:
-    """``text`` with every resolved URL in it replaced by its label.
+    """``text`` with this run's remote URL, and each of its links, replaced by labels.
 
     First every exact occurrence, longest first, so a whole chain is replaced before
     one of its links. Then, in a run with a remote source, every other ``scheme://``
