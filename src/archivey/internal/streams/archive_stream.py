@@ -619,12 +619,12 @@ class ArchiveStreamImpl(ArchiveStream):
             return None
         if self._inner_closed():
             # A closed inner still answers a size it already knows, with no I/O; one
-            # it would have to look up falls back to the last answer kept while open.
+            # it would have to look up is ``None``. Not the kept answer: the inner
+            # may have withdrawn it since (a decode that contradicted an index).
             try:
-                size = self._inner_size_raw()
+                return self._inner_size_raw()
             except Exception:  # noqa: BLE001 - a closed source: nothing to report
-                size = None
-            return size if size is not None else self._inner_known_size
+                return None
         # ``try_get_size`` may read the source (an index scan), so this is a call on
         # the stream like ``read``: counted on a reader, inside this stream's
         # diagnostics scope, and its errors translated. On a closed reader it
@@ -645,9 +645,9 @@ class ArchiveStreamImpl(ArchiveStream):
             size = self._inner_size_raw()
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
             self._fail_unless_closed(e)
-        # Kept, so a closed stream or reader still reports it (``size``). Every open
-        # query replaces it, ``None`` included: an inner's size can change after it
-        # gave one (a decode that contradicts an index drops the index's figure).
+        # Kept for a reader that refuses the call while its close waits (``size``,
+        # ``REFUSED``). Every open query replaces it, ``None`` included: an inner's
+        # size can change after it gave one (a decode that contradicts an index).
         self._inner_known_size = size
         return size
 

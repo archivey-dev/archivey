@@ -1532,3 +1532,24 @@ def test_size_follows_a_decode_that_corrects_a_lying_seek_table(
         assert stream.size == len(data)
     stream.close()
     assert stream.size == len(data)
+
+
+def test_a_closed_stream_does_not_report_a_size_its_inner_withdrew() -> None:
+    """Review K4 round 4 (1953): a decode that contradicts the seek table partway
+    through withdraws the table's size; after ``close()`` it stays withdrawn."""
+    from archivey import open_stream
+    from tests.conftest import zstd_backend
+    from tests.streams_util import seekable_zstd_table
+
+    zstd = zstd_backend()
+    parts = [bytes([65 + i]) * 50_000 for i in range(4)]
+    frames = [zstd.compress(p) for p in parts]
+    sizes = [(len(f), len(p)) for f, p in zip(frames, parts, strict=True)]
+    sizes[0] = (sizes[0][0], sizes[0][1] + 10)  # the table overstates frame 0
+    blob = b"".join(frames) + seekable_zstd_table(sizes)
+
+    stream = open_stream(io.BytesIO(blob), seekable=True)
+    assert stream.size == 200_010
+    stream.read(120_000)
+    stream.close()
+    assert stream.size is None
