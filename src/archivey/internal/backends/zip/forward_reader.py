@@ -1858,6 +1858,7 @@ class _SpoolView(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         end = len(self._data) if n < 0 else self._pos + n
         chunk = self._data[self._pos : end]
         self._pos += len(chunk)
@@ -1883,6 +1884,7 @@ class _Replay(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         if self._pos < len(self._kept):
             end = len(self._kept) if n < 0 else self._pos + n
             chunk = self._kept[self._pos : end]
