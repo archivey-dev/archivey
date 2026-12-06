@@ -13,8 +13,10 @@ from __future__ import annotations
 import io
 import random
 import tarfile
+from tarfile import BLOCKSIZE
 
 from archivey import ArchiveFormat
+from archivey.config import ArchiveyConfig, SalvageLimits
 from archivey.diagnostics import Diagnostic, SalvageScanContext
 from archivey.exceptions import CorruptionError
 from tests.test_tar_salvage_segments import _found, _open, _regions, _tar
@@ -84,11 +86,14 @@ def test_the_walk_goes_on_at_the_expected_header_past_a_known_gap() -> None:
     assert first.decoded_offset_known is True
     assert first.offset == offsets["tail00.bin"]
     assert first.unchecked == ()
-    # The walk goes on from it: every later member is at its decoded offset.
+    # The walk goes on from it, with no search: every later member is at its
+    # decoded offset, and its position is as checked as the first one's.
     for index in range(1, 30):
         name = f"tail{index:02d}.bin"
         assert scan[name].offset == offsets[name]
         assert scan[name].decoded_offset_known is True
+        assert scan[name].method == "stream_segment", name
+        assert scan[name].unchecked == (), name
     # Nothing was searched in segment 2.
     assert not [r for r in _regions(seen) if r.segment == 2]
 
@@ -171,3 +176,60 @@ def test_every_member_past_any_damaged_block_keeps_its_decoded_offset() -> None:
         for context in _found(seen):
             assert context.decoded_offset_known is True, (index, context)
             assert context.offset == tar.offsets[context.member_name], (index, context)
+
+
+def _gap_in_a_known_segment() -> bytes:
+    """A ``.tar.xz`` of 1 MiB blocks with block 2 damaged. Segment 2 starts at decoded
+    offset 3 MiB, inside ``lost``'s data, and its first header is ``liar``'s, which
+    claims 8 MiB: about 3.5 MB of bytes that make no header, then fourteen 600 kB
+    members. The claim ends inside those members, past what the walk's window holds,
+    so the first pass searches from where the window starts, holds the members it
+    finds there, and leaves the bytes before for the second pass."""
+    rng = random.Random(3)
+
+    def header(name: str, size: int) -> bytes:
+        info = tarfile.TarInfo(name)
+        info.size = size
+        return info.tobuf(format=tarfile.USTAR_FORMAT)
+
+    def fill(size: int) -> bytes:
+        return (rng.randbytes(4096) * (size // 4096 + 1))[:size]
+
+    def member(name: str, size: int) -> bytes:
+        return header(name, size) + fill(size) + bytes(-size % BLOCKSIZE)
+
+    block = 1 << 20
+    raw = member("head", 3_000_000)
+    raw += member("lost", 4 * block + 2048 - len(raw) - BLOCKSIZE)
+    raw += header("liar", 8 << 20) + fill(6836 * BLOCKSIZE)
+    for index in range(14):
+        raw += member(f"s{index}", 600_000)
+    raw += bytes(2 * BLOCKSIZE)
+    from tests.test_salvage_segments_xz import _stream
+
+    blob, starts = _stream(raw, block=block)
+    out = bytearray(blob)
+    middle = (starts[2][0] + starts[3][0]) // 2
+    out[middle : middle + 16] = bytes(16)
+    return bytes(out)
+
+
+def test_members_held_past_where_the_search_limit_stopped_in_a_known_segment() -> None:
+    # The budget runs out in the second pass, inside the bytes before the held
+    # members: nothing at or past where it stopped is listed. The search counts
+    # that place from the known segment's decoded start, which lies 3 MiB before
+    # the segment's own origin in the walk's offsets.
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=3_800_000))
+    seen: list[Diagnostic] = []
+    with _open(
+        _gap_in_a_known_segment(),
+        seen,
+        config=config,
+        salvage=True,
+        format=ArchiveFormat.TAR_XZ,
+    ) as reader:
+        names = [m.name for m in reader.members_report().members]
+    limits = [r for r in _regions(seen) if r.reason == "search_limit"]
+    assert len(limits) == 1
+    assert limits[0].segment == 2
+    assert names == ["head", "liar"]

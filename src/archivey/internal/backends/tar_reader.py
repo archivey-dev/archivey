@@ -1656,7 +1656,7 @@ class TarReader(BaseArchiveReader):
                 origin = self._next_segment(exc, salvage)
                 if origin is None:
                     return None
-                jumped = self._segment_jump(walker, expected, origin, salvage)
+                jumped = self._segment_jump(walker, expected, origin, salvage, end)
                 expected = None
                 if jumped is not None:
                     return jumped
@@ -1672,7 +1672,9 @@ class TarReader(BaseArchiveReader):
                     # The segment ends on damage after the bytes searched.
                     origin = self._next_segment(damage, salvage)
                     if origin is not None:
-                        jumped = self._segment_jump(walker, expected, origin, salvage)
+                        jumped = self._segment_jump(
+                            walker, expected, origin, salvage, end
+                        )
                         expected = None
                         if jumped is not None:
                             return jumped
@@ -1718,12 +1720,12 @@ class TarReader(BaseArchiveReader):
 
     def _space_of(self, offset: int) -> SearchSpace:
         """The search space of ``offset`` (``TarWalker.spaces``): segment 1 is the
-        decoded stream's own offsets. A later segment whose decoded start ``S`` is
-        known (the xz index gives it, design §4) counts in those offsets too: its
-        space's origin is the segment's origin less ``S``, and its phase is the
-        archive's own, proven (design §5). Any other later segment counts from its
-        origin, and its phase is that of the header that started the chain the walk
-        is on."""
+        decoded stream's own offsets. A later segment whose decoded start ``S`` is known
+        (the xz index or the damaged block's stored sizes give it, design §4) counts in
+        those offsets too: its space's origin is the segment's origin less ``S``, and
+        its phase is the archive's own, proven (design §5). Any other later segment
+        counts from its origin, and its phase is that of the header that started the
+        chain the walk is on."""
         segments = self._segments
         assert segments is not None
         number = segments.segment_at(offset)
@@ -1799,6 +1801,7 @@ class TarReader(BaseArchiveReader):
         expected: int | None,
         origin: int,
         salvage: _SalvageWalk,
+        end: int | None,
     ) -> TarEntry | None:
         """The entry at the header the walk expected after codec damage
         (``expected``), read in the segment just mounted at ``origin``, when both
@@ -1806,7 +1809,8 @@ class TarReader(BaseArchiveReader):
         the header lies past the lost bytes (design §5, first row): the walk goes on
         there as the normal walk, without a search. ``None`` when it does not apply,
         or the header there makes no member: the search then runs from the
-        segment's first byte, which covers the bytes before it."""
+        segment's first byte, which covers the bytes before it. ``end`` bounds it as
+        it bounds the search the jump stands in for."""
         if expected is None:
             return None
         before = walker.space(expected)
@@ -1815,6 +1819,8 @@ class TarReader(BaseArchiveReader):
             return None
         target = space.origin + (expected - before.origin)
         if target < origin or (space.end is not None and target >= space.end):
+            return None
+        if end is not None and target >= end:
             return None
         walker.resume_at(target)
         salvage.chain_found(walker)
@@ -2019,16 +2025,19 @@ class TarReader(BaseArchiveReader):
                         _Gap(after_header, search_from, salvage.search_state(walker))
                     )
         # Reached at the header the walk expected past a stream's lost bytes, at a
-        # decoded offset the stream's structure gives: its position is checked.
-        jumped = searched and salvage.jumped == found
-        unchecked: tuple[str, ...] = () if jumped else ("position",)
+        # decoded offset the stream's structure gives, or by the walk on from that
+        # member: its position is checked.
+        at_jump = searched and salvage.jumped == found
+        walked = salvage.jumped is not None
+        unchecked: tuple[str, ...] = () if walked else ("position",)
         if searched and entry.header.offset == found and walker.found_name_full:
             unchecked += ("name",)
-        if jumped:
+        if at_jump:
             how = (
                 "the walk went on at the header it expected after the bytes the "
-                "compressed stream lost, at the decoded offset the stream's index "
-                "gives"
+                "compressed stream lost, at the decoded offset the compressed "
+                "stream's structure gives (its index or the damaged block's stored "
+                "sizes)"
                 + (
                     ", and the header after its data passes the same checks"
                     if confirmed
@@ -2104,7 +2113,7 @@ class TarReader(BaseArchiveReader):
             how,
             search_from,
             searched,
-            "stream_segment" if jumped else "header_search",
+            "stream_segment" if walked else "header_search",
         )
 
     def _emit_found(self, member: ArchiveMember, index: int, found: _Found) -> None:
@@ -2119,8 +2128,9 @@ class TarReader(BaseArchiveReader):
         if space.segment is not None and space.known:
             where += (
                 f" of the {self._salvage_layer} stream, in its segment "
-                f"{space.segment} (the stream's index gives the size of the bytes "
-                "lost before it)"
+                f"{space.segment} (the compressed stream's structure, its index or "
+                "the damaged block's stored sizes, gives the size of the bytes lost "
+                "before it)"
             )
         elif space.segment is not None:
             where += (
@@ -2137,9 +2147,13 @@ class TarReader(BaseArchiveReader):
                     if found.method == "stream_segment"
                     else "found by salvage's header search"
                 )
-                + f" {where}, past damage: {found.how}. Nothing "
-                "says it belongs at this level of the archive (it may be a member "
-                "of an archive stored inside another member)."
+                + f" {where}, past damage: {found.how}."
+                + (
+                    " Nothing says it belongs at this level of the archive (it may "
+                    "be a member of an archive stored inside another member)."
+                    if "position" in found.unchecked
+                    else ""
+                )
             ),
             context=SalvageScanContext(
                 archive_name=self._archive_name,
