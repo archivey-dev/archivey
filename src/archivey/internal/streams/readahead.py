@@ -54,11 +54,11 @@ class ReadAheadStream(DelegatingStream):
 
     Owns ``inner``, as every :class:`DelegatingStream` does. Seekable when ``inner``
     is: a seek drops the buffer and any held error, then seeks ``inner``. A seek to
-    a target the buffer still holds only moves within the buffer. That works even
-    when ``inner`` cannot seek and ``seekable()`` returns False: a decoder fed from
-    this buffer steps back over bytes it read ahead
-    (``tests/test_read_ahead.py::test_seeks_and_tell_inside_the_surplus``). A
-    :meth:`read_arrived` fill is not kept, so a seek back past it is refused.
+    a target the buffer still holds only moves within the buffer. When ``inner``
+    cannot seek, ``seekable()`` returns False and every seek is refused, also one
+    the buffer could serve: what a seek may do follows ``seekable()``, not how far
+    the buffer happens to reach. A :meth:`read_arrived` fill is not kept in the
+    buffer, so a seek back past it seeks ``inner``.
 
     ``rewind_oversize`` is for an inner whose seek is a pointer move. A read larger
     than the buffer then rewinds any prefetched tail and returns that one inner read.
@@ -202,9 +202,13 @@ class ReadAheadStream(DelegatingStream):
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
         offset, whence = check_seek_args(offset, whence)
+        if not self.seekable():
+            # Follows seekable(), even for a target the buffer still holds: what a
+            # seek may do does not depend on how far the buffer happens to reach.
+            raise io.UnsupportedOperation("seek on a stream that cannot seek")
         if self._buffer and whence != io.SEEK_END:
             # A target inside the buffer moves the offset and leaves the inner where
-            # it is: a forward-only inner would otherwise seek back to re-read it.
+            # it is, saving a seek on the inner.
             end = self._inner.tell()
             begin = end - len(self._buffer)
             target = offset if whence == io.SEEK_SET else begin + self._offset + offset

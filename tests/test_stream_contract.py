@@ -295,12 +295,7 @@ def test_close_finishes_even_when_the_inner_close_raises(
 
 
 # Breaks the seek rule today; each entry is fixed in its own change.
-_SEEK_RULE_XFAIL: dict[type, str] = {
-    ReadAheadStream: (
-        "seeks inside its buffer over an inner that cannot seek; the maintainer "
-        "ruled it must refuse, fixed in its own change"
-    ),
-}
+_SEEK_RULE_XFAIL: dict[type, str] = {}
 
 
 @pytest.mark.parametrize(

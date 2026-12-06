@@ -1378,4 +1378,8 @@ def segment_codec(codec: object) -> SegmentCodec | None:
     segment search is built for it yet."""
     from archivey.internal.streams.codecs import Codec
 
-    return BZIP2_SEGMENTS if codec == Codec.BZIP2 else None
+    if codec == Codec.BZIP2:
+        return BZIP2_SEGMENTS
+    if codec == Codec.XZ:
+        return XZ_SEGMENTS
+    return None
