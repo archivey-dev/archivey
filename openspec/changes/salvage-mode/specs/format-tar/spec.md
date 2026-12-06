@@ -4,7 +4,7 @@
 
 ### Requirement: Salvage mode searches past damage for the next TAR header
 
-With `salvage=True`, where the default walk ends on damage (a header that fails its
+In salvage mode, where the default walk ends on damage (a header that fails its
 checksum and is not followed, a block that is not a header, a chain that does not
 confirm), the walk SHALL search forward from the damaged block, one 512-byte block at a
 time relative to the start of the archive, for a block whose checksum passes and whose
@@ -33,6 +33,6 @@ SHALL end the walk as today.
 | --- | --- |
 | 4 KiB zeroed inside the header region | Every member after the zeroed region, flagged and confirmed; one `ARCHIVE_REGION_SKIPPED`; `CorruptionError` at the end |
 | 64 KiB deleted from the middle | Every member whose header follows the gap, flagged; GNU tar's member set |
-| Damaged size field, `salvage=False` | As today |
+| Damaged size field, salvage off | As today |
 | Outer `.tar` member holding an inner `.tar`, outer header damaged and not followed | The inner members listed, flagged (Q12); the outer member after them listed |
 | Intact archive with data after the end marker | Nothing added in this step |

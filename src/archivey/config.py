@@ -1253,6 +1253,9 @@ class ArchiveyConfig:
     ``streaming=True`` or ``pipe=True``, except for a reader opened inside another
     one (``parent=``), which searches forward as archivey's own nested readers do. A
     format with no salvage search reads as usual and records ``SALVAGE_UNAVAILABLE``.
+    Only :func:`~archivey.open_archive`, and what opens through it such as
+    ``ArchiveyFileSystem``, reads this field: :func:`~archivey.open_stream` ignores it
+    and records nothing.
     """
 
     format_options: Sequence[object] = ()

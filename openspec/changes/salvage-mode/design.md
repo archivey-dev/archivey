@@ -198,6 +198,17 @@ that design.
     never use `salvage=True` to decide what an archive holds or whether it is safe.
     Extraction safety is unchanged.
 
+## The switch moved into the config (2026-11-28)
+
+The maintainer ruled on 2026-11-28 that the `salvage=` keyword folds into
+`ArchiveyConfig(salvage: SalvageLimits | None = None)`: `None` is off, and the field
+replaces `salvage_limits`. Salvage says how archivey handles the archive, so it belongs
+in the config (the keyword-versus-config rule). It was never released, so nothing is
+deprecated. Q1 above and the `salvage=True` spellings in this document predate the
+ruling. The specs use the config field. A `parent=` reader with no `config=` takes its
+parent's config, salvage included. The refusal of `streaming=True` and `pipe=True`
+applies only to a reader opened without `parent=`.
+
 ## Notes from the switch PR
 
 Choices the decisions above left open, made while building PR 1:

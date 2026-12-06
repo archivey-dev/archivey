@@ -1,7 +1,7 @@
 # format-rar — salvage step 4 delta
 
-These requirements apply with `salvage=True` only (`archive-reading`, "Salvage mode is
-opt-in, add-only and needs a seekable source"), except the first. With `salvage=False`
+These requirements apply in salvage mode only (`archive-reading`, "Salvage mode is
+opt-in, add-only and needs a seekable source"), except the first. With salvage off
 every other RAR requirement reads as before, the walk included: it does not search the
 bytes.
 
@@ -20,7 +20,7 @@ definition.
 | Case | Expected |
 | --- | --- |
 | A FILE header whose size vint is 3 bytes (non-minimal) | Listed |
-| The same with 4 or 10 bytes | `CorruptionError` at open by default; with `salvage=True`, the members before it, then the same error |
+| The same with 4 or 10 bytes | `CorruptionError` at open by default; in salvage mode, the members before it, then the same error |
 
 ### Requirement: Salvage mode searches past RAR header damage
 
@@ -96,13 +96,13 @@ the last member.
 | Case | Expected |
 | --- | --- |
 | `many_list_store_nonsolid__.rar` (RAR5, 256 stored), 4 KiB zeroed at 50 % | The members before the zeroed region, unchanged; then every member whose header follows it, each with `MEMBER_FOUND_BY_SCAN` (`confirmed=True`); one `ARCHIVE_REGION_SKIPPED`; `CorruptionError` at the end |
-| The same, `salvage=False` | As today |
+| The same, salvage off | As today |
 | A RAR5 header size vint damaged so that step 1 cannot follow it | The members before it; the members after the damaged member, found; the damaged member not listed |
 | A RAR5 FILE header with flags `0x13` (split after) inside a searched region | Found and listed |
 | RAR 1.5-4, a zeroed region that gives `HEAD_SIZE` 0 | The members before it (the default raises at open), then the members after it, found; `CorruptionError` at the end |
 | RAR 1.5-4, a found header whose next header fails | Listed with `confirmed=False`; the search goes on inside its data |
 | RAR 1.5-4, a found header whose next header passes | `confirmed=True`; the normal walk goes on after its data |
-| An intact archive | Nothing searched; the same members, bytes and diagnostics as `salvage=False` |
+| An intact archive | Nothing searched; the same members, bytes and diagnostics as with salvage off |
 | A stored inner `.rar` whose outer header is lost | The inner members listed, found, `unchecked=("position",)` |
 | A RAR5 QO service header lost, its payload searched | No member listed from a copy |
 | A candidate 2 MiB header every 16 bytes (crafted) | The search finishes in time linear in the file size |
@@ -133,7 +133,7 @@ volume with an intact MAIN, and the search SHALL start at that volume's offset 0
 
 | Case | Expected |
 | --- | --- |
-| RAR5, first 4 KiB deleted, `.rar` name, `salvage=True` | The members whose headers follow the cut, found; `ARCHIVE_REGION_SKIPPED` from 0; the default's open error at the end |
+| RAR5, first 4 KiB deleted, `.rar` name, salvage on | The members whose headers follow the cut, found; `ARCHIVE_REGION_SKIPPED` from 0; the default's open error at the end |
 | The same file named `.bin` | Raises as today |
 | The same `.bin` with `format="rar"` | As for `.rar` |
 | RAR 1.5-4, first 4 KiB deleted | Found as RAR 1.5-4; members listed from the first confirmed header, unconfirmed ones before it included |
@@ -169,7 +169,7 @@ salvage reaches SHALL be named after the default's error, never in its place.
 | --- | --- |
 | RAR5 set, the header of the member split into the next volume damaged, the search finds the end block | The members before it; the continuation listed on its own (`next_volume`); the later volumes walked; the default's error |
 | Five volumes, 1 KiB zeroed inside `part3` | Volumes 1 and 2 as today; `part3`'s members after the damage, found; `part4` and `part5` walked, `method="next_volume"`; `CorruptionError` at the end |
-| The same, `salvage=False` | The set ends at `part3`, as today |
+| The same, salvage off | The set ends at `part3`, as today |
 | `part3` missing | As today: every present volume listed; `TruncatedError` at the end |
 | The damaged volume's last listed member continues, but the search ended the volume | The next volume's first member listed on its own with `split_before`; its read raises `TruncatedError` |
 
@@ -226,6 +226,6 @@ read without salvage, not that salvage had no effect.
 
 | Case | Expected |
 | --- | --- |
-| `-hp` RAR5 or RAR 1.5-4, a header damaged, `salvage=True` | As `salvage=False`; one `SALVAGE_UNAVAILABLE` |
+| `-hp` RAR5 or RAR 1.5-4, a header damaged, salvage on | As with salvage off; one `SALVAGE_UNAVAILABLE` |
 | `-p` (data only), a header damaged | Searched; found members read with the password |
 | Volume 1 plain and damaged, volume 2 `-hp` | Volume 1 searched; `SALVAGE_UNAVAILABLE` names the encrypted volumes only |

@@ -1,5 +1,9 @@
 # Design — salvage, step 6: stream segments
 
+> **2026-11-28:** the `salvage=` keyword this design names folded into
+> `ArchiveyConfig(salvage=SalvageLimits())` (`None` is off); see the salvage-mode
+> design, "The switch moved into the config". The delta specs use the config field.
+
 The [salvage design](../../../dev-docs/investigations/salvage-design.md) holds the
 maintainer's rulings of 2026-11-20 in its §0; "Q*n*" below is one of them. This change
 builds on step 3 (`salvage-mode`): the `salvage=` switch, `SalvageLimits`,
