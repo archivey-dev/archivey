@@ -136,7 +136,10 @@ def run_test(
                         member, stream = next(it)
                     except StopIteration:
                         break
-                    except (ArchiveyError, OSError, http_error_type()) as exc:
+                    except BrokenPipeError:
+                        # A progress line lost its reader: not a fault of the pass.
+                        raise
+                    except _fault_types() as exc:
                         pass_ended_early = True
                         if member_error is None:
                             failed += 1
@@ -206,7 +209,7 @@ def run_test(
                             f"{format_error_detail(exc)}",
                             file=err,
                         )
-                    except (ArchiveyError, OSError, http_error_type()) as exc:
+                    except _fault_types() as exc:
                         failed += 1
                         member_error = exc
                         print(
@@ -333,6 +336,17 @@ def _read_member(
     return member_bytes
 
 
+def _fault_types() -> tuple[type[BaseException], ...]:
+    """The errors that fail a member, the pass or a link check rather than the run.
+
+    Archivey's own, an ``OSError`` from the source, and aiohttp's for a URL (looked up
+    on each call: aiohttp loads with the first HTTP read). Each handler lets a
+    ``BrokenPipeError`` through first: a lost stderr or progress reader is not a
+    member's fault, and ``main()`` exits 141 for it.
+    """
+    return (ArchiveyError, OSError, http_error_type())
+
+
 def _verify_links(
     reader: ArchiveReader,
     links: Sequence[ArchiveMember],
@@ -349,7 +363,9 @@ def _verify_links(
         try:
             with cli_opens_members():
                 _verify_link(reader, link)
-        except (ArchiveyError, ArchiveyUsageError, OSError) as exc:
+        except BrokenPipeError:
+            raise
+        except (ArchiveyUsageError, *_fault_types()) as exc:
             failed += 1
             print(
                 f"FAIL {escape_member_name(link.name)}: {format_error_detail(exc)}",
