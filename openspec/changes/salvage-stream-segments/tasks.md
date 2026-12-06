@@ -69,8 +69,11 @@ treated as unknown until PR 2b.
   of its own). Unknown offset: search from the segment start at every byte offset for
   a header with magic, realign at a header that makes a member, for its chain.
   **Known or hinted offset** (go on at `H`, search from the segment start when the
-  header there fails; a hint becomes known when that header is confirmed): PR 2b, with
-  xz's known offsets (PR 4) to test it on.
+  header there fails; a hint becomes known when that header is confirmed): known
+  offsets done in PR 2b (xz's index, and the failed block's sizes when the index is
+  lost: the segment counts in decoded offsets at a proven phase, and the walk goes on
+  at `H` when `H ≥ S`, flagging that member `"stream_segment"`). Hinted offsets come
+  with the first codec that gives one (BGZF, mgzip, lzip, zstd, LZ4: tasks 5 to 7).
 - [x] 2.1a #1774's two passes over segments: gaps, `known`, `clean_end` and
   `clean_span` in the walk's one offset space, so per segment; pass 2 revisits a gap
   in its segment's search position, and its rewind is a seek in that segment; the

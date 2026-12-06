@@ -1051,11 +1051,14 @@ def test_members_past_a_damaged_xz_block_are_listed() -> None:
     assert set(expected) <= set(names)
     later = [n for n in names if tar.offsets[n] > starts[4]]
     assert later
-    # Each member past the damage is flagged as found by the search, in segment 2.
+    # Each member past the damage is flagged as found by the search, in segment 2,
+    # at its decoded offset: the stream's index gives the segment's start
+    # (tests/test_tar_salvage_known_offsets.py).
     found = {c.member_name: c for c in _found(seen)}
     for name in later:
         assert found[name].segment == 2
-        assert found[name].decoded_offset_known is False
+        assert found[name].decoded_offset_known is True
+        assert found[name].offset == tar.offsets[name]
 
 
 def test_a_default_tar_xz_listing_does_not_locate_the_failed_block(

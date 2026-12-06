@@ -25,7 +25,8 @@ line. How to write the entry: see
   too) and RAR search past damage for the next header and list what they find, flagged
   (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. A `.tar.bz2` or
   `.tar.xz` walk goes on past a damaged block, from the next block that passes its
-  check. 7z repairs a damaged start or end header, reads a cut archive's header from
+  check; in a `.tar.xz` whose index gives where that block's data starts, at the
+  members' own offsets. 7z repairs a damaged start or end header, reads a cut archive's header from
   the copy in its packed area, or else lists its packed streams under `__salvaged__/`
   (`MEMBER_NAME_UNKNOWN`), each member flagged. Other formats read as before and record
   `SALVAGE_UNAVAILABLE`.

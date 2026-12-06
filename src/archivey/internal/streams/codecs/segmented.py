@@ -162,6 +162,9 @@ class SegmentedStream(ReadOnlyIOStream):
         self._failure: tuple[int, BaseException] | None = None
         # Each failed segment's ``failed_bit``, taken when its decode raised.
         self._failed_bits: dict[int, int | None] = {}
+        # And where that unit's output starts, in the decoded stream's offsets, when
+        # the decoder knows it and the segment's own start is known.
+        self._failed_decoded: dict[int, int | None] = {}
         _keep_failed_units(first)
         # Present only when segment 1 keeps checked spans; each later segment adds
         # its own.
@@ -221,6 +224,7 @@ class SegmentedStream(ReadOnlyIOStream):
         del self._segments[1:]
         del self._reached[1:]
         self._failed_bits = {n: b for n, b in self._failed_bits.items() if n == 1}
+        self._failed_decoded = {n: d for n, d in self._failed_decoded.items() if n == 1}
         if self._failure is not None and self._failure[0] > 1:
             self._failure = None
         if isinstance(self.checked_spans, _SegmentSpans):
@@ -246,6 +250,27 @@ class SegmentedStream(ReadOnlyIOStream):
         starts (``DecompressorStream.damaged_unit_bit``), or ``None`` when its
         decoder does not name it (an accelerator) or its decode has not raised."""
         return self._failed_bits.get(number)
+
+    def failed_decoded(self, number: int) -> int | None:
+        """The decoded stream's offset where the unit that ended segment ``number``
+        starts (``DecompressorStream.damaged_unit_offset``), or ``None`` when its
+        decoder does not know it or the segment's own decoded start is not known:
+        what the segment search turns into the next segment's decoded start when the
+        failed unit stores its size (``codecs.segments``, design §4)."""
+        return self._failed_decoded.get(number)
+
+    def _unit_decoded(self, number: int) -> int | None:
+        engine = _engine(self._streams[number - 1])
+        if engine is None:
+            return None
+        offset = engine.damaged_unit_offset()
+        if offset is None:
+            return None
+        segment = self._segments[number - 1]
+        if segment is None:
+            return offset
+        start = segment.decoded_start
+        return None if start is None else start + offset
 
     def _unit_bit(self, number: int) -> int | None:
         engine = _engine(self._streams[number - 1])
@@ -277,6 +302,7 @@ class SegmentedStream(ReadOnlyIOStream):
                 # already given back: the bit is the first raise's.
                 if number not in self._failed_bits:
                     self._failed_bits[number] = self._unit_bit(number)
+                    self._failed_decoded[number] = self._unit_decoded(number)
                 if number > 1:
                     # Its decoder is spent: nothing feeds it again, and a read that
                     # comes back restarts from a seek point (module docstring).
