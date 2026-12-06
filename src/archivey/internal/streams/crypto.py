@@ -18,7 +18,7 @@ Layers here:
 
 Key derivation is not here: each format derives its keys its own way, so the 7z KDF
 and its coder-property parser live in :mod:`archivey.internal.backends.sevenzip.aes`,
-beside RAR's in ``rar.crypto`` and WinZip AES's in ``zip_aes``.
+beside RAR's in ``rar.crypto`` and WinZip AES's in ``zip.aes``.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ from archivey.internal.streams.streamtools import (
 from archivey.types import ArchiveFormat, MissingComponent, OptionalLibrary
 
 # The package name surfaced to users, and the single install hint every AES raise site
-# (here and in zip_aes) formats its message from.
+# (here and in zip.aes) formats its message from.
 CRYPTO_PACKAGE = OptionalLibrary.CRYPTOGRAPHY
 
 

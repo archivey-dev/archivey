@@ -332,5 +332,5 @@ the full stub matrix is task 4.3 of `prefixed-archive-detection`.
 - Investigation: [`archive-format-detection-algorithm.md`](../investigations/archive-format-detection-algorithm.md)
   — evidence classes, the tail-tier cost argument, the corpus counts above
 - Code: `internal/sfx.py` (bound, cue, scan, `HitOutcome`) · `internal/detection.py` (tier
-  order) · `internal/backends/zip_detect.py`, `internal/backends/sevenzip/detect.py`,
+  order) · `internal/backends/zip/detect.py`, `internal/backends/sevenzip/detect.py`,
   `internal/backends/rar/detect.py` · `internal/volumes.py` (sibling discovery)

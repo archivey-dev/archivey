@@ -1,6 +1,6 @@
 """ZIP read front to back with no seek: a pipe, a socket, a remote object read once.
 
-Layout this reader walks (``zip_local_walk``)::
+Layout this reader walks (``zip.local_walk``)::
 
     [ local file header · data · data descriptor? ] × n   # member by member
     [ central directory ] [ end records ]                  # after the last member
@@ -13,8 +13,8 @@ already yielded are updated in place then, before the pass ends; until then each
 ``openspec/changes/archive/2026-10-30-native-zip-reader/design.md``
 §"Streaming: a forward walk over local headers" is the contract.
 
-A seekable source never comes here: :class:`~archivey.internal.backends.zip_reader.ZipReader`
-reads its directory first.
+A seekable source never comes here:
+:class:`~archivey.internal.backends.zip.reader.ZipReader` reads its directory first.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.zip_aes import (
+from archivey.internal.backends.zip.aes import (
     _HMAC_LEN,
     FORWARD_READ,
     ZIP_WRONG_PASSWORD_MSG,
@@ -54,7 +54,7 @@ from archivey.internal.backends.zip_aes import (
     open_winzip_aes_member,
     parse_winzip_aes_extra,
 )
-from archivey.internal.backends.zip_local_walk import (
+from archivey.internal.backends.zip.local_walk import (
     _CODEC_RETAIN,
     DataDescriptor,
     ForwardTail,
@@ -63,7 +63,7 @@ from archivey.internal.backends.zip_local_walk import (
     MemberData,
     descriptor_by_crc,
 )
-from archivey.internal.backends.zip_parser import (
+from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
     EOCD_SEARCH_WINDOW,
     EOCD_SIZE,
@@ -72,7 +72,7 @@ from archivey.internal.backends.zip_parser import (
     EndRecord,
     written_by_archive_utility,
 )
-from archivey.internal.backends.zip_reader import (
+from archivey.internal.backends.zip.reader import (
     _STRONG_ENCRYPTION_MSG,
     _UNCONFIRMED_PASSWORD_FAILURE,
     _WINZIP_AES_METHOD,
@@ -96,7 +96,7 @@ from archivey.internal.backends.zip_reader import (
     _ZipLocator,
     encryption_differences,
 )
-from archivey.internal.backends.zipcrypto import (
+from archivey.internal.backends.zip.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
     ZipCryptoDecryptStream,
     keys_after_header,
@@ -1433,7 +1433,7 @@ class _PassData:
 
     def _crc_is_digest(self, crc: int, file_size: int) -> bool:
         """Whether the stored ``crc`` checks the data, by the file read's rule for a
-        directory (``zip_reader._crc_is_digest``).
+        directory (``zip.reader._crc_is_digest``).
 
         Not for WinZip AE-2, which stores no CRC. For a directory, only when it
         declares data (``file_size`` above 0) under a non-zero field: 0 is a
@@ -2083,7 +2083,7 @@ class ZipForwardReader(ZipReader):
     @override
     def _report_member_read(self, member: ArchiveMember) -> None:
         """Refuse the read of a member whose local signature is damaged, as a read
-        from a file refuses it (``zip_parser.read_local_header``): ``unzip`` and
+        from a file refuses it (``zip.parser.read_local_header``): ``unzip`` and
         7-Zip refuse it too. The walk went past it by its sizes
         (``LocalHeaderWalk._follow_damaged_signature``), so the members after it
         still read."""

@@ -73,7 +73,7 @@ def crc16_arc(module: ModuleType) -> Crc16:
 
 
 class ZipCryptoDecryptor(_Guarded):
-    """``zipcrypto.Decryptor``."""
+    """``zip.zipcrypto.Decryptor``."""
 
     __slots__ = ()
     _label = "ZipCrypto"

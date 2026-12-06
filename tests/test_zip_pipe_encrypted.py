@@ -764,7 +764,7 @@ def _check_byte_collision(
     """A wrong password that passes the ZipCrypto check byte of ``data``'s first
     member, as one in 256 does, and whose first two decrypted data bytes pass
     ``start_matches``."""
-    from archivey.internal.backends.zipcrypto import keys_after_header
+    from archivey.internal.backends.zip.zipcrypto import keys_after_header
 
     flags, dos_time, crc = struct.unpack_from("<H2xHxxI", data, 6)
     name_len, extra_len = struct.unpack_from("<HH", data, 26)
@@ -850,7 +850,10 @@ def test_a_wrong_password_with_an_unsupported_codec_header_is_skipped() -> None:
 def test_the_confirm_spool_fits_in_the_walks_window() -> None:
     """A short bit-3 codec member's spool runs past its descriptor, which the walk
     finds only among the last ``_CODEC_RETAIN`` bytes it handed out."""
-    from archivey.internal.backends import zip_forward_reader, zip_local_walk
+    from archivey.internal.backends.zip import (
+        forward_reader as zip_forward_reader,
+        local_walk as zip_local_walk,
+    )
 
     assert zip_forward_reader._CONFIRM_SPOOL <= zip_local_walk._CODEC_RETAIN
 
@@ -1283,7 +1286,7 @@ def _unsupported_method_link() -> bytes:
 
 
 def _counted_decrypts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    from archivey.internal.backends import zip_forward_reader
+    from archivey.internal.backends.zip import forward_reader as zip_forward_reader
 
     calls: list[str] = []
     original = zip_forward_reader._PassData._decrypted
@@ -1520,7 +1523,7 @@ def test_the_pass_closes_its_decrypt_stages(
     """Every decrypt stage the pass opens is closed by the time the archive is: a
     candidate's trial stage and the stage the member is read through, which a codec
     decoder over it borrows and leaves open."""
-    from archivey.internal.backends import zip_forward_reader
+    from archivey.internal.backends.zip import forward_reader as zip_forward_reader
 
     stages: list[BinaryIO] = []
     real_stage = zip_forward_reader.ZipCryptoDecryptStream
@@ -1560,7 +1563,7 @@ def test_kept_ciphertext_decode_releases_its_decoder(
     """The decode of an unread encrypted symlink's kept ciphertext releases its
     decoder whether the data runs past the cap (the read stops before its end; the
     directory understates its size) or fails to decode."""
-    from archivey.internal.backends import zip_forward_reader
+    from archivey.internal.backends.zip import forward_reader as zip_forward_reader
 
     target = b"t" * (MAX_LINK_TARGET_BYTES + 1000)
     raw = bytearray(
@@ -1609,7 +1612,7 @@ def test_the_pass_closes_its_aes_stages(
 ) -> None:
     """The WinZip AES stages the pass opens are closed by the time the archive is,
     a bit-3 member's after its code check at the end."""
-    from archivey.internal.backends import zip_forward_reader
+    from archivey.internal.backends.zip import forward_reader as zip_forward_reader
 
     stages: list[BinaryIO] = []
     for name in ("open_winzip_aes_member", "open_winzip_aes_forward"):

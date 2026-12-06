@@ -99,7 +99,7 @@ class Readable(Protocol):
 
 
 class ZipCryptoDecryptor(Protocol):
-    """``zipcrypto.Decryptor(password)``: the ZipCrypto key state."""
+    """``zip.zipcrypto.Decryptor(password)``: the ZipCrypto key state."""
 
     def decrypt(self, data: Buffer, /) -> bytes: ...
 

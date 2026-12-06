@@ -355,7 +355,7 @@ def _normalizing(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
 @pytest.mark.parametrize(
     ("kind", "module"),
     [
-        pytest.param("zip", "backends.zip_reader", id="zip"),
+        pytest.param("zip", "backends.zip.reader", id="zip"),
         # ISO is read through archivey.formats: the adapter normalizes its names.
         pytest.param("iso", "format_adapter", id="iso", marks=requires("pycdlib")),
         pytest.param("7z", "backends.sevenzip.reader", id="7z"),

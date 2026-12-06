@@ -11,7 +11,7 @@ import pytest
 
 from archivey import open_archive
 from archivey.internal import dataclass_copy
-from archivey.internal.backends.zip_reader import _ZipLocator
+from archivey.internal.backends.zip.reader import _ZipLocator
 from archivey.internal.config import StreamConfig
 from archivey.internal.dataclass_copy import copy_with
 from archivey.types import ExtractionResult

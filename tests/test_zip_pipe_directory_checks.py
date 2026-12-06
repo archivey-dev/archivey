@@ -20,7 +20,7 @@ import pytest
 import archivey
 from archivey.exceptions import CorruptionError, EncryptionError, TruncatedError
 from archivey.internal import password_confirm
-from archivey.internal.backends import zip_reader
+from archivey.internal.backends.zip import reader as zip_reader
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip

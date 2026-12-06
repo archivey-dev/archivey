@@ -22,7 +22,7 @@ import pytest
 from archivey import ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode
 from archivey.exceptions import PackageNotInstalledError, SourceChangedError
-from archivey.internal.backends import zip_reader
+from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.streams.codecs import deflate_family_codec
 
 

@@ -112,7 +112,7 @@ The call sites:
 | Kernel | Call site |
 | --- | --- |
 | `crc16_arc` | `backends/lha_reader.py` |
-| `zipcrypto` | `backends/zipcrypto.py` |
+| `zipcrypto` | `backends/zip/zipcrypto.py` |
 | `filters` | `streams/codecs/lzma_filter_decoder.py` (7z ARM64 and RISC-V) |
 | `lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `lzw` | `streams/codecs/unix_compress_codec.py` (through `CodecCall.speedup`, as a plugin asks) |

@@ -47,8 +47,8 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.backends.zip_aes import iter_extra_fields
-from archivey.internal.backends.zip_detect import (
+from archivey.internal.backends.zip.aes import iter_extra_fields
+from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
     LOCAL_HEADER_SIZE,
 )
@@ -786,7 +786,7 @@ class CentralEntry:
     index: int
     #: "Version made by": the low byte is the APPNOTE version, the high byte the host.
     version_made_by: int
-    #: "Version needed to extract" as one uint16, as ``zip_detect`` reads it and bounds
+    #: "Version needed to extract" as one uint16, as ``zip.detect`` reads it and bounds
     #: it at 10..99. APPNOTE gives its high byte no meaning and writers leave it zero;
     #: stdlib splits it off instead.
     version_needed: int

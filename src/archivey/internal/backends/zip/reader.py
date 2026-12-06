@@ -6,7 +6,7 @@ Layout this code assumes::
     [ central directory ]              # walked when the members are first listed (INDEXED)
     [ EOCD (+ optional ZIP64) ]        # at EOF: this reader seeks to it
 
-A source that cannot seek is read front to back by ``zip_forward_reader`` instead.
+A source that cannot seek is read front to back by ``zip.forward_reader`` instead.
 
 How members are listed (``_open_index``, then ``_iter_members``):
 
@@ -27,13 +27,13 @@ the CRC-32 and size check.
 
 Who does what:
 
-- ``zip_parser`` — the end record, the central directory walk and the local header, as
+- ``zip.parser`` — the end record, the central directory walk and the local header, as
   plain data. This module builds members from it and owns the handle and its lock.
 - Member **data** — slice the local payload, decrypt it if encrypted, and decode via the
   shared codec layer (never ``ZipExtFile``), so accelerators / rewind warnings / CRC
   verification stay uniform.
-- Decrypt stages: ZipCrypto (``internal.backends.zipcrypto``, weak 1-byte check) and
-  WinZip AES (method 99, ``internal.backends.zip_aes``, real method from extra field
+- Decrypt stages: ZipCrypto (``internal.backends.zip.zipcrypto``, weak 1-byte check) and
+  WinZip AES (method 99, ``internal.backends.zip.aes``, real method from extra field
   ``0x9901``). One password ladder for both: a confirm per candidate when
   several are possible (a shared CRC pass for STORED ZipCrypto).
 - PKWARE Strong Encryption — refused (``UnsupportedFeatureError``).
@@ -111,7 +111,7 @@ from archivey.exceptions import (
     raw_message_of,
 )
 from archivey.internal import kernels
-from archivey.internal.backends.zip_aes import (
+from archivey.internal.backends.zip.aes import (
     ZIP_WRONG_PASSWORD_MSG,
     ExtraField,
     WinZipAesCodecEnd,
@@ -124,13 +124,13 @@ from archivey.internal.backends.zip_aes import (
     parse_winzip_aes_extra,
     split_extra_fields,
 )
-from archivey.internal.backends.zip_detect import (
+from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
     validate_zip_local_header,
 )
-from archivey.internal.backends.zip_local_walk import (
+from archivey.internal.backends.zip.local_walk import (
     _METHOD_STORED,
     DataDescriptor,
     LocalEntry,
@@ -138,7 +138,7 @@ from archivey.internal.backends.zip_local_walk import (
     local_entry_at,
     missing_end_record_error,
 )
-from archivey.internal.backends.zip_parser import (
+from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
     EOCD_SIZE,
     MAX_DATA_OFFSET,
@@ -161,7 +161,7 @@ from archivey.internal.backends.zip_parser import (
     unused_zip64_values,
     written_by_archive_utility,
 )
-from archivey.internal.backends.zipcrypto import (
+from archivey.internal.backends.zip.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
     ZipCryptoDecryptStream,
     keys_after_header,
@@ -1697,7 +1697,7 @@ def _central_from_local(entry: LocalEntry) -> CentralEntry:
 
 class ZipReader(BaseArchiveReader):
     """Reads a ZIP archive: the central directory and local headers through
-    ``zip_parser``, member data through archivey's decrypt stages and codec layer."""
+    ``zip.parser``, member data through archivey's decrypt stages and codec layer."""
 
     _MEMBER_LIST_UPFRONT = True
     _LINK_TARGETS_IN_DATA = True
@@ -1805,7 +1805,7 @@ class ZipReader(BaseArchiveReader):
     ) -> None:
         """Find the end record and get ready to walk the central directory.
 
-        :class:`~archivey.internal.backends.zip_forward_reader.ZipForwardReader`
+        :class:`~archivey.internal.backends.zip.forward_reader.ZipForwardReader`
         replaces this for a source that cannot seek.
         """
         if not source.seekable():
@@ -2216,7 +2216,7 @@ class ZipReader(BaseArchiveReader):
         The whole directory is walked first, then a member is built from each entry
         in the order of the local-header offsets, so a directory that lists its
         entries in another order lists the members as a read from a pipe meets them
-        (``zip_forward_reader``). A member's id is its position in that order. The
+        (``zip.forward_reader``). A member's id is its position in that order. The
         entry's position in the directory stays in ``_ZipLocator.index``: it keys the
         overlap guard (``_DataBounds``) and decides which of two members with one
         name is current (``_reordered_members``). Two entries over one local
@@ -5362,7 +5362,7 @@ def _crc_is_digest(
     members, the local headers' and a data descriptor's update, so the read is
     checked, and several passwords anchored, alike on each.
 
-    The pipe pass (``zip_forward_reader``) keeps its own rule for a bit-3 member:
+    The pipe pass (``zip.forward_reader``) keeps its own rule for a bit-3 member:
     it verifies as it lists, so it lists a descriptor's CRC only once the CRC it
     computed matched, and a directory gets none until the central directory
     arrives (``format-zip`` spec, "Two shapes read differently from a pipe"). A
@@ -5472,7 +5472,7 @@ class ZipReadBackend(ReadBackend):
         if not source.seekable():
             # Only pipe=True gets here with such a source (open_archive refuses
             # one in every other mode). Imported here: that module builds on this one.
-            from archivey.internal.backends.zip_forward_reader import (
+            from archivey.internal.backends.zip.forward_reader import (
                 ZipForwardReader,
             )
 

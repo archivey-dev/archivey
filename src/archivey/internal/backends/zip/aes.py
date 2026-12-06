@@ -120,7 +120,7 @@ def split_extra_fields(extra: bytes) -> tuple[ExtraField, ...]:
 
     It is the walk every ZIP extra-field parser that reads all the fields uses;
     :func:`iter_extra_fields` is its lazy twin for callers that stop early. Both live
-    here rather than in ``zip_reader`` because ``zip_reader`` imports this module, so
+    here rather than in ``zip.reader`` because ``zip.reader`` imports this module, so
     the reverse import would be a cycle. The listing splits a member's blob once and
     reads the fields for its name, times, owner and leftovers.
 

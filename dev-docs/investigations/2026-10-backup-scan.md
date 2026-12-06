@@ -208,7 +208,7 @@ The others, checked on the files:
 - **Renaming.** 21 765 of 21 774 `member_name_normalized` warnings only strip `./`, a
   leading `/`, or a trailing `/`. The exception is a Google Takeout ZIP whose entries
   claim a DOS-family creating system and whose names use the `\o/` emoticon. Its
-  backslash becomes a separator, as `zip_reader.py` intends for DOS-created entries.
+  backslash becomes a separator, as `zip/reader.py` intends for DOS-created entries.
 - **Unflagged UTF-8 ZIP names.** 11 839 names were read as UTF-8 without the flag. None
   looked garbled.
 - **Colons.** About 12 000 entries were blocked as NTFS alternate data streams. They came

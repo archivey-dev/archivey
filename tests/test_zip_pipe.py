@@ -40,8 +40,11 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import zip_forward_reader, zip_local_walk
-from archivey.internal.backends.zip_forward_reader import (
+from archivey.internal.backends.zip import (
+    forward_reader as zip_forward_reader,
+    local_walk as zip_local_walk,
+)
+from archivey.internal.backends.zip.forward_reader import (
     _MAX_REPARSE_PREFIX,
     ZipForwardReader,
 )

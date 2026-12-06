@@ -37,7 +37,8 @@ from archivey import (
 )
 from archivey.config import ProcessIsolation
 from archivey.internal import kernels
-from archivey.internal.backends import lha_reader, zipcrypto
+from archivey.internal.backends import lha_reader
+from archivey.internal.backends.zip import zipcrypto
 from archivey.internal.kernels import _select, child as kernel_child, rust
 from archivey.internal.kernels.python import (
     filters as filters_twin,
@@ -798,7 +799,7 @@ def test_a_zipcrypto_state_refuses_every_call_after_a_panic(
 def test_a_panic_on_the_zipcrypto_header_closes_the_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.backends.zip_reader import ZipReader
+    from archivey.internal.backends.zip.reader import ZipReader
 
     _fake(monkeypatch, zipcrypto=1)
     _FakeDecryptor.panic_header = True

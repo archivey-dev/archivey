@@ -27,8 +27,8 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import zip_aes
-from archivey.internal.backends.zip_aes import (
+from archivey.internal.backends.zip import aes as zip_aes
+from archivey.internal.backends.zip.aes import (
     ExtraField,
     WinZipAesCodecEnd,
     WinZipAesDecryptStream,
@@ -691,7 +691,7 @@ def _minimal_aes_zip_bytes(body: bytes | None = None) -> bytes:
 
 def test_aes_without_crypto_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     data = _minimal_aes_zip_bytes()
-    import archivey.internal.backends.zip_aes as zip_aes_module
+    import archivey.internal.backends.zip.aes as zip_aes_module
 
     monkeypatch.setattr(zip_aes_module, "_crypto_available", lambda: False)
     with open_archive(io.BytesIO(data), password=_PASSWORD) as ar:
@@ -712,7 +712,7 @@ def test_aes_header_too_short_is_corruption_without_crypto(
     No library can read a member whose declared size cannot hold salt, verification
     value and HMAC, so the missing package is not the reason it fails (DR-5).
     """
-    import archivey.internal.backends.zip_aes as zip_aes_module
+    import archivey.internal.backends.zip.aes as zip_aes_module
 
     monkeypatch.setattr(zip_aes_module, "_crypto_available", lambda: False)
     data = _minimal_aes_zip_bytes(body=b"\0" * 5)
@@ -790,7 +790,7 @@ def test_aes_stream_guard_runs_before_the_cryptography_import(
     """
     import sys
 
-    import archivey.internal.backends.zip_aes as zip_aes_module
+    import archivey.internal.backends.zip.aes as zip_aes_module
 
     monkeypatch.setattr(zip_aes_module, "_crypto_available", lambda: False)
     monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.ciphers", None)
@@ -812,7 +812,7 @@ def _collide_pw_verify(monkeypatch: pytest.MonkeyPatch) -> None:
     A real collision takes ~65 000 PBKDF2 runs to find, so the test forges one: the
     reader's cheap check then admits a wrong password, as it does for 1 in 65 536.
     """
-    from archivey.internal.backends import zip_aes
+    from archivey.internal.backends.zip import aes as zip_aes
 
     original = zip_aes.derive_winzip_aes_keys
 

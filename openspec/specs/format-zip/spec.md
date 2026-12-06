@@ -4,7 +4,7 @@
 
 ZIP archives are read through the unified `ArchiveReader` API using archivey's
 own parser for the end record, central directory and local headers
-(`internal/backends/zip_parser.py`) and archivey's shared codec layer for
+(`internal/backends/zip/parser.py`) and archivey's shared codec layer for
 member data. ZIP listing is indexed, member access is direct, and a seekable
 source is read through its central directory. A non-seekable source is read under
 `streaming=True` in one forward pass over the local headers. Read-only: writing is
