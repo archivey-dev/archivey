@@ -56,10 +56,10 @@ from archivey.internal.streams.counting import (
     SeekCountingStream,
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.locked import LockedStream
-from archivey.internal.streams.streamtools.readahead import ReadAheadStream
 from archivey.internal.streams.streamtools.slice import SharedView, SlicingStream
 from archivey.internal.streams.streamtools.sparse import SparseStream
 from archivey.internal.streams.verify import VerifyingStream
