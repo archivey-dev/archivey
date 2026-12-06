@@ -1253,3 +1253,18 @@ def test_borrowing_wrappers_refuse_io_after_close() -> None:
             call()
     with pytest.raises(ValueError, match="closed"):
         one.readinto(bytearray(1))
+
+
+def test_one_read_each_refuses_a_non_blocking_none() -> None:
+    """A source that has nothing yet (``None``) is refused, not returned as ``None``."""
+    from archivey.internal.streams.streamtools.binaryio import OneReadEachStream
+
+    class _NothingYet(io.RawIOBase):
+        def readable(self) -> bool:
+            return True
+
+        def readinto(self, b: object) -> None:
+            return None
+
+    with pytest.raises(BlockingIOError):
+        OneReadEachStream(_NothingYet()).read(4)
