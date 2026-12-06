@@ -328,8 +328,10 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     SOURCE_CHANGE_UNDETECTABLE = "source_change_undetectable"
     """The archive is read by range requests from an ``fsspec`` file system that
     archivey cannot pin to one version of the object, so a replacement of the same
-    length, or a longer one, while it reads would go unseen. A shorter one raises
-    :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end. An
+    length while it reads would go unseen, and so would a longer one on a store whose
+    answers name no size. A shorter one raises
+    :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end,
+    and over HTTP so does an answer that names another size, longer included. An
     ``OpenFile`` with ``compression=`` records it too: it is read through fsspec's
     decompressing file, and archivey checks nothing about the object. Advisory: it
     describes how the archive arrives, not its bytes."""
