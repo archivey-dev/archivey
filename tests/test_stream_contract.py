@@ -15,7 +15,8 @@ caller's stream enters archivey, so no inner layer ever sees one.
 
 ``test_every_stream_class_is_in_the_matrix_or_says_why_not`` keeps the table honest:
 a new subclass must get a factory here or a line in ``_NOT_BUILT`` naming what it
-needs that a plain inner stream cannot give.
+needs that a plain inner stream cannot give. A class in ``_NOT_BUILT`` is not held to
+these rules by this file.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from archivey.internal.backends.zip.reader import (
     _ClosesPayload,
     _UnconfirmedZipCryptoStream,
 )
+from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
 from archivey.internal.format_adapter import _ForwardInput
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
@@ -53,6 +55,7 @@ from archivey.internal.streams.counting import (
     OutputCountingStream,
     SeekCountingStream,
 )
+from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.locked import LockedStream
@@ -62,6 +65,7 @@ from archivey.internal.streams.streamtools.sparse import SparseStream
 from archivey.internal.streams.verify import VerifyingStream
 from archivey.internal.walk_handoff import MemberDataView
 from tests.streams_util import NonSeekableBytesIO
+from tests.test_decompressor_stream_read import _ScalingDecoder
 from tests.test_stream_bases import (
     _import_all_archivey_modules,
     _readonly_stream_subclasses,
@@ -89,6 +93,10 @@ _FACTORIES: dict[type, Factory] = {
     ),
     BlockStream: _blocks,
     CountingReader: CountingReader,
+    DecompressorStream: lambda inner: DecompressorStream(
+        inner,
+        make_decoder=lambda _point, _inner: _ScalingDecoder(1, honour_max_length=True),
+    ),
     ForwardSource: ForwardSource,
     FullCountStream: FullCountStream,
     LockedStream: lambda inner: LockedStream(inner, threading.Lock()),
@@ -108,6 +116,9 @@ _FACTORIES: dict[type, Factory] = {
         inner, size=None, on_unverified=lambda _s: None
     ),
     VerifyingStream: lambda inner: VerifyingStream(inner, {}),
+    ZipCryptoDecryptStream: lambda inner: ZipCryptoDecryptStream(
+        inner, new_keys(b"pw"), length=len(DATA)
+    ),
     _ClosesPayload: lambda inner: _ClosesPayload(inner, io.BytesIO()),
     _DecodeThroughSkips: _DecodeThroughSkips,
     _DecodedPastSizeCheck: lambda inner: _DecodedPastSizeCheck(
@@ -153,7 +164,6 @@ _NOT_BUILT: dict[str, str] = {
     "WinZipAesCodecEnd": "a WinZip AES decrypt stage",
     "WinZipAesDecryptStream": "WinZip AES keys and a cipher backend",
     "WinZipAesForwardStream": "WinZip AES keys and a cipher backend",
-    "ZipCryptoDecryptStream": "ZipCrypto keys over a ciphertext",
     "_CutShortWatch": "a ZIP pass's member data",
     "_KeptData": "kept ZIP ciphertext",
     "_PassStream": "a ZIP pass",
@@ -179,7 +189,6 @@ _NOT_BUILT: dict[str, str] = {
     "_ZlibAdlerCheckStream": "codec source views",
     "BudgetDrawStream": "a nest or stage draw budget",
     "AesDecryptStream": "AES parameters and a cipher backend",
-    "DecompressorStream": "a decoder factory; covered by test_decompressor_stream*",
     "_MemberSlice": "a solid block reader",
     "ArchiveStream": "abstract public type",
 }
