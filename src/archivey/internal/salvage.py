@@ -1275,7 +1275,7 @@ class WalkSalvage:
                 if not got:
                     return b""
                 at += got
-                self._held[key] = max(self._held.get(key, 0), at)
+                self._held[key] = max(self._held.get(key, at), at)
             return read(offset, n)
         except AlwaysStopResourceLimitError:
             return b""

@@ -334,11 +334,11 @@ class ArReader(SequentialReader):
                     stream.read(entry.size & 1)
                 except CorruptionError as err:
                     # Codec damage in a compressed layer, at the pad: the walk
-                    # searches on from there.
+                    # searches on from the header it expected after the pad.
                     if salvage is None or not salvage.ends_segment(err):
                         raise
                     damage = damage or err
-                    search_from = pad_at
+                    search_from = pad_at + (entry.size & 1)
 
     def _settle(self, entry: _Entry) -> None:
         """What ``entry``, a header the walk counts, shows about the archive."""

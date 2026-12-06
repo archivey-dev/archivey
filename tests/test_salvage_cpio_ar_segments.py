@@ -15,6 +15,8 @@ import bz2
 import io
 import random
 
+import pytest
+
 from archivey import ArchiveFormat, open_archive
 from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError
@@ -26,6 +28,7 @@ from tests.test_salvage_cpio_ar import _ar_header, _newc
 CPIO_BZ2 = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.BZIP2)
 CPIO_XZ = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.XZ)
 AR_BZ2 = ArchiveFormat(ContainerFormat.AR, StreamFormat.BZIP2)
+AR_XZ = ArchiveFormat(ContainerFormat.AR, StreamFormat.XZ)
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -196,6 +199,31 @@ def test_a_cpio_xz_walk_goes_on_at_the_expected_header() -> None:
         assert context.method == "stream_segment", context
         assert "position" not in context.unchecked, context
     assert contents["tail05.bin"] == dict(files)["tail05.bin"]
+    assert not [r for r in _regions(contexts) if r.segment == 2]
+
+
+@pytest.mark.parametrize("pad", [0, 1], ids=["even", "odd"])
+def test_an_ar_xz_walk_goes_on_at_the_expected_header(pad: int) -> None:
+    # As for CPIO: the header after the big member lies past the lost bytes. An
+    # odd-sized member's pad byte is the read that meets the damage, and the
+    # header the walk expects is the byte after it.
+    rng = random.Random(4)
+    files = [
+        ("head.bin", rng.randbytes(30_000 + pad)),
+        ("big.bin", rng.randbytes(250_000 + pad)),
+    ]
+    files += [(f"tail{i:02d}.bin", rng.randbytes(2_000 + i)) for i in range(20)]
+    raw, offsets = _ar(files)
+    data, starts = _xz_damaged(raw, 2, block=80_000)
+    assert offsets["big.bin"] < starts[2] and offsets["tail00.bin"] > starts[3]
+    names, contexts, _, _ = _listing(data, AR_XZ, salvage=True)
+    assert names[-1] == "tail19.bin"
+    found = _found(contexts)
+    for index in range(20):
+        context = found[f"tail{index:02d}.bin"]
+        assert context.offset == offsets[context.member_name]
+        assert context.method == "stream_segment", context
+        assert "position" not in context.unchecked, context
     assert not [r for r in _regions(contexts) if r.segment == 2]
 
 
