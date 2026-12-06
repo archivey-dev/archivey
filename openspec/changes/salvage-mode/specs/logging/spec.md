@@ -15,7 +15,7 @@ report the caller's access pattern, not the archive, the next two report shapes 
 ordinary archives that only a caller comparing readers asks for,
 `SOURCE_CHANGE_UNDETECTABLE` is recorded at every open of a remote archive whose store
 cannot pin a version (`fsspec-integration`), and `SALVAGE_UNAVAILABLE` says how the
-caller's `salvage=True` was read, not what the archive holds. An INFO record is below
+caller's salvage request was read, not what the archive holds. An INFO record is below
 the default level of `logging.basicConfig()` and of the CLI without `-v`, so such a code
 reaches a caller there only through `reader.diagnostics`, `on_diagnostic` or a handler
 set to INFO.

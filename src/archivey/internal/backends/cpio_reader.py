@@ -35,7 +35,7 @@ The reader is written against ``archivey.formats`` and archivey's public names, 
 format added from outside would be (``tests/test_plugin_modules_use_public_api.py``
 checks), apart from the salvage search's names (``internal.salvage``, which has no
 plugin hook yet); core's format table registers its handler. With
-``open_archive(salvage=True)`` the walk searches past damage for the next header
+``ArchiveyConfig(salvage=...)`` the walk searches past damage for the next header
 (``_search``). Handbook page:
 ``dev-docs/formats/cpio.md``.
 """
@@ -352,7 +352,7 @@ class CpioReader(SequentialReader):
     @override
     def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
         groups: dict[tuple[tuple[int, int], int], _LinkGroup] = {}
-        # Salvage (``open_archive(salvage=True)``): the layer's search, the first
+        # Salvage (``ArchiveyConfig(salvage=...)``): the layer's search, the first
         # damage the walk met, where the next search starts, and the origin of the
         # candidate positions (0, or a header found after a lost start).
         salvage = walk_salvage(self._context, stream)

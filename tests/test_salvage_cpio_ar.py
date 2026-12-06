@@ -1,4 +1,4 @@
-"""``open_archive(salvage=True)`` on CPIO, ar and a ``.deb``'s ar level: the header
+"""``ArchiveyConfig(salvage=...)`` on CPIO, ar and a ``.deb``'s ar level: the header
 search past damage (openspec/changes/salvage-mode, design decisions 7 and 8).
 
 Every damaged copy is built here from crafted bytes (GNU ``ar`` too, when installed).
@@ -26,6 +26,7 @@ from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.salvage import requesting_salvage
+from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 # CPIO --------------------------------------------------------------------------------
 
@@ -144,6 +145,7 @@ def _read(
 ) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]], BaseException | None]:
     """The listing (name, size, data), the diagnostics (code, context) and the error
     that ended the listing."""
+    salvage_kwargs(kwargs)
     try:
         reader = open_archive(path, **kwargs)  # type: ignore[call-overload]
     except CorruptionError as err:
@@ -294,7 +296,7 @@ def test_cpio_crc_data_sum_still_checks(tmp_path: Path) -> None:
     # A data byte of a member past the damage.
     damaged[offsets[3] + 120 + 5] ^= 1
     path = _write(tmp_path, bytes(damaged), "a.cpio")
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         listed = {m.name: m for m in reader.members_report().members}
         assert reader.read(listed[FILES[2][0]]) == FILES[2][1]
         with pytest.raises(CorruptionError):
@@ -304,7 +306,7 @@ def test_cpio_crc_data_sum_still_checks(tmp_path: Path) -> None:
 def test_cpio_intact_reads_the_same(tmp_path: Path) -> None:
     path = _write(tmp_path, _cpio("newc")[0], "a.cpio")
     assert _read(path, salvage=True) == _read(path)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         reader.members()
         assert not reader.diagnostics.counts.get(DiagnosticCode.SALVAGE_UNAVAILABLE)
 
@@ -527,7 +529,7 @@ def test_max_search_bytes_zero_lists_nothing_past_the_damage(
 ) -> None:
     path = make(tmp_path)
     default, _d, error = _read(path)
-    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=0))
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=0))
     members, diagnostics, s_error = _read(path, salvage=True, config=config)
     assert members == default
     [region] = _regions(diagnostics)
@@ -555,14 +557,14 @@ def test_stream_members_and_extract_all_see_the_salvage_listing(
 ) -> None:
     path = make(tmp_path)
     members, _d, _e = _read(path, salvage=True)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         streamed = []
         with pytest.raises(CorruptionError):
             for member, stream in reader.stream_members():
                 streamed.append((member.name, member.size, stream.read()))
     assert streamed == members
     out = tmp_path / "out"
-    with open_archive(path, salvage=True) as reader, pytest.raises(CorruptionError):
+    with open_archive(path, config=SALVAGE) as reader, pytest.raises(CorruptionError):
         reader.extract_all(out)
     assert sorted(p.name for p in out.rglob("*") if p.is_file()) == sorted(
         Path(str(m[0])).name for m in members
@@ -574,7 +576,7 @@ def test_a_second_listing_reads_the_same(
     make: Callable[[Path], Path], tmp_path: Path
 ) -> None:
     path = make(tmp_path)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         first = [m.name for m in reader.members_report().members]
         assert [m.name for m, _s in _drain(reader)] == first
         assert (
@@ -714,7 +716,7 @@ def test_cpio_gz_size_past_the_decoding_limits_is_not_held(tmp_path: Path) -> No
 
 def test_found_message_says_how_the_member_was_reached(tmp_path: Path) -> None:
     path = _damaged_cpio(tmp_path)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         reader.members_report()
         messages = [
             d.message
@@ -753,7 +755,7 @@ def _zeroed_magic(member: bytes) -> bytes:
 def _stream_names(path: Path) -> tuple[list[str], BaseException | None]:
     names: list[str] = []
     try:
-        with open_archive(path, salvage=True) as reader:
+        with open_archive(path, config=SALVAGE) as reader:
             for member, _stream in reader.stream_members():
                 names.append(member.name)
     except CorruptionError as err:
@@ -786,7 +788,7 @@ def test_cpio_walked_on_size_past_the_layer_end_is_not_listed(
     a = _newc("A", b"a" * 100, 1)
     members = [a, _zeroed_magic(_newc("B", b"b", 2)), _newc("C", b"c" * 40, 3)]
     path = _with_huge_size(tmp_path, members, name)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         report = reader.members_report()
         found = {
             c.member_name: c.confirmed
@@ -827,7 +829,7 @@ def test_deb_walked_on_size_past_the_layer_end_is_not_listed(tmp_path: Path) -> 
     raw += _ar((b"control.tar.gz", control))[8:]
     raw += _ar_header(b"data.tar.xz", 9999999999) + bytes(1 << 20)
     path = _write(tmp_path, bytes(raw), "a.deb")
-    with open_archive(path, salvage=True, format="deb") as reader:
+    with open_archive(path, config=SALVAGE, format="deb") as reader:
         report = reader.members_report()
     names = [m.name for m in report.members]
     assert names and all(n.startswith("DEBIAN") for n in names)
@@ -884,7 +886,7 @@ def test_cpio_gz_salvage_decodes_the_layer_a_bounded_number_of_times(
     path = _many_candidates(tmp_path, sizes, count)
     limits = ListingLimits(max_decoded_bytes=24 << 20)
     with open_archive(
-        path, salvage=True, config=ArchiveyConfig(listing_limits=limits)
+        path, config=with_salvage(ArchiveyConfig(listing_limits=limits))
     ) as reader:
         report = reader.members_report()
     assert report.members[0].name == "A"
@@ -900,7 +902,7 @@ def test_a_cpio_inside_another_archive_names_the_forward_only_reader() -> None:
     from archivey.diagnostics import SalvageUnavailableContext
     from tests.test_pkg import _PRODUCT
 
-    with open_archive(io.BytesIO(_PRODUCT), salvage=True) as reader:
+    with open_archive(io.BytesIO(_PRODUCT), config=SALVAGE) as reader:
         reader.members()
         reasons = {
             d.context.format: d.context.reason
@@ -972,7 +974,7 @@ def test_cpio_cut_inside_a_member_ends_as_the_default(
 
     def listing(**kwargs: object) -> tuple[list[str], BaseException]:
         names: list[str] = []
-        with open_archive(path, **kwargs) as reader:  # type: ignore[call-overload]
+        with open_archive(path, **salvage_kwargs(kwargs)) as reader:  # type: ignore[call-overload]
             with pytest.raises(TruncatedError) as caught:
                 names.extend(m.name for m in reader.members())
             report = reader.members_report()
@@ -1065,7 +1067,7 @@ def test_cpio_lost_start_listing_again_after_a_limit_reads_the_same(
     config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
     core.requesting_salvage = lost  # type: ignore[assignment]
     try:
-        with open_archive(path, salvage=True, format="cpio", config=config) as reader:
+        with open_archive(path, format="cpio", config=with_salvage(config)) as reader:
             errors = []
             for _ in range(2):
                 with pytest.raises(ResourceLimitError) as caught:
@@ -1276,7 +1278,7 @@ def test_cpio_lost_start_unconfirmed_link_header_still_waits_for_its_data(
 
     core.requesting_salvage = lost  # type: ignore[assignment]
     try:
-        with open_archive(path, salvage=True, format="cpio") as reader:
+        with open_archive(path, config=SALVAGE, format="cpio") as reader:
             members = {m.name: m for m in reader.members_report().members}
     finally:
         core.requesting_salvage = original  # type: ignore[assignment]
@@ -1297,7 +1299,7 @@ def test_ar_unconfirmed_table_leaves_the_dialect_alone(tmp_path: Path) -> None:
     raw = b"!<arch>\n" + bsd(b"before.o", b"x" * 4) + b"J" * 60
     raw += _ar_header(b"//", 40) + b"J" * 40 + b"J" * 60 + bsd(b"after.o", b"y" * 4)
     path = _write(tmp_path, raw, "a.a")
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
         dialect = reader.info.extra.get("ar.dialect")
     assert names == ["before.o", "after.o"]
@@ -1323,7 +1325,7 @@ def _links(path: Path, *, lost_start: bool) -> dict[str, tuple[object, object]]:
     if lost_start:
         core.requesting_salvage = lost  # type: ignore[assignment]
     try:
-        with open_archive(path, salvage=True, format="cpio") as reader:
+        with open_archive(path, config=SALVAGE, format="cpio") as reader:
             out = {}
             for m in reader.members_report().members:
                 data = reader.read(m) if m.is_file or m.link_target else None
@@ -1480,7 +1482,7 @@ def test_ar_unconfirmed_member_leaves_the_dialect_alone(
     raw = b"!<arch>\n" + first + b"J" * 60
     raw += _ar_header(stray, 4) + b"J" * 4 + b"J" * 60 + after
     path = _write(tmp_path, raw, "a.a")
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
         shown = reader.info.extra.get("ar.dialect")
     # The stray is listed (unconfirmed), and the member after it too.
@@ -1515,7 +1517,7 @@ def test_deb_unconfirmed_control_tar_does_not_take_the_package(
     raw += _ar((b"control.tar", stray))[8:] + b"J" * 60
     raw += _ar((b"control.tar", control), (b"data.tar", data))[8:]
     path = _write(tmp_path, raw, "a.deb")
-    with open_archive(path, salvage=True, format="deb") as reader:
+    with open_archive(path, config=SALVAGE, format="deb") as reader:
         report = reader.members_report()
         names = [m.name for m in report.members]
         package = reader.info.extra.get("deb.package")
@@ -1615,7 +1617,7 @@ def test_cpio_link_held_before_the_damage_is_flagged(
         len(_plain(variant, "x.txt", b"xxxx", 1)),
     )
     assert record.confirmed is False  # the header after it is the damage
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         listed = {m.name: m for m in reader.members_report().members}
         if end == "found-data-link":
             # Released to the data link the search found, as a link to it.

@@ -806,7 +806,7 @@ class _Rar3Walk:
         #: Yield each FILE member from :meth:`walk` before its data is skipped.
         self.yield_files = False
         self.pending: ForwardMember | None = None
-        # Salvage mode (``open_archive(salvage=True)``); see the class docstring.
+        # Salvage mode (``ArchiveyConfig(salvage=...)``); see the class docstring.
         self.salvage = salvage
         if salvage is not None:
             salvage.bind(source)

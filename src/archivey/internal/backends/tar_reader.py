@@ -779,7 +779,7 @@ class _Gap:
 
 @dataclass
 class _SalvageWalk:
-    """One walk's salvage mode (``open_archive(salvage=True)``): where the default
+    """One walk's salvage mode (``ArchiveyConfig(salvage=...)``): where the default
     walk ended, and what the searches past it have found.
 
     ``default_end`` is the end the walk would stop on without salvage, with the last
@@ -1556,7 +1556,7 @@ class TarReader(BaseArchiveReader):
         self._verify_tar_eof(walker, entry, last_member=last_member, member_count=index)
         self._raise_members_the_codec_checked()
 
-    # Salvage (open_archive(salvage=True)) --------------------------------------------
+    # Salvage (ArchiveyConfig(salvage=...)) --------------------------------------------
 
     @property
     def _salvage_layer(self) -> str:

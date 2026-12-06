@@ -1,4 +1,4 @@
-"""7z in salvage mode (``open_archive(salvage=True)``, ``openspec/changes/salvage-7z``).
+"""7z in salvage mode (``ArchiveyConfig(salvage=...)``, ``openspec/changes/salvage-7z``).
 
 When the start header fails its CRC, salvage repairs it by the rules R1 to R4 of
 decision 2 and reads the archive from the end header it finds. Every member it lists
@@ -67,6 +67,7 @@ from archivey.internal.backends.sevenzip.salvage_walk import (
 )
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires, run_7z
+from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 from tests.sevenzip_salvage_util import (
     PASSWORD,
     SEVEN_ZIP,
@@ -132,6 +133,7 @@ class _Listing:
 def _list(data: bytes, **kwargs: object) -> _Listing:
     """The members the reader lists (name, size, bytes read back), its diagnostics,
     and the error that ended the listing."""
+    salvage_kwargs(kwargs)
     with open_archive(io.BytesIO(data), password=PASSWORD, **kwargs) as reader:  # type: ignore[call-overload]
         report = reader.members_report()
         members = []
@@ -147,7 +149,7 @@ def _list(data: bytes, **kwargs: object) -> _Listing:
 
 
 def _salvage(data: bytes, *, limit: int | None = None, **kwargs: object) -> _Listing:
-    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=limit))
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=limit))
     return _list(data, salvage=True, config=config, **kwargs)
 
 
@@ -502,7 +504,7 @@ def test_a_cut_solid_archive_lists_its_folder(cut: str) -> None:
 
 def test_a_cut_stream_reads_its_bytes_then_raises_truncated() -> None:
     at = len(NONSOLID) // 2
-    with open_archive(io.BytesIO(NONSOLID[:at]), salvage=True) as reader:
+    with open_archive(io.BytesIO(NONSOLID[:at]), config=SALVAGE) as reader:
         report = reader.members_report()
         last = report.members[-1]
         assert last.size is None
@@ -515,7 +517,7 @@ def test_a_cut_stream_reads_its_bytes_then_raises_truncated() -> None:
 
 
 def test_content_members_are_unlocked_files_with_no_metadata() -> None:
-    with open_archive(io.BytesIO(NONSOLID[: len(NONSOLID) // 2]), salvage=True) as r:
+    with open_archive(io.BytesIO(NONSOLID[: len(NONSOLID) // 2]), config=SALVAGE) as r:
         for member in r.members_report().members:
             assert member.is_file
             assert member.modified is None and member.mode is None
@@ -552,13 +554,13 @@ def test_decoder_limits_hold_a_content_member() -> None:
     data = write_7z({"zeros": bytes(4 << 20)})
     cut = data[: header_stream_start(data) + 4]
     config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=1 << 20))
-    with open_archive(io.BytesIO(cut), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(cut), config=with_salvage(config)) as reader:
         [member] = reader.members_report().members
         assert member.size == 4 << 20
         assert member.compression[0].properties == bytes((lzma2_dict_prop(4 << 20),))
         with pytest.raises(ResourceLimitError, match="max_decoder_memory"):
             reader.read(member)
-    with open_archive(io.BytesIO(cut), salvage=True) as reader:
+    with open_archive(io.BytesIO(cut), config=SALVAGE) as reader:
         [member] = reader.members_report().members
         assert reader.read(member) == bytes(4 << 20)
 
@@ -602,7 +604,7 @@ def test_cut_7zip_archives_list_correct_bytes(
     listing = _salvage(archive[: CUTS[cut](archive)])
     assert listing.names
     concat = b"".join(files.values())
-    with open_archive(io.BytesIO(archive[: CUTS[cut](archive)]), salvage=True) as r:
+    with open_archive(io.BytesIO(archive[: CUTS[cut](archive)]), config=SALVAGE) as r:
         for member in r.members_report().members:
             got = bytearray()
             expect = (
@@ -630,7 +632,7 @@ def test_an_lzma1_folder_is_one_member_of_unknown_size(
     assert context.unchecked == ("name", "filters", "size")
     # Only its position says it is a stream: LZMA1 has no chunk headers to check.
     assert context.confirmed is False
-    with open_archive(io.BytesIO(damaged), salvage=True) as reader:
+    with open_archive(io.BytesIO(damaged), config=SALVAGE) as reader:
         [member] = reader.members_report().members
         assert member.size is None
         assert [m.algo for m in member.compression] == [CompressionAlgorithm.LZMA]
@@ -666,7 +668,7 @@ def test_an_lzma1_member_reserves_the_dictionary_its_read_can_fill(
     text = _text(random.Random(1771), 200_000)
     damaged = _lzma1_area(text)
     sizes = _record_dictionaries(monkeypatch)
-    with open_archive(io.BytesIO(damaged), salvage=True) as reader:
+    with open_archive(io.BytesIO(damaged), config=SALVAGE) as reader:
         [member] = reader.members_report().members
         assert [m.algo for m in member.compression] == [CompressionAlgorithm.LZMA]
         got = bytearray()
@@ -686,7 +688,7 @@ def test_an_lzma1_member_past_max_ratio_is_refused() -> None:
     """A read that gives more than max_ratio of its packed bytes raises
     ResourceLimitError, so the dictionary holds every byte a read returns."""
     damaged = _lzma1_area(bytes(64 << 20))
-    with open_archive(io.BytesIO(damaged), salvage=True) as reader:
+    with open_archive(io.BytesIO(damaged), config=SALVAGE) as reader:
         [member] = reader.members_report().members
         with pytest.raises(ResourceLimitError, match="max_ratio"):
             reader.read(member)
@@ -1258,7 +1260,7 @@ def test_a_header_copy_candidate_is_held_to_max_metadata_bytes(
     monkeypatch.setattr(sevenzip_salvage_walk, "decode_lzma1_prefix", counting)
     data = NONSOLID[:32] + b"\xaa" * 100 + _lzma1_bomb(8 << 20) * 3
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=1 << 16))
-    with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
         assert not reader.members_report().members
     assert decoded and sum(decoded) <= 1 << 16
 
@@ -1288,7 +1290,7 @@ def test_the_header_copy_decode_is_held_to_max_decoder_memory(
     damaged = data[: next_header_span(data)[0]]
     sizes = _record_dictionaries(monkeypatch)
     config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=1 << 20))
-    with open_archive(io.BytesIO(damaged), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(damaged), config=with_salvage(config)) as reader:
         names = [m.name for m in reader.members_report().members]
     assert names == ["a.txt", "b.txt"]
     assert sizes and max(sizes) <= 1 << 20
@@ -1380,8 +1382,8 @@ def test_the_walk_does_not_count_a_claimed_tail_again() -> None:
     damaged, _ = _zero_second_stream(data, len(data) * 3 // 4)
     damaged = flip(damaged, 20)
     uncapped = _salvage(damaged)
-    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=len(damaged)))
-    with open_archive(io.BytesIO(damaged), salvage=True, config=config) as reader:
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=len(damaged)))
+    with open_archive(io.BytesIO(damaged), config=with_salvage(config)) as reader:
         report = reader.members_report()
         searched = reader._salvage_mode.searched_bytes
     assert [m.name for m in report.members] == uncapped.names
@@ -1404,8 +1406,8 @@ def test_a_claimed_tail_does_not_pay_for_bytes_before_it() -> None:
     data = write_7z({f"f{i}.bin": rng.randbytes(1_000_000) for i in range(5)})
     damaged, _ = _zero_second_stream(data, len(data) * 8 // 10)
     cap = 1_572_864
-    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=cap))
-    with open_archive(io.BytesIO(damaged), salvage=True, config=config) as reader:
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=cap))
+    with open_archive(io.BytesIO(damaged), config=with_salvage(config)) as reader:
         reader.members_report()
         searched = reader._salvage_mode.searched_bytes
         assert reader._salvage_mode.limit_reached
@@ -1465,7 +1467,7 @@ def test_a_header_copy_of_many_empty_members_is_read_whole() -> None:
     empty = [f"empty/{i:06d}.txt" for i in range(30_000)]
     data = write_7z(FILES, empty=empty, mtime=133_000_000_000_000_000)
     damaged = data[: next_header_span(data)[0]]
-    with open_archive(io.BytesIO(damaged), salvage=True) as reader:
+    with open_archive(io.BytesIO(damaged), config=SALVAGE) as reader:
         report = reader.members_report()
     names = [m.name for m in report.members]
     assert names == [*FILES, *empty]
@@ -1481,4 +1483,4 @@ def test_an_unsupported_feature_in_a_crc_confirmed_header_is_raised() -> None:
     next_header = unknown[start : start + size]
     damaged = flip(_set_field(unknown, 28, "<I", zlib.crc32(next_header)), 8)
     with pytest.raises(UnsupportedFeatureError, match="coder method"):
-        open_archive(io.BytesIO(damaged), salvage=True)
+        open_archive(io.BytesIO(damaged), config=SALVAGE)

@@ -29,6 +29,7 @@ from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanCo
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.internal.backends.tar_parser import BLOCKSIZE
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
+from tests.salvage_util import SALVAGE, salvage_kwargs
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -127,7 +128,7 @@ def _readable(name: str, lost: list[tuple[int, int]]) -> bool:
 def _open(data: bytes, seen: list[Diagnostic] | None = None, **kwargs: Any) -> Any:
     if seen is not None:
         kwargs["on_diagnostic"] = seen.append
-    return open_archive(io.BytesIO(data), **kwargs)
+    return open_archive(io.BytesIO(data), **salvage_kwargs(kwargs))
 
 
 def _found(seen: list[Diagnostic]) -> list[SalvageScanContext]:
@@ -357,7 +358,7 @@ def test_later_segment_members_are_not_verify_failures_for_the_stream_check() ->
 def test_the_segment_search_stops_at_max_search_bytes() -> None:
     data = _damaged(3)
     seen: list[Diagnostic] = []
-    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=1000))
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=1000))
     with _open(data, seen, config=config, salvage=True) as reader:
         report = reader.members_report()
     default, _ = _listing(data)
@@ -443,7 +444,7 @@ def test_a_deb_data_tar_bz2_on_a_file_runs_segments() -> None:
     later = [
         n for n in tar.names if tar.offsets[n] >= lost[0][1] and _readable(n, lost)
     ]
-    with open_archive(io.BytesIO(deb), salvage=True) as reader:
+    with open_archive(io.BytesIO(deb), config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
     assert set(later) <= set(names)
 
@@ -846,7 +847,7 @@ def test_a_walk_started_over_pays_for_its_segments_again() -> None:
     # The first walk found and mounted later segments. A walk started over searches
     # and charges from zero, so it must find them again, under the same limits, and
     # stop where a fresh walk stops.
-    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=140_000))
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=140_000))
     kwargs: dict[str, Any] = {
         "config": config,
         "salvage": True,

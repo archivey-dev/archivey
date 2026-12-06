@@ -4,7 +4,7 @@
 
 ### Requirement: Container walks cross stream segments and search at a proven phase only
 
-With `salvage=True`, a container reader that walks a decoded stream whose input is
+In salvage mode, a container reader that walks a decoded stream whose input is
 seekable (TAR, CPIO, ar, and a deb's tars on a plain file, read through a seekable
 view) SHALL, where a segment ends on codec damage, go on with the
 next segment (`compressed-streams`):

@@ -28,6 +28,7 @@ from archivey.internal.backends.rar.forward import KEEP_BYTES
 from archivey.internal.backends.rar.headers import RarArchive
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
 from tests.conftest import requires, requires_binary
+from tests.salvage_util import SALVAGE
 from tests.streams_util import open_mode
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
@@ -543,7 +544,7 @@ def test_rar4_a_damaged_second_header_that_leads_to_the_clean_end_confirms() -> 
     archive = _parse(data)
     assert [m.filename for m in archive.members] == expected
     assert [m.header_damaged for m in archive.members] == [False, True, False, True]
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
     assert names == expected
 
@@ -561,7 +562,7 @@ def test_rar4_a_found_header_whose_next_damaged_header_leads_to_the_clean_end() 
         + _rar3_end()
         + bytes(16)
     )
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
         raw = {m.filename: m for m in reader._archive.members}  # type: ignore[attr-defined]
     assert names == ["a.txt", "c.txt", "X.txt"]
@@ -1108,7 +1109,7 @@ def test_a_new_solid_group_after_lost_bytes_reads_as_intact() -> None:
     # 37 bytes no header search can follow, just before c.txt's header.
     at = data.rindex(_stored("c.txt", b"cccc", crc=False)[:8])
     data = data[:at] + bytes(37) + data[at:]
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         members = {m.name: m for m in reader.members_report().members}
         assert reader.read(members["d.txt"]) == b"dddd"
         codes = [d.code for d in reader.diagnostics.retained]
@@ -1130,7 +1131,7 @@ def test_a_damaged_header_that_restarts_ends_a_found_members_stream() -> None:
     )
     at = data.index(_stored("x.txt", b"xxxx", solid=True))
     data = _damage_name(data[:at] + bytes(37) + data[at:], "d.txt")
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         members = {m.name: m for m in reader.members_report().members}
         refused = {
             name: reader._lost_chain_error(member, member._raw) is not None  # type: ignore[attr-defined]
@@ -1152,7 +1153,7 @@ def test_a_rar4_solid_group_after_lost_bytes_is_not_marked() -> None:
         + _rar3_stored("d.txt", b"ddd", flags=0x10)
         + _rar3_end()
     )
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         reader.members_report()
         raw = {m.filename: m for m in reader._archive.members}  # type: ignore[attr-defined]
     assert raw["c.txt"].found is not None
