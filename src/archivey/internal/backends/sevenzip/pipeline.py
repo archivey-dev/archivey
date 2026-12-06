@@ -857,6 +857,7 @@ class _DecodedPastSizeCheck(DelegatingStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         if n == 0:
+            self._checkClosed()
             return b""
         data = read_blocking(self._inner, n)
         self._count(len(data))

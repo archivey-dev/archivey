@@ -251,6 +251,7 @@ class SegmentedStream(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         number = self.segment_at(self._pos)
         stream = self._streams[number - 1]
         offset = self._pos - self.origin(number)
@@ -280,6 +281,7 @@ class SegmentedStream(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         if whence == io.SEEK_CUR:
             offset += self._pos
         elif whence == io.SEEK_END:
@@ -295,6 +297,7 @@ class SegmentedStream(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         return self._pos
 
     @override
