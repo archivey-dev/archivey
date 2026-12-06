@@ -959,7 +959,9 @@ Four more calls cover work a reader does outside the walk and the member streams
   `context.metadata_limit_error(detail)`, archivey's own listing-limit error.
 - `skip_decoded(read, n)` decodes and drops `n` bytes through your `read(k)`, counting
   them toward `max_nest_decoded_bytes`: the start of a solid block, decoded to reach a
-  member inside it. A member stream's bytes are counted already.
+  member inside it. A member stream's bytes are counted already. It returns the bytes
+  it skipped: fewer than `n` only when `read` returned `b""` first, which your reader
+  treats as truncated data.
 - `mark_checked(member)`, while listing, says that a read to the end checks every byte
   of a member whose `hashes` holds no checksum, because your reader checks a checksum
   per block. The member's `verifiable` is then `CHECKSUM`.

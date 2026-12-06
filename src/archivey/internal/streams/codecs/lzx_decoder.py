@@ -53,8 +53,7 @@ from collections.abc import Callable
 
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
 from archivey.internal.streams.codecs.huffman_table import (
-    MAX_CODE,
-    ROOT_BITS,
+    MAX_CODE as _MAX_CODE,
     Tree,
     build_table,
 )
@@ -106,9 +105,6 @@ _TRIM_AT = 4096
 # length-tree lengths (False), and the range read (-1: the window's main symbols).
 _TREES = ((True, 0, 256), (True, 256, -1), (False, 0, 249))
 
-_MAX_CODE = MAX_CODE
-_ROOT_BITS = ROOT_BITS
-
 
 def _build_table(
     lengths: list[int], count: int, what: str, *, may_be_empty: bool = False
@@ -117,8 +113,7 @@ def _build_table(
     shared :func:`~archivey.internal.streams.codecs.huffman_table.build_table`. A length
     above 16 (a delta that wrapped below 0) gives its symbol no code, as in lzxd. With
     ``may_be_empty``, ``None`` for a tree whose lengths are all 0; any other empty tree,
-    and a code that overfills or
-    underfills the code space, is damage."""
+    and a code that overfills or underfills the code space, is damage."""
     return build_table(lengths, count, f"LZX {what}", may_be_empty=may_be_empty)
 
 
@@ -793,8 +788,9 @@ def _copy(window: bytearray, src: int, dst: int, length: int) -> None:
 def _raw_bytes(data: bytes | bytearray | memoryview) -> bytes:
     """The bytes of ``data`` in order, as the package's kernels copy them from any
     buffer: a view of wider items or with a stride gives its bytes, not its items. The
-    buffer itself is read, never ``__bytes__``; anything but a buffer raises
-    ``memoryview``'s ``TypeError``, as in the package."""
+    buffer itself is read, never ``__bytes__`` (a ``bytes`` subclass may give other
+    bytes there); anything but a buffer raises ``memoryview``'s ``TypeError``, as in
+    the package."""
     return data if type(data) is bytes else memoryview(data).tobytes()
 
 
@@ -824,7 +820,6 @@ class Decompressor:
     )
 
     def __init__(self, window_bits: int, *, output_size: int | None = None) -> None:
-
         self._d = LzxDecoder(window_bits)
         self._output_size = output_size
         # The last frame decoded, returned from ``_out_pos`` on.

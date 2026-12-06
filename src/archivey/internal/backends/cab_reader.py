@@ -957,7 +957,8 @@ class _FolderStream:
         if self._folder.method != _STORED:
             # Up to a block or frame (32 KiB) past the budget is decoded before the
             # draw refuses it, as a read stops one decoder call past it. ``read``
-            # never returns short of data: the end of the folder raises.
+            # never returns ``b""``: past the folder's end it raises, so
+            # ``skip_decoded`` always skips all ``n`` bytes and its count is not needed.
             self._reader._context.skip_decoded(self.read, n)
             return
         while n > 0:
