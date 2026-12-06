@@ -1741,3 +1741,45 @@ def test_an_aes_hmac_mismatch_wins_over_the_codec_ending_in_an_error(
     expected = _file_read(data, password)
     assert expected["a.txt"][0] is CorruptionError  # type: ignore[index]
     assert _pipe_read(data, password) == expected
+
+
+@pytest.mark.parametrize("vendor_version", [1, 2], ids=["AE-1", "AE-2"])
+def test_a_tampered_aes_member_drained_to_its_reparse_prefix_is_not_verified(
+    vendor_version: int,
+) -> None:
+    """A sized AES codec member over the link-target cap whose data is a reparse
+    buffer ending exactly at the data's end: the pass's drain decodes that prefix,
+    which reaches the declared size with no read past it. The HMAC is still checked
+    before the member counts as verified, so a tampered one is not, as from a file."""
+    importorskip("cryptography")
+    from tests.zip_aes_fixture import build_aes_zip
+
+    body = 4991
+    payload = struct.pack("<IHH", 0xA000000C, body, 0) + b"x" * body + b"y"
+    data = build_aes_zip(
+        [(b"a.lnk", payload), (b"b.txt", b"hello")],
+        password=_PASSWORD,
+        method=8,
+        tamper_hmac=True,
+        vendor_version=vendor_version,
+    )
+
+    def verified(source: object, *, pipe: bool) -> object:
+        with archivey.open_archive(
+            source,  # type: ignore[arg-type]
+            pipe=pipe,
+            password=_PASSWORD,
+        ) as reader:
+            with reader.stream_members() as members:
+                for member, stream in members:
+                    if member.name == "a.lnk":
+                        assert stream is not None
+                        stream.read(1)
+            (report,) = [
+                m for m in reader.members_report().members if m.name == "a.lnk"
+            ]
+            return report.verified
+
+    expected = verified(io.BytesIO(data), pipe=False)
+    assert expected is Verification.NONE
+    assert verified(NonSeekableBytesIO(data), pipe=True) == expected
