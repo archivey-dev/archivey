@@ -1276,10 +1276,16 @@ class ReaderContext:
 
         Call it with the number of bytes the header asks for, before the decoder that
         allocates them is made. ``what`` names the field for the message ("folder 2's
-        LZX window"). The declaration is noted for ``ArchiveReader.resource_usage``
-        before the comparison, so a refused one is noted at its full size.
+        LZX window"). The declaration is noted in the reader's resource usage before
+        the comparison, so a refused one is noted at its full size. ``declared`` is an
+        ``int`` of 0 or more.
         """
         from archivey.internal.config import check_decoder_memory
+
+        if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
+            raise ArchiveyUsageError(
+                f"check_decoder_memory() takes an int of 0 or more, not {declared!r}"
+            )
 
         check_decoder_memory(
             declared,
@@ -1321,8 +1327,13 @@ class ReaderContext:
         folder, decoded to reach a member that begins inside it. A member stream's
         bytes are drawn already. ``read(k)`` returns up to ``k`` decoded bytes. When
         the bytes left under the cap are fewer than ``n``, a read asks for one byte
-        past them, and the draw of that read raises ``ResourceLimitError``.
+        past them, and the draw of that read raises ``ResourceLimitError``. ``n`` is an
+        ``int`` of 0 or more.
         """
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            raise ArchiveyUsageError(
+                f"skip_decoded() takes an int of 0 or more, not {n!r}"
+            )
         nest = self._nest
         skipped = 0
         while skipped < n:

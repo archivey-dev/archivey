@@ -165,3 +165,22 @@ def test_a_marked_member_is_verifiable_to_its_checksum() -> None:
     _context().mark_checked(marked)
     assert marked.verifiable is Verification.CHECKSUM
     assert plain.verifiable is Verification.LENGTH
+
+
+# --- argument checks ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("declared", [-1, True, 1.5])
+def test_a_declared_allocation_must_be_an_int_of_0_or_more(declared: object) -> None:
+    usage = ResourceUsageRecorder()
+    with pytest.raises(ArchiveyUsageError, match="check_decoder_memory"):
+        _context(usage=usage).check_decoder_memory(declared, what="x")  # type: ignore[arg-type]
+    assert usage._decoder_memory == 0
+
+
+@pytest.mark.parametrize("n", [-1, True, 1.5])
+def test_a_skip_count_must_be_an_int_of_0_or_more(n: object) -> None:
+    decoder = _Decoder(100, 30)
+    with pytest.raises(ArchiveyUsageError, match="skip_decoded"):
+        _context().skip_decoded(decoder.read, n)  # type: ignore[arg-type]
+    assert decoder.asks == []

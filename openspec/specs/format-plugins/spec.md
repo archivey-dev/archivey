@@ -252,6 +252,7 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 | `max_nest_decoded_bytes=50`, skip 200 | One read of 51 bytes, then `ResourceLimitError` |
 | `read` returns `b""` after 50 of 70 bytes | Returns 50 |
 | A file member marked, no `hashes` | `verifiable` is `CHECKSUM` |
+| `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
 
 ### Requirement: Plugin key derivation is charged to the reader's budget
 
