@@ -231,16 +231,18 @@ def test_a_forward_parent_reader_is_refused_under_inherited_salvage(
     tmp_path: Path, mode: str
 ) -> None:
     """Salvage needs a seekable source (salvage design Q9), so a forward-only open
-    is refused when the config it inherits from ``parent=`` turns salvage on, before
-    the source is read. A config of its own with ``salvage=None`` opens it."""
+    is refused when the config it inherits from ``parent=`` turns salvage on, before the
+    source is read. The caller's config with salvage off,
+    ``dataclasses.replace(config, salvage=None)``,
+    opens it and keeps the parent's other settings."""
     with open_archive(_tar(tmp_path / "outer.tar"), config=SALVAGE) as outer:
         with pytest.raises(ArchiveyUsageError, match="parent= reader") as caught:
             open_archive(_Unread(), parent=outer, **{mode: True})  # type: ignore[call-overload]
-        assert "salvage=None" in str(caught.value)
+        assert "dataclasses.replace(config, salvage=None)" in str(caught.value)
         with open_archive(
             io.BytesIO(_tar(tmp_path / "inner.tar").read_bytes()),
             parent=outer,
-            config=ArchiveyConfig(),
+            config=dataclasses.replace(SALVAGE, salvage=None),
             **{mode: True},  # type: ignore[arg-type]
         ) as inner:
             assert [m.name for m, _ in inner.stream_members()] == ["a.txt", "b.txt"]
