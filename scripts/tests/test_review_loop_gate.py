@@ -981,8 +981,10 @@ def test_the_round_reads_the_head_when_it_starts_not_when_it_was_labelled() -> N
     assert f"REVIEWED_SHA: {reviewed}" in _step("Decide whether to run")
     assert f"HEAD_SHA: {reviewed}" in _step("Write the prompt")
     assert "HEAD_SHA: ${{ steps.gate.outputs.head_sha }}" in _step("Close the round")
-    # A failure to read it still says the round did not start.
-    assert "steps.head.outcome == 'failure'" in _step("Say the round did not start")
+    # A failure to read or check it out still says the round did not start: any
+    # step before the gate whose failure skips it (K1 on #1934).
+    say = _step("Say the round did not start")
+    assert "if: failure() && steps.gate.outcome != 'success'" in say
 
 
 def test_the_round_s_model_follows_the_gate() -> None:

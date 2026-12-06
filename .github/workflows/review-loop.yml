@@ -201,13 +201,12 @@ jobs:
           gh api --method DELETE \
             "repos/$GITHUB_REPOSITORY/issues/$PR/labels/review" --silent || true
 
-      # Without this, a gate that failed would leave a pull request whose label came
+      # Any failure before the gate answered (reading the head, the checkout, the
+      # gate itself). Without this, such a failure would leave a pull request whose label came
       # off with nothing on it saying why, and an agent waiting on a closing comment
       # does not read the Actions tab.
       - name: Say the round did not start
-        if: >-
-          failure() &&
-          (steps.head.outcome == 'failure' || steps.gate.outcome == 'failure')
+        if: failure() && steps.gate.outcome != 'success'
         run: |
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "**The review round did not start.** The workflow failed before deciding whether to run, and nothing was counted. Add the \`review\` label again to retry."
 
