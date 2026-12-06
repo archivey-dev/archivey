@@ -288,3 +288,86 @@ def test_verify_refuses_a_password_only_that_is_not_a_bool(
         with pytest.raises(TypeError, match="password_only"):
             stream.verify(password_only=bad)  # type: ignore[arg-type]
         assert stream.read() == _DATA
+
+
+class _FailsOnceWhenArmed(io.BytesIO):
+    """A source whose next read raises once, before moving, when armed."""
+
+    armed = False
+
+    def _maybe_fail(self) -> None:
+        if self.armed:
+            self.armed = False
+            raise OSError("transient source failure")
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._maybe_fail()
+        return super().read(size)
+
+    def readinto(self, buffer, /) -> int:  # type: ignore[no-untyped-def, override]
+        self._maybe_fail()
+        return super().readinto(buffer)
+
+
+def test_a_retry_after_a_source_error_still_checks_the_crc() -> None:
+    """S79-C7: an I/O error from the caller's source says nothing about the member's
+    bytes, so it must not turn the CRC off for the retry that reads them."""
+    data = io.BytesIO()
+    payload = b"unique payload"
+    with zipfile.ZipFile(data, "w") as writer:
+        writer.writestr("first", payload + b"a" * 100_000)
+        writer.writestr("second", b"b" * 100_000)
+    src = _FailsOnceWhenArmed(data.getvalue().replace(payload, b"Unique payload", 1))
+    with open_archive(src) as reader, reader.open("first") as stream:
+        src.armed = True
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.tell() == 0
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read()
+
+
+@pytest.mark.parametrize("rewind", [None, 1])
+def test_a_standalone_verifier_raises_its_failed_crc_again(rewind: int | None) -> None:
+    """S79-C8: a second read to the end, or one after a seek that keeps the hash
+    frontier, raises the digest verdict again, as a fresh copy."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    with VerifyingStream(
+        io.BytesIO(b"abc"), {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=3
+    ) as stream:
+        with pytest.raises(CorruptionError) as first:
+            stream.read()
+        if rewind is not None:
+            assert stream.seek(rewind) == rewind
+        with pytest.raises(CorruptionError) as second:
+            stream.read()
+        assert second.value is not first.value
+        assert second.value.args == first.value.args
+
+
+def test_a_standalone_verifier_refuses_a_seek_its_inner_cannot_make() -> None:
+    """S79-C9: a seek on a verifier over a forward-only inner is refused, also when
+    the inner offers a resume point the seek could have been planned from."""
+    from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class ForwardOnly(ReadOnlyIOStream):
+        def __init__(self) -> None:
+            super().__init__()
+            self.source = io.BytesIO(b"abc")
+
+        def read(self, n: int = -1, /) -> bytes:
+            return self.source.read(n)
+
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+    with VerifyingStream(
+        ForwardOnly(), {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=3
+    ) as stream:
+        assert not stream.seekable()
+        with pytest.raises(io.UnsupportedOperation):
+            stream.seek(1)
