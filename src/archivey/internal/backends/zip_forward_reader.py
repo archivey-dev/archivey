@@ -970,11 +970,12 @@ class _PassData:
         # A wrong key raises its EncryptionError from the stage, before anything
         # below can mistake a damaged header for garbage.
         body = self._stage(loc, view, password, probe=True, ends_with_data=whole)
+        probe: BinaryIO | None = None
         decoded: BinaryIO | None = None
         ended_early: TruncatedError | None = None
         try:
             try:
-                decoded = self._decode(loc, body, keyed=keyed, note_limit=False)
+                probe = self._decode(loc, body, keyed=keyed, note_limit=False)
             except ResourceUnavailableError:
                 # A shortage, not what the decrypted settings asked for: it must not
                 # become a candidate failure below.
@@ -983,6 +984,10 @@ class _PassData:
                 if not keyed:
                     raise
                 raise failures.limit_failed(exc) from exc
+            # A trial decode counts and draws like the caller's stream, as the file
+            # read's does: the measurement counter, the nest's and the listing's
+            # decoded caps.
+            decoded = self._reader._track_decompressed(probe)
             if self._deferred():
                 verdict = self._judge_deferred(
                     decoded, body, view, spool, whole, ran_out
@@ -993,7 +998,7 @@ class _PassData:
                     # As the file read says it: a WinZip AES member's data ending
                     # before its declared size is the damage the one-password path
                     # reports as TruncatedError.
-                    got = decoded.tell()
+                    got = probe.tell()
                     size = self.entry.header.file_size
                     if got < size and not decoded.read(1):
                         ended_early = TruncatedError(
@@ -1015,6 +1020,8 @@ class _PassData:
         finally:
             if decoded is not None:
                 decoded.close()
+            if probe is not None:
+                probe.close()
             else:
                 body.close()
         if verdict is PasswordConfirmVerdict.REJECTED:
@@ -1036,7 +1043,11 @@ class _PassData:
             # As the file read's CRC pass over a STORED member: the body the
             # header's compressed size holds, whatever size it declares.
             size = max(0, header.compressed_size - ZIPCRYPTO_HEADER_LEN)
-        anchor = None if self._ae2() else header.crc
+        # A directory's conventional zero CRC, or AE-2's, is no digest to confirm
+        # on, as the file read's anchor (``_member_crc_anchor``) is not.
+        anchor = (
+            header.crc if self._crc_is_digest(header.crc, header.file_size) else None
+        )
         rejects = self._method() in _ZIP_REJECTING_METHODS
         plan = plan_password_confirm(
             [(size, anchor)],
