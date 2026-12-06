@@ -40,7 +40,9 @@ import functools
 import io
 import stat
 import struct
+import typing
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
 from archivey.diagnostics import (
@@ -65,10 +67,8 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    unix_member_type,
 )
-from archivey.internal import kernels
-from archivey.internal.kernels.python import crc16_arc as crc16
-from archivey.internal.overrides import override
 from archivey.internal.sfx import (
     VALIDATOR_PEEK_MAX,
     HitOutcome,
@@ -85,12 +85,7 @@ from archivey.internal.streams.codecs.lzh_decoder import (
     METHODS as _LZH_METHODS,
     LzhDecoder,
 )
-from archivey.internal.timestamps import (
-    dos_to_datetime,
-    filetime_to_datetime,
-    unix32_to_datetime,
-)
-from archivey.internal.unix_mode import UNIX_FILE_TYPE_MASK, special_file_type
+from archivey.speedups import Crc16
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -102,9 +97,14 @@ from archivey.types import (
 )
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from _typeshed import WriteableBuffer
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 _DIRECTORY = "-lhd-"
 _STORED = frozenset({"-lh0-", "-lz4-", "-pm0-"})
@@ -180,7 +180,66 @@ _CREATE_SYSTEMS = {
     _OS_LHARK: CreateSystem.FAT,
 }
 
-Crc16 = kernels.Crc16
+
+def _crc16_table() -> list[int]:
+    table: list[int] = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ 0xA001 if c & 1 else c >> 1
+        table.append(c)
+    return table
+
+
+_CRC16_TABLE = _crc16_table()
+
+
+def crc16_arc(data: bytes | bytearray | memoryview, value: int = 0, /) -> int:
+    """CRC-16/ARC (polynomial 0x8005, reflected) of ``data``, going on from ``value``:
+    the checksum LHA keeps for its data and headers. The Python twin of
+    ``context.speedup("crc16_arc")``, with the same interface and errors."""
+    if not 0 <= value <= 0xFFFF:
+        # As the package: a CRC-16 has 16 bits, so a value outside them is a mistake.
+        raise ValueError("CRC-16 value is outside 0 to 0xFFFF")
+    table = _CRC16_TABLE
+    crc = value
+    # The bytes of any buffer, as the package reads them: a view of wider items or
+    # with a stride gives its bytes, not its items.
+    raw = data if type(data) is bytes else memoryview(data).tobytes()
+    for byte in raw:
+        crc = (crc >> 8) ^ table[(crc ^ byte) & 0xFF]
+    return crc
+
+
+crc16: Crc16 = crc16_arc
+
+# File-type bits that name no special file: none, a regular file, a directory, a
+# symlink.
+_NOT_SPECIAL = frozenset({0, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK})
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
+
+
+def _unix32(seconds: int) -> datetime:
+    """A 32-bit Unix time, signed or unsigned, as an aware UTC datetime: every such
+    value is inside ``datetime``'s range."""
+    return _UNIX_EPOCH + timedelta(seconds=seconds)
+
+
+def _dos_datetime(stamp: int) -> datetime | None:
+    """A DOS date and time word (date in the high 16 bits) as a naive datetime, or
+    ``None`` when it names no real time (month 13, 25 o'clock)."""
+    try:
+        return datetime(
+            (stamp >> 25 & 0x7F) + 1980,
+            stamp >> 21 & 0x0F,
+            stamp >> 16 & 0x1F,
+            stamp >> 11 & 0x1F,
+            stamp >> 5 & 0x3F,
+            (stamp & 0x1F) * 2,
+        )
+    except ValueError:
+        return None
 
 
 class _Crc16:
@@ -578,9 +637,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         source = _payload(source)
-        super().__init__(
-            source, crc=kernels.crc16_arc(context.config.formats._libraries_off)
-        )
+        super().__init__(source, crc=context.speedup("crc16_arc") or crc16)
         # The same source, for the member views the header protocol does not offer.
         self._payload = source
         self._context = context
@@ -658,7 +715,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             mode = _os9_mode(mode)
         elif header.os9_perms is not None:
             mode = _os9_mode(header.os9_perms)
-        file_type = (mode or 0) & UNIX_FILE_TYPE_MASK
+        file_type = stat.S_IFMT(mode or 0)
         link_target: str | None = None
         special = None
         if method == _DIRECTORY and file_type == stat.S_IFLNK:
@@ -688,7 +745,9 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         elif method == _DIRECTORY:
             member_type = MemberType.DIRECTORY
         else:
-            special = special_file_type(mode) if mode is not None else None
+            special = None
+            if mode is not None and file_type not in _NOT_SPECIAL:
+                _, special = unix_member_type(mode, has_data=True)
             if special is not None and not header.size:
                 member_type = MemberType.OTHER
             else:
@@ -774,19 +833,21 @@ class LhaReader(_Headers, IndexedReader[_Location]):
 
     def _set_times(self, member: ArchiveMember, header: _Header) -> None:
         if header.mtime is not None:
-            member.modified = unix32_to_datetime(header.mtime)
+            member.modified = _unix32(header.mtime)
         elif header.dos_time:
-            member.modified = dos_to_datetime(header.dos_time)
+            member.modified = _dos_datetime(header.dos_time)
             if member.modified is None:
                 self._bad_time(member, "modified", "dos", f"0x{header.dos_time:08x}")
         if header.ext_times is not None:
             created, _modified, accessed = header.ext_times
             for field, value in (("created", created), ("accessed", accessed)):
-                when: datetime | None
-                when, issue = filetime_to_datetime(value, member.name, field=field)
-                if issue is not None:
-                    self._bad_time(member, field, "ntfs", issue.value_repr)
-                if when is not None:
+                if not value:
+                    continue  # 0 is no time
+                try:
+                    when = _FILETIME_EPOCH + timedelta(microseconds=value // 10)
+                except OverflowError:
+                    self._bad_time(member, field, "ntfs", repr(value))
+                else:
                     setattr(member, field, when)
 
     def _bad_time(
@@ -960,7 +1021,7 @@ def _header_time(header: _Header) -> int | None:
     if header.mtime is not None:
         return header.mtime
     if header.dos_time:
-        when = dos_to_datetime(header.dos_time)
+        when = _dos_datetime(header.dos_time)
         if when is not None:
             return calendar.timegm(when.timetuple())
     return None

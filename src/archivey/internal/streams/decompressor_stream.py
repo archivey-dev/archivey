@@ -2608,6 +2608,10 @@ class DecompressorStream(ReadOnlyIOStream):
         """
         if self._size is not None:
             return self._size
+        if self.closed:
+            # A closed stream does no I/O: its source may be shared and still open
+            # (a single-file reader's), and a scan would move it under other streams.
+            return None
         if not self._file_index or not self._inner.seekable():
             return None
         if self._decoder.index_reads_whole_source:

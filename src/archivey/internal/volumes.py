@@ -71,6 +71,7 @@ from archivey.internal.remote import (
 )
 from archivey.internal.source import ArchiveSource, seek_is_expensive
 from archivey.internal.streams.streamtools import (
+    is_seekable,
     is_stream,
     readinto_via_read,
     resolve_seek,
@@ -929,6 +930,10 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
                     )
                 size = st.st_size
             else:
+                if not is_seekable(source):
+                    # The check a lone stream gets: it trusts ``seekable()`` and
+                    # catches a pipe that claims to seek.
+                    raise StreamNotSeekableError("all volume streams must be seekable")
                 try:
                     pos = source.tell()
                     size = source.seek(0, os.SEEK_END)
@@ -1666,13 +1671,17 @@ def resolve_source(
 def _part_name(raw: object, item: Path | BinaryIO) -> PurePath | None:
     """The name the volume-sequence checks read for one part, or ``None``.
 
-    A path is its own name and an ``OpenFile`` has its remote path. A caller's
-    stream has no name to check.
+    A path is its own name and an ``OpenFile`` has its remote path as archivey shows
+    it: without credentials, and for HTTP(S) without the query that holds a URL's
+    signature. A caller's stream has no name to check. A URL that names its file
+    only in the query (``https://host/dl?file=x.zip.001``) keeps no part number
+    once the query is dropped, so a gap in a list of such URLs is not caught by
+    name: the query stays out because a signed URL keeps its secret there.
     """
     if isinstance(item, Path):
         return item
     if is_open_file(raw):
-        return PurePosixPath(cast("OpenFile", raw).path)
+        return PurePosixPath(open_file_name(raw))
     return None
 
 

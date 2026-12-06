@@ -948,6 +948,24 @@ charge, since archivey counts the member. A table kept to look names up in is
 charged, though its entries become names. In a reader that `open_nested` built, the
 charge counts toward the outer archive's total too.
 
+Four more calls cover work a reader does outside the walk and the member streams:
+
+- `check_decoder_memory(declared, what=...)` refuses a decoder allocation the archive
+  declares, such as a window size, when it passes `max_decoder_memory`. Call it before
+  making the decoder, with the size the header gives.
+- A table the reader keeps for as long as it is open, read on first use, is not a
+  `charge_metadata` charge. Count its bytes yourself against
+  `config.listing_limits.max_metadata_bytes` and, past it, raise
+  `context.metadata_limit_error(detail)`, archivey's own listing-limit error.
+- `skip_decoded(read, n)` decodes and drops `n` bytes through your `read(k)`, counting
+  them toward `max_nest_decoded_bytes`: the start of a solid block, decoded to reach a
+  member inside it. A member stream's bytes are counted already. It returns the bytes
+  it skipped: fewer than `n` only when `read` returned `b""` first, which your reader
+  treats as truncated data.
+- `mark_checked(member)`, while listing, says that a read to the end checks every byte
+  of a member whose `hashes` holds no checksum, because your reader checks a checksum
+  per block. The member's `verifiable` is then `CHECKSUM`.
+
 ## Archive details
 
 `archive_info()` returns a `ReaderArchiveInfo` with what archivey cannot work out itself:

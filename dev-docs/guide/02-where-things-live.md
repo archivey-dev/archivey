@@ -153,13 +153,15 @@ streams/
 ├── crypto.py               AES stages (needs the `cryptography` package)
 ├── counting.py             byte and seek counters (cost receipts, benchmarks)
 ├── respawn.py              a seekable view over a stream that only reads forward
+├── readahead.py            a read buffer that keeps the full-count rule and holds an
+│                           error for one read
 ├── child_process.py        starting and ending decoder child processes
 ├── codecs/                 one module per codec, its decoder beside it, the registry,
 │                           the rapidgzip accelerator, the child-process workers
 └── streamtools/            generic BinaryIO plumbing, no archive knowledge:
                             slice.py (bounded views), shared.py (several views over one
                             handle), locked.py, solid.py (one decoded stream cut into
-                            consecutive members), sparse.py, binaryio.py, readahead.py
+                            consecutive members), sparse.py, binaryio.py
 ```
 
 `streamtools/` raises only standard-library exceptions and knows nothing about archives,

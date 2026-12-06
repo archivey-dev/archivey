@@ -259,7 +259,7 @@ _CLOSE_STATE_FIRST = {
         "assigns _inner and _subclass_closes_inner before is_seekable()"
     ),
     "archivey.internal.streams.streamtools.locked.LockedStream": (
-        "DelegatingStream.__init__, then a plain _lock assignment"
+        "assigns _lock before DelegatingStream.__init__"
     ),
     "archivey.internal.format_adapter._DataWalkStream": (
         "assigns _adapter, _walk and _window, all close() reads, before "
@@ -271,7 +271,7 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.streams.streamtools.fullcount.FullCountStream": (
         "no __init__ of its own: DelegatingStream's"
     ),
-    "archivey.internal.streams.streamtools.readahead.ReadAheadStream": (
+    "archivey.internal.streams.readahead.ReadAheadStream": (
         "assigns every field close() reads before DelegatingStream.__init__"
     ),
     "archivey.internal.backends.sevenzip.reader._FolderChecks": (

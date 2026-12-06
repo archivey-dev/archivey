@@ -77,7 +77,8 @@ When the source's file system can pin a version of the object, the planner SHALL
 version seen at open. When it forwards request headers and the object has an `ETag`, the
 planner SHALL send `If-Match` with it on every fetch. When neither is possible, the
 reader SHALL record `SOURCE_CHANGE_UNDETECTABLE` (`diagnostics`) at open, saying that a
-replacement of the same length, or a longer one, cannot be detected, and the planner
+replacement of the same length cannot be detected, nor a longer one on a store whose
+answers name no size, and the planner
 SHALL raise on each fetch that returns fewer bytes than the range it asked for, inside
 the size read at open. A fetch that returns more bytes than it asked for SHALL raise
 `OSError`: the file system ignores range requests, which is not a change of the object.
@@ -97,7 +98,7 @@ that file in the reason.
 | --- | --- |
 | Versioned store, object replaced mid-read | Reads continue from the pinned version |
 | HTTP with `ETag`, object replaced mid-read | The next fetch raises |
-| No version, no `ETag` | `SOURCE_CHANGE_UNDETECTABLE` at open; a shorter object raises `SourceChangedError` on the next fetch past its end; a longer one is not detected |
+| No version, no `ETag` | `SOURCE_CHANGE_UNDETECTABLE` at open; a shorter object raises `SourceChangedError` on the next fetch past its end; a longer one raises it over HTTP when an answer names the new size (`Content-Range`, `Content-Length`), and is not detected on a store whose answers name no size |
 | A file system that ignores ranges and returns the whole object | `OSError` on the first fetch, not `SourceChangedError` |
 | `DiagnosticPolicy.STRICT`, no version, no `ETag` | Opens; the diagnostic is collected, not raised |
 | A shorter object while detection probes, or while TAR scans past its end marker | The call raises `SourceChangedError`; it does not return another format or end with only a diagnostic |

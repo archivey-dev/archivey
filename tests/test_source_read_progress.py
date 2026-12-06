@@ -811,7 +811,7 @@ def test_a_read_ahead_buffer_keeps_only_a_callback_stop_across_a_seek() -> None:
         mark_callers_source,
         mark_source_callback,
     )
-    from archivey.internal.streams.streamtools.readahead import ReadAheadStream
+    from archivey.internal.streams.readahead import ReadAheadStream
 
     class Failing(io.BytesIO):
         fail_with: BaseException | None = None
@@ -1409,6 +1409,7 @@ def test_a_ratio_guard_raises_a_stop_on_the_read_that_met_it() -> None:
 def test_a_sparse_stream_raises_a_stop_on_the_read_that_met_it() -> None:
     # A read across chunks gathers each chunk's bytes. A stop on a later chunk raises
     # from that read; it is not held behind the bytes already gathered, as a cut is.
+    from archivey.internal.streams.callers_source import from_callers_source
     from archivey.internal.streams.streamtools.sparse import SparseStream
 
     sparse = SparseStream(
@@ -1416,6 +1417,77 @@ def test_a_sparse_stream_raises_a_stop_on_the_read_that_met_it() -> None:
         [0, 2 << 20],
         [1 << 20, 1 << 20],
         4 << 20,
+        raise_now=from_callers_source,
     )
     with pytest.raises(_StopValue):
         sparse.read(4 << 20)
+
+
+def test_a_stop_holds_for_every_later_read_of_a_url_source() -> None:
+    """A URL source keeps raising the stop at the end, on an empty read and on
+    ``readinto``, not only when a range request is made."""
+    fsspec = pytest.importorskip("fsspec")
+    from archivey.internal.volumes import resolve_source
+
+    fs = fsspec.filesystem("memory")
+    fs.pipe_file("/stop/at-end.bin", b"A" * 200_000)
+    src = resolve_source(fsspec.open("memory:///stop/at-end.bin")).source
+    try:
+
+        def stop_at_end(progress: SourceProgress) -> None:
+            if progress.request_done:
+                raise RuntimeError("user stop")
+
+        src.report_reads(stop_at_end)
+        with pytest.raises(RuntimeError, match="user stop"):
+            src.read(200_000)
+        src.seek(200_000)
+        with pytest.raises(RuntimeError, match="user stop"):
+            src.read(10)
+        with pytest.raises(RuntimeError, match="user stop"):
+            src.read(0)
+        with pytest.raises(RuntimeError, match="user stop"):
+            src.readinto(bytearray(10))
+    finally:
+        src.close()
+
+
+def test_a_stop_holds_for_replayed_bytes_of_a_piped_url_source() -> None:
+    """Bytes a piped URL source serves from its replay prefix raise the stop too."""
+    fsspec = pytest.importorskip("fsspec")
+    from archivey.internal.source import ArchiveSource
+    from archivey.internal.volumes import resolve_source
+
+    fs = fsspec.filesystem("memory")
+    fs.pipe_file("/stop/piped.bin", b"A" * 200_000)
+    piped = ArchiveSource.read_as_pipe(
+        resolve_source(fsspec.open("memory:///stop/piped.bin")).source
+    )
+    try:
+        requests = 0
+
+        def stop_on_second_request(progress: SourceProgress) -> None:
+            nonlocal requests
+            if not progress.request_done:
+                requests += 1
+                if requests == 2:
+                    raise RuntimeError("user stop")
+
+        piped.report_reads(stop_on_second_request)
+        # The first request fills the replay prefix; a longer peek makes the
+        # second request, which stops, and leaves the prefix in place.
+        assert len(piped.peek(10)) == 10
+        with pytest.raises(RuntimeError, match="user stop"):
+            piped.peek(100_000)
+        # The prefix still holds these bytes: each of these must raise, not serve
+        # them. ``read(10)`` goes last because it drains the prefix.
+        with pytest.raises(RuntimeError, match="user stop"):
+            piped.peek(10)
+        with pytest.raises(RuntimeError, match="user stop"):
+            piped.read(0)
+        with pytest.raises(RuntimeError, match="user stop"):
+            piped.read_arrived(5)
+        with pytest.raises(RuntimeError, match="user stop"):
+            piped.read(10)
+    finally:
+        piped.close()

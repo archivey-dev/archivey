@@ -399,7 +399,9 @@ class ArchiveSource(ReadOnlyIOStream):
     # file or stream; ``None`` when unset, and for a range source, which reports its
     # requests itself (:meth:`report_reads`).
     _progress: SourceReadReporter | LocalPartsReporter | None = None
-    # The reporter for a local source or for the range sources under it.
+    # The reporter for a local source or for the range sources under it. This
+    # source's own reads check a stop through this one, not ``_progress``, which
+    # is ``None`` for a source made only of range sources.
     _reporter: SourceReadReporter | None = None
     _owned_beneath: BinaryIO | None = None
     _fsspec_decompressed: FsspecDecompressed | None = None
@@ -798,8 +800,8 @@ class ArchiveSource(ReadOnlyIOStream):
     def _raise_if_stopped(self) -> None:
         """Raise what ``on_source_read`` raised before the next source I/O, so a read
         after a stop never waits on or reads the caller's source."""
-        if self._progress is not None:
-            self._progress.raise_if_stopped()
+        if self._reporter is not None:
+            self._reporter.raise_if_stopped()
 
     def raise_if_read_stopped(self) -> None:
         """Raise again what ``on_source_read`` raised, if it has; nothing when unset.
@@ -1036,11 +1038,11 @@ class ArchiveSource(ReadOnlyIOStream):
             # memory buffer or a joined set (``source_size_fact``, ``for_volumes``),
             # each full-count by construction, so a short here is the inner breaking
             # its own contract, not a stall.
-            progress = self._progress
-            if progress is not None:
+            reporter = self._reporter
+            if reporter is not None:
                 # A stop ``on_source_read`` raised holds before any I/O, and at the
                 # end too, where the read that took the last bytes lost them.
-                progress.raise_if_stopped()
+                reporter.raise_if_stopped()
             avail = min(n, length - self._pos)
             if avail <= 0:
                 return b""
@@ -1076,9 +1078,9 @@ class ArchiveSource(ReadOnlyIOStream):
         """
         replay = self._replay
         assert replay is not None
-        if self._progress is not None:
+        if self._reporter is not None:
             # Replayed bytes are not reported, but a stop holds for them too.
-            self._progress.raise_if_stopped()
+            self._reporter.raise_if_stopped()
         if n >= len(replay):
             # The whole prefix: one copy, where a slice would copy it twice.
             head = bytes(replay)
@@ -1141,9 +1143,9 @@ class ArchiveSource(ReadOnlyIOStream):
             return super().readinto(b)
         # A stop holds before any I/O, and at the end too, as in ``read`` (inlined,
         # as there: every read of an archive pays for this method's calls).
-        progress = self._progress
-        if progress is not None:
-            progress.raise_if_stopped()
+        reporter = self._reporter
+        if reporter is not None:
+            reporter.raise_if_stopped()
         # Views released on return: see try_readinto.
         with memoryview(b) as outer, outer.cast("B") as whole:
             limit = len(whole)

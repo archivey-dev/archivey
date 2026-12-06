@@ -924,10 +924,13 @@ class BinaryIOWrapper(io.RawIOBase, BinaryIO):
 
     @override
     def read(self, size: int = -1, /) -> bytes:
+        # Closing leaves ``_raw`` open, so each call checks the wrapper itself.
+        self._checkClosed()
         return read_blocking(self._raw, size)
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
+        self._checkClosed()
         n = try_readinto(self._raw, b)
         if n is not None:
             return n
@@ -986,6 +989,7 @@ class BinaryIOWrapper(io.RawIOBase, BinaryIO):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         seek = getattr(self._raw, "seek", None)
         if seek is None:
             raise io.UnsupportedOperation("seek")
@@ -1013,6 +1017,7 @@ class BinaryIOWrapper(io.RawIOBase, BinaryIO):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
         tell = getattr(self._raw, "tell", None)
         if tell is None:
             raise io.UnsupportedOperation("tell")
@@ -1182,7 +1187,9 @@ class OneReadEachStream(io.BufferedIOBase, BinaryIO):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
-        return self._source.read(-1 if n is None else n)
+        # Closing leaves ``source`` open, so each call checks this stream itself.
+        self._checkClosed()
+        return read_blocking(self._source, -1 if n is None else n)
 
     @override
     def read1(self, n: int = -1, /) -> bytes:
@@ -1190,4 +1197,5 @@ class OneReadEachStream(io.BufferedIOBase, BinaryIO):
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
+        self._checkClosed()
         return readinto_via_read(self, b)

@@ -387,10 +387,14 @@ class SlicingStream(ReadOnlyIOStream):
     def close(self) -> None:
         # Non-owning by default: mark this view closed only. With ``owns_inner`` the view
         # owns a private underlying stream and closes it too.
+        # Marked closed even when the inner's close raises, so a second close (or
+        # ``__del__``) does not close the inner again.
         if not self.closed:
-            if self._owns_inner:
-                self._stream.close()
-            super().close()
+            try:
+                if self._owns_inner:
+                    self._stream.close()
+            finally:
+                super().close()
 
     @property
     def size(self) -> int | None:

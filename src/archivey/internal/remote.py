@@ -74,6 +74,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.logs import streams as streams_logger
 from archivey.internal.overrides import override
+from archivey.internal.streams.streamtools.binaryio import resolve_seek
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
@@ -195,6 +196,13 @@ def display_url(url: str) -> str:
     return f"{scheme}://{authority}{tail}"
 
 
+def display_url_of(fs: Any, path: str) -> str:
+    """``path`` on ``fs`` as a full URL (``s3://bucket/a.zip``), as :func:`display_url`
+    shows it. A file system without ``unstrip_protocol`` gives the path alone."""
+    unstrip = getattr(fs, "unstrip_protocol", None)
+    return display_url(unstrip(path) if callable(unstrip) else path)
+
+
 def open_file_name(of: Any) -> str:
     """The name archivey gives an ``OpenFile``: its path on its file system, as
     :func:`display_url` shows it."""
@@ -268,9 +276,8 @@ class FsspecDecompressed:
     @classmethod
     def of(cls, of: Any) -> FsspecDecompressed:
         fs = of.fs
-        unstrip = getattr(fs, "unstrip_protocol", None)
         # display_url: the URL reaches a diagnostic message a caller may log.
-        url = display_url(unstrip(of.path) if callable(unstrip) else str(of.path))
+        url = display_url_of(fs, str(of.path))
         return cls(url, protocol_of(fs), str(open_file_compression(of)))
 
 
@@ -783,8 +790,7 @@ class RangeSource(io.RawIOBase):
         """The object as a URL (``s3://bucket/a.zip``), for messages, without
         credentials (:func:`display_url`). An fsspec path is ``/``-separated on every
         OS, so it needs no ``display_path``."""
-        unstrip = getattr(self.fs, "unstrip_protocol", None)
-        return display_url(unstrip(self.path) if callable(unstrip) else self.path)
+        return display_url_of(self.fs, self.path)
 
     @property
     def seek_is_expensive(self) -> bool:
@@ -998,18 +1004,10 @@ class RangeSource(io.RawIOBase):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
-        if whence == io.SEEK_SET:
-            pos = offset
-        elif whence == io.SEEK_CUR:
-            pos = self._pos + offset
-        elif whence == io.SEEK_END:
-            pos = self.size + offset
-        else:
-            raise ValueError(f"invalid whence ({whence})")
-        if pos < 0:
-            raise ValueError(f"negative seek position {pos}")
-        self._pos = pos
-        return pos
+        # As io.BytesIO and the other resolve_seek callers do: a relative seek
+        # before the start clamps to 0.
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=lambda: self.size)
+        return self._pos
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:

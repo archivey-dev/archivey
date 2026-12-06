@@ -9,30 +9,15 @@ left out. The twins raise archivey's errors, as the package's kernels do through
 
 from __future__ import annotations
 
-from archivey.internal.kernels.python._buffers import raw_bytes
+from typing import Any
 
 
-def _crc16_table() -> list[int]:
-    table: list[int] = []
-    for i in range(256):
-        c = i
-        for _ in range(8):
-            c = (c >> 1) ^ 0xA001 if c & 1 else c >> 1
-        table.append(c)
-    return table
+def __getattr__(name: str) -> Any:
+    # ``crc16_arc``'s twin lives with the LHA reader, which leaves core with it
+    # (:func:`archivey.internal.backends.lha_reader.crc16_arc`); this name keeps the
+    # kernel switch's place for it, loaded on first use.
+    if name == "crc16_arc":
+        from archivey.internal.backends.lha_reader import crc16_arc
 
-
-_CRC16_TABLE = _crc16_table()
-
-
-def crc16_arc(data: bytes | bytearray | memoryview, value: int = 0, /) -> int:
-    """CRC-16/ARC (polynomial 0x8005, reflected) of ``data``, going on from ``value``:
-    the checksum LHA keeps for its data and headers."""
-    if not 0 <= value <= 0xFFFF:
-        # As the package: a CRC-16 has 16 bits, so a value outside them is a mistake.
-        raise ValueError("CRC-16 value is outside 0 to 0xFFFF")
-    table = _CRC16_TABLE
-    crc = value
-    for byte in raw_bytes(data):
-        crc = (crc >> 8) ^ table[(crc ^ byte) & 0xFF]
-    return crc
+        return crc16_arc
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
