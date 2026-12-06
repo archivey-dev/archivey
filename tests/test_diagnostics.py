@@ -1413,3 +1413,59 @@ def test_a_replay_raises_where_the_callback_failed_the_first_run(
         run()
     with pytest.raises(DiagnosticRaisedError):
         run()
+
+
+@pytest.mark.parametrize("outer_block", ["call_replaying", "replaying"])
+@pytest.mark.parametrize("inner_block", ["call_replaying", "replaying"])
+def test_a_nested_replay_gives_the_outer_one_back(
+    outer_block: str, inner_block: str
+) -> None:
+    """S79-A17: a replay block inside another on the same thread restores the outer
+    one on exit, so the outer step's later emits are recorded and not repeated."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    collector = DiagnosticCollector()
+    ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+    outer_log, inner_log = EmitLog(), EmitLog()
+
+    def emit(message: str) -> None:
+        collector.emit(code=DiagnosticCode.EMPTY_ARCHIVE, message=message, context=ctx)
+
+    def inner_work() -> None:
+        emit("inner")
+
+    def outer_work() -> None:
+        emit("before")
+        if inner_block == "replaying":
+            with collector.replaying(inner_log):
+                inner_work()
+        else:
+            collector.call_replaying(inner_log, inner_work)
+        emit("after")
+
+    for _ in range(2):
+        if outer_block == "replaying":
+            with collector.replaying(outer_log):
+                outer_work()
+        else:
+            collector.call_replaying(outer_log, outer_work)
+    assert collector.snapshot().total_count == 3
+
+
+def test_a_scope_entered_twice_counts_an_emit_once() -> None:
+    """S79-A18: re-entering the same scope on one thread does not count an emit
+    twice, which would show a dropped diagnostic that was never dropped."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    collector = DiagnosticCollector()
+    scope = collector.new_scope()
+    other = collector.new_scope()
+    ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+    with collector.inside(scope), collector.inside(other), collector.inside(scope):
+        collector.emit(code=DiagnosticCode.EMPTY_ARCHIVE, message="once", context=ctx)
+    for s in (scope, other):
+        summary = s.summary()
+        assert summary.total_count == 1
+        assert summary.counts == {DiagnosticCode.EMPTY_ARCHIVE: 1}
+        assert len(summary.retained) == 1
+        assert summary.dropped_count == 0

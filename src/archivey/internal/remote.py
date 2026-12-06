@@ -74,6 +74,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.logs import streams as streams_logger
 from archivey.internal.overrides import override
+from archivey.internal.streams.streamtools.binaryio import resolve_seek
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
@@ -998,18 +999,10 @@ class RangeSource(io.RawIOBase):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
-        if whence == io.SEEK_SET:
-            pos = offset
-        elif whence == io.SEEK_CUR:
-            pos = self._pos + offset
-        elif whence == io.SEEK_END:
-            pos = self.size + offset
-        else:
-            raise ValueError(f"invalid whence ({whence})")
-        if pos < 0:
-            raise ValueError(f"negative seek position {pos}")
-        self._pos = pos
-        return pos
+        # As io.BytesIO and the other resolve_seek callers do: a relative seek
+        # before the start clamps to 0.
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=lambda: self.size)
+        return self._pos
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
