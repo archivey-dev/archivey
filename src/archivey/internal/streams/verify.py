@@ -220,6 +220,12 @@ def deferrable_failure(exc: BaseException) -> bool:
     that meets them."""
     if not isinstance(exc, Exception) or from_source_callback(exc):
         return False
+    return raised_from_corruption(exc)
+
+
+def raised_from_corruption(exc: BaseException) -> bool:
+    """Whether ``exc``, or an error it was raised from (``__cause__``), is a
+    ``CorruptionError``: a verdict that the member's data is damaged."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:

@@ -371,3 +371,19 @@ def test_a_standalone_verifier_refuses_a_seek_its_inner_cannot_make() -> None:
         assert not stream.seekable()
         with pytest.raises(io.UnsupportedOperation):
             stream.seek(1)
+
+
+def test_raised_from_corruption_follows_the_cause_chain() -> None:
+    from archivey.exceptions import CorruptionError, EncryptionError
+    from archivey.internal.streams.verify import raised_from_corruption
+
+    assert raised_from_corruption(CorruptionError("bad"))
+    wrapped = EncryptionError("password or damage")
+    wrapped.__cause__ = CorruptionError("bad")
+    assert raised_from_corruption(wrapped)
+    assert not raised_from_corruption(ValueError("x"))
+    looped = ValueError("a")
+    other = ValueError("b")
+    looped.__cause__ = other
+    other.__cause__ = looped
+    assert not raised_from_corruption(looped)
