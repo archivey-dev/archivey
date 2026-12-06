@@ -122,10 +122,10 @@ A ZIP is laid out like this:
 [ central directory ] [ end record ]                 after the last member
 ```
 
-From a file, archivey reads the end record and the central directory first (`zip_reader.py`).
-From a pipe it must read front to back (`zip_forward_reader.py` over `zip_local_walk.py`),
-and the central directory, which holds the authoritative metadata, arrives **after every
-member**. The consequences:
+From a file, archivey reads the end record and the central directory first
+(`zip/reader.py`). From a pipe it must read front to back (`zip/forward_reader.py` over
+`zip/local_walk.py`), and the central directory, which holds the authoritative metadata,
+arrives **after every member**. The consequences:
 
 - **Members are yielded before they are final.** The local header has the name, sizes and
   method, but the permissions, the host system, the comment, and the facts that decide the
@@ -270,7 +270,7 @@ and bytes read per operation, and a PR that adds a seek to a common path fails i
 | Member streams do not seek by default | ADR 0003 | Seeking backwards in compressed data can be very costly; opting in is one keyword |
 | One live member stream by default | ADR 0003 | Overlap on a solid archive thrashes the decoder |
 | `stream_members()` streams never seek | ADR 0003 amendment | A pass reads forward; that is its whole point |
-| Members from a ZIP pipe are not final until the end | `zip_forward_reader.py` | The central directory comes last; `member_state_final` says so, extraction waits |
+| Members from a ZIP pipe are not final until the end | `zip/forward_reader.py` | The central directory comes last; `member_state_final` says so, extraction waits |
 | Pipe ZIP extraction stages its data | `extraction.py` | Placement needs the central directory's types |
 | `open()` on a solid archive decodes the block again | 7z, RAR, compressed TAR | The caller asked for random access; the diagnostic and the cost receipt say what it costs |
 | Index-based seeks trust the index | threat-model O17 | Checking it would mean decoding everything |

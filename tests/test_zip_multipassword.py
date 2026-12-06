@@ -33,7 +33,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal import kernels, password as password_module, password_confirm
-from archivey.internal.backends import zip_reader, zipcrypto
+from archivey.internal.backends.zip import reader as zip_reader, zipcrypto
 from archivey.internal.password import is_wrong_password
 from archivey.internal.password_confirm import PASSWORD_CONFIRM_PREFIX_BYTES
 from archivey.types import HashAlgorithm

@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import fields
 
 from archivey.internal.backends.tar_parser import HeaderBlock
-from archivey.internal.backends.zip_reader import _ZipLocator
+from archivey.internal.backends.zip.reader import _ZipLocator
 
 
 def test_header_block_field_order() -> None:

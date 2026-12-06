@@ -19,7 +19,7 @@ import pytest
 import archivey
 from archivey.config import ListingLimits
 from archivey.diagnostics import DiagnosticCode
-from archivey.internal.backends.zip_forward_reader import _MAX_REPARSE_PREFIX
+from archivey.internal.backends.zip.forward_reader import _MAX_REPARSE_PREFIX
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.internal.windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,

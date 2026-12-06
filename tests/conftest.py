@@ -574,7 +574,7 @@ def zip_general_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """Open every ZIP member through the codec layer: no small member is read whole at
     open (``ZipReader._speculative_small_member``). For tests that inject faults into,
     or count, what that layer builds."""
-    from archivey.internal.backends import zip_reader
+    from archivey.internal.backends.zip import reader as zip_reader
 
     monkeypatch.setattr(zip_reader, "_SPECULATIVE_MAX", -1)
 

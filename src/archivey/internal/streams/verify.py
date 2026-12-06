@@ -1099,7 +1099,7 @@ class VerifyingStream(ReadOnlyIOStream):
 
     For checks that must sit below another wrapper: the length backstop over an
     accelerated codec (``rapidgzip_select``), and the CRC under ZIP's wrapper for a
-    ZipCrypto member whose password only that CRC confirms (``zip_reader``), and
+    ZipCrypto member whose password only that CRC confirms (``zip.reader``), and
     tests. Member backends otherwise fuse the same verifier into
     :class:`~archivey.internal.streams.archive_stream.ArchiveStreamImpl`.
     """

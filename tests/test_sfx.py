@@ -52,8 +52,8 @@ from archivey.internal.backends.sevenzip.detect import (
 )
 from archivey.internal.backends.sevenzip.parser import MAGIC_7Z, find_signature_offset
 from archivey.internal.backends.sevenzip.reader import SevenZipReadBackend
-from archivey.internal.backends.zip_detect import validate_zip_local_header
-from archivey.internal.backends.zip_reader import ZipReadBackend
+from archivey.internal.backends.zip.detect import validate_zip_local_header
+from archivey.internal.backends.zip.reader import ZipReadBackend
 from archivey.internal.password import _PasswordCandidates
 
 # Chunk-boundary tests need the real trim size.
@@ -734,8 +734,8 @@ def test_a_format_without_stubs_refuses_an_end_offset(tmp_path: Path) -> None:
 def test_sfx_max_is_one_shared_bound() -> None:
     """RAR, 7z, the forward ZIP walk and detection bind to the same constant, not
     drifting copies."""
-    from archivey.internal.backends import zip_local_walk
     from archivey.internal.backends.rar import headers as rar_headers
+    from archivey.internal.backends.zip import local_walk as zip_local_walk
 
     assert rar_headers.SFX_MAX is SFX_MAX
     assert zip_local_walk.SFX_MAX is SFX_MAX

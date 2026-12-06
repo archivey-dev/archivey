@@ -196,7 +196,7 @@ _SCHEME_NAMES = (
 # ``name.z100`` and on, and last ``name.zip``, which holds the directory. Unlike the
 # numbered scheme these are not byte slices: every offset counts from the start of
 # its own part, so the ZIP parser maps each (disk, offset) pair into the join
-# (``zip_parser.read_end_record``). The two-digit names also have the old RAR
+# (``zip.parser.read_end_record``). The two-digit names also have the old RAR
 # scheme's shape; a name is read as a ZIP part only when a ``name.zip`` whose end
 # record names a spanned set sits beside it (:func:`_spanned_zip_set`), and a RAR
 # set that reaches ``.z01`` has a ``name.rar`` and no such ``name.zip``. The part
@@ -746,7 +746,7 @@ def _spanned_zip_disk_count(path: Path) -> int:
     names one, or when the file cannot be read (the open that follows says why)."""
     # Imported here: the parser is the ZIP backend's, and only a ``.zip`` with a
     # ``.z01`` beside it gets this far.
-    from archivey.internal.backends.zip_parser import spanned_disk_count
+    from archivey.internal.backends.zip.parser import spanned_disk_count
 
     try:
         with path.open("rb") as handle:

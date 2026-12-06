@@ -25,8 +25,8 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import zip_local_walk
-from archivey.internal.backends.zip_local_walk import (
+from archivey.internal.backends.zip import local_walk as zip_local_walk
+from archivey.internal.backends.zip.local_walk import (
     DATA_DESCRIPTOR_SIGNATURE,
     DataDescriptor,
     ForwardTail,
@@ -36,7 +36,7 @@ from archivey.internal.backends.zip_local_walk import (
     match_damaged_descriptor,
     match_descriptor,
 )
-from archivey.internal.backends.zip_parser import (
+from archivey.internal.backends.zip.parser import (
     CentralDirectoryWalk,
     CentralEntry,
     EndRecord,

@@ -1458,8 +1458,8 @@ def _account_sfx_scan(
 
 #: The PE tail probe's reads (``detection-cost``, the *tail allowance*): the end-record
 #: search span, as long as the ZIP reader's, and the fixed parts of the two records
-#: that confirm it. Literals that mirror ``zip_parser.EOCD_SEARCH_WINDOW`` and
-#: ``zip_parser.TAIL_CONFIRM_READS``, since detection imports that module only when
+#: that confirm it. Literals that mirror ``zip.parser.EOCD_SEARCH_WINDOW`` and
+#: ``zip.parser.TAIL_CONFIRM_READS``, since detection imports that module only when
 #: the probe runs; ``tests/test_pe_tail_probe.py`` pins them together.
 TAIL_PROBE_SPAN = 65_558
 TAIL_PROBE_ALLOWANCE = TAIL_PROBE_SPAN + 46 + 30
@@ -1481,7 +1481,7 @@ def _probe_pe_tail(
     pays for the read.
     The search covers the :data:`TAIL_PROBE_SPAN` bytes ending at the payload end, with
     the ZIP reader's own locator, so the reader then finds the same record. The record
-    is confirmed (``zip_parser.confirm_tail_record``) before answering ``ZIP`` /
+    is confirmed (``zip.parser.confirm_tail_record``) before answering ``ZIP`` /
     ``PROBABLE`` / ``sfx_scan`` with the base the record implies as
     ``payload_offset``, which is never after any member. ZIP64 records are declined.
 
@@ -1515,7 +1515,7 @@ def _probe_pe_tail(
     if span is None:
         return None
     # Imported here: detection reads no backend module on any other path.
-    from archivey.internal.backends.zip_parser import (
+    from archivey.internal.backends.zip.parser import (
         confirm_tail_record,
         locate_classic_record,
     )

@@ -26,7 +26,7 @@ from archivey.diagnostics import (
     SizeWrapContext,
 )
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.backends.zip_parser import (
+from archivey.internal.backends.zip.parser import (
     CentralDirectoryWalk,
     ReadAt,
     find_end_record,
@@ -843,8 +843,8 @@ def test_a_pass_counts_no_size_past_the_target_cap_it_left_unknown() -> None:
 def test_a_pipe_descriptor_may_hold_the_full_size_of_a_marked_entry() -> None:
     # A pass that decoded a deflated member past 4 GiB carries the size it counted;
     # a marked entry stores it modulo 2³². Without the fingerprint it contradicts.
-    from archivey.internal.backends.zip_forward_reader import _contradicts
-    from archivey.internal.backends.zip_parser import CentralEntry
+    from archivey.internal.backends.zip.forward_reader import _contradicts
+    from archivey.internal.backends.zip.parser import CentralEntry
 
     def entry(extra: bytes) -> CentralEntry:
         return CentralEntry(

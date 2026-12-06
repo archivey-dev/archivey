@@ -133,7 +133,7 @@ time.
 
 ## What the readers do
 
-- **ZIP** (`zip_reader._zip_created`): a creation time from host FAT, OS/2, NTFS or
+- **ZIP** (`zip.reader._zip_created`): a creation time from host FAT, OS/2, NTFS or
   VFAT is `created`. From any other host, unknown included, it goes to
   `ctime`. The UT third time wins over NTFS when both are present.
 - **TAR** (`tar_reader`): PAX `ctime` is `ctime`; libarchive's

@@ -32,7 +32,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.zip_reader import ZipReader
+from archivey.internal.backends.zip.reader import ZipReader
 from archivey.types import ExtractionStatus, HashAlgorithm
 from tests.create_adversarial import adversarial_archives
 from tests.sample_archives import CORPUS, build_archive, skip_unless_runnable

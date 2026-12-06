@@ -11,8 +11,8 @@ Module map. These are written against ``BaseArchiveReader`` and register with
 ``open_read``) and a ``*Reader``. The extra modules on a bullet
 are that reader's helpers:
 
-- :mod:`.zip_reader` / ``zip_parser`` — ZIP (native central-directory parser;
-  codecs/crypto for member data); ``zip_local_walk`` / ``zip_forward_reader`` read a
+- :mod:`.zip.reader` / ``zip.parser`` — ZIP (native central-directory parser;
+  codecs/crypto for member data); ``zip.local_walk`` / ``zip.forward_reader`` read a
   ZIP front to back from a source that cannot seek
 - :mod:`.tar_reader` — TAR / compressed TAR (native :mod:`.tar_parser`)
 - :mod:`.directory_reader` — filesystem directory as a pseudo-archive
@@ -48,13 +48,13 @@ added from outside would be: a ``*Handler`` declares the format and opens a
   containers (:mod:`.apfs`)
 
 Format-specific helpers that are not readers live here too, next to the parser they share
-logic with: the scan-hit validators :mod:`.zip_detect`, :mod:`.sevenzip.detect` and
+logic with: the scan-hit validators :mod:`.zip.detect`, :mod:`.sevenzip.detect` and
 :mod:`.rar.detect`, which the readers pass to ``internal/sfx.py``'s scan as
 ``HitValidator`` callbacks (the dependency runs from here to ``sfx.py``, never back;
-``zip_detect`` also carries the split-segment name check ``core.py`` uses), and the ZIP
-ciphers :mod:`.zipcrypto` and :mod:`.zip_aes`. The axis is per format, not per phase:
-everything that supports one format sits together so it can be read and kept in sync at
-once. Format-agnostic detection (``detection.py``, ``detection_workspace.py``,
+``zip.detect`` also carries the split-segment name check ``core.py`` uses), and the ZIP
+ciphers :mod:`.zip.zipcrypto` and :mod:`.zip.aes`. The axis is per format, not per
+phase: everything that supports one format sits together so it can be read and kept in
+sync at once. Format-agnostic detection (``detection.py``, ``detection_workspace.py``,
 ``sfx.py``) stays at the top of ``internal/``.
 
 Native 7z and RAR also split parse from decode.

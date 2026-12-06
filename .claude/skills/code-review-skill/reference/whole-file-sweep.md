@@ -27,7 +27,7 @@ anything**:
 - Its **first line** is the marker, in exactly this shape:
 
   ```
-  **SWEPT** `src/archivey/internal/backends/zip_reader.py` — pass=S1 date=2026-09-17 lines=1612 findings=3 ids=S1-F1,S1-F2,S1-F3 reviewer=cursor head=94468bd
+  **SWEPT** `src/archivey/internal/backends/zip/reader.py` — pass=S1 date=2026-09-17 lines=1612 findings=3 ids=S1-F1,S1-F2,S1-F3 reviewer=cursor head=94468bd
   ```
 
   `**SWEPT**`, the repo-relative path in backticks, an em dash, then the fields as

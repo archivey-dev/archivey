@@ -83,7 +83,7 @@ from archivey.internal.backends.iso_reader import (
     refuse_raw_sector_image,
 )
 from archivey.internal.backends.makeself_reader import MAGIC as MAKESELF_MAGIC
-from archivey.internal.backends.zip_detect import (
+from archivey.internal.backends.zip.detect import (
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
 )

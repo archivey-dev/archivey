@@ -21,13 +21,13 @@ import pytest
 
 from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, ResourceLimitError, TruncatedError
-from archivey.internal.backends.zip_local_walk import (
+from archivey.internal.backends.zip.local_walk import (
     _CODEC_RETAIN,
     DataDescriptor,
     LocalHeaderWalk,
     MemberData,
 )
-from archivey.internal.backends.zip_parser import CentralDirectoryWalk
+from archivey.internal.backends.zip.parser import CentralDirectoryWalk
 from archivey.internal.config import DecoderLimits, StreamConfig
 from archivey.internal.streams.codecs import ppmd_decoder
 from archivey.internal.streams.codecs.base import CodecParams
@@ -195,7 +195,7 @@ def _params(method: int, data: MemberData) -> CodecParams:
 
 
 def _codec(method: int):
-    from archivey.internal.backends.zip_reader import _ZIP_METHOD_CODECS
+    from archivey.internal.backends.zip.reader import _ZIP_METHOD_CODECS
 
     return _ZIP_METHOD_CODECS[method]
 

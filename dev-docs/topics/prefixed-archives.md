@@ -59,7 +59,7 @@ extension — and the uncued one runs last but for the extension. Both report `P
 with `detected_by="sfx_scan"` and a `payload_offset`.
 
 `SFX_MAX` is shared by four call sites on purpose: the detector, the RAR walks' own scan
-(`rar.headers`), `sevenzip.parser`'s, and the forward ZIP walk's (`zip_local_walk`, for
+(`rar.headers`), `sevenzip.parser`'s, and the forward ZIP walk's (`zip.local_walk`, for
 a ZIP read from a stream it cannot seek). The walk keeps its own scan loop because it
 must put back every byte after the header it finds, which `scan_for_magic` does not
 return; it uses the same window, `VALIDATOR_PEEK_MAX` allowance and validator. Separate
@@ -145,7 +145,7 @@ DLL with nothing appended past its sections other than a certificate never pays;
 other bytes there (an unstripped MinGW build's symbol table, padding, debug data) pays the
 read and is declined. The six `PK\x05\x06`
 false positives of §4 are ELF, so the gate excludes them, and the record checks
-(`zip_parser.confirm_tail_record`) reject them anyway. A remote source pays one more round
+(`zip.parser.confirm_tail_record`) reject them anyway. A remote source pays one more round
 trip on a gated file. The hit reports the base the end record implies as
 `payload_offset`, which is 0 for a ZIP whose offsets count from the start of the file,
 so `FormatInfo.prefixed`, not the offset, says that detection found a prefix. It is
@@ -332,5 +332,5 @@ the full stub matrix is task 4.3 of `prefixed-archive-detection`.
 - Investigation: [`archive-format-detection-algorithm.md`](../investigations/archive-format-detection-algorithm.md)
   — evidence classes, the tail-tier cost argument, the corpus counts above
 - Code: `internal/sfx.py` (bound, cue, scan, `HitOutcome`) · `internal/detection.py` (tier
-  order) · `internal/backends/zip_detect.py`, `internal/backends/sevenzip/detect.py`,
+  order) · `internal/backends/zip/detect.py`, `internal/backends/sevenzip/detect.py`,
   `internal/backends/rar/detect.py` · `internal/volumes.py` (sibling discovery)

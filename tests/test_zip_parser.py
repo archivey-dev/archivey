@@ -23,8 +23,8 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import zip_parser
-from archivey.internal.backends.zip_parser import (
+from archivey.internal.backends.zip import parser as zip_parser
+from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
     CentralDirectoryWalk,
     CentralEntry,

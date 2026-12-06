@@ -262,7 +262,7 @@ position an actual read reached** (a read high-water mark), **not** a seek-updat
 logical position alone.
 
 The warning is about hashing out of order, not about seeking as such. The WinZip AES
-stage (`zip_aes.WinZipAesDecryptStream`) keeps its HMAC across any seeks: it hashes
+stage (`zip.aes.WinZipAesDecryptStream`) keeps its HMAC across any seeks: it hashes
 only reads that extend its in-order hashed prefix, and the read that returns the last
 byte reads the rest of the ciphertext back from the source, in order, before comparing.
 That is affordable there because the HMAC covers the ciphertext, which re-reads without

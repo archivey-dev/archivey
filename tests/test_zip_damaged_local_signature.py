@@ -20,8 +20,8 @@ import pytest
 from archivey import ArchiveyConfig, open_archive
 from archivey.config import ListingLimits
 from archivey.exceptions import ArchiveyError, CorruptionError, UnsupportedFeatureError
-from archivey.internal.backends import zip_local_walk
 from archivey.internal.backends.rar.forward import KEEP_BYTES
+from archivey.internal.backends.zip import local_walk as zip_local_walk
 from tests.streams_util import open_mode
 
 

@@ -43,8 +43,8 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import zip_parser
-from archivey.internal.backends.zip_reader import ZipReader
+from archivey.internal.backends.zip import parser as zip_parser
+from archivey.internal.backends.zip.reader import ZipReader
 from archivey.types import ArchiveFormat, HashAlgorithm
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.pe_build import pe_file
@@ -1219,7 +1219,7 @@ def test_a_failure_met_walking_ahead_is_raised_where_the_pass_reaches_it() -> No
 def test_decoded_name_field_order_is_pinned() -> None:
     # The ASCII fast path in _decode_member_name builds _DecodedName positionally
     # with tuple.__new__, which cannot notice a reordered or added field.
-    from archivey.internal.backends.zip_reader import _DecodedName
+    from archivey.internal.backends.zip.reader import _DecodedName
 
     assert _DecodedName._fields == (
         "text",

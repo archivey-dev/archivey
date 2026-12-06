@@ -425,7 +425,7 @@ data its pass keeps for link targets beside it.
   A ZIP read from a pipe has no directory at open: its forward pass charges
   `max_members` on each local header as it yields the member, and again on the
   directory's entries after the last member, whose text it weighs against
-  `max_metadata_bytes` as it arrives (`zip_forward_reader.py`). Until the directory
+  `max_metadata_bytes` as it arrives (`zip/forward_reader.py`). Until the directory
   says which members are links, the pass also keeps the data of every member short
   enough to be one (4096 bytes decoded, 8 KiB of an unread encrypted member's
   ciphertext, a reparse buffer's start of longer data). That is files' data, which a
