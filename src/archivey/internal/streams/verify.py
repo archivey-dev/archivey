@@ -1025,6 +1025,8 @@ class MemberVerifier:
         truncation (short) or over-run (long) (ADR 0014).
         """
         self._read_through_due = None
+        # The caller's new position replaces a failed conclusion's restore target.
+        self._conclude_resume = None
         if result == 0:
             self._rearm()
             return

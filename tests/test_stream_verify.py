@@ -505,3 +505,21 @@ def test_a_retry_after_the_conclusion_restore_seek_fails_still_checks_the_crc() 
             stream.read(1)
         with pytest.raises(CorruptionError, match="Digest mismatch"):
             stream.read(1)
+
+
+def test_a_seek_after_a_failed_conclusion_replaces_its_restore_target() -> None:
+    """S79-C7 (review K6): the conclusion keeps the caller's position across a retry,
+    but a seek by the caller in between replaces it."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthReadFails(b"abcdef", fail_at=1)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.seek(6) == 6
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.seek(8) == 8
+        assert stream.read(1) == b""
+        assert stream.tell() == 8
