@@ -45,6 +45,8 @@ from archivey.internal.backends.zip_aes import (
     _HMAC_LEN,
     FORWARD_READ,
     ZIP_WRONG_PASSWORD_MSG,
+    WinZipAesCodecEnd,
+    WinZipAesDecryptStream,
     WinZipAesForwardStream,
     WinZipAesInfo,
     local_first,
@@ -796,7 +798,23 @@ class _PassData:
         )
         self._unconfirmed = loc.aes is None
         self._check = "weak_open_check"
-        return decode(decrypted)
+        return self._decode_stage(decrypted, decode)
+
+    def _decode_stage(
+        self, stage: BinaryIO, decode: Callable[[BinaryIO], BinaryIO]
+    ) -> BinaryIO:
+        """``decode`` over the decrypt ``stage`` this member's read opened.
+
+        A sized WinZip AES stage under a codec leaves its HMAC to the member's end,
+        as from a file (:class:`WinZipAesCodecEnd`): the codec reads ahead, and can
+        take the whole ciphertext to answer the first read. The verdict is deferred
+        before the codec opens, which can read the start of the data. A bit-3 one's
+        is checked once the descriptor says where the data ended (``_finish``).
+        """
+        if not isinstance(stage, WinZipAesDecryptStream) or self._method() == 0:
+            return decode(stage)
+        stage.defer_verdict()
+        return WinZipAesCodecEnd(decode(stage), stage)
 
     def _stage(
         self,
@@ -942,7 +960,7 @@ class _PassData:
         )
         self._check = None if confirmed else "confirm_budget_exhausted"
         self._replay = _Replay(spool, raw)
-        return decode(self._stage(loc, self._replay, password))
+        return self._decode_stage(self._stage(loc, self._replay, password), decode)
 
     def _ends_in(self, spool: bytes, raw: BinaryIO) -> bool:
         """Whether the member's data ended inside ``spool``, read from ``raw``."""
