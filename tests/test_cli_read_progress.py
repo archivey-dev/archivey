@@ -360,7 +360,11 @@ class _CloseFails:
         raise BrokenPipeError(32, "Broken pipe")
 
 
-def _spy_on(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[Any]:
+def _spy_with_failing_status_line(
+    monkeypatch: pytest.MonkeyPatch, module: Any, name: str
+) -> list[Any]:
+    """Record each handle ``module.name`` opens, and make the status line's ``close``
+    raise."""
     opened: list[Any] = []
     real = getattr(module, name)
 
@@ -381,7 +385,7 @@ def test_info_closes_the_reader_when_the_status_line_fails_to_clear(
     with tarfile.open(path, "w") as tf:
         info = tarfile.TarInfo("a.txt")
         tf.addfile(info, io.BytesIO())
-    opened = _spy_on(monkeypatch, info_cmd, "open_archive")
+    opened = _spy_with_failing_status_line(monkeypatch, info_cmd, "open_archive")
     with pytest.raises(BrokenPipeError):
         info_cmd.run_info(
             archive=str(path),
@@ -404,7 +408,7 @@ def test_cat_outer_closes_the_stream_when_the_status_line_fails_to_clear(
 
     path = tmp_path / "a.gz"
     path.write_bytes(gzip.compress(b"hello"))
-    opened = _spy_on(monkeypatch, cat_cmd, "open_stream")
+    opened = _spy_with_failing_status_line(monkeypatch, cat_cmd, "open_stream")
     with pytest.raises(BrokenPipeError):
         cat_cmd.run_cat(
             archive=str(path),
