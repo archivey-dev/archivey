@@ -4,7 +4,7 @@
 
 ### Requirement: Salvage mode searches past damage for the next CPIO header
 
-With `salvage=True`, where the walk ends on damage before the trailer, it SHALL search
+In salvage mode, where the walk ends on damage before the trailer, it SHALL search
 forward for a header of the variant the archive showed (any of `070701`, `070702`,
 `070707` at a lost start), at 4-byte steps for `newc`/`crc` and 1-byte steps for `odc`.
 A candidate SHALL pass when its magic matches, every numeric field parses, `namesize` is

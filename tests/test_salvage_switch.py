@@ -253,6 +253,40 @@ def test_a_forward_reader_opened_with_parent_salvages_as_nested_readers_do(
     assert len(names) > 4
 
 
+def test_a_forward_parent_reader_without_a_forward_search_says_so(
+    tmp_path: Path,
+) -> None:
+    """A CPIO's search cannot run on a forward-only reader: a caller's ``parent=``
+    reader over a stream reads it as the default and records one
+    ``SALVAGE_UNAVAILABLE`` with ``reason="forward_only_reader"``, as archivey's own
+    nested CPIO readers do. Fails if the reader claims a search it cannot run (the
+    request taken as supported) or goes quiet about it."""
+    with (
+        open_archive(_tar(tmp_path / "outer.tar"), config=SALVAGE) as outer,
+        open_archive(
+            io.BytesIO(_cpio(tmp_path / "inner.cpio").read_bytes()),
+            streaming=True,
+            parent=outer,
+            format="cpio",
+        ) as inner,
+    ):
+        names = [member.name for member, _ in inner.stream_members()]
+        assert isinstance(inner, BaseArchiveReader)
+        assert inner._salvage_mode.requested
+        assert not inner._salvage_mode.enabled
+        records = [
+            d.context
+            for d in inner.diagnostics.retained
+            if d.code is DiagnosticCode.SALVAGE_UNAVAILABLE
+        ]
+    assert names
+    assert records == [
+        SalvageUnavailableContext(
+            archive_name=None, format="CPIO", reason="forward_only_reader"
+        )
+    ]
+
+
 def test_the_reader_reads_its_salvage_limits_from_the_config(tmp_path: Path) -> None:
     limits = SalvageLimits(max_search_bytes=4096, max_reported_regions=3)
     config = ArchiveyConfig(salvage=limits)
