@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
 from archivey.cli.sources import http_error_text, redact
@@ -17,6 +17,9 @@ from archivey.types import (
     HashAlgorithm,
     MemberType,
 )
+
+# The note a listing line ends with for a member salvage found (``list --salvage``).
+FOUND_MARK = "(found by salvage)"
 
 _TYPE_MARK = {
     MemberType.FILE: "f",
@@ -140,8 +143,16 @@ def _member_label(member: ArchiveMember) -> str:
     return name
 
 
-def _listing_suffix(member: ArchiveMember, *, digests: bool, verbose: bool) -> str:
-    """The ``[digests]`` and ``(diagnostics)`` a listing line ends with, when asked."""
+def _listing_suffix(
+    member: ArchiveMember,
+    *,
+    digests: bool,
+    verbose: bool,
+    found: Mapping[int, str] | None = None,
+) -> str:
+    """The ``[digests]`` and ``(diagnostics)`` a listing line ends with, when asked,
+    and ``(found by salvage)`` for a member salvage found: ``found`` holds the ids of
+    those members (``list --salvage``)."""
     suffix = ""
     if digests and member.hashes:
         digest_bits = " ".join(
@@ -156,6 +167,8 @@ def _listing_suffix(member: ArchiveMember, *, digests: bool, verbose: bool) -> s
         )
         if diag:
             suffix += f"  ({diag})"
+    if found and member.member_id in found:
+        suffix += f"  {FOUND_MARK}"
     return suffix
 
 
@@ -164,8 +177,10 @@ def format_member_line(
     *,
     digests: bool = False,
     verbose: bool = False,
+    found: Mapping[int, str] | None = None,
 ) -> str:
-    """Layer-1 listing line; optional stored digests and verbose extras."""
+    """Layer-1 listing line; optional stored digests and verbose extras, and the
+    salvage mark (``found``, see :func:`_listing_suffix`)."""
     parts = [
         _member_status(member),
         format_mode(member.mode),
@@ -173,7 +188,9 @@ def format_member_line(
         format_mtime(member.modified),
         _member_label(member),
     ]
-    return "  ".join(parts) + _listing_suffix(member, digests=digests, verbose=verbose)
+    return "  ".join(parts) + _listing_suffix(
+        member, digests=digests, verbose=verbose, found=found
+    )
 
 
 def format_compression(methods: tuple[CompressionMethod, ...]) -> str:
@@ -223,14 +240,18 @@ _LONG_COLUMNS: tuple[tuple[str, str, Callable[[ArchiveMember], str]], ...] = (
 
 
 def format_long_listing(
-    members: Sequence[ArchiveMember], *, digests: bool, verbose: bool
+    members: Sequence[ArchiveMember],
+    *,
+    digests: bool,
+    verbose: bool,
+    found: Mapping[int, str] | None = None,
 ) -> list[str]:
     """``list --long``: a header line, then one line per member.
 
     The default line's columns plus packed size, space saved, method and stored
     CRC-32, each column sized to its widest cell so the names line up under their
-    header. ``digests`` and ``verbose`` add the same suffixes as the default line.
-    Empty for no members (no header without rows).
+    header. ``digests``, ``verbose`` and ``found`` add the same suffixes as the default
+    line. Empty for no members (no header without rows).
     """
     if not members:
         return []
@@ -253,7 +274,7 @@ def format_long_listing(
     for member, row in zip(members, cells, strict=True):
         lines.append(
             join(_member_status(member), row, _member_label(member))
-            + _listing_suffix(member, digests=digests, verbose=verbose)
+            + _listing_suffix(member, digests=digests, verbose=verbose, found=found)
         )
     return lines
 
@@ -274,14 +295,17 @@ def _format_time_detail(dt: datetime | None) -> str | None:
     return None if dt is None else dt.isoformat(sep=" ")
 
 
-def format_member_details(member: ArchiveMember) -> list[str]:
+def format_member_details(
+    member: ArchiveMember, *, found: Mapping[int, str] | None = None
+) -> list[str]:
     """``list --details`` block: one ``key: value`` line per field the member has.
 
     Fields the format does not record are left out rather than printed as ``-``, so
     the block shows what this archive actually stores. ``raw_name`` shows only when
     it is not the UTF-8 spelling of ``name``. Every value from the archive is escaped
     (:func:`format_field_value`); a diagnostic's message arrives escaped and is not
-    escaped again (see below).
+    escaped again (see below). A member salvage found has a ``found`` line naming how
+    (``found`` maps member ids to ``SalvageScanContext.method``).
     """
     fields: list[tuple[str, object]] = [
         ("name", member.name),
@@ -306,6 +330,8 @@ def format_member_details(member: ArchiveMember) -> list[str]:
         fields.append(("current", "no"))
     if member.is_sparse:
         fields.append(("sparse", "yes"))
+    if found and member.member_id in found:
+        fields.append(("found", f"by salvage ({found[member.member_id]})"))
     fields += [
         ("modified", _format_time_detail(member.modified)),
         ("accessed", _format_time_detail(member.accessed)),

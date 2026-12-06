@@ -20,6 +20,7 @@ from archivey.cli.format import format_format_label
 from archivey.cli.progress import ProgressCallback
 from archivey.cli.sources import is_remote, resolve_archive, shown_archive
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
+from archivey.diagnostics import OnDiagnostic
 from archivey.exceptions import StreamNotSeekableError
 
 # The one internal import in the CLI, allowlisted in tests/test_cli_uses_public_api.py:
@@ -180,6 +181,19 @@ def reject_empty_path(value: str, *, arg: str) -> None:
         )
 
 
+def refuse_salvage_without_seek(archive: str) -> None:
+    """Fail fast when ``--salvage`` meets an archive the CLI would read forward only:
+    ``-`` (stdin) or a path that can be read only once (:func:`is_read_once`), such as
+    a pipe. Salvage needs a file that can seek. A URL can: it is read with range
+    requests."""
+    if archive == "-" or (archive and not is_remote(archive) and is_read_once(archive)):
+        raise CliError(
+            "--salvage needs a file that can seek; save the input to a file first, "
+            "then pass that file",
+            code=EXIT_USAGE,
+        )
+
+
 @contextmanager
 def open_for_cli(
     archive: str | Path,
@@ -191,6 +205,7 @@ def open_for_cli(
     err: TextIO | None = None,
     format: ArchiveFormat | None = None,
     progress: ProgressCallback | None = None,
+    on_diagnostic: OnDiagnostic | None = None,
 ) -> Generator[ForwardArchiveReader, None, None]:
     """Open an archive, optionally wrapping the call in measurement for ``--track-io``.
 
@@ -201,7 +216,7 @@ def open_for_cli(
     when it cannot seek; for every other verb ``-`` is refused. ``format`` skips
     detection, as ``open_archive(format=)`` does. ``progress`` shows how far the
     archive's file is read (``open_archive(on_source_read=)``); it is closed when the
-    block ends.
+    block ends. ``on_diagnostic`` is ``open_archive(on_diagnostic=)``.
     """
     source: Any
     if archive == "-" and stdin is not None:
@@ -228,6 +243,7 @@ def open_for_cli(
                     config=config,
                     on_source_read=source_read(progress),
                     format=format,
+                    on_diagnostic=on_diagnostic,
                 ) as reader,
             ):
                 yield reader
@@ -243,6 +259,7 @@ def open_for_cli(
                 config=config,
                 on_source_read=source_read(progress),
                 format=format,
+                on_diagnostic=on_diagnostic,
             ) as reader:
                 yield reader
     finally:
@@ -266,6 +283,7 @@ def _open(
     config: ArchiveyConfig | None,
     on_source_read: OnSourceRead | None,
     format: ArchiveFormat | None,
+    on_diagnostic: OnDiagnostic | None = None,
 ) -> ForwardArchiveReader:
     try:
         return open_archive(
@@ -276,6 +294,7 @@ def _open(
             streaming=streaming,
             config=config,
             on_source_read=on_source_read,
+            on_diagnostic=on_diagnostic,
         )
     except StreamNotSeekableError as exc:
         shown = archive if isinstance(archive, (str, Path)) else "stdin"
