@@ -438,6 +438,8 @@ class ArchiveStreamImpl(ArchiveStream):
     # A backend's own check below the verifier, told to return failed chunks too
     # (``MemberStreamParts.return_failed``).
     _failed_hook: Callable[[], None] | None = None
+    # A size the inner reported to ``size``, kept for when it can no longer be asked.
+    _inner_known_size: int | None = None
 
     def __init__(
         self,
@@ -613,12 +615,21 @@ class ArchiveStreamImpl(ArchiveStream):
         """
         if self._size is not None:
             return self._size
-        if self._inner is None or self._inner_closed():
+        if self._inner_known_size is not None:
+            return self._inner_known_size
+        if self._inner is None:
             return None
+        if self._inner_closed():
+            # A closed inner still answers a size it already knows, with no I/O; one
+            # it would have to look up is ``None``, not an error.
+            try:
+                return self._inner_size_raw()
+            except Exception:  # noqa: BLE001 - a closed source: nothing to report
+                return None
         # ``try_get_size`` may read the source (an index scan), so this is a call on
         # the stream like ``read``: counted on a reader, inside this stream's
         # diagnostics scope, and its errors translated. On a closed reader it
-        # answers ``None`` and leaves the inner alone.
+        # answers what it learned before and leaves the inner alone.
         calls = self._calls
         if calls is None:
             return self._in_scope(self._inner_size)
@@ -631,17 +642,25 @@ class ArchiveStreamImpl(ArchiveStream):
             calls.exit_stream_call(entry)
 
     def _inner_size(self) -> int | None:
+        try:
+            size = self._inner_size_raw()
+        except Exception as e:  # noqa: BLE001 - re-raised via the translator
+            self._fail_unless_closed(e)
+        if size is not None:
+            # Kept, so a closed stream or reader still reports it (``size``).
+            self._inner_known_size = size
+        return size
+
+    def _inner_size_raw(self) -> int | None:
+        """The inner's ``try_get_size()`` (or ``size``), as an int or ``None``."""
         inner = self._inner
         if inner is None:
             return None
-        try:
-            try_get_size = getattr(inner, "try_get_size", None)
-            if callable(try_get_size):
-                result = try_get_size()
-            else:
-                result = getattr(inner, "size", None)
-        except Exception as e:  # noqa: BLE001 - re-raised via the translator
-            self._fail_unless_closed(e)
+        try_get_size = getattr(inner, "try_get_size", None)
+        if callable(try_get_size):
+            result = try_get_size()
+        else:
+            result = getattr(inner, "size", None)
         if isinstance(result, int) and not isinstance(result, bool):
             return result
         return None
@@ -706,7 +725,9 @@ class ArchiveStreamImpl(ArchiveStream):
             raise
         inner: BinaryIO | None = None
         with self._open_lock:
-            if not self._inner_closed():
+            # ``_close`` sets ``_closing`` and reads ``_inner`` under this lock, so
+            # either it sees this publish and closes the inner, or this sees it.
+            if not (self._closing or self._inner_closed()):
                 wrap = self._inner_wrap
                 inner = self._inner = opened if wrap is None else wrap(opened)
                 ratio = self._ratio
@@ -1763,8 +1784,13 @@ class ArchiveStreamImpl(ArchiveStream):
             with contextlib.suppress(Exception):
                 self._sync_member_level()
         # First: a read failing on another thread because this close is taking the
-        # inner down raises the closed-file error (``_fail_unless_closed``).
-        self._closing = True
+        # inner down raises the closed-file error (``_fail_unless_closed``). Under
+        # ``_open_lock``, with the read of ``_inner`` below it: a lazy open racing
+        # this close either published before (closed here) or sees ``_closing``.
+        # A half-built stream (``__init__`` raised) has no lock and no open to race.
+        with getattr(self, "_open_lock", None) or contextlib.nullcontext():
+            self._closing = True
+            inner = getattr(self, "_inner", None)
         # The finally ensures the wrapper is marked closed even when the inner close
         # raises (which is re-raised translated): a half-open wrapper would hand out
         # further reads on a dead stream, and a retried close() would fail again
@@ -1780,7 +1806,6 @@ class ArchiveStreamImpl(ArchiveStream):
             except Exception:  # noqa: BLE001 - an inner that cannot say cannot seek
                 self._seekable_hint = False
         try:
-            inner = self._inner
             verifier = self._verifier
             if inner is not None:
                 inner = self._data(inner)

@@ -1442,3 +1442,66 @@ def test_an_exact_size_read_over_a_bounded_inner_is_not_a_checksum_proof() -> No
     with _bz2_member_stream(data, seekable=False, bounded=True) as stream:
         assert stream.read(len(data)) == data
         assert stream.verified is Verification.LENGTH
+
+
+@pytest.mark.parametrize("query_while_open", [True, False])
+@pytest.mark.parametrize("codec", ["xz", "bz2"])
+def test_a_closed_stream_still_reports_a_size_it_knows(
+    codec: str, query_while_open: bool
+) -> None:
+    """Proof pass P1: ``size`` after ``close()`` gives the size learned while open
+    (a read to the end, or an earlier query), as before, without I/O."""
+    import bz2
+    import lzma
+
+    from archivey import open_stream
+
+    data = b"hello world" * 1000
+    packed = lzma.compress(data) if codec == "xz" else bz2.compress(data)
+    stream = open_stream(io.BytesIO(packed), seekable=True)
+    assert stream.read() == data
+    if query_while_open:
+        assert stream.size == len(data)
+    stream.close()
+    assert stream.size == len(data)
+
+
+def test_a_lazy_open_publishing_after_close_read_the_inner_is_closed() -> None:
+    """Proof pass P2: ``close()`` reads the inner and marks itself closing under the
+    open lock, so an open that publishes after that point (here inside close's
+    ``flush``, before ``closed`` is set) closes what it opened instead of reading."""
+    import threading
+
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+
+    entered, go = threading.Event(), threading.Event()
+    opened: list[io.BytesIO] = []
+    outcome: list[object] = []
+
+    def open_fn() -> io.BytesIO:
+        entered.set()
+        assert go.wait(5)
+        opened.append(io.BytesIO(b"data"))
+        return opened[0]
+
+    stream = ArchiveStreamImpl(open_fn, translate=lambda _e: None, lazy=True)
+
+    def reader() -> None:
+        try:
+            outcome.append(stream.read(1))
+        except ValueError as e:
+            outcome.append(e)
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    assert entered.wait(5)
+
+    def flush() -> None:
+        go.set()
+        thread.join(5)
+
+    stream.flush = flush  # type: ignore[method-assign]
+    stream.close()
+    thread.join(5)
+    assert isinstance(outcome[0], ValueError)
+    assert opened[0].closed
