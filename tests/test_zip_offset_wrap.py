@@ -355,7 +355,8 @@ def test_members_after_one_over_4_gib_keep_their_stored_offsets() -> None:
 def test_a_directory_out_of_file_order_below_4_gib_is_not_corrected() -> None:
     # An entry whose offset falls below the previous member's end in an archive with
     # nothing past 4 GiB: the corrected offset would be past the directory, so no
-    # header is read there and the stored offset stays.
+    # header is read there and the stored offset stays. The members list in data
+    # order.
     data = _small_reversed()
     reads: list[int] = []
 
@@ -374,7 +375,7 @@ def test_a_directory_out_of_file_order_below_4_gib_is_not_corrected() -> None:
     assert all(offset < len(data) for offset in reads)
     assert walk.findings == []
     with open_archive(io.BytesIO(data), format=ArchiveFormat.ZIP) as reader:
-        assert [reader.read(m) for m in reader.members()] == [b"bee", b"ay"]
+        assert [reader.read(m) for m in reader.members()] == [b"ay", b"bee"]
         assert _wraps(reader) == []
 
 

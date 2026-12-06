@@ -84,9 +84,9 @@ a file for some formats: a ZIP's symlinks and permissions, for example, arrive o
 [Reading from a pipe](formats.md#reading-from-a-pipe)
 
 **Pass an `ArchiveMember` to pick one copy of a repeated name.** An archive can hold several
-members with the same name. `get`, `open` and `read` with a name use the last one, which is the
-current version. `members()` lists every copy, and `is_current` is `True` only on the last.
-[Members with the same name](opening.md#members-with-the-same-name)
+members with the same name. `get`, `open` and `read` with a name use the current version, almost
+always the last one. `members()` lists every copy, and `is_current` is `True` only on the current
+one. [Members with the same name](opening.md#members-with-the-same-name)
 
 ## Extracting
 

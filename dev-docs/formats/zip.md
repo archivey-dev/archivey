@@ -191,13 +191,38 @@ Two things are ZIP-specific rather than general in the shared detector:
 
 archivey's own parser (`internal/backends/zip_parser.py`, ADR
 [0020](../decisions/0020-native-zip-reader.md)) finds the end record at open and walks
-the central directory (the CDH run) as members are listed. Open reads nothing else but
-the trailing-data scan, unless the tail search finds no end record: then open walks the
-local headers from the start (§1, and the "no end record" row below). Each listed member
-keeps a small locator (`_ZipLocator`: offsets, sizes, CRC, flags, method, and what its
-open needs), not the directory entry, so an entry's extra field is not kept alive.
-`reader.get()` and name lookup are satisfied from the listing with no further archive
-I/O.
+the central directory (the CDH run) when the members are first listed. Open reads
+nothing else but the trailing-data scan, unless the tail search finds no end record:
+then open walks the local headers from the start (§1, and the "no end record" row
+below). Each listed member keeps a small locator (`_ZipLocator`: offsets, sizes, CRC,
+flags, method, and what its open needs), not the directory entry, so an entry's extra
+field is not kept alive. `reader.get()` and name lookup are satisfied from the listing
+with no further archive I/O.
+
+**Members list in data order** (davi, 2026-12-03): the order of their local headers
+in the file, as a read from a pipe meets them (§2.2.2), in `members()`,
+`members_report()` and `stream_members()` alike. A member's id is its position in that
+order. Writers put the directory in data order, so for nearly every ZIP the two orders
+are the same; a directory in another order (a tool that rewrote it, a crafted archive)
+no longer decides the listing. It still decides which of two members with one name is
+current: the one it lists last, as `unzip` writes it and as the pipe decides once the
+directory arrives. The members are marked before the first is listed, so a streaming
+pass or extraction never writes the copy the directory supersedes, and a lookup by name
+returns the current copy. `MEMBER_NAME_DUPLICATE` follows the directory's order too, and
+so is reported once the last member is listed. Two entries over one local header keep
+the directory's order, and the members past a damaged directory (below) take their
+place among the others by offset. CAB sorts into data order too, when table order would
+decode a block twice.
+
+To list in data order the walk holds the directory's entries until it ends, and builds
+each member from its entry in offset order, freeing the entry as it goes. The text it
+holds (names, extra fields and comments) is weighed against
+`ListingLimits.max_metadata_bytes` as it arrives, as the pipe weighs the directory it
+holds: an extra field the listing does not keep still costs memory while it is held.
+The index pass stops at the same entry, so `member_count` is unknown after that stop
+whichever is read first, and the members before it keep the same bounds. When the walk
+stops early on a directory out of data order (a limit reached while the members are
+listed), a copy of a name the listing never kept supersedes none of the kept ones.
 
 The walk records each entry's local-header offset for the overlap guard (§4) and counts
 the entries for `member_count`. Every member open comes after that walk has ended: a
@@ -1335,8 +1360,9 @@ ours.
 | Choice | Why | Rejected |
 | --- | --- | --- |
 | A forward read goes past a local header whose signature alone is damaged, by its sizes, when the 4 bytes where its data ends are a ZIP signature that may follow a member, within 4 MiB (maintainer, 2026-11-07 and 2026-11-21; `salvage-step-2-zip`). Its read fails with `Bad magic number for file header` | A file read lists the member from the directory and fails its read on the signature, as `unzip` ("bad zipfile offset (local header sig)") and 7-Zip ("Headers Error") do. The pipe used to stop there, hold the rest of the stream within `_tail_bound` to find the later members at the directory's offsets, and end the pass in `CorruptionError` for the damaged one, so pipe and file differed and members past the bound were out of reach. Bit 3 on the damaged header or on the member before it (whose descriptor the walk accepts only with an intact signature after it), a header that fails the detector's checks, or data over 4 MiB keep the old path (maintainer, 2026-11-22: the spec names the data-descriptor limit; no code change) | Reading the damaged member's data and flagging it with `MEMBER_HEADER_DAMAGED`, as RAR and TAR do: a file read and both official tools refuse it, and the pipe must list and read what the file does |
+| List the members in data order, the order of their local headers, from a file as from a pipe; the directory still decides which copy of a name is current (davi, 2026-12-03) | A pipe can only list in data order, and a file read listed in directory order, so one archive listed two ways and its member ids differed between the reads. Data order is also the order a forward read of the data moves in. Holding the directory until the walk ends costs no peak memory for a normal ZIP (each entry is freed as its member is built), and its text is weighed against `max_metadata_bytes` | Directory order, as `unzip -l`, 7-Zip and stdlib list it: a pipe cannot list in that order without holding every member's data until the directory arrives |
 | Read method 20 as Zstandard, as 93 | APPNOTE 6.3.7 gave Zstandard id 20 and 6.3.8 deprecated it for 93; the member data is the same Zstandard stream, so an archive written with the old id reads instead of being refused. Both ids share the codec, its window limits and the password-confirmation rung | Refusing 20 as an unknown method |
-| archivey's own parser for the end record, central directory and local headers ([ADR 0020](../decisions/0020-native-zip-reader.md), superseding [0006](../decisions/0006-stdlib-zipfile.md)) | Zero-dependency still. Stdlib parsed the whole directory at open before `ListingLimits` saw a member, lost the archive over one damaged entry, varied by Python version and was reached through private names and exception text; the parser lists lazily, lists up to damage, and behaves the same everywhere | Stdlib `zipfile` (ADR 0006); `python-libarchive-c`, faster and broader at the cost of a native dependency |
+| archivey's own parser for the end record, central directory and local headers ([ADR 0020](../decisions/0020-native-zip-reader.md), superseding [0006](../decisions/0006-stdlib-zipfile.md)) | Zero-dependency still. Stdlib parsed the whole directory at open before `ListingLimits` saw a member, lost the archive over one damaged entry, varied by Python version and was reached through private names and exception text; the parser charges the limits as it reads the directory, lists up to damage, and behaves the same everywhere | Stdlib `zipfile` (ADR 0006); `python-libarchive-c`, faster and broader at the cost of a native dependency |
 | Under rapidgzip, check a DEFLATE member's end from the last point of rapidgzip's complete index (2026-10-24) | The check finds a cut stream and bytes after the last stream for the cost of the tail, where the index has a point before the end; where it has none (seen on the windows-latest CI runner) the check decodes from the start and costs what it did before. The complete index makes the result the same on every run on one machine, where the points a stream keeps as it reads depend on timing | A zlib decode from the start, which doubled a full read under rapidgzip (about 500 ms against 320 ms without it, 40 MiB member); a parallel zlib check of the stretches between resume points, prototyped at about 300 ms, which still costs as much as the read rapidgzip replaces |
 | Report bytes after the end record as `ARCHIVE_TRAILING_DATA` | DR-3: the TAR, 7z, RAR and ISO rule. 7-Zip warns on any tail; zero padding stays silent here as there | Ignoring the tail, as Info-ZIP `unzip` and stdlib do |
 | Refuse at open an end record declaring more entries than `max_members` | Every walk keeps an offset per entry for the overlap guard, so the count bounds memory in every mode (DR-15b); the directory must be 46 bytes per declared entry, so a wrong count field alone does not refuse a small archive | Charging only on `members()`, which left a streaming pass unbounded |
