@@ -146,7 +146,10 @@ from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
 )
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_callback,
+)
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
 from archivey.internal.streams.codecs.segmented import (
     SEGMENT_SPAN,
@@ -160,6 +163,7 @@ from archivey.internal.streams.codecs.segments import (
     segment_codec,
 )
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
+from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.resume import (
     ask_resume_offset,
     restarts_follow_decoding,
@@ -167,7 +171,6 @@ from archivey.internal.streams.resume import (
 from archivey.internal.streams.streamtools import (
     HandleLock,
     LockedStream,
-    ReadAheadStream,
     ReadOnlyIOStream,
     SharedView,
     SparseStream,
@@ -274,7 +277,7 @@ _SEGMENT_BYTES = 32 << 10
 _AMBIGUOUS_FIELDS_NAMED = 3
 
 # How many followed damaged headers the end-of-pass error names; the rest it counts
-# (the same limit as rar.parser._NAMED_DAMAGES).
+# (the same limit as rar.headers._NAMED_DAMAGES).
 _NAMED_DAMAGES = 4
 
 # GNU tar's incremental dumps store a directory as a ``D`` (dumpdir) entry, whose data
@@ -773,7 +776,7 @@ class _Gap:
 
 @dataclass
 class _SalvageWalk:
-    """One walk's salvage mode (``open_archive(salvage=True)``): where the default
+    """One walk's salvage mode (``ArchiveyConfig(salvage=...)``): where the default
     walk ended, and what the searches past it have found.
 
     ``default_end`` is the end the walk would stop on without salvage, with the last
@@ -1550,7 +1553,7 @@ class TarReader(BaseArchiveReader):
         self._verify_tar_eof(walker, entry, last_member=last_member, member_count=index)
         self._raise_members_the_codec_checked()
 
-    # Salvage (open_archive(salvage=True)) --------------------------------------------
+    # Salvage (ArchiveyConfig(salvage=...)) --------------------------------------------
 
     @property
     def _salvage_layer(self) -> str:
@@ -3668,6 +3671,7 @@ class TarReader(BaseArchiveReader):
                 span.sparse.lengths,
                 span.size,
                 draw_hole=self._hole_drawer(),
+                raise_now=from_callers_source,
             )
         if self._streaming:
             assert self._handle_lock is not None

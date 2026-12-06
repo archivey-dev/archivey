@@ -22,13 +22,14 @@ ENV = {
     "ROUND": "2",
     "MAX_ROUNDS": "5",
     "PASS": "",
+    "HEAD_SHA": "b153c4cd7f0e2a5b9c3d1e8f6a4b2c0d9e7f5a3b",
 }
 
 
 def test_an_ordinary_round_fills_every_placeholder() -> None:
     text, rnd, final = prompt.render(ENV)
     assert (rnd, final) == (2, False)
-    for name in ("PR", "REPOSITORY", "ROUND", "MAX_ROUNDS", "PASS"):
+    for name in ("PR", "REPOSITORY", "ROUND", "MAX_ROUNDS", "PASS", "HEAD_SHA"):
         assert "{" + name + "}" not in text
     assert "archivey-dev/archivey" in text
     assert "Opus" not in text
@@ -78,3 +79,12 @@ def test_the_prompt_keeps_subagents_in_the_foreground() -> None:
     assert "`run_in_background: false`" in text
     assert "Never end a turn to wait for a subagent" in text
     assert "on every subagent call" in text
+
+
+def test_the_prompt_pins_the_commit_the_round_checked_out() -> None:
+    # The round records this commit, and the close compares the live head with it. A
+    # reviewer that read a later push instead would approve a commit the round does
+    # not name (#1930, round 4).
+    text, _, _ = prompt.render(ENV)
+    assert f"Review commit `{ENV['HEAD_SHA']}`" in text
+    assert "`commit_id`" in text

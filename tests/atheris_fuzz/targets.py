@@ -30,7 +30,7 @@ from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
 )
 from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
-from archivey.internal.backends.zip_detect import validate_zip_local_header
+from archivey.internal.backends.zip.detect import validate_zip_local_header
 from archivey.internal.config import StreamConfig
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.password import _PasswordCandidates

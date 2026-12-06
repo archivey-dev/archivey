@@ -117,10 +117,10 @@ data:
 
 | Format | Files | Tier |
 | --- | --- | --- |
-| ZIP | `zip_parser.py` (structure), `zip_reader.py` (seekable), `zip_local_walk.py` + `zip_forward_reader.py` (front to back, for pipes), `zipcrypto.py`, `zip_aes.py`, `zip_detect.py` | internal |
+| ZIP | `zip/parser.py` (structure), `zip/reader.py` (seekable), `zip/local_walk.py` + `zip/forward_reader.py` (front to back, for pipes), `zip/zipcrypto.py`, `zip/aes.py`, `zip/detect.py` | internal |
 | TAR | `tar_parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar_reader.py` | internal |
 | 7z | `sevenzip/parser.py`, `sevenzip/pipeline.py` (the coder graph), `sevenzip/reader.py`, `sevenzip/methods.py`, `sevenzip/aes.py`, `sevenzip/detect.py` | internal |
-| RAR | `rar/parser.py` (all metadata, RAR 1.5 to 5), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
+| RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/diagnostics.py` (the reader's diagnostic emitters), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
 | Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec | internal |
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
 | DMG | `udif.py`: recognized so detection can name it, then refused | internal |
@@ -134,7 +134,7 @@ tier is written against the same small interface an outside plugin uses, and arc
 adapter does the rest.
 
 The largest files are the formats with the most history and the most variants:
-`rar/reader.py` (~5,900 lines) and `rar/parser.py` (~4,300), `zip_reader.py` (~4,700)
+`rar/reader.py` (~7,500 lines), `zip/reader.py` (~4,700)
 plus the forward reader (~2,700), `iso_reader.py` (~2,900), `sevenzip/reader.py`
 (~2,300). Size here usually means corner cases with a test each, not tangled design.
 
@@ -153,13 +153,15 @@ streams/
 ├── crypto.py               AES stages (needs the `cryptography` package)
 ├── counting.py             byte and seek counters (cost receipts, benchmarks)
 ├── respawn.py              a seekable view over a stream that only reads forward
+├── readahead.py            a read buffer that keeps the full-count rule and holds an
+│                           error for one read
 ├── child_process.py        starting and ending decoder child processes
 ├── codecs/                 one module per codec, its decoder beside it, the registry,
 │                           the rapidgzip accelerator, the child-process workers
 └── streamtools/            generic BinaryIO plumbing, no archive knowledge:
                             slice.py (bounded views), shared.py (several views over one
                             handle), locked.py, solid.py (one decoded stream cut into
-                            consecutive members), sparse.py, binaryio.py, readahead.py
+                            consecutive members), sparse.py, binaryio.py
 ```
 
 `streamtools/` raises only standard-library exceptions and knows nothing about archives,

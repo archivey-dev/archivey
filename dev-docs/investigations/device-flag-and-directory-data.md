@@ -125,7 +125,7 @@ stream-less FIFO entry as an empty regular file.
 
 Paths are under `src/archivey/`; lines as of `a5aba3e`.
 
-- Type: `internal/backends/zip_reader.py:999-1002`,
+- Type: `internal/backends/zip/reader.py:999-1002`,
   `internal/backends/sevenzip/reader.py:849-861`,
   `internal/backends/rar/reader.py:2850-2857`,
   `internal/backends/tar_reader.py:455-465`,
@@ -135,7 +135,7 @@ Paths are under `src/archivey/`; lines as of `a5aba3e`.
   in the universal filter: `internal/filters.py:320-324`; the writer treats it as
   unreachable: `internal/extraction.py:1826-1831`.
 - The file-type bits are dropped: `ArchiveMember.mode` is `S_IMODE` only
-  (`types.py:677-678`; `internal/backends/zip_reader.py:975`,
+  (`types.py:677-678`; `internal/backends/zip/reader.py:975`,
   `internal/backends/sevenzip/reader.py:735`, `internal/backends/rar/reader.py:2602`,
   `internal/backends/tar_reader.py:1525`, `internal/backends/iso_reader.py:1656`). The
   only format that keeps *which* special type is TAR, through `extra["tar.type"]`,

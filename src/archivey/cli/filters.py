@@ -40,7 +40,7 @@ def _compile(
             predicates.append(match_glob(pattern, with_contents=True))
         except ArchiveyUsageError as exc:
             # match_glob's own reason, so the message names only what is wrong here.
-            reason = exc.message.removeprefix("match_glob(): ")
+            reason = exc.raw_message.removeprefix("match_glob(): ")
             raise CliError(
                 f"invalid member pattern: {reason}", code=EXIT_USAGE
             ) from None
@@ -172,7 +172,7 @@ def _warn_unmatched_includes(
     err: TextIO,
     dest_hint: bool = False,
 ) -> None:
-    """Print stderr warnings for unmatched include patterns (cli-product P2 / Q3).
+    """Print stderr warnings for unmatched include patterns.
 
     When ``dest_hint`` is true and there is exactly one unmatched pattern that
     names an existing directory or ends with ``/``, append a ``-d`` suggestion

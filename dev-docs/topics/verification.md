@@ -279,7 +279,7 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
 - **ZIP streaming passes.** A pass that decodes a member to find the next header (a
   bit-3 member with a data descriptor) raises it as a read would: `CHECKSUM` when the CRC
   or the AES code covered every byte, else `LENGTH`, and never past a ceiling that an
-  unproved key holds lower (`zip_forward_reader.py`).
+  unproved key holds lower (`zip/forward_reader.py`).
 
 ### 2.6 What seeks do
 
@@ -528,7 +528,7 @@ Only the rulings that shape behavior. Naming and wording are not listed.
   `reader.py` (`ArchiveStream.verify`), `internal/base_reader.py` (`verify_all`),
   `internal/backends/sevenzip/reader.py` (folder CRC and key proof),
   `internal/backends/tar_reader.py` and `internal/format_adapter.py` (compressed
-  container checksums), `internal/backends/zip_forward_reader.py` (streaming pass),
+  container checksums), `internal/backends/zip/forward_reader.py` (streaming pass),
   `internal/password_confirm.py` (the password watch).
 - Archived OpenSpec changes: `openspec/changes/archive/2026-11-03-verification-level/`
   and `2026-11-03-verification-level-redesign/` (design Decision 6 holds the full

@@ -77,7 +77,9 @@ Nothing reads them: the rounds are counted from the closing comments below, beca
 status label that steered the rounds is what went wrong with the `loop:round-N` labels
 this replaced. A round that did not finish or did not run leaves the label as it was.
 A label left on after later pushes is stale; the closing comment names the commit that
-was reviewed. `OUTCOME_LABELS` in the gate holds the mapping.
+was reviewed. That commit is the head when the run starts, not when the label went on: a
+round queued behind another can start minutes later, and the prompt pins the reviewer to
+the commit the run checked out (#1930). `OUTCOME_LABELS` in the gate holds the mapping.
 
 **Approvals are labels, and a required status reads them.** An approving round also
 puts `ok:opus` on, and any other finished round takes it off (`APPROVAL_LABEL` in the
@@ -373,17 +375,21 @@ for the whole queue, or nothing for the next one. `$cold-review all`, run on a s
 where the app can schedule a prompt, works through the labelled pull requests with
 nobody choosing them.
 
-**Rechecks come back to the same conversation.** After posting, the conversation runs
-`batch_cold_review.py codex --status <PR>` (`ready`, `wait` or `stop`) and, unless it
-says `stop`, schedules an hourly follow-up in itself: a thread automation in the Codex
-app or on ChatGPT web, the `schedule` tool (`/schedule`) in Antigravity. Each follow-up
+**Rechecks come back to the same conversation where the app allows it.** After posting,
+the conversation runs `batch_cold_review.py codex --status <PR>` (`ready`, `wait` or
+`stop`) and, unless it says `stop`, schedules an hourly follow-up in itself: a task
+inside the chat in the Codex app or on ChatGPT web, the `schedule` tool (`/schedule`)
+in Antigravity. Some Codex sessions cannot attach a task to the current chat
+(openai/codex issue 28650); Codex then makes a standalone scheduled task with the same
+prompt, which starts a new chat each hour. That works because the script hands any
+conversation the model's earlier findings and the commit it last read. Each follow-up
 runs `--status` again and rechecks when the ready label is back, through
 `--next --only-ready`, which checks again before it checks anything out. Both apply the
 dashboard's rule, with the same clock (the loop's closing comment) and waiting while
 either time is missing: for a recheck, the latest Opus round approved after the model's
 review, and the label went on after that approval. It stops watching on `stop` (merged,
 closed, approved, sweep or waiver label, no longer deep, or three rounds spent) or after
-three days of `wait`. The Codex CLI and IDE extension cannot schedule a follow-up; there
+three days of `wait`. The Codex CLI and IDE extension cannot schedule anything; there
 the recheck runs by number later. Codex's GitHub event triggers are not used: they start
 a new conversation per event, and run only on ChatGPT web and mobile.
 

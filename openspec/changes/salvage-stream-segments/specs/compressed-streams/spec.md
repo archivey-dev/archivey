@@ -4,7 +4,7 @@
 
 ### Requirement: Salvage mode splits a damaged compressed stream into segments
 
-With `salvage=True`, a compressed stream whose decode raises a damage error at one of
+In salvage mode, a compressed stream whose decode raises a damage error at one of
 its units (a bzip2 block, an xz block or stream, a gzip, BGZF, mgzip or lzip member, a
 zstd frame, an LZ4 frame or independent block) SHALL go on at the next unit that passes.
 A **segment** SHALL be a run of units that decode one after the other with no lost bytes
@@ -41,13 +41,13 @@ NOT count as a failed candidate.
 
 | Case | Expected |
 | --- | --- |
-| Intact multi-block `.tar.bz2`, `salvage=True` | One segment; same bytes as the default |
+| Intact multi-block `.tar.bz2`, salvage on | One segment; same bytes as the default |
 | `.tar.bz2` with a 4 KiB zeroed region | Segment 1 ends before the damaged block; segment 2 starts at the next block whose CRC passes |
 | False bzip2 block magic inside a block's data, after damage | Its trial decode fails; the search goes on at the next bit |
 | BGZF whose failed member's BSIZE points at a damaged member header | The jump is dropped; the search runs from the byte after the failed member's start |
 | A damaged gzip member in a concatenated `.gz`, its end not corroborated | It claims nothing; the next member header inside its bytes is found |
 | Single-block `.xz`, single-frame `.zst` or single-member `.gz`, damaged | No later segment; reads as the default |
-| `salvage=False` | No segment driver runs |
+| salvage off | No segment driver runs |
 | Crafted `.bz2` of many small high-ratio blocks whose CRCs fail | The trials' output adds up; the listing stops at `max_decoded_bytes` and the error names it |
 
 ### Requirement: Each codec restarts at its own units, by its own checks
@@ -142,14 +142,14 @@ codec's input.
 
 ### Requirement: Salvage finds a compressed stream whose start is lost
 
-With `salvage=True`, when detection finds no format and `format=` or the source name's
+In salvage mode, when detection finds no format and `format=` or the source name's
 extension names a codec of this requirement's list, the codec's finder SHALL run from
 offset 0. Segment 1 SHALL hold no bytes; `ARCHIVE_REGION_SKIPPED` SHALL cover the bytes
 before the first unit found, and every later segment's offset SHALL be unknown. When no
 unit is found, the open SHALL raise as it does without salvage.
 
 When detection finds the codec but its first unit is damaged, the open probe and the
-first step of a container walk SHALL NOT raise with `salvage=True`: segment 1 SHALL hold
+first step of a container walk SHALL NOT raise in salvage mode: segment 1 SHALL hold
 what the default hands out before the damage, and the segment search SHALL start after
 the failed unit's start.
 
@@ -161,4 +161,4 @@ the failed unit's start.
 | `.xz` with its first 4 KiB deleted | `data.segment-0002` and later members |
 | Same file renamed `.bin`, no `format=` | Raises as today |
 | `.bz2` whose first block is damaged, magic intact | Opens; `data` holds no bytes; `data.segment-0002` from the next block |
-| The same, `salvage=False` | Raises at open as today |
+| The same, salvage off | Raises at open as today |

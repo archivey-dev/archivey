@@ -52,7 +52,7 @@ suffix or a backend class name.
 
 ```markdown
 🔴 [blocking] "ArchiveMember now carries a sevenzip_parser struct — map it to public fields"
-🟡 [important] "Extraction path contains ZIP-specific logic — move it to zip_reader"
+🟡 [important] "Extraction path contains ZIP-specific logic — move it to zip/reader.py"
 🟡 [important] "Codec hard-coded in the backend — register it in streams/codecs/"
 💡 [suggestion] "Gate the optional import behind the backend's availability check"
 ```

@@ -22,12 +22,9 @@ from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_arch
 from archivey.diagnostics import MemberHeaderRecordContext
 from archivey.exceptions import DiagnosticRaisedError, TruncatedError
 from archivey.internal.backends.rar import unrar as rar_unrar
-from archivey.internal.backends.rar.parser import (
-    _MAX_DAMAGED_SERVICE_HEADERS,
-    _MAX_SKIPPED_HEADER_RECORDS,
-    load_vint,
-    parse_rar_archive,
-)
+from archivey.internal.backends.rar.headers import _MAX_DAMAGED_SERVICE_HEADERS
+from archivey.internal.backends.rar.parser import parse_rar_archive
+from archivey.internal.backends.rar.rar5 import _MAX_SKIPPED_HEADER_RECORDS, load_vint
 from archivey.internal.streams import verify
 from archivey.types import HashAlgorithm, MemberType
 from tests.atheris_fuzz.crc_fixup import fixup_rar_header_crcs
@@ -1027,16 +1024,16 @@ def test_a_cut_short_quick_open_header_is_not_parsed_as_a_member_table(
     if not corpus.is_file():
         pytest.skip("missing corpus large.rar")
 
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import rar5 as rar_rar5
 
     calls: list[object] = []
-    original = rar_parser._parse_rar5_qo_payload
+    original = rar_rar5._parse_rar5_qo_payload
 
     def wrapping(*args: object, **kwargs: object) -> object:
         calls.append(None)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(rar_parser, "_parse_rar5_qo_payload", wrapping)
+    monkeypatch.setattr(rar_rar5, "_parse_rar5_qo_payload", wrapping)
 
     with open_archive(corpus) as archive:
         undamaged = [m.name for m in archive.members()]

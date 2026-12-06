@@ -32,15 +32,15 @@ from pathlib import Path
 from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.crypto import RarKdfCache
+from archivey.internal.backends.rar.headers import (
     RAR5_ID,
     RAR_ID,
     RarArchive,
-    RarKdfCache,
     RarMemberInfo,
-    _parse_rar3_ext_time,
-    load_vint,
 )
+from archivey.internal.backends.rar.rar3 import _parse_rar3_ext_time
+from archivey.internal.backends.rar.rar5 import load_vint
 from archivey.internal.excluded_libraries import OptionalLibrary
 from archivey.internal.streams.crypto import AesParams, open_aes_decrypt_stage
 

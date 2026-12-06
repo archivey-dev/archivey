@@ -6,27 +6,31 @@ import dataclasses
 import hashlib
 import hmac
 import io
+import lzma
 import os
 import random
 import struct
 import subprocess
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
 
 from archivey import open_archive
-from archivey.config import AcceleratorMode, ArchiveyConfig
+from archivey.config import AcceleratorMode, ArchiveyConfig, DecoderLimits
 from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
     PackageNotInstalledError,
+    ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import zip_aes
-from archivey.internal.backends.zip_aes import (
+from archivey.internal.backends.zip import aes as zip_aes
+from archivey.internal.backends.zip.aes import (
     ExtraField,
+    WinZipAesCodecEnd,
     WinZipAesDecryptStream,
     WinZipAesForwardStream,
     WinZipAesInfo,
@@ -303,6 +307,81 @@ def test_aes_stage_read_none_reads_to_the_hmac() -> None:
         stream.read(None)
 
 
+@pytest.mark.parametrize("tamper", [False, True])
+@requires("cryptography")
+def test_aes_stage_deferred_verdict_checks_only_when_asked(tamper: bool) -> None:
+    """A stage whose verdict is deferred never checks the HMAC on a read; its
+    ``authenticate()`` does, part way through too, and the reads go on from where
+    they were."""
+    # Over one 64 KiB pull, so ``authenticate()`` runs with ciphertext unread.
+    payload = random.Random(5).randbytes(150_000)
+    data = _build_aes_zip(
+        payload=payload,
+        password=_PASSWORD,
+        vendor_version=2,
+        strength=3,
+        method=zipfile.ZIP_STORED,
+        tamper_hmac=tamper,
+    )
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        info = zf.infolist()[0]
+        aes = parse_winzip_aes_extra(info.extra)
+        assert aes is not None
+        (name_len, extra_len) = struct.unpack_from("<HH", data, info.header_offset + 26)
+        start = info.header_offset + 30 + name_len + extra_len
+    raw = io.BytesIO(data[start : start + info.compress_size])
+    stage = open_winzip_aes_member(
+        raw, aes=aes, password=_PASSWORD, compress_size=info.compress_size
+    )
+    assert isinstance(stage, WinZipAesDecryptStream)
+    stage.defer_verdict()
+    head = stage.read(7)
+    for _ in range(2):  # a mismatch raises again
+        if tamper:
+            with raises_corruption_not_truncation(match="HMAC"):
+                stage.authenticate()
+        else:
+            stage.authenticate()
+    if not tamper:
+        assert head + stage.read() + stage.read() == payload
+
+
+def _seekable_aes_stage(payload: bytes) -> WinZipAesDecryptStream:
+    data = _build_aes_zip(
+        payload=payload,
+        password=_PASSWORD,
+        vendor_version=2,
+        strength=3,
+        method=zipfile.ZIP_STORED,
+    )
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        info = zf.infolist()[0]
+        aes = parse_winzip_aes_extra(info.extra)
+        assert aes is not None
+        (name_len, extra_len) = struct.unpack_from("<HH", data, info.header_offset + 26)
+        start = info.header_offset + 30 + name_len + extra_len
+    raw = io.BytesIO(data[start : start + info.compress_size])
+    stage = open_winzip_aes_member(
+        raw, aes=aes, password=_PASSWORD, compress_size=info.compress_size
+    )
+    assert isinstance(stage, WinZipAesDecryptStream)
+    return stage
+
+
+@requires("cryptography")
+def test_aes_stage_deferred_verdict_after_a_seek_back_reads_the_mac() -> None:
+    """A deferred stage read to its end, then seeked back, still finds its MAC:
+    ``authenticate()`` must not take ciphertext at the read position for it."""
+    payload = random.Random(6).randbytes(150_000)
+    stage = _seekable_aes_stage(payload)
+    stage.defer_verdict()
+    assert stage.read() == payload  # every byte hashed, no verdict yet
+    stage.seek(0)
+    head = stage.read(7)
+    stage.authenticate()
+    assert head + stage.read() == payload
+
+
 @pytest.mark.parametrize("mode", [AcceleratorMode.AUTO, AcceleratorMode.ON])
 @pytest.mark.parametrize("passwords", [[_PASSWORD], [b"other", _PASSWORD]])
 @requires("cryptography", "rapidgzip")
@@ -383,6 +462,55 @@ def test_aes_tampered_hmac_partial_read_then_close_is_quiet(method: int) -> None
     ):
         assert len(stream.read(16)) == 16
         stream.close()  # must not raise CorruptionError
+
+
+@pytest.mark.parametrize("seekable_members", [False, True])
+@requires("cryptography")
+def test_aes_codec_member_gets_its_hmac_verdict_on_the_completing_read(
+    seekable_members: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A codec reads ahead: here it takes the whole ciphertext to answer the first
+    read. The HMAC verdict still comes from the read that completes the member (ADR
+    0014): a first read returns bytes, a partial read then ``close()`` is quiet, and
+    the tag is compared once, at the end."""
+    payload = b"data-" * 8192
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.OFF)
+    comparisons: list[int] = []
+    real_compare = hmac.compare_digest
+
+    def counting_compare(left: bytes, right: bytes) -> bool:
+        if len(left) == len(right) == 10:
+            comparisons.append(1)
+        return real_compare(left, right)
+
+    monkeypatch.setattr(hmac, "compare_digest", counting_compare)
+    for tamper in (False, True):
+        data = _build_aes_zip(
+            payload=payload,
+            password=_PASSWORD,
+            vendor_version=2,
+            strength=3,
+            method=zipfile.ZIP_DEFLATED,
+            tamper_hmac=tamper,
+        )
+        with open_archive(
+            io.BytesIO(data),
+            password=_PASSWORD,
+            seekable_members=seekable_members,
+            config=config,
+        ) as ar:
+            with ar.open("secret.txt") as stream:
+                assert stream.read(16) == payload[:16]
+            comparisons.clear()
+            with ar.open("secret.txt") as stream:
+                assert stream.read(1) == payload[:1]
+                assert comparisons == []
+                if tamper:
+                    with pytest.raises(CorruptionError, match="HMAC mismatch"):
+                        stream.read()
+                else:
+                    assert stream.read() == payload[1:]
+            assert comparisons == [1]
 
 
 class _CloseCounter(io.BytesIO):
@@ -563,7 +691,7 @@ def _minimal_aes_zip_bytes(body: bytes | None = None) -> bytes:
 
 def test_aes_without_crypto_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     data = _minimal_aes_zip_bytes()
-    import archivey.internal.backends.zip_aes as zip_aes_module
+    import archivey.internal.backends.zip.aes as zip_aes_module
 
     monkeypatch.setattr(zip_aes_module, "_crypto_available", lambda: False)
     with open_archive(io.BytesIO(data), password=_PASSWORD) as ar:
@@ -584,7 +712,7 @@ def test_aes_header_too_short_is_corruption_without_crypto(
     No library can read a member whose declared size cannot hold salt, verification
     value and HMAC, so the missing package is not the reason it fails (DR-5).
     """
-    import archivey.internal.backends.zip_aes as zip_aes_module
+    import archivey.internal.backends.zip.aes as zip_aes_module
 
     monkeypatch.setattr(zip_aes_module, "_crypto_available", lambda: False)
     data = _minimal_aes_zip_bytes(body=b"\0" * 5)
@@ -662,7 +790,7 @@ def test_aes_stream_guard_runs_before_the_cryptography_import(
     """
     import sys
 
-    import archivey.internal.backends.zip_aes as zip_aes_module
+    import archivey.internal.backends.zip.aes as zip_aes_module
 
     monkeypatch.setattr(zip_aes_module, "_crypto_available", lambda: False)
     monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.ciphers", None)
@@ -684,7 +812,7 @@ def _collide_pw_verify(monkeypatch: pytest.MonkeyPatch) -> None:
     A real collision takes ~65 000 PBKDF2 runs to find, so the test forges one: the
     reader's cheap check then admits a wrong password, as it does for 1 in 65 536.
     """
-    from archivey.internal.backends import zip_aes
+    from archivey.internal.backends.zip import aes as zip_aes
 
     original = zip_aes.derive_winzip_aes_keys
 
@@ -1220,3 +1348,176 @@ def test_aes_record_differences_compares_every_record_field() -> None:
     missing = zip_aes.aes_record_differences(None, central)
     assert missing == ["the local header holds no valid WinZip AES record"]
     assert zip_aes.local_first(missing) == ""
+
+
+def _cut_deflate(payload: bytes) -> bytes:
+    # A raw deflate stream missing its last 20 bytes, cut before encryption: the
+    # ciphertext and its MAC are whole.
+    return zlib.compress(payload)[2:-4][:-20]
+
+
+@pytest.mark.parametrize("rapidgzip", [AcceleratorMode.OFF, AcceleratorMode.ON])
+@pytest.mark.parametrize(
+    "passwords", [[_PASSWORD], [b"other", _PASSWORD]], ids=["one", "list"]
+)
+@requires("cryptography")
+def test_an_aes_hmac_mismatch_wins_over_the_codec_ending_in_an_error(
+    rapidgzip: AcceleratorMode, passwords: list[bytes]
+) -> None:
+    """A codec that raises at its end (a deflate stream cut short inside a whole
+    ciphertext) still gets the HMAC verdict first: a tampered member is
+    ``CorruptionError``, not the codec's ``TruncatedError``, whatever the accelerator."""
+    if rapidgzip is AcceleratorMode.ON:
+        pytest.importorskip("rapidgzip")
+    data = build_aes_zip(
+        [(b"m", b"data-" * 8192)],
+        password=_PASSWORD,
+        method=8,
+        encode=_cut_deflate,
+        tamper_hmac=True,
+    )
+    password = passwords[0] if len(passwords) == 1 else passwords
+    config = ArchiveyConfig(use_rapidgzip=rapidgzip)
+    with (
+        open_archive(io.BytesIO(data), password=password, config=config) as ar,
+        raises_corruption_not_truncation(),
+        ar.open("m") as stream,
+    ):
+        stream.read()
+
+
+def _xz_big_dictionary(payload: bytes) -> bytes:
+    # An XZ stream whose 8 MiB dictionary (the default preset's) a small
+    # ``max_decoder_memory`` refuses. No filter chain: PyPy's ``lzma`` cannot take one.
+    return lzma.compress(payload, format=lzma.FORMAT_XZ)
+
+
+@pytest.mark.parametrize("tamper", [False, True], ids=["intact", "tampered"])
+@requires("cryptography")
+def test_a_codec_resource_limit_under_aes_is_not_replaced_by_the_hmac(
+    tamper: bool,
+) -> None:
+    """A codec refused by a resource limit raises ``ResourceLimitError`` whatever the
+    HMAC: only a codec's damage finding gives way to an HMAC mismatch."""
+    data = build_aes_zip(
+        [(b"m", b"x" * 1000)],
+        password=_PASSWORD,
+        method=95,
+        encode=_xz_big_dictionary,
+        tamper_hmac=tamper,
+    )
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=1 << 20))
+    with (
+        open_archive(io.BytesIO(data), password=_PASSWORD, config=config) as ar,
+        pytest.raises(ResourceLimitError),
+        ar.open("m") as stream,
+    ):
+        stream.read(16)
+
+
+class _RaisesOnRead(io.RawIOBase):
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        raise self._error
+
+
+@requires("cryptography")
+def test_a_codec_resource_limit_under_aes_reads_no_more_ciphertext() -> None:
+    """A codec error that is not damage leaves the ciphertext unread: the HMAC check
+    is not run for it."""
+    stage = _ctr_stream(random.Random(7).randbytes(300_000), tamper_mac=True)
+    end = WinZipAesCodecEnd(_RaisesOnRead(ResourceLimitError("cap")), stage)
+    with pytest.raises(ResourceLimitError):
+        end.read(16)
+    assert stage._source.tell() == 0
+
+
+@pytest.mark.parametrize("payload", [b"", b"a"], ids=["empty", "one-byte"])
+@requires("cryptography", "rapidgzip")
+def test_a_codec_prefix_peek_at_open_gives_no_hmac_verdict(payload: bytes) -> None:
+    """A codec that peeks at the start of a tiny AES member at open reaches the
+    ciphertext end; the HMAC verdict still waits for the read."""
+    data = _build_aes_zip(
+        payload=payload,
+        password=_PASSWORD,
+        vendor_version=2,
+        strength=3,
+        method=zipfile.ZIP_DEFLATED,
+        tamper_hmac=True,
+    )
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
+    with open_archive(io.BytesIO(data), password=_PASSWORD, config=config) as ar:
+        stream = ar.open("secret.txt")  # no verdict here
+        with stream, raises_corruption_not_truncation(match="HMAC"):
+            stream.read()
+
+
+class _Unseekable(io.RawIOBase):
+    def __init__(self, data: bytes) -> None:
+        self._inner = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:  # type: ignore[override]
+        return self._inner.readinto(buffer)
+
+
+@pytest.mark.parametrize("tamper", [False, True], ids=["intact", "tampered"])
+@requires("cryptography")
+def test_a_deferred_stage_over_an_unseekable_source_authenticates(
+    tamper: bool,
+) -> None:
+    """``authenticate()`` part way through a stage on a source that cannot seek reads
+    the rest of the ciphertext forward, then the MAC."""
+    stage = _ctr_stream(random.Random(8).randbytes(150_000), tamper_mac=tamper)
+    stage._source = _Unseekable(stage._source.getvalue())  # pyright: ignore
+    stage._origin = 0
+    stage.defer_verdict()
+    stage.read(10)
+    for _ in range(2):  # a mismatch raises again
+        if tamper:
+            with raises_corruption_not_truncation(match="HMAC"):
+                stage.authenticate()
+        else:
+            stage.authenticate()
+
+
+def _xz_reserved_block_flag(payload: bytes) -> bytes:
+    # An XZ stream whose block header sets a reserved flag bit, its CRC fixed up:
+    # liblzma refuses it as an unsupported option, a finding about the bytes.
+    x = bytearray(lzma.compress(payload, format=lzma.FORMAT_XZ))
+    x[13] |= 0x08
+    hsize = (x[12] + 1) * 4
+    struct.pack_into("<I", x, 12 + hsize - 4, zlib.crc32(x[12 : 12 + hsize - 4]))
+    return bytes(x)
+
+
+@pytest.mark.parametrize(
+    "passwords", [[_PASSWORD], [b"other", _PASSWORD]], ids=["one", "list"]
+)
+@requires("cryptography")
+def test_an_aes_hmac_mismatch_wins_over_a_codec_unsupported_feature(
+    passwords: list[bytes],
+) -> None:
+    """A codec's unsupported-feature finding comes from the bytes it decoded, so an
+    HMAC mismatch replaces it as it replaces a damage finding."""
+    data = build_aes_zip(
+        [(b"m", b"x" * 1000)],
+        password=_PASSWORD,
+        method=95,
+        encode=_xz_reserved_block_flag,
+        tamper_hmac=True,
+    )
+    password = passwords[0] if len(passwords) == 1 else passwords
+    with (
+        open_archive(io.BytesIO(data), password=password) as ar,
+        raises_corruption_not_truncation(),
+        ar.open("m") as stream,
+    ):
+        stream.read(16)

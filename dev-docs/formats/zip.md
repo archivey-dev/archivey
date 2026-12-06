@@ -142,9 +142,10 @@ check can validate the way a local header can, and the survey in
 [`topics/prefixed-archives.md`](../topics/prefixed-archives.md) §4 found every `PK\x05\x06`
 match in a binary to be a string constant parsing to nonsense.
 
-A local-header hit is confirmed by `validate_zip_local_header` (`internal/backends/zip_detect.py`)
-before it is reported: version-needed in range, no reserved general-purpose bits, a known
-method id, a non-empty name, and name+extra within the source.
+A local-header hit is confirmed by `validate_zip_local_header`
+(`internal/backends/zip/detect.py`) before it is reported: version-needed in range, no
+reserved general-purpose bits, a known method id, a non-empty name, and name+extra
+within the source.
 
 **The first of those does nearly all the work.** `PK\x03\x04` occurs 148 times across
 3 332 ELF and PE files under `/usr/bin`, `/usr/lib`, `/usr/local` and `/opt`, and the
@@ -189,15 +190,40 @@ Two things are ZIP-specific rather than general in the shared detector:
 
 ### 2.2 Open and list
 
-archivey's own parser (`internal/backends/zip_parser.py`, ADR
+archivey's own parser (`internal/backends/zip/parser.py`, ADR
 [0020](../decisions/0020-native-zip-reader.md)) finds the end record at open and walks
-the central directory (the CDH run) as members are listed. Open reads nothing else but
-the trailing-data scan, unless the tail search finds no end record: then open walks the
-local headers from the start (§1, and the "no end record" row below). Each listed member
-keeps a small locator (`_ZipLocator`: offsets, sizes, CRC, flags, method, and what its
-open needs), not the directory entry, so an entry's extra field is not kept alive.
-`reader.get()` and name lookup are satisfied from the listing with no further archive
-I/O.
+the central directory (the CDH run) when the members are first listed. Open reads
+nothing else but the trailing-data scan, unless the tail search finds no end record:
+then open walks the local headers from the start (§1, and the "no end record" row
+below). Each listed member keeps a small locator (`_ZipLocator`: offsets, sizes, CRC,
+flags, method, and what its open needs), not the directory entry, so an entry's extra
+field is not kept alive. `reader.get()` and name lookup are satisfied from the listing
+with no further archive I/O.
+
+**Members list in data order** (davi, 2026-12-03): the order of their local headers
+in the file, as a read from a pipe meets them (§2.2.2), in `members()`,
+`members_report()` and `stream_members()` alike. A member's id is its position in that
+order. Writers put the directory in data order, so for nearly every ZIP the two orders
+are the same; a directory in another order (a tool that rewrote it, a crafted archive)
+no longer decides the listing. It still decides which of two members with one name is
+current: the one it lists last, as `unzip` writes it and as the pipe decides once the
+directory arrives. The members are marked before the first is listed, so a streaming
+pass or extraction never writes the copy the directory supersedes, and a lookup by name
+returns the current copy. `MEMBER_NAME_DUPLICATE` follows the directory's order too, and
+so is reported once the last member is listed. Two entries over one local header keep
+the directory's order, and the members past a damaged directory (below) take their
+place among the others by offset. CAB sorts into data order too, when table order would
+decode a block twice.
+
+To list in data order the walk holds the directory's entries until it ends, and builds
+each member from its entry in offset order, freeing the entry as it goes. The text it
+holds (names, extra fields and comments) is weighed against
+`ListingLimits.max_metadata_bytes` as it arrives, as the pipe weighs the directory it
+holds: an extra field the listing does not keep still costs memory while it is held.
+The index pass stops at the same entry, so `member_count` is unknown after that stop
+whichever is read first, and the members before it keep the same bounds. When the walk
+stops early on a directory out of data order (a limit reached while the members are
+listed), a copy of a name the listing never kept supersedes none of the kept ones.
 
 The walk records each entry's local-header offset for the overlap guard (§4) and counts
 the entries for `member_count`. Every member open comes after that walk has ended: a
@@ -562,8 +588,8 @@ checks: the archive lists as empty (`EMPTY_ARCHIVE`), as with Info-ZIP unzip, wh
 #### 2.2.2 From a pipe: the forward pass
 
 A source under `pipe=True`, seekable or not, is read by `ZipForwardReader`
-(`internal/backends/zip_forward_reader.py`) over `LocalHeaderWalk`
-(`internal/backends/zip_local_walk.py`), which parses each local header and each central
+(`internal/backends/zip/forward_reader.py`) over `LocalHeaderWalk`
+(`internal/backends/zip/local_walk.py`), which parses each local header and each central
 header with the parser's own code and reads the source forward only. A pipe without
 `pipe=True` raises `StreamNotSeekableError` naming `pipe=True`, in either access mode.
 Nothing is spooled (ADR [0010](../decisions/0010-no-silent-buffer-nonseekable.md)). The
@@ -939,8 +965,8 @@ the same fused verifier:
 
 | | Decrypt stage | Notes |
 | --- | --- | --- |
-| Traditional ZipCrypto | archivey (`zipcrypto.py`, `ZipCryptoDecryptStream`) | One-byte verifier, so ~1 in 256 wrong passwords passes it. Pure Python, byte by byte, at the speed of stdlib's own decrypter (~1.6 MiB/s here). The cipher state depends on every earlier byte, so a backward seek restarts from the saved post-header state and a forward seek decrypts what it skips; `AUTO` accelerators stay off over it, because they read out of order. A seek back, or a forward seek in a compressed member (whose next read decodes the gap), keeps the CRC; a forward seek in a STORED member jumps, and a read past it gives the CRC up. The CRC is ZipCrypto's only content check: after that, the rest of the member is checked for length only (ADR 0014). A 12-byte header the file cuts short is `TruncatedError` on every password path |
-| WinZip AES (method 99, extra `0x9901`) | archivey (`zip_aes.py`) | AES-128, -192 or -256, as the extra's strength byte says · PBKDF2-HMAC-SHA1 at 1 000 iterations · AES-CTR · HMAC-SHA1 truncated to 10 bytes |
+| Traditional ZipCrypto | archivey (`zip/zipcrypto.py`, `ZipCryptoDecryptStream`) | One-byte verifier, so ~1 in 256 wrong passwords passes it. Pure Python, byte by byte, at the speed of stdlib's own decrypter (~1.6 MiB/s here). The cipher state depends on every earlier byte, so a backward seek restarts from the saved post-header state and a forward seek decrypts what it skips; `AUTO` accelerators stay off over it, because they read out of order. A seek back, or a forward seek in a compressed member (whose next read decodes the gap), keeps the CRC; a forward seek in a STORED member jumps, and a read past it gives the CRC up. The CRC is ZipCrypto's only content check: after that, the rest of the member is checked for length only (ADR 0014). A 12-byte header the file cuts short is `TruncatedError` on every password path |
+| WinZip AES (method 99, extra `0x9901`) | archivey (`zip/aes.py`) | AES-128, -192 or -256, as the extra's strength byte says · PBKDF2-HMAC-SHA1 at 1 000 iterations · AES-CTR · HMAC-SHA1 truncated to 10 bytes |
 | PKWARE Strong Encryption (APPNOTE §7: bit 6, or extra `0x0017`) | refused | Listed as encrypted; opening it raises `UnsupportedFeatureError` naming Strong Encryption, with or without a password. A symlink of this kind lists with `link_target` unset (`target_data_encrypted`). When the central directory itself is encrypted (bit 13), it cannot be listed; an archive extra data record (`PK\x06\x08`) where the directory should start makes the open the same refusal instead of a `CorruptionError` from the listing. Best-effort: without that record the archive reads as corrupt |
 
 Both cheap key checks admit some wrong passwords (ZipCrypto 2⁻⁸, WinZip AES 2⁻¹⁶), so
@@ -1003,15 +1029,21 @@ nothing to report.
 
 For AES, a wrong password fails fast on the 2-byte verification value with no bytes
 returned; a tampered ciphertext fails on the HMAC at the terminal read, as
-`CorruptionError` whether one password or several were tried. Every candidate that
-reached the HMAC had passed the 16-bit check, so damage is the likelier cause. A partial
-read then `close()` is quiet — HMAC is a content verdict, not teardown
+`CorruptionError` whether one password or several were tried. The terminal read is the
+member's, not the decrypt stage's: a codec can read the whole ciphertext to answer the
+first read, so under a codec the stage leaves its HMAC to the member's end
+(`WinZipAesCodecEnd`), or to a codec read that makes a finding about the bytes (damage
+or an unsupported setting), and a STORED stage checks it on its own last read. Every
+candidate that reached the HMAC had passed the 16-bit check, so damage is the likelier
+cause. A partial read then `close()` is quiet — HMAC is a content verdict, not teardown
 ([ADR 0014](../decisions/0014-integrity-verdicts-from-reads-not-close.md)). AE-1
 surfaces and verifies `crc32` alongside the HMAC; AE-2 surfaces neither. Under
 `seekable_members=True` an AES member seeks by restarting CTR at the target's block. A
 seek that jumps gives up the AE-1 CRC once a read passes it, but never the HMAC: the
-read that returns the last byte reads the ciphertext the seeks skipped (no decryption)
-and completes the HMAC.
+read that checks it reads the ciphertext the seeks skipped (no decryption) and completes
+the HMAC. From a pipe, a sized codec member's stage defers to `WinZipAesCodecEnd` the
+same way; a bit-3 one's checks its HMAC once the data descriptor says where the data
+ended.
 
 An unknown method id lists fine and raises `UnsupportedFeatureError` on read — never
 guessed output. A missing optional package raises `PackageNotInstalledError` naming the
@@ -1195,7 +1227,7 @@ the `UX` field (`0x5855`) holds only times and, in the local copy, owner ids, de
 does not record its length, and the `__MACOSX/._name` sidecar is AppleDouble (Finder
 info, extended attributes, resource fork; no data length).
 
-- **The fingerprint** (`written_by_archive_utility` in `zip_parser.py`): version made by
+- **The fingerprint** (`written_by_archive_utility` in `zip/parser.py`): version made by
   `0x0315` (Unix, 2.1), bit 3 set and bit 0 (encryption) clear (Archive Utility
   writes 16-byte descriptors with their signature, and never encrypts), and the
   central extra field is exactly one `UX` field. The reader also requires a classic
@@ -1330,8 +1362,9 @@ ours.
 | Choice | Why | Rejected |
 | --- | --- | --- |
 | A forward read goes past a local header whose signature alone is damaged, by its sizes, when the 4 bytes where its data ends are a ZIP signature that may follow a member, within 4 MiB (maintainer, 2026-11-07 and 2026-11-21; `salvage-step-2-zip`). Its read fails with `Bad magic number for file header` | A file read lists the member from the directory and fails its read on the signature, as `unzip` ("bad zipfile offset (local header sig)") and 7-Zip ("Headers Error") do. The pipe used to stop there, hold the rest of the stream within `_tail_bound` to find the later members at the directory's offsets, and end the pass in `CorruptionError` for the damaged one, so pipe and file differed and members past the bound were out of reach. Bit 3 on the damaged header or on the member before it (whose descriptor the walk accepts only with an intact signature after it), a header that fails the detector's checks, or data over 4 MiB keep the old path (maintainer, 2026-11-22: the spec names the data-descriptor limit; no code change) | Reading the damaged member's data and flagging it with `MEMBER_HEADER_DAMAGED`, as RAR and TAR do: a file read and both official tools refuse it, and the pipe must list and read what the file does |
+| List the members in data order, the order of their local headers, from a file as from a pipe; the directory still decides which copy of a name is current (davi, 2026-12-03) | A pipe can only list in data order, and a file read listed in directory order, so one archive listed two ways and its member ids differed between the reads. Data order is also the order a forward read of the data moves in. Holding the directory until the walk ends costs no peak memory for a normal ZIP (each entry is freed as its member is built), and its text is weighed against `max_metadata_bytes` | Directory order, as `unzip -l`, 7-Zip and stdlib list it: a pipe cannot list in that order without holding every member's data until the directory arrives |
 | Read method 20 as Zstandard, as 93 | APPNOTE 6.3.7 gave Zstandard id 20 and 6.3.8 deprecated it for 93; the member data is the same Zstandard stream, so an archive written with the old id reads instead of being refused. Both ids share the codec, its window limits and the password-confirmation rung | Refusing 20 as an unknown method |
-| archivey's own parser for the end record, central directory and local headers ([ADR 0020](../decisions/0020-native-zip-reader.md), superseding [0006](../decisions/0006-stdlib-zipfile.md)) | Zero-dependency still. Stdlib parsed the whole directory at open before `ListingLimits` saw a member, lost the archive over one damaged entry, varied by Python version and was reached through private names and exception text; the parser lists lazily, lists up to damage, and behaves the same everywhere | Stdlib `zipfile` (ADR 0006); `python-libarchive-c`, faster and broader at the cost of a native dependency |
+| archivey's own parser for the end record, central directory and local headers ([ADR 0020](../decisions/0020-native-zip-reader.md), superseding [0006](../decisions/0006-stdlib-zipfile.md)) | Zero-dependency still. Stdlib parsed the whole directory at open before `ListingLimits` saw a member, lost the archive over one damaged entry, varied by Python version and was reached through private names and exception text; the parser charges the limits as it reads the directory, lists up to damage, and behaves the same everywhere | Stdlib `zipfile` (ADR 0006); `python-libarchive-c`, faster and broader at the cost of a native dependency |
 | Under rapidgzip, check a DEFLATE member's end from the last point of rapidgzip's complete index (2026-10-24) | The check finds a cut stream and bytes after the last stream for the cost of the tail, where the index has a point before the end; where it has none (seen on the windows-latest CI runner) the check decodes from the start and costs what it did before. The complete index makes the result the same on every run on one machine, where the points a stream keeps as it reads depend on timing | A zlib decode from the start, which doubled a full read under rapidgzip (about 500 ms against 320 ms without it, 40 MiB member); a parallel zlib check of the stretches between resume points, prototyped at about 300 ms, which still costs as much as the read rapidgzip replaces |
 | Report bytes after the end record as `ARCHIVE_TRAILING_DATA` | DR-3: the TAR, 7z, RAR and ISO rule. 7-Zip warns on any tail; zero padding stays silent here as there | Ignoring the tail, as Info-ZIP `unzip` and stdlib do |
 | Refuse at open an end record declaring more entries than `max_members` | Every walk keeps an offset per entry for the overlap guard, so the count bounds memory in every mode (DR-15b); the directory must be 46 bytes per declared entry, so a wrong count field alone does not refuse a small archive | Charging only on `members()`, which left a streaming pass unbounded |
@@ -1341,7 +1374,7 @@ ours.
 | Read a non-seekable source forward over the local headers under `pipe=True`, and refuse it without `pipe=True`, rather than spool it | Silent buffering hides an unbounded memory or disk cost the caller did not ask for; the local headers make one forward pass possible (the maintainer, 2026-10-10) | Transparent `SpooledTemporaryFile`; still possible later as an explicit opt-in ([ADR 0010](../decisions/0010-no-silent-buffer-nonseekable.md)) |
 | Apply the fields only the directory holds at the end of a forward pass (2026-10-02) | Matches the file read on disk without buffering anything (ADR 0010) | Treating every member as a regular file, as libarchive's streaming reader does (a symlink becomes a file: DR-1); spooling the archive to read the directory first |
 | A STRICT refusal the central directory reveals (a UTF-8 flag over a name that is not UTF-8) refuses before any file is placed, from a pipe as from a file; under the default policy both write every file (davi, 2026-12-03) | A pipe extraction stages each member and places it only after the pass reads the directory, so the pipe answers as the file read does (DR-5). The 2026-10-14 rule (davi) kept the files a pipe had already written when it learned of the refusal only at the end; staging removed that gap | Keeping the files already written, the 2026-10-14 behaviour from before staging |
-| Seeking and concurrent member streams off by default, on ZIP too | A rewind always re-decodes from the start of that member (or its nearest seek point), which is why both stay opt-in even here — not merely because TAR/7z can be worse. Concurrent opens also share one archive handle — `zip_reader.py` keeps a single `fp` behind its own re-entrant lock (a source whose read closes the archive re-enters it on the same thread), for a path source exactly as for a caller-supplied stream, so it is serialized seeks (multiplexing) either way rather than a second handle. ZIP's advantage is only the absence of cross-member decode dependency, plus a source that is always seekable for random access, because a pipe is read only by the forward pass, whose streams never seek. The strict default is reversible before 1.0; the permissive one is not | Enabling them where member access is `DIRECT` ([ADR 0003](../decisions/0003-member-streams-opt-in.md)) |
+| Seeking and concurrent member streams off by default, on ZIP too | A rewind always re-decodes from the start of that member (or its nearest seek point), which is why both stay opt-in even here — not merely because TAR/7z can be worse. Concurrent opens also share one archive handle — `zip/reader.py` keeps a single `fp` behind its own re-entrant lock (a source whose read closes the archive re-enters it on the same thread), for a path source exactly as for a caller-supplied stream, so it is serialized seeks (multiplexing) either way rather than a second handle. ZIP's advantage is only the absence of cross-member decode dependency, plus a source that is always seekable for random access, because a pipe is read only by the forward pass, whose streams never seek. The strict default is reversible before 1.0; the permissive one is not | Enabling them where member access is `DIRECT` ([ADR 0003](../decisions/0003-member-streams-opt-in.md)) |
 | Sniff unflagged names for UTF-8 validity; do not guess legacy codepages | Validation is near-conclusive; guessing has no oracle and a plausible wrong name is worse than a visible garble | An off-the-shelf charset detector, which can override a *valid* UTF-8 string with a legacy guess |
 | Join `7z -v` byte slices; join Info-ZIP spanned sets and move each (disk, offset) pair into the join (the maintainer, 2026-11-18: "we should support it") | The first are slices of one finished archive and rejoin exactly — archivey already rejoins the identical split for `.7z.NNN`, so refusing here answered the same input two ways. The second needs each offset moved by its own part's start: a linear join with one constant lists correctly and then reads only the members that happen to sit on the last disk (§3). Joining keeps one byte space, so data cut across parts needs nothing new, and 7-Zip reads these sets the same way | Refusing both (the shape of the rule was the filename, not the structure); refusing spanned sets with "rejoin first" (the behaviour until 2026-11-18, which sent users to a tool for a set the format defines fully); concatenating spanned segments and hoping |
 | Extras named by capability, not by format | The codecs are shared, so `[7z]` told a ZIP reader to install support for a different format — the name lied, not the message | Per-format extras |
@@ -1479,9 +1512,10 @@ fixture would skip on every machine that matters and prove nothing about the ref
 - Specs: [`format-zip`](../../openspec/specs/format-zip/spec.md) ·
   [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
   [`format-detection`](../../openspec/specs/format-detection/spec.md)
-- Code: `internal/backends/zip_reader.py` · `internal/backends/zip_forward_reader.py` and
-  `internal/backends/zip_local_walk.py` (the forward pass) · `internal/backends/zip_detect.py` ·
-  `internal/backends/zipcrypto.py` · `internal/backends/zip_aes.py` · `internal/volumes.py` (numbered-part
+- Code: `internal/backends/zip/reader.py` · `internal/backends/zip/forward_reader.py`
+  and `internal/backends/zip/local_walk.py` (the forward pass) ·
+  `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·
+  `internal/backends/zip/aes.py` · `internal/volumes.py` (numbered-part
   discovery and joining, shared with 7z)
 - Investigations: [`archive-format-detection-algorithm.md`](../investigations/archive-format-detection-algorithm.md)
   (tail-tier design, corpus counts) ·

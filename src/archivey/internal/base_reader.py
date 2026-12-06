@@ -110,6 +110,7 @@ from archivey.config import (
     DecoderLimits,
     ExtractionLimits,
     PartialDataRecovery,
+    SalvageLimits,
 )
 from archivey.cost import CostReceipt
 from archivey.detection import FormatInfo
@@ -346,6 +347,9 @@ are not read through this cap: the header parser has already allocated them, and
 # guards cost nothing per member, few enough that a pass on another thread is not kept
 # waiting for a whole listing.
 _DRAIN_BATCH = 256
+
+# The limits a reader with salvage off holds: one frozen instance, never read.
+_UNUSED_SALVAGE_LIMITS = SalvageLimits()
 
 
 # The read size verify_all() uses to read a member again for a spanning check.
@@ -790,9 +794,9 @@ class ReadBackend(ABC):
     # assertion about this archive). ZIP sets this True; the native 7z/RAR readers too.
     SUPPORTS_PASSWORD: bool = False
     # Whether this backend's reader has a salvage search
-    # (``open_archive(salvage=True)``, ``archivey.internal.salvage``). A reader asked to
-    # salvage by a backend without one records SALVAGE_UNAVAILABLE at open and reads as
-    # it does without salvage.
+    # (``ArchiveyConfig(salvage=...)``, ``archivey.internal.salvage``). A reader asked
+    # to salvage by a backend without one records SALVAGE_UNAVAILABLE at open and reads
+    # as it does without salvage.
     SUPPORTS_SALVAGE: bool = False
     # Whether this backend applies the caller's fallback encoding when decoding member
     # names. False for backends that decode names some other way — 7z stores UTF-16LE,
@@ -1122,11 +1126,20 @@ class BaseArchiveReader(ArchiveReader):
         # caps. A repeat reader (an inner archive built again to reach member data)
         # salvages as the first one did and records nothing: the first one did.
         salvage_request = take_salvage_request()
+        # The two openers (``open_archive`` and ``ReaderContext.open_nested``) ask
+        # for salvage only under a config whose ``salvage`` holds the limits: a
+        # nested reader's config is its parent's.
+        limits = self._config.salvage
+        if salvage_request.requested and limits is None:
+            raise AssertionError(
+                "a reader was asked to salvage under a config with salvage=None"
+            )
         state_cls = QuietSalvageState if salvage_request.repeat else SalvageState
         self._salvage_mode = state_cls(
             requested=salvage_request.requested,
             enabled=salvage_request.requested and salvage_request.supported,
-            limits=self._config.salvage_limits,
+            # Salvage off: the state never searches, so its limits are never read.
+            limits=_UNUSED_SALVAGE_LIMITS if limits is None else limits,
             collector=self._diagnostics_collector,
             archive_name=archive_name,
             format_name=format.display_name,
@@ -4226,10 +4239,18 @@ class BaseArchiveReader(ArchiveReader):
         return (held,)
 
     def _last_by_exact_name(self, name: str) -> ArchiveMember | None:
-        """The member listed last under exactly ``name``, which a lookup by name
-        returns, or ``None``."""
+        """The current member listed last under exactly ``name``, which a lookup by
+        name returns, or ``None``; the member listed last when none is current.
+
+        The last one listed is current, except where the archive's index orders the
+        copies of a name in another order than the listing: a ZIP whose directory is
+        not in data order marks them as its directory says
+        (``ZipReader._reordered_members``)."""
         held = self._listed_by_name.get(name)
         if isinstance(held, list):
+            for member in reversed(held):
+                if member.is_current:
+                    return member
             return held[-1]
         return held
 
@@ -4244,7 +4265,8 @@ class BaseArchiveReader(ArchiveReader):
         directory members carry a trailing ``/`` in their names, so both forms are
         tried. With ``before_id``, only members listed before that id count.
 
-        A symlink takes the last entry of the bare name, then of the ``/`` spelling.
+        A symlink takes the current entry of the bare name (``_last_by_exact_name``),
+        then of the ``/`` spelling.
 
         A hard link is always bounded by its own id, so a caller passes no other
         ``before_id`` for one. It takes the latest entry listed before itself, across

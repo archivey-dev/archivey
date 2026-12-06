@@ -62,7 +62,7 @@ from archivey.formats import (
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.measurement import enable_measurement
-from archivey.internal.streams.streamtools import ReadAheadStream
+from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.types import PluginContainer, PluginStream
 from tests.streams_util import (
     CountingBytesIO,

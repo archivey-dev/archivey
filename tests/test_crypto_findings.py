@@ -24,15 +24,14 @@ from archivey.exceptions import (
     EncryptionError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar.parser import (
-    RarEncryptionInfo,
-    RarMemberInfo,
-    _check_rar5_password,
+from archivey.internal.backends.rar.crypto import (
     convert_blake2sp_to_mac,
     convert_crc_to_mac,
-    parse_rar_archive,
     rar5_hash_key,
 )
+from archivey.internal.backends.rar.headers import RarEncryptionInfo, RarMemberInfo
+from archivey.internal.backends.rar.parser import parse_rar_archive
+from archivey.internal.backends.rar.rar5 import _check_rar5_password
 from archivey.internal.backends.rar.reader import _crc_is_tweaked, _member_hashes
 from archivey.internal.backends.rar.unrar import (
     _password_arg,
@@ -536,7 +535,7 @@ def test_f5_check_rar5_password_accepts_and_rejects() -> None:
     salt = bytes(range(16))
     kdf_shift = 15
     # PswCheck material at (1<<kdf)+32, XOR-folded to 8 bytes (same as parser).
-    from archivey.internal.backends.rar.parser import _rar5_s2k
+    from archivey.internal.backends.rar.crypto import _rar5_s2k
 
     pwd_hash = _rar5_s2k(password, salt, (1 << kdf_shift) + 32)
     pwd_check = bytearray(8)

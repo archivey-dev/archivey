@@ -615,8 +615,8 @@ Everything else about finding an archive behind a stub — the cue tiers, the 2 
 `SFX_MAX`, why validation is the correctness gate and the cue only a cost gate — is shared
 and lives on [`topics/prefixed-archives.md`](../topics/prefixed-archives.md). RAR's own
 residue is the two-needle choice above, the CRC-checked validator, and the fact that
-`SFX_MAX` is shared with `rar.parser`'s *own* stub scan so the parser and the detector
-cannot disagree about how far to look.
+`SFX_MAX` is shared with the parser's *own* stub scan (`rar.headers`) so the parser and
+the detector cannot disagree about how far to look.
 
 A self-extracting **and** split RAR set (`rv.part1.sfx`, `rv.part2.rar`, …) is joined
 from any part — the `.sfx` (or `.exe`) first volume shares the `partN` stem with later
@@ -628,7 +628,7 @@ is still not an old-scheme set; stub-follow owns that shape.
 
 ### 2.2 Open and list
 
-`rar/parser.py` parses RAR5 `QO` copies then walks, skipping FILE headers already
+`rar/rar5.py` parses RAR5 `QO` copies then walks, skipping FILE headers already
 in the map; no `unrar`, no `rarfile`. `reader.get()` and name lookup are served
 from that table. FILE headers QO omitted are parsed. §1.1.
 
@@ -1333,8 +1333,9 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 
 ### 2.7 Salvage mode
 
-`open_archive(salvage=True)` (`openspec/changes/salvage-rar-search/design.md`). Where
-the walk stops on damage, `rar.search` searches forward through the shared driver
+`ArchiveyConfig(salvage=SalvageLimits())`
+(`openspec/changes/salvage-rar-search/design.md`). Where the walk stops on damage,
+`rar.search` searches forward through the shared driver
 (`internal/salvage.search_forward`) and the walk reads on from the header it finds.
 
 - **Finders.** RAR5: a header that passes its CRC-32. Headers over 4 KiB get their CRC
@@ -1981,11 +1982,13 @@ need `-qo+` or live AUTO; the gap and what would close it are in
   [`access-mode-and-cost`](../../openspec/specs/access-mode-and-cost/spec.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
   [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
-- Code: `internal/backends/rar/parser.py` (headers, both generations, volumes, header
-  crypto) · `rar/reader.py` (member mapping, solid demux, temp materialization, exit
+- Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
+  `rar/rar5.py` (the two header walks) · `rar/headers.py` (what both walks share) ·
+  `rar/crypto.py` (header crypto) · `rar/diagnostics.py` (the reader's diagnostic
+  emitters) · `rar/reader.py` (member mapping, solid demux, temp materialization, exit
   mapping) · `rar/unrar.py` (binary discovery, argv construction) ·
-  `internal/backends/rar/detect.py` (SFX hit validator) · `internal/volumes.py` (sibling
-  discovery, shared with 7z and ZIP)
+  `internal/backends/rar/detect.py` (SFX hit validator) · `internal/volumes.py`
+  (sibling discovery, shared with 7z and ZIP)
 - Decisions: ADR [0002](../decisions/0002-native-rar-metadata-unrar-data.md) (native
   metadata, `unrar` data) · ADR [0016](../decisions/0016-committed-rar-corpus-fixtures.md)
   (committed corpus fixtures) · ADR [0003](../decisions/0003-member-streams-opt-in.md)

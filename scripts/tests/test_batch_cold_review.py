@@ -268,7 +268,7 @@ def test_the_prompt_fills_in():
     assert "Leave security out of scope" in text
 
 
-def test_the_in_agent_job_lives_in_the_main_checkout(tmp_path):
+def test_the_in_agent_job_lives_in_the_review_checkout(tmp_path):
     state = batch.state_path(tmp_path, CODEX)
     assert state.parent == tmp_path / ".cold-review"
     state.parent.mkdir()
@@ -654,3 +654,81 @@ def test_a_recheck_waits_while_either_time_is_missing():
         "wait",
         "Opus has not approved since codex's last review",
     )
+
+
+def test_posting_skips_a_head_another_run_already_reviewed(monkeypatch, capsys):
+    """Two runs in different checkouts (say, the clone's review checkout and a second
+    clone) can both prepare the same head. The one that posts second must not spend
+    another round on it, nor touch the label."""
+    marker = {
+        "user": {"login": "davitf"},
+        "body": "## Round 1\n" + batch.MARKER.format(model="codex", sha=HEAD),
+        "submitted_at": "2026-12-01T05:00:00Z",
+    }
+    monkeypatch.setattr(
+        batch, "gh_pages", lambda path: [marker] if "/reviews" in path else []
+    )
+    calls: list[tuple] = []
+    monkeypatch.setattr(batch, "git", lambda *a, **k: calls.append(a) or "")
+
+    def refuse(*a, **k):
+        raise AssertionError("posted or relabelled a head this model already reviewed")
+
+    monkeypatch.setattr(batch, "post_review", refuse)
+    monkeypatch.setattr(batch, "remove_ready_label", refuse)
+    job = batch.Job(number=7, title="t", head=HEAD, base=BASE, root="/r", work="/r/w")
+    result = {"verdict": "approve", "summary": "s", "findings": []}
+    batch.publish(job, CODEX, result, None, False)
+    assert "already reviewed" in capsys.readouterr().out
+    assert calls == [("worktree", "remove", "--force", "/r/w")]
+
+
+def test_two_overlapping_starts_in_one_checkout_give_one_job(
+    tmp_path, monkeypatch, capsys
+):
+    """A scheduled `--next` and a manual one can start in the same checkout within the
+    seconds `prepare()` spends on the network. The first to start owns the job slot;
+    the other is refused before it prepares anything."""
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    inner: list[int] = []
+
+    def prepare(number, reviewer, workdir, only_ready=False):
+        if number == 7:  # the second start arrives while the first is still preparing
+            inner.append(batch.next_job(CODEX, [8], None))
+        job = batch.Job(number, "t", HEAD, BASE, str(tmp_path), f"/w/{number}")
+        return job, "ok"
+
+    monkeypatch.setattr(batch, "prepare", prepare)
+    monkeypatch.setattr(batch, "prompt_for", lambda *a: "prompt")
+    assert batch.next_job(CODEX, [7], None) == 0
+    assert inner == [2]
+    saved = json.loads(batch.state_path(tmp_path, CODEX).read_text())
+    assert saved["number"] == 7
+
+
+def test_a_start_that_finds_nothing_frees_the_job_slot(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(batch, "prepare", lambda *a, **k: (None, "skipped"))
+    assert batch.next_job(CODEX, [7], None) == 0
+    assert not batch.state_path(tmp_path, CODEX).exists()
+    assert batch.open_job_note(tmp_path, CODEX) is None
+
+
+def test_a_reservation_left_by_a_killed_start_says_it_is_stale(tmp_path, monkeypatch):
+    """A `--next` killed during `prepare()` leaves its reservation behind. The note a
+    later start prints must say how old it is, and call it stale after 15 minutes,
+    so a person (or the hourly watch) can tell it apart from a start still running."""
+    monkeypatch.setattr(batch.time, "time", lambda: 1_000_000.0)
+    assert batch.reserve_job(tmp_path, CODEX)
+    fresh = batch.open_job_note(tmp_path, CODEX)
+    assert fresh is not None and "still starting" in fresh and "stale" not in fresh
+    monkeypatch.setattr(batch.time, "time", lambda: 1_000_000.0 + 16 * 60)
+    old = batch.open_job_note(tmp_path, CODEX)
+    assert old is not None and "stale" in old and "16 minutes" in old
+
+
+def test_a_refused_start_never_prints_none(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(batch, "reserve_job", lambda *a: False)  # freed in between
+    assert batch.next_job(CODEX, [7], None) == 2
+    assert "None" not in capsys.readouterr().err

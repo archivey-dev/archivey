@@ -27,7 +27,7 @@ anything**:
 - Its **first line** is the marker, in exactly this shape:
 
   ```
-  **SWEPT** `src/archivey/internal/backends/zip_reader.py` — pass=S1 date=2026-09-17 lines=1612 findings=3 ids=S1-F1,S1-F2,S1-F3 reviewer=cursor head=94468bd
+  **SWEPT** `src/archivey/internal/backends/zip/reader.py` — pass=S1 date=2026-09-17 lines=1612 findings=3 ids=S1-F1,S1-F2,S1-F3 reviewer=cursor head=94468bd
   ```
 
   `**SWEPT**`, the repo-relative path in backticks, an em dash, then the fields as
@@ -90,10 +90,11 @@ landed in is, and the old path stays in the orphan list as the record. First use
 
 **Why this exists.** Findings are evidence of a read; the absence of findings is not. The
 hand-counted coverage figure was overstated by twelve points in two consecutive snapshots because threads were counted as
-coverage, and `backends/rar/parser.py` — the largest file in the repository and its most
-exposed hostile-input surface — was believed swept when no agent had ever read it. Two sweep
-threads also reached opposite conclusions about the same two files from the same evidence.
-Markers make "was this file swept?" answerable by looking rather than by inference.
+coverage, and `backends/rar/parser.py` — then the largest file in the repository and its
+most exposed hostile-input surface — was believed swept when no agent had ever read it.
+Two sweep threads also reached opposite conclusions about the same two files from the
+same evidence. Markers make "was this file swept?" answerable by looking rather than by
+inference.
 
 The marker line carries the reviewer and the head, so on this comment type it **replaces**
 the "Open every comment with a header" opener (`SKILL.md` §6) rather than sitting under it

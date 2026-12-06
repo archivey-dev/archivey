@@ -960,6 +960,33 @@ def _step(name: str) -> str:
     return step if nxt == -1 else step[:nxt]
 
 
+def test_the_round_reads_the_head_when_it_starts_not_when_it_was_labelled() -> None:
+    """A round queued behind another (the concurrency group) starts minutes after its
+    label, and the event still carries the head from when the label went on. On #1930
+    round 4 recorded `d75a3208` from its event while the reviewer read `b153c4cd`,
+    pushed while the round waited, and the close called that a push during the round
+    and withheld `ok:opus`. So the run reads the live head first, checks out that
+    commit, and gives the same one to the gate, the prompt and the close."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "github.event.pull_request.head.sha" not in text
+    head = _step("Read the head")
+    assert 'repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha' in head
+    assert text.index("- name: Read the head") < text.index(
+        "- name: Check out the head"
+    )
+    checkout = _step("Check out the head")
+    assert "uses: actions/checkout@v4" in checkout
+    assert "ref: ${{ steps.head.outputs.sha }}" in checkout
+    reviewed = "${{ steps.head.outputs.sha }}"
+    assert f"REVIEWED_SHA: {reviewed}" in _step("Decide whether to run")
+    assert f"HEAD_SHA: {reviewed}" in _step("Write the prompt")
+    assert "HEAD_SHA: ${{ steps.gate.outputs.head_sha }}" in _step("Close the round")
+    # A failure to read or check it out still says the round did not start: any
+    # step before the gate whose failure skips it (K1 on #1934).
+    say = _step("Say the round did not start")
+    assert "if: failure() && steps.gate.outcome != 'success'" in say
+
+
 def test_the_round_s_model_follows_the_gate() -> None:
     """The gate names the Opus pass and the model; the prompt, the model and the close
     follow it."""

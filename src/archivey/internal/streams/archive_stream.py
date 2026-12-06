@@ -438,6 +438,8 @@ class ArchiveStreamImpl(ArchiveStream):
     # A backend's own check below the verifier, told to return failed chunks too
     # (``MemberStreamParts.return_failed``).
     _failed_hook: Callable[[], None] | None = None
+    # A size the inner reported to ``size``, kept for when it can no longer be asked.
+    _inner_known_size: int | None = None
 
     def __init__(
         self,
@@ -613,16 +615,54 @@ class ArchiveStreamImpl(ArchiveStream):
         """
         if self._size is not None:
             return self._size
+        if self._inner is None:
+            return None
+        if self._inner_closed():
+            # A closed inner still answers a size it already knows, with no I/O; one
+            # it would have to look up is ``None``. Not the kept answer: the inner
+            # may have withdrawn it since (a decode that contradicted an index).
+            try:
+                return self._inner_size_raw()
+            except Exception:  # noqa: BLE001 - a closed source: nothing to report
+                return None
+        # ``try_get_size`` may read the source (an index scan), so this is a call on
+        # the stream like ``read``: counted on a reader, inside this stream's
+        # diagnostics scope, and its errors translated. On a closed reader it
+        # answers what it learned before and leaves the inner alone.
+        calls = self._calls
+        if calls is None:
+            return self._in_scope(self._inner_size)
+        entry = calls.enter_stream_call()
+        if entry is REFUSED:
+            return self._inner_known_size
+        try:
+            return self._in_scope(self._inner_size)
+        finally:
+            calls.exit_stream_call(entry)
+
+    def _inner_size(self) -> int | None:
+        try:
+            size = self._inner_size_raw()
+        except Exception as e:  # noqa: BLE001 - re-raised via the translator
+            self._fail_unless_closed(e)
+        # Kept for a reader that refuses the call while its close waits (``size``,
+        # ``REFUSED``). Every open query replaces it, ``None`` included: an inner's
+        # size can change after it gave one (a decode that contradicts an index).
+        self._inner_known_size = size
+        return size
+
+    def _inner_size_raw(self) -> int | None:
+        """The inner's ``try_get_size()`` (or ``size``), as an int or ``None``."""
         inner = self._inner
         if inner is None:
             return None
         try_get_size = getattr(inner, "try_get_size", None)
         if callable(try_get_size):
             result = try_get_size()
-            return result if isinstance(result, int) else None
-        inner_size = getattr(inner, "size", None)
-        if isinstance(inner_size, int) and not isinstance(inner_size, bool):
-            return inner_size
+        else:
+            result = getattr(inner, "size", None)
+        if isinstance(result, int) and not isinstance(result, bool):
+            return result
         return None
 
     def _ensure_open(self) -> BinaryIO:
@@ -637,6 +677,10 @@ class ArchiveStreamImpl(ArchiveStream):
         with self._open_lock:
             if self._inner is not None:
                 return self._inner
+            if self._closing:
+                # ``close`` started: claiming now would run the open only to close
+                # what it opened.
+                raise ValueError("I/O operation on closed file.")
             if self._open_fn is None:
                 if self._inner_closed():
                     raise ValueError("I/O operation on closed file.")
@@ -683,18 +727,25 @@ class ArchiveStreamImpl(ArchiveStream):
             with self._open_lock:
                 self._open_interrupted_by = type(e)
             raise
+        inner: BinaryIO | None = None
         with self._open_lock:
-            if self._inner_closed():
-                try:
-                    opened.close()
-                except Exception:  # noqa: BLE001, S110 - best-effort; stream already closing
-                    pass
-                raise ValueError("I/O operation on closed file.")
-            wrap = self._inner_wrap
-            inner = self._inner = opened if wrap is None else wrap(opened)
-            ratio = self._ratio
-            if ratio is not None:
-                ratio.attach(inner)
+            # ``_close`` sets ``_closing`` and reads ``_inner`` under this lock, so
+            # either it sees this publish and closes the inner, or this sees it.
+            if not (self._closing or self._inner_closed()):
+                wrap = self._inner_wrap
+                inner = self._inner = opened if wrap is None else wrap(opened)
+                ratio = self._ratio
+                if ratio is not None:
+                    ratio.attach(inner)
+        if inner is None:
+            # Closed while ``open_fn`` ran: close what it opened outside the lock,
+            # which may take a backend lock or emit a diagnostic (claim, call,
+            # publish, as ``reader-concurrency`` asks).
+            try:
+                opened.close()
+            except Exception:  # noqa: BLE001, S110 - best-effort; stream already closing
+                pass
+            raise ValueError("I/O operation on closed file.")
         # An open can prove the password (a reliable check value): tell the member.
         # Outside ``_open_lock``: the level lock is a leaf.
         self._sync_member_level()
@@ -966,27 +1017,16 @@ class ArchiveStreamImpl(ArchiveStream):
     def read(self, n: int | None = -1, /) -> bytes:
         calls = self._calls
         if calls is None:
-            return self._read_scoped(n)
+            return self._in_scope(self._read, n)
         entry = calls.enter_stream_call()
         if entry is REFUSED:
             self._refuse_call()
         try:
-            out = self._read_scoped(n)
+            out = self._in_scope(self._read, n)
             self._stop_if_closed(calls, "read()")
             return out
         finally:
             calls.exit_stream_call(entry)
-
-    def _read_scoped(self, n: int | None) -> bytes:
-        scope = self._diagnostics_scope
-        if scope is None:
-            return self._read(n)
-        stack = scope._collector.scope_stack()
-        stack.append(scope)
-        try:
-            return self._read(n)
-        finally:
-            leave_scope(stack, scope)
 
     def _read(self, n: int | None) -> bytes:
         """``read`` inside the stream's diagnostic scope, already entered."""
@@ -1049,11 +1089,18 @@ class ArchiveStreamImpl(ArchiveStream):
             self._fail_unless_closed(e)
         if (
             verdict is None
-            and (n < 0 or (n != 0 and not data))
+            and (
+                n < 0
+                or (n != 0 and not data)
+                # An exact-size read: the verifier's probe past the declared size
+                # found the inner's end, where a checking codec ran its checksum.
+                or (verifier is not None and verifier.inner_ended)
+            )
             and self._uninterrupted
             and (verifier is None or verifier.deferred is None)
         ):
-            # A read to the end, or one that found it, from the start with no seek
+            # A read to the end, or one that found it (itself or through the
+            # verifier's probe), from the start with no seek
             # between: every length and end-of-data check below it ran on all of it.
             # Not when a check failed and its error waits for the next read
             # (``return_failed_chunks``).
@@ -1079,18 +1126,7 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def read_ahead(self, need: int, n: int, /) -> bytes:
-        return self._counted("read_ahead()", self._read_ahead_scoped, need, n)
-
-    def _read_ahead_scoped(self, need: int, n: int) -> bytes:
-        scope = self._diagnostics_scope
-        if scope is None:
-            return self._read_ahead(need, n)
-        stack = scope._collector.scope_stack()
-        stack.append(scope)
-        try:
-            return self._read_ahead(need, n)
-        finally:
-            leave_scope(stack, scope)
+        return self._counted("read_ahead()", self._in_scope, self._read_ahead, need, n)
 
     def _read_ahead(self, need: int, n: int) -> bytes:
         inner = self._ensure_open()
@@ -1145,18 +1181,7 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        return self._counted("seek()", self._seek_scoped, offset, whence)
-
-    def _seek_scoped(self, offset: int, whence: int) -> int:
-        scope = self._diagnostics_scope
-        if scope is None:
-            return self._seek(offset, whence)
-        stack = scope._collector.scope_stack()
-        stack.append(scope)
-        try:
-            return self._seek(offset, whence)
-        finally:
-            leave_scope(stack, scope)
+        return self._counted("seek()", self._in_scope, self._seek, offset, whence)
 
     def _seek_allowed(self) -> bool:
         """The seekability this handle was built with, settled on first use."""
@@ -1732,7 +1757,20 @@ class ArchiveStreamImpl(ArchiveStream):
         finally:
             super().__del__()
 
+    def _in_scope(self, fn: Callable[..., _T], /, *args: object) -> _T:
+        """``fn(*args)`` inside the stream's diagnostic scope, when it has one."""
+        scope = self._diagnostics_scope
+        if scope is None:
+            return fn(*args)
+        stack = scope._collector.scope_stack()
+        stack.append(scope)
+        try:
+            return fn(*args)
+        finally:
+            leave_scope(stack, scope)
+
     def _close_scoped(self) -> None:
+        # Its own copy of ``_in_scope``: a half-built stream may lack the scope.
         scope = getattr(self, "_diagnostics_scope", None)
         if scope is None:
             self._close()
@@ -1750,8 +1788,13 @@ class ArchiveStreamImpl(ArchiveStream):
             with contextlib.suppress(Exception):
                 self._sync_member_level()
         # First: a read failing on another thread because this close is taking the
-        # inner down raises the closed-file error (``_fail_unless_closed``).
-        self._closing = True
+        # inner down raises the closed-file error (``_fail_unless_closed``). Under
+        # ``_open_lock``, with the read of ``_inner`` below it: a lazy open racing
+        # this close either published before (closed here) or sees ``_closing``.
+        # A half-built stream (``__init__`` raised) has no lock and no open to race.
+        with getattr(self, "_open_lock", None) or contextlib.nullcontext():
+            self._closing = True
+            inner = getattr(self, "_inner", None)
         # The finally ensures the wrapper is marked closed even when the inner close
         # raises (which is re-raised translated): a half-open wrapper would hand out
         # further reads on a dead stream, and a retried close() would fail again
@@ -1767,7 +1810,6 @@ class ArchiveStreamImpl(ArchiveStream):
             except Exception:  # noqa: BLE001 - an inner that cannot say cannot seek
                 self._seekable_hint = False
         try:
-            inner = self._inner
             verifier = self._verifier
             if inner is not None:
                 inner = self._data(inner)

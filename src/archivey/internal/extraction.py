@@ -37,6 +37,9 @@ comments mark its sections):
    universal safety check. ``_write_member`` resolves a name collision
    (``_resolve_collision``) and writes the entry for its type (``_dispatch_write``),
    where ``_make_room`` / ``_prepare_destination`` apply the overwrite policy first.
+   The writers report what they did to the entry already there (``_OldEntry``) at the
+   filesystem call that did it, and ``_old_entry_gone`` updates the run's hardlink
+   sources and placeholders from that in one place.
    ``_settle_placement`` records the collision and revises an earlier result that a
    REPLACE overwrote. ``_handling`` turns a failure into a FAILED or BLOCKED result,
    applies ``OnError`` and ``AbortOn.BLOCKED_MEMBER``, and rechecks the run's symlinks
@@ -60,6 +63,7 @@ import stat
 import uuid
 from collections.abc import Callable, Collection, Generator, Iterator
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, assert_never, cast
 
@@ -816,6 +820,26 @@ class _RunState:
         self.dest_prefix = os.fspath(self.dest / "_")[:-1]
 
 
+class _OldEntry(Enum):
+    """What a member's landing did to the entry already at its destination
+    (``_MemberState.old_entry``). The writers report it where the filesystem call
+    happens, and the run updates its records from it in one place
+    (``_old_entry_gone``): the entry stops being a hardlink source, a held link's
+    placeholder there stops being live, and on failure the earlier member's result and
+    claim follow (``_write_member``)."""
+
+    NONE = "none"
+    """No entry there, or none the overwrite policy let this member replace."""
+    KEPT = "kept"
+    """An entry is there, left for an atomic landing to replace, and not replaced
+    yet: a write that fails now leaves it, with its content and its records."""
+    REMOVED = "removed"
+    """Removed before the new entry was made (``_prepare_destination``): a write
+    that fails now leaves a hole."""
+    REPLACED = "replaced"
+    """An atomic landing put the new entry over it (``_swap_into_place``)."""
+
+
 @dataclass
 class _MemberState:
     """What the member being handled shares with its write path, in both directions.
@@ -836,13 +860,15 @@ class _MemberState:
     # Set by ``_transform`` to the member before ``disk_spelled`` when the disk
     # spelling differs, so an error raised while writing can name it as listed.
     spelled_from: ArchiveMember | None = None
-    # Set by ``_prepare_destination`` when it removes an existing entry to make room.
-    # Only the non-atomic paths (DIR / SYMLINK / HARDLINK) do that — a FILE write
-    # lands by a rename or a link (``_swap_into_place``) and never destroys the
-    # destination up front — so this is
-    # how the write path knows a failure afterwards left a hole rather than the old
-    # content.
-    removed_existing: bool = False
+    # What the landing did to the entry at the member's destination, as the writers
+    # report it (``_OldEntry``, ``_old_entry_gone``). Only the non-atomic landings
+    # (DIRECTORY, SYMLINK), a directory in the way and, on Windows, a directory link in
+    # the way remove an entry up front (``REMOVED``); a FILE or HARDLINK lands by a
+    # rename or a link (``_swap_into_place``) and replaces it only then (``REPLACED``),
+    # or, for a hardlink onto a path of its own source, when ``_place_link`` takes the
+    # name over. So a failure before that leaves the old content (``KEPT``), and a
+    # failure after one of the other two has taken it.
+    old_entry: _OldEntry = _OldEntry.NONE
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
     emit_progress: Callable[[], None] | None = None
@@ -1378,7 +1404,10 @@ class ExtractionCoordinator:
         with self._handling(
             original, kind=original.type.value, record=record, cleanup=cleanup
         ):
-            if current_by_name is not None:
+            if current_by_name is not None and original.is_current:
+                # A copy already marked superseded takes nothing back: the backend
+                # knew the current copy before listing it (a ZIP whose directory
+                # lists the copies in another order than their data).
                 self._park_earlier_copies(
                     original.name, current_by_name.pop(original.name, None)
                 )
@@ -1986,6 +2015,9 @@ class ExtractionCoordinator:
         """
         self._take_back_written(index)
         prior = self._state.results[index]
+        # Built new, not derived with ``copy_with``: only the name rewrite stays, as
+        # random access never tried to place this copy, and a field added to
+        # ``ExtractionResult`` later is left out here by default.
         self._set_result(
             index,
             ExtractionResult(
@@ -2429,11 +2461,13 @@ class ExtractionCoordinator:
                 original, None, ExtractionStatus.NOT_OVERWRITTEN, None
             )
         except (ArchiveyError, OSError):
-            # A write that failed after clearing the destination (only the non-atomic
-            # landings clear it first) has still removed the earlier member's content,
-            # so that member's result must stop reporting it EXTRACTED. This member's
-            # own result is recorded by the caller's handler.
-            if self._current.removed_existing:
+            # A write that failed once the old entry was gone (removed up front, or
+            # replaced by a landing before a later step failed) has still taken the
+            # earlier member's content, so that member's result must stop reporting
+            # it EXTRACTED. One that failed before (``KEPT``) leaves the entry, its
+            # result and its claim as they were. This member's own result is recorded
+            # by the caller's handler.
+            if self._current.old_entry in (_OldEntry.REMOVED, _OldEntry.REPLACED):
                 self._mark_overwritten(prior or self._replaced_kept_partial())
                 if self._retire_owner():
                     # The name is free again for a later RENAME.
@@ -3878,20 +3912,10 @@ class ExtractionCoordinator:
                 self._record_source_path(source.member_id, parked)
         self._drop_replaced_source_paths(source.member_id)
         if source.member_id in state.source_paths:
-            # Taken before ``_make_room``: under REPLACE a link can land on one of its
-            # own source's paths, which ``_make_room`` then forgets. That path counts
-            # only while it is still the recorded file: the walk above stops at the
-            # newest current path, and an older one a member replaced under another
-            # spelling holds that member's bytes.
-            on_source = dest_path in state.source_paths[
-                source.member_id
-            ] and self._source_path_current(dest_path)
             declined = self._make_room(original, transformed, dest_path, atomic=True)
             if declined is not None:
                 return declined
-            dest_path = self._place_link(
-                source.member_id, dest_path, transformed, on_source=on_source
-            )
+            dest_path = self._place_link(source.member_id, dest_path, transformed)
             if source.member_id in state.held:
                 # A second name of a placeholder (or of a copy of one, past the
                 # link-count limit or across devices): the second pass fills it too.
@@ -4124,7 +4148,7 @@ class ExtractionCoordinator:
                 source_error = error
                 return True  # stopped on or logged below, under the source's name
             link = pending.pop(0)
-            self._revise_result(link.result_index, failed)
+            self._revise_to_failure(link.result_index, failed.status, error)
             self._remove_placeholder(link)
             return False  # this link's own failure, stopped on or logged as one
 
@@ -4132,9 +4156,7 @@ class ExtractionCoordinator:
             # The links were counted as entries when their placeholders were placed;
             # the source itself is not an entry on disk.
             self._state.tracker.start_member(source, entry=False)
-            self._current = _MemberState(
-                requested_path=live[0].physical, spelled_from=live[0].spelled_from
-            )
+            self._current = _MemberState(spelled_from=live[0].spelled_from)
             with self._handling(live[0].original, kind="hardlink", record=record):
                 self._state.tracker.check_recorded_size()
             source_fails = False
@@ -4143,9 +4165,7 @@ class ExtractionCoordinator:
             landed: Path | None = None
             while landed is None and pending and source_error is None:
                 first = pending[0]
-                current = self._current = _MemberState(
-                    requested_path=first.physical, spelled_from=first.spelled_from
-                )
+                current = self._current = _MemberState(spelled_from=first.spelled_from)
                 # A placeholder counts as free, as a parked copy does, so the
                 # landings replace it under every overwrite policy.
                 current.parked = {link.physical: link.result_index for link in pending}
@@ -4178,21 +4198,17 @@ class ExtractionCoordinator:
         """Link ``link``'s placeholder name to its source's filled file, by a rename
         onto the placeholder (``_place_link``). On failure the link alone fails, and
         its empty placeholder is removed."""
-        self._current = _MemberState(
-            requested_path=link.physical, spelled_from=link.spelled_from
-        )
+        self._current = _MemberState(spelled_from=link.spelled_from)
         self._current.parked = {link.physical: link.result_index}
 
-        def record(_error: object, failed: ExtractionResult) -> bool:
+        def record(error: ArchiveyError | OSError, failed: ExtractionResult) -> bool:
             # A single link's failure, not a source fan-out: no group id.
-            self._revise_result(link.result_index, failed)
+            self._revise_to_failure(link.result_index, failed.status, error)
             self._remove_placeholder(link)
             return False
 
         with self._handling(link.original, kind="hardlink", record=record):
-            self._place_link(
-                source_id, link.physical, link.transformed, on_source=False
-            )
+            self._place_link(source_id, link.physical, link.transformed)
         self._current.parked = {}
 
     def _fail_held_source(
@@ -4265,44 +4281,41 @@ class ExtractionCoordinator:
         group_id = uuid.uuid4().hex
         group_size = len(group)
         for link in group:
-            prior = self._state.results[link.result_index]
-            self._set_result(
+            self._revise_to_failure(
                 link.result_index,
-                ExtractionResult(
-                    link.original,
-                    None,
-                    ExtractionStatus.FAILED,
-                    error,
-                    presented_name=prior.presented_name,
-                    rewrites=prior.rewrites,
-                    requested_path=prior.requested_path,
-                    failure_group_id=group_id,
-                    failure_group_size=group_size,
-                ),
+                ExtractionStatus.FAILED,
+                error,
+                group_id=group_id,
+                group_size=group_size,
             )
 
-    def _revise_result(self, index: int, new: ExtractionResult) -> None:
-        """Overwrite a recorded result, carrying forward first-pass facts it omits.
+    def _revise_to_failure(
+        self,
+        index: int,
+        status: ExtractionStatus,
+        error: ArchiveyError | OSError,
+        *,
+        group_id: str | None = None,
+        group_size: int | None = None,
+    ) -> None:
+        """Revise result ``index``, a held link's, to the failure the second pass met.
 
-        The second pass rebuilds a result from scratch, but two facts were decided in
-        the first pass (before the member was deferred) and are still true: the name
-        rewrite, and the ``requested_path`` the member asked for. The rewrite is two
-        fields, ``presented_name`` and the ``rewrites`` that produced it, so neither is
-        carried without the other. A rebuild that does not supply them must not erase
-        them — results are the sole record, so a dropped field is a fact lost rather
-        than a fact reported elsewhere.
-        Unlike ``_set_result`` it moves no progress tally: ``_report_progress`` is
-        called only from the main member loop, which has finished by the second pass.
-        """
-        results = self._state.results
-        prior = results[index]
-        if prior.presented_name is not None and new.presented_name is None:
-            new = copy_with(
-                new, presented_name=prior.presented_name, rewrites=prior.rewrites
-            )
-        if prior.requested_path is not None and new.requested_path is None:
-            new = copy_with(new, requested_path=prior.requested_path)
-        results[index] = new
+        Derived from the first-pass result, so every fact the first pass decided
+        stays: the path the member asked for (``requested_path``), the entry it
+        collided with (``collided_with``) and its name rewrite. Only the outcome
+        changes: no path, ``status`` and ``error``, and the failure group when the
+        link failed with its source (``_record_failure_group``)."""
+        self._set_result(
+            index,
+            copy_with(
+                self._state.results[index],
+                path=None,
+                status=status,
+                error=error,
+                failure_group_id=group_id,
+                failure_group_size=group_size,
+            ),
+        )
 
     def _append_result(self, new: ExtractionResult) -> int:
         """Record ``new`` as the next result, tallied, and return its index."""
@@ -4378,10 +4391,12 @@ class ExtractionCoordinator:
             # One other name is enough to put the attribute back, as it belongs to
             # the file. The run's other names of this file are links to the same
             # source, so only that source's paths are looked at, newest first; a path
-            # of another device's copy has another identity and is passed. A replaced
-            # path and a superseded copy are forgotten before they are cleared, so
-            # for them it is the source they held when forgotten. Only a path never
-            # recorded as a source looks at every recorded path.
+            # of another device's copy has another identity and is passed. A path
+            # removed before its landing (a non-atomic one) and a superseded copy are
+            # forgotten before they are cleared, so for them it is the source they
+            # held when forgotten; a path an atomic landing replaces is still
+            # recorded under its source. Only a path never recorded as a source looks
+            # at every recorded path.
             identity = (st.st_dev, st.st_ino)
             source_id = state.source_of.get(path)
             if source_id is None:
@@ -4408,6 +4423,43 @@ class ExtractionCoordinator:
         if other_name is not None:
             with contextlib.suppress(OSError):
                 os.chmod(long_path(other_name), st.st_mode)
+
+    def _old_entry_gone(self, path: Path, how: _OldEntry) -> None:
+        """Record that the entry at ``path`` is gone: ``_prepare_destination`` removed
+        it (``REMOVED``), or a landing replaced it (``REPLACED``): ``_swap_into_place``
+        landed a new entry over it, or ``_place_link`` took over a name that already
+        holds its source's file. Called right after the step that did it, and only
+        then, so a write that fails before it leaves every record of the old entry as
+        it was.
+
+        The entry stops being offered as a hardlink source, and a held link's
+        placeholder there stops being live (``_forget_source_path``). The member's
+        ``old_entry`` says what happened, for ``_write_member`` to revise the earlier
+        member's result and claim if the write then fails. A copy this run parked
+        (``_park_earlier_copies``) does not count: its result is already
+        ``SUPERSEDED``, and its claim released. Nor does a landing on a name that was
+        free."""
+        current = self._current
+        if path not in current.parked and (
+            how is _OldEntry.REMOVED or current.old_entry is _OldEntry.KEPT
+        ):
+            current.old_entry = how
+        self._forget_source_path(path)
+        owner = current.owner
+        if (
+            owner is not None
+            and owner.path != path
+            and self._overwrite is not OverwritePolicy.RENAME
+        ):
+            # The entry this member took over was claimed under another spelling:
+            # through a caller's directory symlink (``alias/f`` is ``real/f``), or a
+            # name the filesystem folds to it (a case variant, an 8.3 short name),
+            # which ``Placements.owner`` finds by file identity. The records of that
+            # spelling name the same entry, so they go too. Not under RENAME:
+            # ``owner`` is then the claim the member avoided, and a landing on a free
+            # name leaves it alone. The claim names one directory entry, so other
+            # hard-link names of the file stay recorded.
+            self._forget_source_path(owner.path)
 
     def _forget_source_path(self, path: Path) -> bool:
         """Stop offering ``path`` as a hardlink source: something else is going there.
@@ -4898,13 +4950,12 @@ class ExtractionCoordinator:
                     os.rmdir(long_path(dest_path))
                 # Its member's metadata has no directory left to go on.
                 self._drop_pending_dir(dest_path)
-                self._current.removed_existing = True
+                self._old_entry_gone(dest_path, _OldEntry.REMOVED)
                 # A directory member of this run that wrote it no longer has it, so its
                 # result is revised (directories are never claimed, so there is no
                 # claim to hand over; ``_resolve_collision`` set this member's
                 # ``collided_with`` from ``_run_directory_at``).
                 self._revise_removed_directory(dest_path)
-                self._forget_source_path(dest_path)
                 return True
         # Reached by a parked copy of this name (never a directory), and by REPLACE
         # over an existing file or symlink.
@@ -4913,10 +4964,12 @@ class ExtractionCoordinator:
         if not atomic or _is_windows_directory_link(st):
             with self._readonly_cleared(dest_path):
                 os.unlink(long_path(dest_path))
-            # A parked copy's result is already SUPERSEDED: nothing to revise.
-            if not parked:
-                self._current.removed_existing = True
-        self._forget_source_path(dest_path)
+            self._old_entry_gone(dest_path, _OldEntry.REMOVED)
+        elif not parked:
+            # Left for the landing to replace (``_swap_into_place``). Until it does,
+            # the entry keeps its content, so it stays a hardlink source, and a held
+            # link's placeholder there stays to be filled, whatever the write does.
+            self._current.old_entry = _OldEntry.KEPT
         return True
 
     def _write_file_atomic(
@@ -5123,25 +5176,19 @@ class ExtractionCoordinator:
                 emit_progress()
 
     def _place_link(
-        self,
-        source_id: int,
-        new_path: Path,
-        member: ArchiveMember,
-        *,
-        on_source: bool,
+        self, source_id: int, new_path: Path, member: ArchiveMember
     ) -> Path:
         """Create ``new_path`` as a hardlink to the source's content, trying the
         source's recorded on-disk paths (``source_paths``) newest first; when none takes
         the link for a reason of its own (see ``_link_refused_here``), copy from an
-        existing path. ``on_source`` says whether ``new_path`` was one of those paths
-        before ``_make_room`` cleared it; that is the one path ``_make_room`` can have
-        forgotten since, so the rest are read live rather than copied for each link,
-        which would make a fan-out of n links cost n² steps.
-        Records ``new_path`` under ``source_id`` so a later same-device link can reuse
-        it — which is what keeps a fan-out across one device boundary to a single copy
-        per device rather than one per link, and a fan-out past the link-count limit to
-        one copy per full file. ``_record_source_path`` keeps each path once, as the
-        newest.
+        existing path. ``_make_room`` leaves every one of those paths recorded, as it
+        removes no file for an atomic landing (``_OldEntry.KEPT``), so they are read
+        live rather than copied for each link, which would make a fan-out of n links
+        cost n² steps. Records ``new_path`` under ``source_id`` so a later same-device
+        link can reuse it — which is what keeps a fan-out across one device boundary to
+        a single copy per device rather than one per link, and a fan-out past the
+        link-count limit to one copy per full file. ``_record_source_path`` keeps each
+        path once, as the newest.
 
         The first path at the link-count limit ends the search with a copy. The paths
         recorded before it are older names of the same file, of a file that filled up
@@ -5164,19 +5211,27 @@ class ExtractionCoordinator:
         a destination symlink is replaced rather than written through. Returns the name
         the link landed on, which under RENAME can be another free name
         (``_land_on_free_name``); that is the name recorded."""
-        if on_source and _is_regular_file(new_path):
-            # The link landed on a path that already holds its source's content (a
-            # case-folded name under REPLACE). The callers' ``_make_room`` ran with
-            # ``atomic=True``, which leaves an existing file for the swap rather than
-            # unlinking it, so the file is still in place and there is nothing to link.
+        if new_path in self._state.source_paths.get(
+            source_id, {}
+        ) and self._source_path_current(new_path):
+            # The link lands on a path that already holds its source's content (a
+            # case-folded name under REPLACE, or a link listed twice). The callers'
+            # ``_make_room`` ran with ``atomic=True``, which leaves an existing file
+            # for the swap, so the file is still in place and there is nothing to
+            # link. It counts only while it is still the recorded file: one a member
+            # replaced under another spelling holds that member's bytes. The link
+            # still takes the name over with no filesystem call, so the old entry's
+            # records go as for a swap: a held link's placeholder there now belongs
+            # to this link, and the earlier link's is no longer live.
+            self._old_entry_gone(new_path, _OldEntry.REPLACED)
             self._record_source_path(source_id, new_path)
             return new_path
         # Each path was a regular file this run wrote. ``_forget_source_path`` drops
         # one once another member replaces it under the same spelling;
         # ``_drop_replaced_source_paths`` and the check below catch one replaced under
         # another spelling (a case variant), by its recorded inode. ``new_path`` can be
-        # stale too: ``on_source`` holds only while it is still the recorded file, and
-        # the check below forgets it when it is not. The check also matters because
+        # stale too: the check above takes it only while it is still the recorded file,
+        # and the check below forgets it when it is not. The check also matters because
         # ``os.link`` follows a symlink (``follow_symlinks=False`` is not available on
         # every platform): a link made through one would name a file this run did not
         # write. Checked one path at a time as the loop reaches it, so the common case,
@@ -5403,6 +5458,7 @@ class ExtractionCoordinator:
                 if not self._taken_after_check(dest, atomic=True):
                     raise
                 raise self._refusal(dest, member) from exc
+            self._old_entry_gone(dest, _OldEntry.REPLACED)
             if fresh and not _WINDOWS:
                 return dest
             with contextlib.suppress(OSError):

@@ -31,7 +31,7 @@ from archivey.exceptions import (
 )
 from archivey.internal import volumes as volumes_mod
 from archivey.internal.backends.sevenzip.reader import _infer_nameless_member_name
-from archivey.internal.backends.zip_detect import is_zip_split_segment_name
+from archivey.internal.backends.zip.detect import is_zip_split_segment_name
 from archivey.internal.source import ArchiveSource
 from archivey.internal.volumes import (
     ConcatenatedFile,
@@ -2705,3 +2705,17 @@ def test_a_directory_that_cannot_be_listed_opens_the_named_file_alone(
     assert outcome(full) == alone
     if named != "basic_nonsolid__.rar":
         assert isinstance(alone, tuple) and issubclass(alone[0], TruncatedError)
+
+
+def test_a_volume_list_refuses_a_stream_that_says_it_cannot_seek() -> None:
+    """A listed stream whose ``seekable()`` is false is refused as a lone stream
+    would be, even when its ``seek`` and ``tell`` do not raise."""
+
+    class _SaysNotSeekable(io.BytesIO):
+        def seekable(self) -> bool:
+            return False
+
+    with pytest.raises(StreamNotSeekableError):
+        volumes_mod.resolve_source(
+            [_SaysNotSeekable(b"part1"), _SaysNotSeekable(b"part2")]
+        )

@@ -71,6 +71,7 @@ from archivey.internal.remote import (
 )
 from archivey.internal.source import ArchiveSource, seek_is_expensive
 from archivey.internal.streams.streamtools import (
+    is_seekable,
     is_stream,
     readinto_via_read,
     resolve_seek,
@@ -196,7 +197,7 @@ _SCHEME_NAMES = (
 # ``name.z100`` and on, and last ``name.zip``, which holds the directory. Unlike the
 # numbered scheme these are not byte slices: every offset counts from the start of
 # its own part, so the ZIP parser maps each (disk, offset) pair into the join
-# (``zip_parser.read_end_record``). The two-digit names also have the old RAR
+# (``zip.parser.read_end_record``). The two-digit names also have the old RAR
 # scheme's shape; a name is read as a ZIP part only when a ``name.zip`` whose end
 # record names a spanned set sits beside it (:func:`_spanned_zip_set`), and a RAR
 # set that reaches ``.z01`` has a ``name.rar`` and no such ``name.zip``. The part
@@ -746,7 +747,7 @@ def _spanned_zip_disk_count(path: Path) -> int:
     names one, or when the file cannot be read (the open that follows says why)."""
     # Imported here: the parser is the ZIP backend's, and only a ``.zip`` with a
     # ``.z01`` beside it gets this far.
-    from archivey.internal.backends.zip_parser import spanned_disk_count
+    from archivey.internal.backends.zip.parser import spanned_disk_count
 
     try:
         with path.open("rb") as handle:
@@ -929,6 +930,10 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
                     )
                 size = st.st_size
             else:
+                if not is_seekable(source):
+                    # The check a lone stream gets: it trusts ``seekable()`` and
+                    # catches a pipe that claims to seek.
+                    raise StreamNotSeekableError("all volume streams must be seekable")
                 try:
                     pos = source.tell()
                     size = source.seek(0, os.SEEK_END)
@@ -1666,13 +1671,17 @@ def resolve_source(
 def _part_name(raw: object, item: Path | BinaryIO) -> PurePath | None:
     """The name the volume-sequence checks read for one part, or ``None``.
 
-    A path is its own name and an ``OpenFile`` has its remote path. A caller's
-    stream has no name to check.
+    A path is its own name and an ``OpenFile`` has its remote path as archivey shows
+    it: without credentials, and for HTTP(S) without the query that holds a URL's
+    signature. A caller's stream has no name to check. A URL that names its file
+    only in the query (``https://host/dl?file=x.zip.001``) keeps no part number
+    once the query is dropped, so a gap in a list of such URLs is not caught by
+    name: the query stays out because a signed URL keeps its secret there.
     """
     if isinstance(item, Path):
         return item
     if is_open_file(raw):
-        return PurePosixPath(cast("OpenFile", raw).path)
+        return PurePosixPath(open_file_name(raw))
     return None
 
 

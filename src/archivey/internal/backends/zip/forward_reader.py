@@ -1,6 +1,6 @@
 """ZIP read front to back with no seek: a pipe, a socket, a remote object read once.
 
-Layout this reader walks (``zip_local_walk``)::
+Layout this reader walks (``zip.local_walk``)::
 
     [ local file header · data · data descriptor? ] × n   # member by member
     [ central directory ] [ end records ]                  # after the last member
@@ -13,8 +13,8 @@ already yielded are updated in place then, before the pass ends; until then each
 ``openspec/changes/archive/2026-10-30-native-zip-reader/design.md``
 §"Streaming: a forward walk over local headers" is the contract.
 
-A seekable source never comes here: :class:`~archivey.internal.backends.zip_reader.ZipReader`
-reads its directory first.
+A seekable source never comes here:
+:class:`~archivey.internal.backends.zip.reader.ZipReader` reads its directory first.
 """
 
 from __future__ import annotations
@@ -41,10 +41,12 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.zip_aes import (
+from archivey.internal.backends.zip.aes import (
     _HMAC_LEN,
     FORWARD_READ,
     ZIP_WRONG_PASSWORD_MSG,
+    WinZipAesCodecEnd,
+    WinZipAesDecryptStream,
     WinZipAesForwardStream,
     WinZipAesInfo,
     local_first,
@@ -52,7 +54,7 @@ from archivey.internal.backends.zip_aes import (
     open_winzip_aes_member,
     parse_winzip_aes_extra,
 )
-from archivey.internal.backends.zip_local_walk import (
+from archivey.internal.backends.zip.local_walk import (
     _CODEC_RETAIN,
     DataDescriptor,
     ForwardTail,
@@ -61,7 +63,7 @@ from archivey.internal.backends.zip_local_walk import (
     MemberData,
     descriptor_by_crc,
 )
-from archivey.internal.backends.zip_parser import (
+from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
     EOCD_SEARCH_WINDOW,
     EOCD_SIZE,
@@ -70,7 +72,7 @@ from archivey.internal.backends.zip_parser import (
     EndRecord,
     written_by_archive_utility,
 )
-from archivey.internal.backends.zip_reader import (
+from archivey.internal.backends.zip.reader import (
     _STRONG_ENCRYPTION_MSG,
     _UNCONFIRMED_PASSWORD_FAILURE,
     _WINZIP_AES_METHOD,
@@ -94,7 +96,7 @@ from archivey.internal.backends.zip_reader import (
     _ZipLocator,
     encryption_differences,
 )
-from archivey.internal.backends.zipcrypto import (
+from archivey.internal.backends.zip.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
     ZipCryptoDecryptStream,
     keys_after_header,
@@ -476,6 +478,11 @@ class _PassData:
         #: Any WinZip AES decrypt stage this member's read opened (not a confirm's
         #: trial): ``_finish`` asks it whether its code matched.
         self._aes_stage: BinaryIO | None = None
+        #: The decrypt stage this member's read opened (not a confirm's trial). The
+        #: codec's decoder borrows it, so this closes it after the decoder
+        #: (``_close_decoded``), and after the code check a bit-3 AES member's stage
+        #: makes at the end (``_finish``).
+        self._owned_stage: BinaryIO | None = None
         #: Which weaker check the password was taken on, for the report when the
         #: caller's stream closes before the end; ``None`` once a confirm settled it.
         self._check: Literal["weak_open_check", "confirm_budget_exhausted"] | None = (
@@ -791,7 +798,23 @@ class _PassData:
         )
         self._unconfirmed = loc.aes is None
         self._check = "weak_open_check"
-        return decode(decrypted)
+        return self._decode_stage(decrypted, decode)
+
+    def _decode_stage(
+        self, stage: BinaryIO, decode: Callable[[BinaryIO], BinaryIO]
+    ) -> BinaryIO:
+        """``decode`` over the decrypt ``stage`` this member's read opened.
+
+        A sized WinZip AES stage under a codec leaves its HMAC to the member's end,
+        as from a file (:class:`WinZipAesCodecEnd`): the codec reads ahead, and can
+        take the whole ciphertext to answer the first read. The verdict is deferred
+        before the codec opens, which can read the start of the data. A bit-3 one's
+        is checked once the descriptor says where the data ended (``_finish``).
+        """
+        if not isinstance(stage, WinZipAesDecryptStream) or self._method() == 0:
+            return decode(stage)
+        stage.defer_verdict()
+        return WinZipAesCodecEnd(decode(stage), stage)
 
     def _stage(
         self,
@@ -830,7 +853,7 @@ class _PassData:
                 )
                 note_crypto_use(reader._usage)
                 if not probe:
-                    self._aes_stage = stage
+                    self._aes_stage = self._owned_stage = stage
                 return stage
             forward = open_winzip_aes_forward(
                 raw,
@@ -841,7 +864,7 @@ class _PassData:
             )
             note_crypto_use(reader._usage)
             if not probe:
-                self._aes_stage = forward
+                self._aes_stage = self._owned_stage = forward
                 if not ends_with_data:
                     self._aes_pass = forward
             return forward
@@ -883,7 +906,10 @@ class _PassData:
             raise wrong_password_error(ZIP_WRONG_PASSWORD_MSG)
         # The length bounds seeks only, and nothing seeks a pass.
         length = max(0, header.compressed_size - ZIPCRYPTO_HEADER_LEN)
-        return ZipCryptoDecryptStream(raw, keys, length=length)
+        decrypted = ZipCryptoDecryptStream(raw, keys, length=length)
+        if not probe:
+            self._owned_stage = decrypted
+        return decrypted
 
     def _confirm_password(
         self,
@@ -934,7 +960,7 @@ class _PassData:
         )
         self._check = None if confirmed else "confirm_budget_exhausted"
         self._replay = _Replay(spool, raw)
-        return decode(self._stage(loc, self._replay, password))
+        return self._decode_stage(self._stage(loc, self._replay, password), decode)
 
     def _ends_in(self, spool: bytes, raw: BinaryIO) -> bool:
         """Whether the member's data ended inside ``spool``, read from ``raw``."""
@@ -970,11 +996,12 @@ class _PassData:
         # A wrong key raises its EncryptionError from the stage, before anything
         # below can mistake a damaged header for garbage.
         body = self._stage(loc, view, password, probe=True, ends_with_data=whole)
+        probe: BinaryIO | None = None
         decoded: BinaryIO | None = None
         ended_early: TruncatedError | None = None
         try:
             try:
-                decoded = self._decode(loc, body, keyed=keyed, note_limit=False)
+                probe = self._decode(loc, body, keyed=keyed, note_limit=False)
             except ResourceUnavailableError:
                 # A shortage, not what the decrypted settings asked for: it must not
                 # become a candidate failure below.
@@ -983,6 +1010,10 @@ class _PassData:
                 if not keyed:
                     raise
                 raise failures.limit_failed(exc) from exc
+            # A trial decode counts and draws like the caller's stream, as the file
+            # read's does: the measurement counter, the nest's and the listing's
+            # decoded caps.
+            decoded = self._reader._track_decompressed(probe)
             if self._deferred():
                 verdict = self._judge_deferred(
                     decoded, body, view, spool, whole, ran_out
@@ -993,7 +1024,7 @@ class _PassData:
                     # As the file read says it: a WinZip AES member's data ending
                     # before its declared size is the damage the one-password path
                     # reports as TruncatedError.
-                    got = decoded.tell()
+                    got = probe.tell()
                     size = self.entry.header.file_size
                     if got < size and not decoded.read(1):
                         ended_early = TruncatedError(
@@ -1013,10 +1044,12 @@ class _PassData:
                 raise
             raise failures.failed(exc) from exc
         finally:
+            # The trial's decoder, then the stage it borrows.
             if decoded is not None:
                 decoded.close()
-            else:
-                body.close()
+            if probe is not None:
+                probe.close()
+            body.close()
         if verdict is PasswordConfirmVerdict.REJECTED:
             raise failures.failed(ended_early)
         return verdict
@@ -1036,7 +1069,11 @@ class _PassData:
             # As the file read's CRC pass over a STORED member: the body the
             # header's compressed size holds, whatever size it declares.
             size = max(0, header.compressed_size - ZIPCRYPTO_HEADER_LEN)
-        anchor = None if self._ae2() else header.crc
+        # A directory's conventional zero CRC, or AE-2's, is no digest to confirm
+        # on, as the file read's anchor (``_member_crc_anchor``) is not.
+        anchor = (
+            header.crc if self._crc_is_digest(header.crc, header.file_size) else None
+        )
         rejects = self._method() in _ZIP_REJECTING_METHODS
         plan = plan_password_confirm(
             [(size, anchor)],
@@ -1268,11 +1305,47 @@ class _PassData:
         """
         self.done = True
         self._checked = True
-        self._close_decoded()
+        mac_error = self._authenticate_sized_stage()
+        self._close_decoder()
+        try:
+            return self._check_end(raise_mismatch=raise_mismatch, mac_error=mac_error)
+        finally:
+            # Only after ``_check_end``: a bit-3 WinZip AES member's stage checks
+            # its code there (``authenticate_end``), so it must still be open.
+            self._close_stage()
+
+    def _authenticate_sized_stage(self) -> CorruptionError | None:
+        """Check a sized WinZip AES stage's HMAC once its data reached the declared
+        size, before the decoder closes it; returns the mismatch.
+
+        Under a codec the stage leaves its HMAC to a read that finds the data's end
+        (``WinZipAesCodecEnd``), and not every pass makes one: the drain stops once
+        the reparse prefix it keeps is in, which can be exactly the declared size.
+        A stage already checked returns at once, or raises its mismatch again.
+        """
+        stage = self._aes_stage
+        if (
+            not isinstance(stage, WinZipAesDecryptStream)
+            or self._deferred()
+            or self._size < self.entry.header.file_size
+        ):
+            return None
+        try:
+            stage.authenticate()
+        except CorruptionError as exc:
+            return exc
+        return None
+
+    def _check_end(
+        self, *, raise_mismatch: bool, mac_error: CorruptionError | None = None
+    ) -> CorruptionError | None:
+        """``_finish``'s settling and checks, between closing the decoder and its
+        decrypt stage. ``mac_error``: a sized AES stage's HMAC mismatch
+        (``_authenticate_sized_stage``)."""
         header = self.entry.header
         data = self._data
         member = self.member
-        error: CorruptionError | None = None
+        error: CorruptionError | None = mac_error
         if self._deferred():
             if self._method() == 0:
                 descriptor = data.settle()
@@ -1360,7 +1433,7 @@ class _PassData:
 
     def _crc_is_digest(self, crc: int, file_size: int) -> bool:
         """Whether the stored ``crc`` checks the data, by the file read's rule for a
-        directory (``zip_reader._crc_is_digest``).
+        directory (``zip.reader._crc_is_digest``).
 
         Not for WinZip AE-2, which stores no CRC. For a directory, only when it
         declares data (``file_size`` above 0) under a non-zero field: 0 is a
@@ -1380,9 +1453,19 @@ class _PassData:
         return aes is not None and aes.is_ae2
 
     def _close_decoded(self) -> None:
+        """Close the decoder, then the decrypt stage it borrows."""
+        self._close_decoder()
+        self._close_stage()
+
+    def _close_decoder(self) -> None:
         decoded, self._decoded = self._decoded, None
         if decoded is not None and decoded is not self._data:
             decoded.close()
+
+    def _close_stage(self) -> None:
+        stage, self._owned_stage = self._owned_stage, None
+        if stage is not None:
+            stage.close()
 
     def drain(self) -> None:
         """Read past what is left of the data, so the walk can go on.
@@ -1706,19 +1789,20 @@ class _KeptCiphertext:
     def __len__(self) -> int:
         return len(self.data)
 
-    def decode(self, reader: ZipForwardReader, member: ArchiveMember) -> bytes:
-        """The plaintext, up to one byte past the target cap, read as the caller's
-        stream reads it: the same password attempt, codec and checks, so a failure is
-        the one a read raises."""
+    @contextmanager
+    def open(
+        self, reader: ZipForwardReader, member: ArchiveMember
+    ) -> Generator[BinaryIO, None, None]:
+        """The plaintext, read as the caller's stream reads it: the same password
+        attempt, codec and checks, so a failure is the one a read raises. The link
+        target's read (``_read_bounded_link_data``) reads as far as it would from a
+        file, a reparse buffer's declared payload included. Leaving releases the
+        decoder, whether the read reached the end, stopped short of it or failed."""
         decoder = _PassData(reader, self.entry, member, _KeptData(self))
-        out = bytearray()
-        # One byte past the cap, as ``_read_link_target_data`` reads: a target that
-        # long is refused there, and a shorter one reaches its end and its checks.
-        while (left := MAX_LINK_TARGET_BYTES + 1 - len(out)) > 0 and (
-            chunk := decoder.read(left)
-        ):
-            out += chunk
-        return bytes(out)
+        try:
+            yield _PassStream(decoder)
+        finally:
+            decoder.abandon()
 
 
 class _KeptData(MemberData):
@@ -1999,7 +2083,7 @@ class ZipForwardReader(ZipReader):
     @override
     def _report_member_read(self, member: ArchiveMember) -> None:
         """Refuse the read of a member whose local signature is damaged, as a read
-        from a file refuses it (``zip_parser.read_local_header``): ``unzip`` and
+        from a file refuses it (``zip.parser.read_local_header``): ``unzip`` and
         7-Zip refuse it too. The walk went past it by its sizes
         (``LocalHeaderWalk._follow_damaged_signature``), so the members after it
         still read."""
@@ -2714,18 +2798,6 @@ class ZipForwardReader(ZipReader):
         """The entry's name, quoted."""
         return quoted(self._decode_member_name(entries[position]).text)
 
-    def _charge_held_directory(self, held: int) -> None:
-        """Stop holding directory entries: their text passed ``max_metadata_bytes``.
-
-        The seekable read builds a member from each entry as it reads it and weighs
-        that; a forward pass holds the entries until the last is read, to match each
-        to a local header, and the held text is what it weighs instead. It is charged
-        to the listing, which it would have become, so the pass raises
-        ``ResourceLimitError`` here.
-        """
-        self._listing_tracker.account_retained_bytes(held)
-        raise AssertionError("held directory text over the cap passed the tracker")
-
     def _update_from_directory(
         self, member: ArchiveMember, central: CentralEntry
     ) -> None:
@@ -2959,9 +3031,11 @@ class ZipForwardReader(ZipReader):
             if captured is not None:
                 yield io.BytesIO(captured)
             elif isinstance(why, _KeptCiphertext):
-                with self._translated_errors(member.name):
-                    plain = why.decode(self, member)
-                yield io.BytesIO(plain)
+                with (
+                    self._translated_errors(member.name),
+                    why.open(self, member) as plain,
+                ):
+                    yield plain
             else:
                 raise missing()
 

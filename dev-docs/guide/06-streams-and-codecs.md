@@ -23,7 +23,7 @@ library takes over from where it was.
                            │  buffer, position, seek points, rewinds
                            │  └─ Decoder strategy     codecs/deflate_decoder.py (zlib)
                            ▼
-                         ZipCrypto / WinZip AES stage  backends/zipcrypto.py, zip_aes.py
+                         ZipCrypto / WinZip AES stage  backends/zip/zipcrypto.py, aes.py
                            │  (only for an encrypted member)
                            ▼
                          SharedView [start, end)       streamtools/slice.py, shared.py
@@ -61,8 +61,10 @@ These modules know nothing about archives and raise only standard-library except
 - **`SparseStream`** presents a sparse TAR member's holes as zeros.
 - **`binaryio.py`** classifies whatever the caller passed (path, file object, almost-a-file
   object) and adapts it to one `BinaryIO` shape.
-- **`ReadAheadStream`** and **`FullCountStream`** handle the "a short read means the end"
-  rule (below).
+- **`FullCountStream`** handles the "a short read means the end" rule (below), with
+  **`ReadAheadStream`**. That one lives outside `streamtools/`, in
+  `internal/streams/readahead.py`, because it knows archivey's kept errors and the
+  caller's-source mark.
 
 ### The full-count rule
 
@@ -254,8 +256,8 @@ child.
 ## Encryption
 
 AES (7z, RAR 5, WinZip AES in ZIP) runs through the `cryptography` package
-(`streams/crypto.py`); ZipCrypto is archivey's own (`backends/zipcrypto.py`, its cipher in
-`kernels/python/zipcrypto.py` or archivey-speedups). Encryption
+(`streams/crypto.py`); ZipCrypto is archivey's own (`backends/zip/zipcrypto.py`, its
+cipher in `kernels/python/zipcrypto.py` or archivey-speedups). Encryption
 is a stage in the stack, below the decoder. Password handling is shared: candidates come
 from `password.py`, and `password_confirm.py` has the ladder that decides whether a
 candidate is right when a format's own check can accept a wrong password: a cheap key

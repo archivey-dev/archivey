@@ -38,7 +38,7 @@ Where a member's data ends
   instead. An encrypted one nobody reads is scanned for as a STORED one is
   (:meth:`LocalHeaderWalk.scan_member_data`), so no key is needed to pass it.
 
-Like ``zip_parser``, this module decodes no name, runs no codec and emits no
+Like ``zip.parser``, this module decodes no name, runs no codec and emits no
 diagnostic. Damage raises ``CorruptionError``, a stream that ends early
 ``TruncatedError``, a valid shape a forward read cannot follow
 ``UnsupportedFeatureError``. The caller stamps archive and member context.
@@ -61,13 +61,13 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.zip_aes import iter_extra_fields
-from archivey.internal.backends.zip_detect import (
+from archivey.internal.backends.zip.aes import iter_extra_fields
+from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
     LOCAL_HEADER_SIZE,
     validate_zip_local_header,
 )
-from archivey.internal.backends.zip_parser import (
+from archivey.internal.backends.zip.parser import (
     ARCHIVE_EXTRA_DATA_SIGNATURE,
     CENTRAL_HEADER_SIGNATURE,
     EOCD_SIGNATURE,

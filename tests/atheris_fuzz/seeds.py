@@ -337,7 +337,7 @@ def _fixture_seeds(folder: str, pattern: str) -> list[bytes]:
 
 def rar_seeds() -> list[bytes]:
     """Tiny magics + on-disk RAR fixtures (RAR3/RAR5, solid, links, volumes, …)."""
-    from archivey.internal.backends.rar.parser import RAR5_ID, RAR_ID
+    from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
 
     tiny = [
         b"",

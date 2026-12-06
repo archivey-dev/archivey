@@ -7,10 +7,10 @@ to agree on how far forward to look for it:
 
 * :func:`archivey.internal.detection.detect_format` — the SFX scan that turns an
   executable-shaped prefix into ``(format, payload_offset)``;
-* ``rar.parser._find_sfx_header`` — the RAR parser's own scan, which is what makes
+* ``rar.headers._find_sfx_header`` — the RAR parser's own scan, which is what makes
   forced ``format=RAR`` work on an SFX file;
 * ``sevenzip.parser.find_signature_offset`` — the 7z equivalent;
-* ``zip_local_walk.LocalHeaderWalk`` — the forward ZIP walk's scan for its first local
+* ``zip.local_walk.LocalHeaderWalk`` — the forward ZIP walk's scan for its first local
   header, for a ZIP read from a stream it cannot seek.
 
 They share :data:`SFX_MAX` rather than each carrying a bound of its own: separate
@@ -77,7 +77,7 @@ SFX_MAX = 2 * 1024 * 1024
 # parser scans (those that set ``ReadBackend.SFX_PARSER_SCANS``). Decoys of one format
 # do not spend another's allowance, and a ZIP is never capped: its seekable reader
 # finds the end of central directory from the tail and runs no scan, and the forward
-# walk's scan (``zip_local_walk``) is bounded by the window alone, its validator
+# walk's scan (``zip.local_walk``) is bounded by the window alone, its validator
 # reading only the header and computing no CRC. So a file of decoys means the same
 # thing to detection as to a forced ``format=``. 256 is
 # a starting value; raise it here if a real archive needs more.

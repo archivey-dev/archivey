@@ -19,7 +19,7 @@ import pytest
 import archivey
 from archivey.config import ListingLimits
 from archivey.diagnostics import DiagnosticCode
-from archivey.internal.backends.zip_forward_reader import _MAX_REPARSE_PREFIX
+from archivey.internal.backends.zip.forward_reader import _MAX_REPARSE_PREFIX
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.internal.windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
@@ -673,3 +673,29 @@ def test_dropped_ciphertext_of_an_unread_reparse_point_stays_a_link_from_a_pipe(
     assert member.type is MemberType.SYMLINK
     assert member.link_target is None
     assert reasons == ["target_data_dropped"]
+
+
+def test_kept_encrypted_reparse_buffer_keeps_its_target(tmp_path: Path) -> None:
+    """An unread encrypted bit-3 member whose ciphertext the pass keeps decodes to
+    a reparse buffer over the target cap: its link target is read as the file read
+    reads a reparse buffer (its header, the payload it declares and one byte), not
+    cut at the cap."""
+    from tests.test_zip_pipe_encrypted import _bit3
+
+    buffer = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "s" * 3000, "target")
+    assert len(buffer) > MAX_LINK_TARGET_BYTES
+    raw = bytearray(
+        _bit3(build_zipcrypto_zip(b"secret", b"link", buffer, check_byte=0))
+    )
+    central = raw.index(b"PK\x01\x02")
+    struct.pack_into("<I", raw, central + 38, 0x20 | FILE_ATTRIBUTE_REPARSE_POINT)
+    path = tmp_path / "reparse.zip"
+    path.write_bytes(raw)
+    with archivey.open_archive(path, password="secret") as reader:
+        expected = reader.members()[0].link_target
+    assert expected == "target"
+    with (
+        NonSeekableBytesIO(bytes(raw)) as pipe,
+        archivey.open_archive(pipe, pipe=True, password="secret") as reader,
+    ):
+        assert reader.members_report().members[0].link_target == expected

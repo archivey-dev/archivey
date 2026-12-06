@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import io
 import logging
-import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import BinaryIO, TypeVar
@@ -49,7 +48,10 @@ from archivey.internal.config import (
     stream_config_from_archivey,
     without_accelerators,
 )
-from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.diagnostics_collector import (
+    DiagnosticCollector,
+    new_occurrence_id,
+)
 from archivey.internal.naming import (
     COMPRESSED_TAR_SHORT_SUFFIXES,
     infer_member_name_from_archive,
@@ -176,7 +178,10 @@ class _IndexReportRecorder(DiagnosticCollector):
         assert checkpoint is None, "an index scan's deferred report takes no checkpoint"
         self.reports.append(IndexReport(code, message, context))
         return Diagnostic(
-            occurrence_id=uuid.uuid4().hex, code=code, message=message, context=context
+            occurrence_id=new_occurrence_id(),
+            code=code,
+            message=message,
+            context=context,
         )
 
 

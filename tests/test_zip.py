@@ -476,7 +476,7 @@ def test_unencrypted_codec_indexerror_is_not_truncated(
     the codec opener (``open_codec_raw`` for an unencrypted member) still fails the
     Atheris zip target rather than being swallowed as TruncatedError.
     """
-    from archivey.internal.backends import zip_reader
+    from archivey.internal.backends.zip import reader as zip_reader
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -545,7 +545,7 @@ def test_unencrypted_member_read_indexerror_is_not_truncated(
     opaque-accelerator catch first. A short ZipCrypto header is checked by length in
     the decrypt stage, so no IndexError mapping exists anywhere.
     """
-    from archivey.internal.backends import zip_reader
+    from archivey.internal.backends.zip import reader as zip_reader
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -569,7 +569,7 @@ def test_member_read_unsupported_operation_other_than_seek_is_not_corruption(
     """``io.UnsupportedOperation`` is also a ``ValueError``. One that is not about
     seeking says nothing about the archive, so it propagates as itself instead of
     reaching the ValueError arm, which reports corruption."""
-    from archivey.internal.backends import zip_reader
+    from archivey.internal.backends.zip import reader as zip_reader
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -2672,7 +2672,7 @@ def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(
     # like Windows', the member still lists its 1901 date and no diagnostic.
     from archivey.diagnostics import DiagnosticCode
     from archivey.internal import timestamps as timestamps_module
-    from archivey.internal.backends import zip_reader as zip_reader_module
+    from archivey.internal.backends.zip import reader as zip_reader_module
 
     class _WindowsLikeDatetime(datetime):
         @classmethod
@@ -2705,7 +2705,7 @@ def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(
 def test_zipcrypto_check_byte_comes_from_the_dos_time_under_a_data_descriptor() -> None:
     # Under bit 3 the CRC was not known when the header was written, so the check byte
     # is the DOS time's high byte; otherwise the CRC's.
-    from archivey.internal.backends import zip_reader
+    from archivey.internal.backends.zip import reader as zip_reader
 
     loc = zip_reader._ZipLocator(
         index=0,
@@ -3158,7 +3158,7 @@ def test_declared_empty_directory_with_a_body_is_reported(tmp_path: Path) -> Non
 def test_empty_directory_body_sizes_match_zipfile(tmp_path: Path, method: int) -> None:
     """The per-method size of an empty body is what ``zipfile`` writes for a directory
     given no data, and such a directory is not reported."""
-    from archivey.internal.backends.zip_reader import _ZIP_EMPTY_BODY_SIZES
+    from archivey.internal.backends.zip.reader import _ZIP_EMPTY_BODY_SIZES
 
     assert set(_ZIP_EMPTY_BODY_SIZES) == {
         zipfile.ZIP_STORED,
@@ -3237,7 +3237,7 @@ def test_member_decoder_config_matches_the_codec_openers_own(
     reader's base member config itself, not a copy: the openers do no config work
     for a stored stream source.
     """
-    from archivey.internal.backends import zip_reader
+    from archivey.internal.backends.zip import reader as zip_reader
     from archivey.internal.streams.codecs import open_codec_raw
     from archivey.internal.streams.codecs.registry import _decoder_config
     from archivey.internal.streams.streamtools import fix_stream_start_position
@@ -3293,7 +3293,7 @@ def test_closing_a_deflate_member_closes_its_payload_view(
     for a close."""
     if cipher == "plain" and password_list:
         pytest.skip("a password list changes nothing for an unencrypted member")
-    from archivey.internal.backends.zip_reader import ZipReader
+    from archivey.internal.backends.zip.reader import ZipReader
 
     payload = random.Random(4).randbytes(200_000)  # past the small-member fast path
     password: bytes | None = None
@@ -3335,7 +3335,7 @@ def test_the_payload_closer_forwards_the_codec_stream_probes() -> None:
     """The layer that closes a codec member's body sits between the member stream and
     the codec stream, so the probes the member stream asks of its inner (a native
     ``decode_to``, a cheap ``try_get_size``) still reach the codec stream."""
-    from archivey.internal.backends.zip_reader import _ClosesPayload
+    from archivey.internal.backends.zip.reader import _ClosesPayload
     from archivey.internal.streams.streamtools import source_byte_size
     from archivey.internal.streams.streamtools.binaryio import decode_to
 

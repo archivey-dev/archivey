@@ -9,6 +9,11 @@ ask for at most {MAX_ROUNDS} rounds — which is the
 skill's own round budget (its §4), so review as it tells you to and let the
 verdict say whether another round is needed rather than padding one to
 reach it.
+
+Review commit `{HEAD_SHA}`. It is checked out, the round records it, and the
+closing comment compares the branch with it. If the branch moves while you
+review, still review this commit, not the new head: scope ends here, and pass
+it as `commit_id` when you post the review.
 {PASS}
 Follow this repository's own review skill, in full, as if it had been invoked
 by name: read `.claude/skills/code-review-skill/SKILL.md` first, then the one

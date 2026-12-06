@@ -897,7 +897,8 @@ SpoolLimits.UNLIMITED = SpoolLimits(max_bytes=None)
 
 @dataclass(frozen=True)
 class SalvageLimits:
-    """Caps on the search a reader opened with ``open_archive(salvage=True)`` makes.
+    """Caps on the search a reader in salvage mode makes past damage.
+    ``ArchiveyConfig(salvage=SalvageLimits())`` turns salvage mode on.
 
     Where damage stops the member walk, a salvage reader searches forward for the next
     header that passes its format's checks. These limits bound that search. Each walk of
@@ -1239,9 +1240,25 @@ class ArchiveyConfig:
     and the same error at every level: only the partial bytes before an error differ.
     """
 
-    salvage_limits: SalvageLimits = SalvageLimits()
-    """Caps on the search a salvage reader makes past damage
-    (``open_archive(salvage=True)``). See :class:`SalvageLimits`."""
+    salvage: SalvageLimits | None = None
+    """Salvage mode: ``None``, the default, leaves it off. A :class:`SalvageLimits`
+    turns it on, under those caps: where damage ends the default listing, the reader
+    searches forward for the next header that passes the format's checks and adds the
+    members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
+    default lists. Content found with no usable header, such as a 7z packed stream, is
+    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``. The listing
+    still ends in the default's error. Nothing proves a found member belongs to the
+    archive, so never use salvage to decide what an archive holds or whether it is safe.
+
+    Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
+    ``streaming=True`` or ``pipe=True``, also when it comes from the config a
+    ``parent=`` reader passes on; open that child with
+    ``dataclasses.replace(config, salvage=None)`` to keep the other settings. A format
+    with no salvage search reads as usual and records ``SALVAGE_UNAVAILABLE``. Only
+    :func:`~archivey.open_archive`, and what opens through it such as
+    ``ArchiveyFileSystem``, reads this field: :func:`~archivey.open_stream` ignores it
+    and records nothing.
+    """
 
     format_options: Sequence[object] = ()
     """The settings of single formats: one options object per format, such as
@@ -1305,7 +1322,7 @@ class ArchiveyConfig:
             unrar_path: str | os.PathLike[str] | None = ...,
             unar_path: str | os.PathLike[str] | None = ...,
             recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = ...,
-            salvage_limits: SalvageLimits = ...,
+            salvage: SalvageLimits | None = ...,
             format_options: Sequence[object] = ...,
             fallback_encoding: str | None = ...,
         ) -> None: ...
@@ -1385,7 +1402,6 @@ def _check_policy_fields(config: ArchiveyConfig) -> None:
         ("listing_limits", ListingLimits),
         ("decoder_limits", DecoderLimits),
         ("spool_limits", SpoolLimits),
-        ("salvage_limits", SalvageLimits),
         ("diagnostic_policy", DiagnosticPolicy),
         ("formats", FormatPolicy),
     )
@@ -1396,6 +1412,12 @@ def _check_policy_fields(config: ArchiveyConfig) -> None:
             call=f"ArchiveyConfig({field_name}=…)",
             allow_none=False,
         )
+    check_instance(
+        config.salvage,
+        SalvageLimits,
+        call="ArchiveyConfig(salvage=…)",
+        allow_none=True,
+    )
 
 
 def _convert_detection_budget(config: ArchiveyConfig) -> None:

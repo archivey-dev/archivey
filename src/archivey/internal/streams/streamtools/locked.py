@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
+    read_blocking,
     readinto_via_read,
     try_readinto,
 )
@@ -95,13 +96,15 @@ class LockedStream(DelegatingStream):
     def __init__(
         self, inner: BinaryIO, lock: HandleLock | threading.Lock | threading.RLock
     ) -> None:
-        super().__init__(inner)
+        # Set before ``super().__init__``, which can raise: ``close`` on a half-built
+        # stream needs the lock.
         self._lock = lock
+        super().__init__(inner)
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         with self._lock:
-            return self._inner.read(n)
+            return read_blocking(self._inner, n)
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:

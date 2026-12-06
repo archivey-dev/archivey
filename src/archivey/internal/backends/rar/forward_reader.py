@@ -53,16 +53,19 @@ from archivey.exceptions import (
 )
 from archivey.formats import ArchiveFormat
 from archivey.internal.backends.rar.copy_sources import FileCopySources
+from archivey.internal.backends.rar.diagnostics import (
+    emit_service_header_diagnostics,
+    emit_skipped_records,
+)
 from archivey.internal.backends.rar.forward import ForwardSource, ForwardSpan
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.headers import (
     ForwardMember,
     ForwardWalk,
     RarArchive,
     RarMemberInfo,
     _Rar3Comment,
-    open_forward_walk,
-    public_walk_errors,
 )
+from archivey.internal.backends.rar.parser import open_forward_walk, public_walk_errors
 from archivey.internal.backends.rar.reader import (
     _NO_DICTIONARY,
     RarReader,
@@ -905,7 +908,7 @@ class RarForwardReader(RarReader):
 
         The member is not final yet (``member_state_final``), so it gets the owner
         and comment a seekable read lists, and a ``UOW`` header that named no owner
-        is reported as it is there (``_emit_skipped_records``).
+        is reported as it is there (``emit_skipped_records``).
         """
         raw = member._raw
         assert isinstance(raw, RarMemberInfo)
@@ -924,7 +927,14 @@ class RarForwardReader(RarReader):
         if records is not skipped:
             added = tuple(r for r in records if r not in skipped)
             if added:
-                self._emit_skipped_records(added, member.name, member, member.member_id)
+                emit_skipped_records(
+                    self._diagnostics_collector,
+                    self._archive_name,
+                    added,
+                    member.name,
+                    member,
+                    member.member_id,
+                )
 
     def _iter_members_without_data(self) -> Iterator[ArchiveMember]:
         """The listing when no pass reads data: the walk skips each member's data.
@@ -956,7 +966,9 @@ class RarForwardReader(RarReader):
         )
         self._archive = archive
         self._after_last_member()
-        self._emit_service_header_diagnostics()
+        emit_service_header_diagnostics(
+            self._diagnostics_collector, self._archive_name, self._archive
+        )
 
     def _list_member(self, found: ForwardMember) -> ArchiveMember:
         """The member the walk found, typed and priced, as it is listed."""

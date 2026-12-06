@@ -299,7 +299,7 @@ def test_short_pipe_records_no_sfx_tail(monkeypatch: pytest.MonkeyPatch) -> None
 def test_probe_constants_mirror_the_zip_parser() -> None:
     # Detection keeps literals so it imports no backend module off the probe's path.
     from archivey.internal import detection
-    from archivey.internal.backends import zip_parser
+    from archivey.internal.backends.zip import parser as zip_parser
 
     assert detection.TAIL_PROBE_SPAN == zip_parser.EOCD_SEARCH_WINDOW
     assert detection.TAIL_PROBE_ALLOWANCE == (

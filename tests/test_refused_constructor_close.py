@@ -28,8 +28,8 @@ from archivey.exceptions import (
     PackageNotInstalledError,
     StreamNotSeekableError,
 )
-from archivey.internal.backends import zip_aes
-from archivey.internal.backends.zip_aes import WinZipAesDecryptStream
+from archivey.internal.backends.zip import aes as zip_aes
+from archivey.internal.backends.zip.aes import WinZipAesDecryptStream
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl, _Opened
 from archivey.internal.streams.decompressor_stream import (
@@ -246,7 +246,7 @@ _REFUSALS_TESTED_ABOVE = {
     "archivey.internal.volumes.ConcatenatedFile",
     "archivey.internal.streams.decompressor_stream.DecompressorStream",
     "archivey.internal.streams.verify.VerifyingStream",
-    "archivey.internal.backends.zip_aes.WinZipAesDecryptStream",
+    "archivey.internal.backends.zip.aes.WinZipAesDecryptStream",
 }
 _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.arj_reader._Degarbled": (
@@ -259,7 +259,7 @@ _CLOSE_STATE_FIRST = {
         "assigns _inner and _subclass_closes_inner before is_seekable()"
     ),
     "archivey.internal.streams.streamtools.locked.LockedStream": (
-        "DelegatingStream.__init__, then a plain _lock assignment"
+        "assigns _lock before DelegatingStream.__init__"
     ),
     "archivey.internal.format_adapter._DataWalkStream": (
         "assigns _adapter, _walk and _window, all close() reads, before "
@@ -271,7 +271,7 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.streams.streamtools.fullcount.FullCountStream": (
         "no __init__ of its own: DelegatingStream's"
     ),
-    "archivey.internal.streams.streamtools.readahead.ReadAheadStream": (
+    "archivey.internal.streams.readahead.ReadAheadStream": (
         "assigns every field close() reads before DelegatingStream.__init__"
     ),
     "archivey.internal.backends.sevenzip.reader._FolderChecks": (
@@ -290,7 +290,11 @@ _CLOSE_STATE_FIRST = {
         "assigns _synthetic, all close() reads beyond the base, before "
         "DelegatingStream.__init__"
     ),
-    "archivey.internal.backends.zip_reader._ClosesPayload": (
+    "archivey.internal.backends.zip.aes.WinZipAesCodecEnd": (
+        "assigns _stage, all close() reads beyond the base, before anything that "
+        "can raise"
+    ),
+    "archivey.internal.backends.zip.reader._ClosesPayload": (
         "assigns _payload, all close() reads beyond the base, before "
         "DelegatingStream.__init__"
     ),
@@ -324,13 +328,13 @@ _CLOSE_STATE_FIRST = {
         "assigns _views, then ConcatenatedFile.__init__, which sets its close state "
         "first; its views come from SharedSource.view, which has already checked them"
     ),
-    "archivey.internal.backends.zip_reader._UnconfirmedZipCryptoStream": (
+    "archivey.internal.backends.zip.reader._UnconfirmedZipCryptoStream": (
         "assigns _payload_complete, then DelegatingStream.__init__"
     ),
-    "archivey.internal.backends.zipcrypto.ZipCryptoDecryptStream": (
+    "archivey.internal.backends.zip.zipcrypto.ZipCryptoDecryptStream": (
         "assigns _source before RawIOBase.__init__; nothing after it can raise"
     ),
-    "archivey.internal.backends.zip_aes.WinZipAesForwardStream": (
+    "archivey.internal.backends.zip.aes.WinZipAesForwardStream": (
         "assigns _source, all close() reads, before ReadOnlyIOStream.__init__"
     ),
     "archivey.internal.password_confirm.UnverifiedPasswordReadWatch": (

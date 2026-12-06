@@ -26,7 +26,7 @@ from archivey.diagnostics import (
     SizeWrapContext,
 )
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.backends.zip_parser import (
+from archivey.internal.backends.zip.parser import (
     CentralDirectoryWalk,
     ReadAt,
     find_end_record,
@@ -355,7 +355,8 @@ def test_members_after_one_over_4_gib_keep_their_stored_offsets() -> None:
 def test_a_directory_out_of_file_order_below_4_gib_is_not_corrected() -> None:
     # An entry whose offset falls below the previous member's end in an archive with
     # nothing past 4 GiB: the corrected offset would be past the directory, so no
-    # header is read there and the stored offset stays.
+    # header is read there and the stored offset stays. The members list in data
+    # order.
     data = _small_reversed()
     reads: list[int] = []
 
@@ -374,7 +375,7 @@ def test_a_directory_out_of_file_order_below_4_gib_is_not_corrected() -> None:
     assert all(offset < len(data) for offset in reads)
     assert walk.findings == []
     with open_archive(io.BytesIO(data), format=ArchiveFormat.ZIP) as reader:
-        assert [reader.read(m) for m in reader.members()] == [b"bee", b"ay"]
+        assert [reader.read(m) for m in reader.members()] == [b"ay", b"bee"]
         assert _wraps(reader) == []
 
 
@@ -842,8 +843,8 @@ def test_a_pass_counts_no_size_past_the_target_cap_it_left_unknown() -> None:
 def test_a_pipe_descriptor_may_hold_the_full_size_of_a_marked_entry() -> None:
     # A pass that decoded a deflated member past 4 GiB carries the size it counted;
     # a marked entry stores it modulo 2³². Without the fingerprint it contradicts.
-    from archivey.internal.backends.zip_forward_reader import _contradicts
-    from archivey.internal.backends.zip_parser import CentralEntry
+    from archivey.internal.backends.zip.forward_reader import _contradicts
+    from archivey.internal.backends.zip.parser import CentralEntry
 
     def entry(extra: bytes) -> CentralEntry:
         return CentralEntry(

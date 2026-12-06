@@ -18,6 +18,7 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -31,6 +32,8 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
+from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
+from archivey.types import Verification
 from tests.conftest import importorskip, requires
 from tests.streams_util import NonSeekableBytesIO, open_mode
 from tests.zip_descriptors import without_descriptor_signatures
@@ -761,7 +764,7 @@ def _check_byte_collision(
     """A wrong password that passes the ZipCrypto check byte of ``data``'s first
     member, as one in 256 does, and whose first two decrypted data bytes pass
     ``start_matches``."""
-    from archivey.internal.backends.zipcrypto import keys_after_header
+    from archivey.internal.backends.zip.zipcrypto import keys_after_header
 
     flags, dos_time, crc = struct.unpack_from("<H2xHxxI", data, 6)
     name_len, extra_len = struct.unpack_from("<HH", data, 26)
@@ -847,7 +850,10 @@ def test_a_wrong_password_with_an_unsupported_codec_header_is_skipped() -> None:
 def test_the_confirm_spool_fits_in_the_walks_window() -> None:
     """A short bit-3 codec member's spool runs past its descriptor, which the walk
     finds only among the last ``_CODEC_RETAIN`` bytes it handed out."""
-    from archivey.internal.backends import zip_forward_reader, zip_local_walk
+    from archivey.internal.backends.zip import (
+        forward_reader as zip_forward_reader,
+        local_walk as zip_local_walk,
+    )
 
     assert zip_forward_reader._CONFIRM_SPOOL <= zip_local_walk._CODEC_RETAIN
 
@@ -1280,7 +1286,7 @@ def _unsupported_method_link() -> bytes:
 
 
 def _counted_decrypts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    from archivey.internal.backends import zip_forward_reader
+    from archivey.internal.backends.zip import forward_reader as zip_forward_reader
 
     calls: list[str] = []
     original = zip_forward_reader._PassData._decrypted
@@ -1442,3 +1448,341 @@ def _padded_deflate(data: bytes) -> bytes:
     stored length (8.5 KB) is out of all proportion to its 10 bytes."""
     body = zlib.compressobj(9, zlib.DEFLATED, -15)
     return b"\x00\x00\x00\xff\xff" * 1700 + body.compress(data) + body.flush()
+
+
+@pytest.mark.parametrize(
+    "compression",
+    [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+    ids=["stored", "deflated"],
+)
+def test_zero_crc_directory_does_not_reject_password_candidates(
+    tmp_path: Path, compression: int
+) -> None:
+    """A directory's zero CRC is its conventional value, not a digest: with several
+    possible passwords, the pass does not reject the right one on it, as the file
+    read does not. (A bit-3 directory gives no stream from a pipe, so only a sized
+    one is confirmed.)"""
+    data = b"directory bytes" * 12
+    raw = bytearray(
+        build_zipcrypto_zip(b"pw", b"dir/", data, compression=compression, check_byte=0)
+    )
+    central = raw.index(b"PK\x01\x02")
+    for offset in (14, central + 16):
+        raw[offset : offset + 4] = bytes(4)
+    path = tmp_path / "directory.zip"
+    path.write_bytes(raw)
+
+    def contents(source: Path | NonSeekableBytesIO, *, pipe: bool) -> bytes:
+        with (
+            archivey.open_archive(
+                source, pipe=pipe, password=["wrong", "pw"]
+            ) as reader,
+            reader.stream_members() as members,
+        ):
+            member, stream = next(members)
+            assert member.hashes == {}
+            assert stream is not None
+            return stream.read()
+
+    expected = contents(path, pipe=False)
+    assert expected == data
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        assert contents(pipe, pipe=True) == expected
+
+
+def test_a_password_probe_counts_toward_max_decoded_bytes() -> None:
+    """A candidate's trial decode counts its decoded bytes toward the listing's cap,
+    as the file read's does: for a symlink, whose target the listing reads, the right
+    password's probe and the target's read pass the cap together, and the pass stops
+    with the same limit."""
+    from archivey.config import ArchiveyConfig, ListingLimits
+    from archivey.exceptions import ResourceLimitError
+
+    raw = build_zipcrypto_zip(b"pw", b"link", b"A" * 3000, unix_mode=0o120777)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=4000))
+
+    def stops(source: object, *, pipe: bool) -> None:
+        with (
+            archivey.open_archive(
+                source, pipe=pipe, password=["wrong", "pw"], config=config
+            ) as reader,
+            pytest.raises(ResourceLimitError, match="max_decoded_bytes"),
+        ):
+            for _member, _stream in reader.stream_members():
+                pass
+
+    stops(io.BytesIO(raw), pipe=False)
+    with NonSeekableBytesIO(raw) as pipe:
+        stops(pipe, pipe=True)
+
+
+@pytest.mark.parametrize("bit3", [False, True], ids=["sized", "bit3"])
+def test_the_pass_closes_its_decrypt_stages(
+    monkeypatch: pytest.MonkeyPatch, bit3: bool
+) -> None:
+    """Every decrypt stage the pass opens is closed by the time the archive is: a
+    candidate's trial stage and the stage the member is read through, which a codec
+    decoder over it borrows and leaves open."""
+    from archivey.internal.backends.zip import forward_reader as zip_forward_reader
+
+    stages: list[BinaryIO] = []
+    real_stage = zip_forward_reader.ZipCryptoDecryptStream
+
+    def remember_stage(*args: object, **kwargs: object) -> object:
+        stage = real_stage(*args, **kwargs)  # type: ignore[arg-type]
+        stages.append(stage)
+        return stage
+
+    monkeypatch.setattr(zip_forward_reader, "ZipCryptoDecryptStream", remember_stage)
+    data = b"member data" * 100
+    raw = build_zipcrypto_zip(b"pw", b"a", data, check_byte=0 if bit3 else None)
+    if bit3:
+        raw = _bit3(raw)
+    try:
+        with (
+            NonSeekableBytesIO(raw) as pipe,
+            archivey.open_archive(pipe, pipe=True, password=["wrong", "pw"]) as reader,
+            reader.stream_members() as members,
+        ):
+            _, stream = next(members)
+            assert stream is not None
+            assert stream.read() == data
+            assert list(members) == []
+        assert len(stages) == 2
+        assert [stage.closed for stage in stages] == [True, True]
+    finally:
+        for stage in stages:
+            if not stage.closed:
+                stage.close()
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["over-cap", "damaged"])
+def test_kept_ciphertext_decode_releases_its_decoder(
+    monkeypatch: pytest.MonkeyPatch, damaged: bool
+) -> None:
+    """The decode of an unread encrypted symlink's kept ciphertext releases its
+    decoder whether the data runs past the cap (the read stops before its end; the
+    directory understates its size) or fails to decode."""
+    from archivey.internal.backends.zip import forward_reader as zip_forward_reader
+
+    target = b"t" * (MAX_LINK_TARGET_BYTES + 1000)
+    raw = bytearray(
+        _bit3(
+            build_zipcrypto_zip(
+                b"pw", b"link", target, unix_mode=0o120777, check_byte=0
+            )
+        )
+    )
+    # The descriptor and the directory state a size within the cap, so the listing
+    # reads the target.
+    struct.pack_into("<I", raw, raw.index(b"PK\x07\x08") + 12, 10)
+    struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 24, 10)
+    if damaged:
+        # The ciphertext right after the 12-byte encryption header: the codec's
+        # first block header, decrypted to garbage.
+        name_len, extra_len = struct.unpack_from("<HH", raw, 26)
+        raw[30 + name_len + extra_len + 12] ^= 0xFF
+    kept: list[zip_forward_reader._PassData] = []
+    real_init = zip_forward_reader._PassData.__init__
+
+    def remember(self: zip_forward_reader._PassData, *args: object) -> None:
+        real_init(self, *args)  # type: ignore[arg-type]
+        if self._from_kept:
+            kept.append(self)
+
+    monkeypatch.setattr(zip_forward_reader._PassData, "__init__", remember)
+    with (
+        NonSeekableBytesIO(bytes(raw)) as pipe,
+        archivey.open_archive(pipe, pipe=True, password="pw") as reader,
+    ):
+        for _member, _stream in reader.stream_members():
+            pass
+    assert len(kept) == 1
+    assert kept[0].done
+    assert kept[0]._decoded is None
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("bit3", [False, True], ids=["sized", "bit3"])
+@pytest.mark.parametrize(
+    "password", [_PASSWORD, [b"nope", _PASSWORD]], ids=["one", "candidates"]
+)
+def test_the_pass_closes_its_aes_stages(
+    monkeypatch: pytest.MonkeyPatch, bit3: bool, password: object
+) -> None:
+    """The WinZip AES stages the pass opens are closed by the time the archive is,
+    a bit-3 member's after its code check at the end."""
+    from archivey.internal.backends.zip import forward_reader as zip_forward_reader
+
+    stages: list[BinaryIO] = []
+    for name in ("open_winzip_aes_member", "open_winzip_aes_forward"):
+        real = getattr(zip_forward_reader, name)
+
+        def remember(*args: object, _real: object = real, **kwargs: object) -> object:
+            stage = _real(*args, **kwargs)  # type: ignore[operator]
+            stages.append(stage)
+            return stage
+
+        monkeypatch.setattr(zip_forward_reader, name, remember)
+    raw = _aes_zip(vendor_version=2, method=8)
+    if bit3:
+        raw = _bit3(raw)
+    try:
+        with (
+            NonSeekableBytesIO(raw) as pipe,
+            archivey.open_archive(pipe, pipe=True, password=password) as reader,  # type: ignore[arg-type]
+            reader.stream_members() as members,
+        ):
+            _, stream = next(members)
+            assert stream is not None
+            assert stream.read() == _TEXT
+            assert list(members) == []
+        assert stages
+        assert all(stage.closed for stage in stages)
+    finally:
+        for stage in stages:
+            if not stage.closed:
+                stage.close()
+
+
+@pytest.mark.parametrize(
+    "password", [None, "pw", ["wrong", "pw"]], ids=["plain", "one", "candidates"]
+)
+def test_a_special_entry_with_a_crc_lists_as_from_a_file(password: object) -> None:
+    """A zero-size FIFO entry whose CRC field is not 0 lists as ``OTHER`` with no
+    digest from a pipe, as from a file. Its Unix mode comes with the central
+    directory, after the pass, so a caller who reads the stream the pass yields
+    reads a ``FILE`` and gets its CRC checked (zip.md §2.2.1)."""
+    if password is None:
+        info = zipfile.ZipInfo("fifo")
+        info.create_system = 3
+        info.external_attr = 0o010644 << 16
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(info, b"")
+        raw = bytearray(buf.getvalue())
+    else:
+        raw = bytearray(
+            build_zipcrypto_zip(
+                b"pw", b"fifo", b"", compression=zipfile.ZIP_STORED, unix_mode=0o010644
+            )
+        )
+    central = raw.index(b"PK\x01\x02")
+    for at in (14, central + 16):
+        struct.pack_into("<I", raw, at, 0x00ABCDEF)
+
+    def listed(source: object, *, pipe: bool) -> list[tuple[object, ...]]:
+        with archivey.open_archive(source, pipe=pipe, password=password) as reader:  # type: ignore[arg-type]
+            return [(m.name, m.type, m.hashes) for m in reader.members_report().members]
+
+    expected = listed(io.BytesIO(bytes(raw)), pipe=False)
+    assert expected == [("fifo", archivey.MemberType.OTHER, {})]
+    with NonSeekableBytesIO(bytes(raw)) as pipe:
+        assert listed(pipe, pipe=True) == expected
+
+
+@pytest.mark.parametrize("tamper", [False, True], ids=["intact", "tampered"])
+def test_a_sized_aes_codec_member_gets_its_hmac_verdict_at_its_end(
+    tamper: bool,
+) -> None:
+    """A codec reads ahead: here it takes the whole ciphertext to answer the first
+    read. The HMAC verdict still comes from the read that completes the member, as
+    from a file (ADR 0014): the first read returns bytes. (With several passwords,
+    the confirm checks the HMAC of data this short before the first read, as from a
+    file.)"""
+    importorskip("cryptography")
+    payload = b"data-" * 8192
+    from tests.zip_aes_fixture import build_aes_zip
+
+    data = build_aes_zip(
+        [(b"a.txt", payload)],
+        password=_PASSWORD,
+        method=8,
+        tamper_hmac=tamper,
+    )
+    with archivey.open_archive(
+        NonSeekableBytesIO(data), pipe=True, password=_PASSWORD
+    ) as reader:
+        for _member, stream in reader.stream_members():
+            assert stream is not None
+            assert stream.read(1) == payload[:1]
+            if tamper:
+                with pytest.raises(CorruptionError, match="HMAC mismatch"):
+                    stream.read()
+            else:
+                assert stream.read() == payload[1:]
+        if not tamper:
+            # The HMAC matched: the member is checksum-verified, as from a file.
+            (report,) = reader.members_report().members
+            assert report.verified is Verification.CHECKSUM
+
+
+def _cut_deflate(payload: bytes) -> bytes:
+    # A raw deflate stream missing its last 20 bytes, cut before encryption: the
+    # ciphertext and its MAC are whole.
+    return zlib.compress(payload)[2:-4][:-20]
+
+
+@pytest.mark.parametrize(
+    "password", [_PASSWORD, [b"not the password", _PASSWORD]], ids=["one", "list"]
+)
+def test_an_aes_hmac_mismatch_wins_over_the_codec_ending_in_an_error(
+    password: object,
+) -> None:
+    """A codec that raises before the member's end (a deflate stream cut short inside
+    a whole ciphertext) still gets the HMAC verdict first, as from a file."""
+    importorskip("cryptography")
+    from tests.zip_aes_fixture import build_aes_zip
+
+    data = build_aes_zip(
+        [(b"a.txt", b"data-" * 8192)],
+        password=_PASSWORD,
+        method=8,
+        encode=_cut_deflate,
+        tamper_hmac=True,
+    )
+    expected = _file_read(data, password)
+    assert expected["a.txt"][0] is CorruptionError  # type: ignore[index]
+    assert _pipe_read(data, password) == expected
+
+
+@pytest.mark.parametrize("vendor_version", [1, 2], ids=["AE-1", "AE-2"])
+def test_a_tampered_aes_member_drained_to_its_reparse_prefix_is_not_verified(
+    vendor_version: int,
+) -> None:
+    """A sized AES codec member over the link-target cap whose data is a reparse
+    buffer ending exactly at the data's end: the pass's drain decodes that prefix,
+    which reaches the declared size with no read past it. The HMAC is still checked
+    before the member counts as verified, so a tampered one is not, as from a file."""
+    importorskip("cryptography")
+    from tests.zip_aes_fixture import build_aes_zip
+
+    body = 4991
+    payload = struct.pack("<IHH", 0xA000000C, body, 0) + b"x" * body + b"y"
+    data = build_aes_zip(
+        [(b"a.lnk", payload), (b"b.txt", b"hello")],
+        password=_PASSWORD,
+        method=8,
+        tamper_hmac=True,
+        vendor_version=vendor_version,
+    )
+
+    def verified(source: object, *, pipe: bool) -> object:
+        with archivey.open_archive(
+            source,  # type: ignore[arg-type]
+            pipe=pipe,
+            password=_PASSWORD,
+        ) as reader:
+            with reader.stream_members() as members:
+                for member, stream in members:
+                    if member.name == "a.lnk":
+                        assert stream is not None
+                        stream.read(1)
+            (report,) = [
+                m for m in reader.members_report().members if m.name == "a.lnk"
+            ]
+            return report.verified
+
+    expected = verified(io.BytesIO(data), pipe=False)
+    assert expected is Verification.NONE
+    assert verified(NonSeekableBytesIO(data), pipe=True) == expected

@@ -328,8 +328,10 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     SOURCE_CHANGE_UNDETECTABLE = "source_change_undetectable"
     """The archive is read by range requests from an ``fsspec`` file system that
     archivey cannot pin to one version of the object, so a replacement of the same
-    length, or a longer one, while it reads would go unseen. A shorter one raises
-    :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end. An
+    length while it reads would go unseen, and so would a longer one on a store whose
+    answers name no size. A shorter one raises
+    :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end,
+    and over HTTP so does an answer that names another size, longer included. An
     ``OpenFile`` with ``compression=`` records it too: it is read through fsspec's
     decompressing file, and archivey checks nothing about the object. Advisory: it
     describes how the archive arrives, not its bytes."""
@@ -346,7 +348,7 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     to a symlink. archivey reads it as the format's own tool does; another reader may
     write another tree or refuse it. Advisory: the shapes come from real archives."""
     MEMBER_FOUND_BY_SCAN = "member_found_by_scan"
-    """A reader opened with ``open_archive(salvage=True)`` listed this member past
+    """A reader opened with ``ArchiveyConfig(salvage=...)`` listed this member past
     damage the format's normal walk stops at: a search found its header, the walk
     reached it by walking on from a member the search found, it is a hard link the
     walk read before the damage and held for data no link before the damage carried,
@@ -356,18 +358,18 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     stored inside a member passes too. The context says which fields no check covers.
     Reported once per member, at listing. Salvage only."""
     ARCHIVE_REGION_SKIPPED = "archive_region_skipped"
-    """A salvage search (``open_archive(salvage=True)``) stepped over a range of the
+    """A salvage search (``ArchiveyConfig(salvage=...)``) stepped over a range of the
     archive in which no header passed the format's checks, stepped over compressed
     bytes a codec could not decode (a damaged bzip2 block), or stopped at a
     :class:`~archivey.config.SalvageLimits` limit. The range may hold member data nothing
     lists. Reported once per range, at listing. Salvage only."""
     SALVAGE_UNAVAILABLE = "salvage_unavailable"
-    """``open_archive(salvage=True)`` opened a format whose salvage search cannot run:
+    """``ArchiveyConfig(salvage=...)`` opened a format whose salvage search cannot run:
     the format has none, or its search cannot run on this reader (an archive inside
-    another one, read forward only). The archive is read as it is without
-    ``salvage=True``. The context's ``reason`` says which. Reported once, at open."""
+    another one, read forward only). The archive is read as it is without salvage.
+    The context's ``reason`` says which. Reported once, at open."""
     MEMBER_NAME_UNKNOWN = "member_name_unknown"
-    """archivey made up this member's name: salvage (``open_archive(salvage=True)``)
+    """archivey made up this member's name: salvage (``ArchiveyConfig(salvage=...)``)
     found its content where no header names it. The name is under ``__salvaged__/``
     (a 7z packed stream), or the stream's own name with ``.segment-<n>`` after it (a
     later segment of a damaged single-file stream, such as ``data.txt.segment-0002``).
@@ -1661,7 +1663,7 @@ class RegionSkippedContext(_JsonSafeContext):
 
 @dataclass(frozen=True)
 class SalvageUnavailableContext(_JsonSafeContext):
-    """``open_archive(salvage=True)`` opened a format whose salvage search cannot run
+    """``ArchiveyConfig(salvage=...)`` opened a format whose salvage search cannot run
     (``SALVAGE_UNAVAILABLE``). ``format`` is the archive format's name. ``reason`` is
     ``"no_salvage_search"`` when archivey has no salvage search for the format, and
     ``"forward_only_reader"`` when the format has one but it cannot run on this
@@ -1880,7 +1882,7 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-five codes are delib
   repeated name only in a format with no way to repeat one (CAB), where no writer
   makes the shape (maintainer, 2026-11-11).
 - ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``ARCHIVE_REGION_SKIPPED`` and
-  ``SALVAGE_UNAVAILABLE`` — recorded only when the caller asked for ``salvage=True``,
+  ``SALVAGE_UNAVAILABLE`` — recorded only when the caller turned salvage on,
   which lists past damage on purpose. ``STRICT`` would stop the salvage listing at its
   first found member. The damage itself still raises at the end of the listing, as
   without salvage.
@@ -1910,7 +1912,7 @@ and ``MEMBER_READERS_DISAGREE`` report shapes
 of ordinary archives that only matter to a caller comparing readers, who asks for them
 through the policy. ``SOURCE_CHANGE_UNDETECTABLE`` is recorded at every open of a
 remote archive whose store cannot pin a version, so a warning would fire on every one.
-``SALVAGE_UNAVAILABLE`` says how the caller's ``salvage=True`` was read, not what the
+``SALVAGE_UNAVAILABLE`` says how the caller's salvage request was read, not what the
 archive holds. The policy still collects, counts and raises them like any other code.
 """
 
@@ -2126,7 +2128,7 @@ class Diagnostic:
     # dataclasses.replace, which would escape a second time.
 
     occurrence_id: str
-    """A random id, unique to this occurrence."""
+    """An opaque id, unique to this occurrence within the process."""
 
     code: DiagnosticCode
     """What kind of event this is."""

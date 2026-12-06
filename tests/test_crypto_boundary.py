@@ -7,8 +7,9 @@ stating this very rule, and nothing noticed until a sweep review did.
 
 The walk reads import statements and literal ``importlib.import_module`` /
 ``__import__`` calls, not text, so prose that names the package does not count.
-Mutation it was checked against: restoring ``from cryptography.hazmat.primitives.ciphers
-import Cipher, algorithms, modes`` inside a function in ``backends/zip_aes.py`` fails it.
+Mutation it was checked against: restoring
+``from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes`` inside
+a function in ``backends/zip/aes.py`` fails it.
 """
 
 from __future__ import annotations

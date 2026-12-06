@@ -1601,9 +1601,16 @@ class ArchiveMember:
     Duplicate names keep earlier rows with ``is_current=False`` (history /
     superseded). :meth:`~archivey.ArchiveReader.get` returns the current one.
 
+    The current copy is the one the archive's own index makes current: the last
+    one listed, except in a ZIP whose central directory lists the copies in another
+    order than their data. Members are listed in data order there, and the copy the
+    directory lists last is current.
+
     Stamped when the listing is complete. A ``stream_members()`` pass sets it after
     its last member; one that went past ``ListingLimits`` stamps only the members it
     kept, so a copy it yields after the limit cannot mark an earlier one superseded.
+    A ZIP read from a file whose directory lists copies out of data order sets it
+    before the first member is listed.
     """
 
     is_sparse: bool = False

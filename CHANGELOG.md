@@ -20,8 +20,8 @@ line. How to write the entry: see
   `block_starts()`, `BlockStart` and `CodecCall.restart`, in `archivey.formats`.
   `CodecHandler.holds_back_errors` says the decoder returns its good bytes before it
   raises. See [Adding a format](docs/adding-a-format.md#seeking-to-a-block).
-- `open_archive(salvage=True)` opts into salvage mode, capped by the new `SalvageLimits`
-  (`ArchiveyConfig.salvage_limits`). TAR, CPIO, ar (a `.deb` package's outer layer
+- `ArchiveyConfig(salvage=SalvageLimits())` opts into salvage mode, capped by the
+  `SalvageLimits` given. TAR, CPIO, ar (a `.deb` package's outer layer
   too) and RAR search past damage for the next header and list what they find, flagged
   (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. A `.tar.bz2` or
   `.tar.xz` walk goes on past a damaged block, from the next block that passes its
@@ -52,6 +52,9 @@ line. How to write the entry: see
 - A format or codec plugin can use archivey-speedups' fast decoders:
   `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
   can't run. Their interfaces are in the new `archivey.speedups` module.
+- A format plugin can check the limits of work it does outside its walk and member
+  streams: `ReaderContext.check_decoder_memory()`, `metadata_limit_error()`,
+  `skip_decoded()` and `mark_checked()`.
 
 ### Experimental
 
@@ -60,6 +63,14 @@ line. How to write the entry: see
 
 ### Changed
 
+- A ZIP file whose central directory lists its entries out of file order now lists
+  its members in the order of their data in the file, as a read from a pipe does, in
+  `members()`, `members_report()` and `stream_members()`; member ids follow that order.
+  Of two members with one name, the one the directory lists last stays current, and
+  `get()` and `open()` by name return it. To sort them, a file read now holds the whole
+  directory before it lists the first member, and weighs the names, extra fields and
+  comments it holds against `max_metadata_bytes`, as a pipe read does. Writers put the
+  directory in file order, so nearly every ZIP lists as before.
 - **Breaking:** seven diagnostic codes are now three, since the context already told
   their cases apart: `SCAN_DIRECTORY_VANISHED` is `SCAN_ENTRY_VANISHED` (context
   `entry_kind`), `MEMBER_LOCAL_NAME_DIFFERS`, `MEMBER_LOCAL_METHOD_DIFFERS` and
@@ -195,6 +206,13 @@ line. How to write the entry: see
 
 - **Breaking:** `ArchiveyConfig.rar_allow_glob_member_concatenation`, deprecated with no
   effect in 0.4.0. Passing it raises `TypeError`; drop the argument.
+
+### Security
+
+- `archivey` (the command): when a URL argument failed while fsspec was still setting it
+  up, an error message that repeated the URL in another spelling (`%2F` decoded) could
+  print its signed query (`?sig=…`) on stderr. Setup errors are now named and redacted
+  like errors during reading.
 
 ## [0.5.1] - 2026-11-20
 

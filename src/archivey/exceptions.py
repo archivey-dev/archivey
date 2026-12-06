@@ -253,10 +253,12 @@ class SourceChangedError(ReadError):
     archivey was reading it.
 
     A fetch inside the size read at open came back short: the object is now shorter,
-    so the bytes after that point belong to another object, or to none. It is not
+    so the bytes after that point belong to another object, or to none. Over HTTP an
+    answer that names another size (a ``206`` or ``416`` ``Content-Range``, a whole
+    answer's ``Content-Length``) raises it too, for a longer object as well. It is not
     damage, so it is not a :class:`CorruptionError`: reopen the archive and retry. A
-    replacement of the same length, or a longer one, returns full ranges and is not
-    detected (``SOURCE_CHANGE_UNDETECTABLE``).
+    replacement of the same length is not detected, nor a longer one on a store whose
+    answers name no size (``SOURCE_CHANGE_UNDETECTABLE``).
     """
 
 
@@ -396,9 +398,9 @@ class ResourceUnavailableError(ResourceLimitError):
 class UnsupportedFeatureError(ArchiveyError):
     """The archive is recognized, but uses something archivey cannot handle.
 
-    A variant, codec or layout of a known format (a Mode 2 Form 2 CD image, a UDIF disk
-    image, a 7z coder graph that is not a tree of chains, a multi-volume set where the
-    format has none),
+    A variant, codec or layout of a known format (a Mode 2 Form 2 CD image, a segmented
+    UDIF disk image, a 7z coder graph that is not a tree of chains, a multi-volume set
+    where the format has none),
     or a request this archive or backend cannot serve (a password ``unrar`` cannot be
     given). The problem is the archive, not the calling code: that raises
     :class:`ArchiveyUsageError`.

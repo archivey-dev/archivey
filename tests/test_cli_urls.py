@@ -787,8 +787,8 @@ def resolved_signed(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     class _Stub:
         path = SIGNED
 
-    monkeypatch.setitem(sources._resolved, SIGNED, _Stub())
-    sources._register_redactions(SIGNED)
+    sources.begin_remote(SIGNED)
+    monkeypatch.setitem(sources._run.resolved, SIGNED, _Stub())
     try:
         yield
     finally:
@@ -1468,3 +1468,89 @@ def test_http_a_stop_inside_an_answer_reaches_the_caller(
         s.read()
     assert opened
     assert all(response in released for response in opened)
+
+
+# --- setup failures (before the OpenFile exists) --------------------------------------
+
+_SETUP_SIGNED = "https://example.com/a%2Fb.zip?sig=TOPSECRET"
+_SETUP_REENCODED = "https://example.com/a/b.zip?sig=TOPSECRET"
+
+
+def _run_with_setup_error(
+    monkeypatch: pytest.MonkeyPatch, arg: str, error: BaseException
+) -> tuple[int, str]:
+    import fsspec.core
+
+    def raise_it(*args: object, **kwargs: object) -> object:
+        raise error
+
+    monkeypatch.setattr(fsspec.core, "url_to_fs", raise_it)
+    err = io.StringIO()
+    code = main(["list", arg], out=io.StringIO(), err=err)
+    return code, err.getvalue()
+
+
+def test_an_http_error_at_setup_names_the_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    aiohttp = pytest.importorskip("aiohttp")
+    yarl = pytest.importorskip("yarl")
+    request = aiohttp.RequestInfo(
+        url=yarl.URL(_SETUP_REENCODED),
+        method="GET",
+        headers={},  # type: ignore[arg-type]
+        real_url=yarl.URL(_SETUP_REENCODED),
+    )
+    error = aiohttp.ClientResponseError(request, (), status=403, message="Forbidden")
+    code, err = _run_with_setup_error(monkeypatch, _SETUP_SIGNED, error)
+    assert code == EXIT_FAIL
+    assert "https://example.com/a%2Fb.zip: HTTP 403 Forbidden" in err
+    assert "TOPSECRET" not in err
+
+
+def test_a_reencoded_url_in_a_setup_error_is_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("fsspec")
+    error = OSError(f"failed fetching {_SETUP_REENCODED}")
+    code, err = _run_with_setup_error(monkeypatch, _SETUP_SIGNED, error)
+    assert code == EXIT_FAIL
+    assert "https://example.com/a%2Fb.zip: OSError" in err
+    assert "TOPSECRET" not in err
+
+
+def test_a_missing_chain_link_at_setup_is_named_after_the_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("fsspec")
+    link = "https://example.com/c.zip?sig=TOPSECRET"
+    code, err = _run_with_setup_error(
+        monkeypatch, f"simplecache::{link}", FileNotFoundError(link)
+    )
+    assert code == EXIT_FAIL
+    assert "cannot open 'simplecache::https://example.com/c.zip'" in err
+    assert "TOPSECRET" not in err
+
+
+def test_a_glob_wrapped_http_error_at_setup_keeps_its_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # fsspec's OpenFile wraps a missing-object error in a second FileNotFoundError
+    # when the path has glob characters, and '?' is one: the HTTP reason underneath
+    # is still the one to report.
+    aiohttp = pytest.importorskip("aiohttp")
+    yarl = pytest.importorskip("yarl")
+    link = "http://127.0.0.1:9/a%2Fb.zip?sig=TOPSECRET"
+    request = aiohttp.RequestInfo(
+        url=yarl.URL(link),
+        method="GET",
+        headers={},  # type: ignore[arg-type]
+        real_url=yarl.URL(link),
+    )
+    status = aiohttp.ClientResponseError(request, (), status=403, message="Forbidden")
+    missing = FileNotFoundError(link)
+    missing.__cause__ = status
+    wrapper = FileNotFoundError("%s not found. The URL contains glob characters", link)
+    wrapper.__cause__ = missing
+    code, err = _run_with_setup_error(monkeypatch, f"zip://x::{link}", wrapper)
+    assert code == EXIT_FAIL
+    assert "zip://x::http://127.0.0.1:9/a%2Fb.zip: HTTP 403 Forbidden" in err
+    assert "TOPSECRET" not in err

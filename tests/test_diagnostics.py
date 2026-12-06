@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import tarfile
+import threading
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -40,7 +41,11 @@ from archivey.exceptions import (
     DiagnosticRaisedError,
     FilterRejectionError,
 )
-from archivey.internal.diagnostics_collector import DiagnosticCollector, EmitLog
+from archivey.internal.diagnostics_collector import (
+    DiagnosticCollector,
+    EmitLog,
+    new_occurrence_id,
+)
 from archivey.types import ArchiveFormat, ExtractionStatus, MemberType
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
@@ -1282,3 +1287,231 @@ def test_stream_diagnostics_count_its_unverifiable_digest(lazy: bool) -> None:
     with stream:
         assert stream.diagnostics.counts == {DiagnosticCode.DIGEST_UNVERIFIABLE: 1}
         assert stream.read() == b"data"
+
+
+def test_occurrence_ids_are_unique_across_threads_and_collectors() -> None:
+    # Fails if the counter is per collector or restarts at zero (the two collectors'
+    # ids collide). The thread half guards the lock only on a free-threaded build.
+    ids: list[str] = []
+    lock = threading.Lock()
+
+    def make() -> None:
+        made = [new_occurrence_id() for _ in range(2000)]
+        with lock:
+            ids.extend(made)
+
+    threads = [threading.Thread(target=make) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    first = _emit_norm(DiagnosticCollector())
+    second = _emit_norm(DiagnosticCollector())
+    ids += [first.occurrence_id, second.occurrence_id]
+    assert len(set(ids)) == len(ids) == 16002
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_draws_its_own_occurrence_ids() -> None:
+    parent_first = new_occurrence_id()
+    read_end, write_end = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - runs in the child
+        try:
+            os.write(write_end, new_occurrence_id().encode())
+        finally:
+            os._exit(0)
+    os.close(write_end)
+    with os.fdopen(read_end, "rb") as pipe:
+        child = pipe.read().decode()
+    os.waitpid(pid, 0)
+    parent = new_occurrence_id()
+    assert child.rpartition("-")[0] != parent.rpartition("-")[0]
+    assert parent_first.rpartition("-")[0] == parent.rpartition("-")[0]
+
+
+def test_escalate_only_names_the_outer_member_inside_member_ids_from() -> None:
+    """S79-A19: the raise ``escalate_only`` makes inside ``member_ids_from`` names
+    the member as ``emit`` does, shifted into the outer listing."""
+    from archivey.diagnostics import StreamRewindContext
+
+    collector = DiagnosticCollector(
+        policy=DiagnosticPolicy(raise_on={DiagnosticCode.STREAM_REWIND_REDECOMPRESSES})
+    )
+    ctx = StreamRewindContext(
+        archive_name="outer.deb",
+        member_name="inner.txt",
+        member_id=2,
+        codec="gzip",
+        from_offset=100,
+        to_offset=0,
+        accelerator="none",
+    )
+    with (
+        collector.member_ids_from(10),
+        pytest.raises(DiagnosticRaisedError) as raised,
+    ):
+        collector.escalate_only(
+            code=DiagnosticCode.STREAM_REWIND_REDECOMPRESSES,
+            message="rewound",
+            context=ctx,
+        )
+    assert raised.value.diagnostic.context.member_id == 12
+
+
+def test_a_held_callback_error_ends_the_emit() -> None:
+    """S79-A20: once ``deferring_raises`` holds the callback's error, the emit stops:
+    no checkpoint, and no raise recorded for a replay to repeat."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    class CallbackBoom(RuntimeError):
+        pass
+
+    def callback(_d: Diagnostic) -> None:
+        raise CallbackBoom("callback")
+
+    checkpoints: list[int] = []
+    collector = DiagnosticCollector(
+        policy=DiagnosticPolicy(raise_on={DiagnosticCode.EMPTY_ARCHIVE}),
+        on_diagnostic=callback,
+    )
+    ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+    log = EmitLog()
+    with collector.deferring_raises() as pending:
+        with collector.replaying(log):
+            collector.emit(
+                code=DiagnosticCode.EMPTY_ARCHIVE,
+                message="empty",
+                context=ctx,
+                checkpoint=lambda: checkpoints.append(1),
+            )
+        held = pending()
+    assert isinstance(held, CallbackBoom)
+    assert checkpoints == []
+    # The policy's raise is still recorded, for a replay to repeat (review K1).
+    assert log.raised is not None
+    assert isinstance(log.raised[0], DiagnosticRaisedError)
+
+
+def test_a_log_handler_error_is_held_like_a_callback_error() -> None:
+    """S79-A20: inside ``deferring_raises`` a raising log handler is held, and the
+    callback is not called after it."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    class HandlerBoom(RuntimeError):
+        pass
+
+    class FailingHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            raise HandlerBoom("handler")
+
+    logger = logging.getLogger("archivey.test_s79_a20_failing_handler")
+    logger.propagate = False
+    handler = FailingHandler()
+    logger.addHandler(handler)
+    called: list[Diagnostic] = []
+    try:
+        collector = DiagnosticCollector(logger=logger, on_diagnostic=called.append)
+        ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+        with collector.deferring_raises() as pending:
+            collector.emit(
+                code=DiagnosticCode.EMPTY_ARCHIVE, message="empty", context=ctx
+            )
+            held = pending()
+        assert isinstance(held, HandlerBoom)
+        assert called == []
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_a_replay_raises_where_the_callback_failed_the_first_run(
+    deferred: bool,
+) -> None:
+    """Review K1 (1956): a retried walk that replays an emit whose code is in
+    ``raise_on`` raises there, however the first run's delivery ended."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    def callback(_d: Diagnostic) -> None:
+        raise RuntimeError("callback")
+
+    collector = DiagnosticCollector(
+        policy=DiagnosticPolicy(raise_on={DiagnosticCode.EMPTY_ARCHIVE}),
+        on_diagnostic=callback,
+    )
+    ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+    log = EmitLog()
+
+    def work() -> None:
+        collector.emit(code=DiagnosticCode.EMPTY_ARCHIVE, message="empty", context=ctx)
+
+    def run() -> None:
+        if not deferred:
+            collector.call_replaying(log, work)
+            return
+        with collector.deferring_raises() as pending:
+            collector.call_replaying(log, work)
+            held = pending()
+        if held is not None:
+            raise held
+
+    with pytest.raises(RuntimeError, match="callback"):
+        run()
+    with pytest.raises(DiagnosticRaisedError):
+        run()
+
+
+@pytest.mark.parametrize("outer_block", ["call_replaying", "replaying"])
+@pytest.mark.parametrize("inner_block", ["call_replaying", "replaying"])
+def test_a_nested_replay_gives_the_outer_one_back(
+    outer_block: str, inner_block: str
+) -> None:
+    """S79-A17: a replay block inside another on the same thread restores the outer
+    one on exit, so the outer step's later emits are recorded and not repeated."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    collector = DiagnosticCollector()
+    ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+    outer_log, inner_log = EmitLog(), EmitLog()
+
+    def emit(message: str) -> None:
+        collector.emit(code=DiagnosticCode.EMPTY_ARCHIVE, message=message, context=ctx)
+
+    def inner_work() -> None:
+        emit("inner")
+
+    def outer_work() -> None:
+        emit("before")
+        if inner_block == "replaying":
+            with collector.replaying(inner_log):
+                inner_work()
+        else:
+            collector.call_replaying(inner_log, inner_work)
+        emit("after")
+
+    for _ in range(2):
+        if outer_block == "replaying":
+            with collector.replaying(outer_log):
+                outer_work()
+        else:
+            collector.call_replaying(outer_log, outer_work)
+    assert collector.snapshot().total_count == 3
+
+
+def test_a_scope_entered_twice_counts_an_emit_once() -> None:
+    """S79-A18: re-entering the same scope on one thread does not count an emit
+    twice, which would show a dropped diagnostic that was never dropped."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    collector = DiagnosticCollector()
+    scope = collector.new_scope()
+    other = collector.new_scope()
+    ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+    with collector.inside(scope), collector.inside(other), collector.inside(scope):
+        collector.emit(code=DiagnosticCode.EMPTY_ARCHIVE, message="once", context=ctx)
+    for s in (scope, other):
+        summary = s.summary()
+        assert summary.total_count == 1
+        assert summary.counts == {DiagnosticCode.EMPTY_ARCHIVE: 1}
+        assert len(summary.retained) == 1
+        assert summary.dropped_count == 0

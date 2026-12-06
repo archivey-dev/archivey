@@ -2,11 +2,11 @@
 
 Seven or eight bytes of ``Rar!\\x1a\\x07`` in a stub are not a RAR unless the main
 header after them checks out. Both SFX scans, format detection's (through
-``RarReadBackend.SFX_HIT_VALIDATOR``) and :mod:`.parser`'s own stub scan, hand
-:func:`validate_rar_main_header` a candidate-relative view that holds every byte the
-header needs, up to the detector's budget past its window. A short peek is the source
-ending, or the budget clamping the view, which the detector records; either way the
-header was not checked.
+``RarReadBackend.SFX_HIT_VALIDATOR``) and the walks' own stub scan
+(:func:`.headers._find_sfx_header`), hand :func:`validate_rar_main_header` a
+candidate-relative view that holds every byte the header needs, up to the detector's
+budget past its window. A short peek is the source ending, or the budget clamping the
+view, which the detector records; either way the header was not checked.
 """
 
 from __future__ import annotations
@@ -14,17 +14,13 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from archivey.exceptions import CorruptionError
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID, _crc32
+from archivey.internal.backends.rar.rar3 import (
     _RAR3_MAIN,
-    _RAR5_ENCRYPTION,
-    _RAR5_MAIN,
     _S_BLK_HDR,
-    RAR5_ID,
-    RAR_ID,
-    _crc32,
-    load_vint,
     rar3_main_crc_end,
 )
+from archivey.internal.backends.rar.rar5 import _RAR5_ENCRYPTION, _RAR5_MAIN, load_vint
 from archivey.internal.sfx import HitOutcome
 
 # MAIN has 6 reserved bytes after the block header. Real MAIN headers are tens of bytes.

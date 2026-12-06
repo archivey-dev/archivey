@@ -1,4 +1,4 @@
-"""RAR in salvage mode (``open_archive(salvage=True)``,
+"""RAR in salvage mode (``ArchiveyConfig(salvage=...)``,
 ``openspec/changes/salvage-rar-search``).
 
 Where the default walk stops on damage, the walk searches forward for the next
@@ -54,7 +54,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar.parser import RarMemberInfo
+from archivey.internal.backends.rar.headers import RarMemberInfo
 from archivey.internal.backends.rar.search import (
     LostStartFinder,
     Rar3Finder,
@@ -70,6 +70,7 @@ from tests.conftest import (
     unrar_reads_from_pipes,
 )
 from tests.rar_util import write_rar29_stored
+from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 _RAR = Path(__file__).parent / "fixtures" / "rar"
 _RAR5_SIGNATURE = b"Rar!\x1a\x07\x01\x00"
@@ -200,6 +201,7 @@ def _list(path: Path, **kwargs: object) -> _Listing:
     """The members the reader lists (name, bytes read back), its diagnostics, and the
     error that ended the listing. An open that raises lists nothing."""
     kwargs.setdefault("config", _KEEP_ALL)
+    salvage_kwargs(kwargs)
     try:
         reader = open_archive(path, **kwargs)  # type: ignore[call-overload]
     except ArchiveyError as exc:
@@ -615,7 +617,7 @@ def test_rar29_zeroed_bytes_confirm_found_members(tmp_path: Path) -> None:
 def test_search_limit_zero_lists_nothing_past_the_damage(tmp_path: Path) -> None:
     archive = _archive("rar5")
     path = _write(tmp_path, _damaged(archive.data, "zeroed_50"))
-    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=0))
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=0))
     salvage = _list(path, salvage=True, config=config)
     default = _list(path)
     assert salvage.names == default.names
@@ -652,12 +654,12 @@ def test_stream_members_and_extract_all_see_the_salvage_listing(
     path = _write(tmp_path, _damaged(archive.data, "zeroed_50"))
     expected = _list(path, salvage=True)
     seen: list[tuple[str, bytes | None]] = []
-    with open_archive(path, salvage=True) as reader, pytest.raises(CorruptionError):
+    with open_archive(path, config=SALVAGE) as reader, pytest.raises(CorruptionError):
         for member, stream in reader.stream_members():
             seen.append((member.name, None if stream is None else stream.read()))
     assert seen == expected.members
     out = tmp_path / "out"
-    with open_archive(path, salvage=True) as reader, pytest.raises(CorruptionError):
+    with open_archive(path, config=SALVAGE) as reader, pytest.raises(CorruptionError):
         reader.extract_all(out)
     for name, content in expected.members:
         if content is not None:
@@ -688,7 +690,7 @@ def test_lost_start_through_format_and_not_without(tmp_path: Path) -> None:
     archive = _archive("rar5")
     path = _write(tmp_path, _damaged(archive.data, "head_deleted"), "damaged.bin")
     with pytest.raises(FormatDetectionError):
-        open_archive(path, salvage=True)
+        open_archive(path, config=SALVAGE)
     salvage = _list(path, salvage=True, format="rar")
     assert len(salvage.names) > 100
     assert salvage.recovered(archive) == len(salvage.names)
@@ -727,7 +729,7 @@ def test_a_found_solid_member_whose_stream_crosses_lost_bytes_is_refused(
 ) -> None:
     # b.txt's and c.txt's headers are lost: d.txt continues the stream through them.
     path = _solid_groups(tmp_path, 98, 162)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = reader.members_report().members
         assert [m.name for m in members] == ["a.txt", "d.txt"]
         # Refused from the listing, before any program would run.
@@ -743,7 +745,7 @@ def test_a_found_solid_stream_that_starts_after_the_damage_reads(
     path = _solid_groups(tmp_path, 100, 110)
     with open_archive(_RAR / "solid_groups__.rar") as reader:
         original = {m.name: reader.read(m) for m in reader.members()}
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = reader.members_report().members
         assert [m.name for m in members] == ["a.txt", "c.txt", "d.txt"]
         for member in members:
@@ -760,7 +762,7 @@ def test_a_found_solid_stream_that_starts_after_the_damage_reads(
 def test_unar_refuses_a_found_member_that_needs_a_program(tmp_path: Path) -> None:
     path = _solid_groups(tmp_path, 100, 110)
     config = ArchiveyConfig(rar_decompressor=RarDecompressor.UNAR)
-    with open_archive(path, salvage=True, config=config) as reader:
+    with open_archive(path, config=with_salvage(config)) as reader:
         found = [m for m in reader.members_report().members if m.name == "c.txt"]
         with pytest.raises(UnsupportedFeatureError, match="salvage mode found"):
             reader.read(found[0])
@@ -932,7 +934,9 @@ def test_a_later_volume_with_a_damaged_main_header(tmp_path: Path) -> None:
     "name", ["encrypted_header__.rar", "encrypted_header__rar4.rar"]
 )
 def test_encrypted_headers_record_salvage_unavailable(name: str) -> None:
-    with open_archive(_RAR / name, salvage=True, password="header_password") as reader:
+    with open_archive(
+        _RAR / name, config=SALVAGE, password="header_password"
+    ) as reader:
         reader.members()
         records = [
             d
@@ -973,7 +977,9 @@ def test_a_set_salvaged_in_its_plain_volume_says_so_for_its_encrypted_one(
     mixed.mkdir()
     (mixed / "x.part1.rar").write_bytes(first[:offset] + b"\xff" * 7 + first[offset:])
     shutil.copy(tmp_path / "enc.part2.rar", mixed / "x.part2.rar")
-    with open_archive(mixed / "x.part1.rar", salvage=True, password="secret") as reader:
+    with open_archive(
+        mixed / "x.part1.rar", config=SALVAGE, password="secret"
+    ) as reader:
         reader.members_report()
         codes = reader.diagnostics.counts
         [record] = [
@@ -994,7 +1000,7 @@ def test_the_unar_policy_refuses_found_members(tmp_path: Path) -> None:
     )
 
     path = _solid_groups(tmp_path, 100, 110)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         archive = reader._archive  # type: ignore[attr-defined]
     policy = UnarRarPolicy(archive)
     refusals = [policy.member_refusal(info) for info in archive.members]
@@ -1008,7 +1014,7 @@ def test_an_encrypted_found_member_reads_with_the_password(tmp_path: Path) -> No
     data = bytearray((_RAR / "encryption__.rar").read_bytes())
     data[23:43] = bytes(20)  # the first member's header
     path = _write(tmp_path, bytes(data))
-    with open_archive(path, salvage=True, password="password") as reader:
+    with open_archive(path, config=SALVAGE, password="password") as reader:
         [member] = reader.members_report().members
         assert member.name == "also_secret.txt"
         assert member._raw.found is not None
@@ -1027,7 +1033,7 @@ def test_a_found_member_over_the_in_place_threshold_reads_from_a_copy(
     path = _solid_groups(tmp_path, 100, 110)
     with open_archive(_RAR / "solid_groups__.rar") as reader:
         original = {m.name: reader.read(m) for m in reader.members()}
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         for member in reader.members_report().members:
             assert reader.read(member) == original[member.name]
 
@@ -1076,7 +1082,7 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
     config = ArchiveyConfig(on_diagnostic=seen.append)
     with registration_scope():
         register_format(BoxHandler)
-        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
             members = reader.members()
             [member] = [m for m in members if m.name == "file1.txt"]
             assert reader.read(member)
@@ -1138,7 +1144,7 @@ def test_a_main_header_found_first_is_the_archives_own(
         archive = reader._archive  # type: ignore[attr-defined]
         intact = (archive.is_solid, archive.comment)
     path = _write(tmp_path, (_RAR / name).read_bytes()[cut:])
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         assert [m.name for m in reader.members_report().members] == names
         archive = reader._archive  # type: ignore[attr-defined]
         assert not archive.main_lost
@@ -1154,7 +1160,7 @@ def test_after_a_damaged_main_a_found_comment_is_not_the_archives(
     inner = (_RAR / "comment__.rar").read_bytes()
     data = _RAR5_SIGNATURE + bytes(64) + inner
     path = _write(tmp_path, data)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         report = reader.members_report()
         assert report.members
         assert isinstance(report.error, CorruptionError)
@@ -1202,20 +1208,20 @@ class _Work:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from archivey.internal.backends.rar import (
-            parser as rar_parser,
+            headers as rar_headers,
             search as rar_search,
         )
 
         self.read = 0
         self.scanned = 0
-        read_at = rar_parser._RarSalvage.read_at
+        read_at = rar_headers._RarSalvage.read_at
 
         def counting_read(salvage: object, offset: int, size: int) -> bytes:
             data = read_at(salvage, offset, size)  # type: ignore[arg-type]
             self.read += len(data)
             return data
 
-        monkeypatch.setattr(rar_parser._RarSalvage, "read_at", counting_read)
+        monkeypatch.setattr(rar_headers._RarSalvage, "read_at", counting_read)
         for finder in (rar_search.Rar5Finder, rar_search.Rar3Finder):
             self._count_scan(monkeypatch, finder)
 
@@ -1236,7 +1242,8 @@ class _Work:
 
 
 def _open_salvage(data: bytes, **kwargs: object) -> object:
-    with open_archive(io.BytesIO(data), salvage=True, **kwargs) as reader:  # type: ignore[arg-type]
+    kwargs["salvage"] = True
+    with open_archive(io.BytesIO(data), **salvage_kwargs(kwargs)) as reader:  # type: ignore[call-overload]
         return reader.members_report()
 
 
@@ -1245,7 +1252,7 @@ def test_the_count_of_more_damage_names_the_headers_salvage_searched_past() -> N
     stopped at and salvage searched past, so the count after the first four does not
     call them followed headers only."""
     data = _RAR5_SIGNATURE + _RAR5_MAIN + (_RAR5_EMPTY_FILE + b"\xff") * 8
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         reader.members_report()
         damaged = reader._archive.damaged  # type: ignore[attr-defined]
     assert damaged.count("found by salvage's header search") == 4
@@ -1338,7 +1345,7 @@ def test_an_unconfirmed_rar3_header_keeps_no_comment_past_its_crc(
         _rar3_file_header_with_comment(b"a%d" % i) + b"\xff\xfe" for i in range(count)
     )
     with open_archive(
-        io.BytesIO(data), salvage=True, format=ArchiveFormat.RAR
+        io.BytesIO(data), config=SALVAGE, format=ArchiveFormat.RAR
     ) as reader:
         report = reader.members_report()
         raw = list(reader._archive.members)  # type: ignore[attr-defined]
@@ -1370,16 +1377,16 @@ def test_a_lost_start_buffers_no_more_candidates_than_the_listing_takes(
     """Unconfirmed RAR 1.5-4 candidates wait for the version to be known: at most
     ``max_members + 1`` of them are kept (with the confirmed header after them), and
     their listing fails as a longer one would."""
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import rar3 as rar_rar3
 
     kept: list[int] = []
-    lose_main = rar_parser._Rar3Walk.lose_main
+    lose_main = rar_rar3._Rar3Walk.lose_main
 
     def spy(walk: object, start: int, found: list[int], **kwargs: object) -> None:
         kept.append(len(found))
         lose_main(walk, start, found, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(rar_parser._Rar3Walk, "lose_main", spy)
+    monkeypatch.setattr(rar_rar3._Rar3Walk, "lose_main", spy)
     unit = _rar3_file_header(b"a", b"x") + b"x" + b"\xff\xfe"
     config = ArchiveyConfig(listing_limits=ListingLimits(max_members=10))
     # The run ends in a header that the end block after its data confirms.
@@ -1448,7 +1455,7 @@ def test_a_lost_start_at_a_solid_continuation_is_refused(
         raise AssertionError("a program ran for a refused member")
 
     monkeypatch.setattr(subprocess, "Popen", no_program)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = reader.members_report().members
         assert members[0].name == member
         with pytest.raises(CorruptionError, match="solid stream runs through"):
@@ -1459,9 +1466,9 @@ def test_a_lost_boundary_on_a_directory_still_refuses() -> None:
     """The member right after lost bytes is a directory with its solid flag clear:
     it has no data, so the decoder does not restart there. The solid member after it
     still continues a stream through the lost bytes, and is refused."""
-    from archivey.internal.backends.rar.parser import RarFound
+    from archivey.internal.backends.rar.headers import RarFound
 
-    with open_archive(_RAR / "solid_groups__.rar", salvage=True) as reader:
+    with open_archive(_RAR / "solid_groups__.rar", config=SALVAGE) as reader:
         members = reader.members_report().members
         raws = [m._raw for m in members]
         c, d = raws[2], raws[3]
@@ -1494,7 +1501,7 @@ def test_a_member_with_no_digest_after_an_unconfirmed_one_is_refused() -> None:
         + b"gamma"
         + _rar3_block(0x7B, 0x4000, b"")
     )
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         members = reader.members_report().members
         assert [m.name for m in members] == ["a", "u", "c"]
         c = members[2]
@@ -1512,7 +1519,7 @@ def test_a_lost_start_of_a_non_solid_archive_marks_no_solid_damage(
     marks the members after a found one as a solid walk would; once the members' own
     flags say it is not solid, the marks go."""
     data = (_RAR / "many_list_store_nonsolid__.rar").read_bytes()[4096:]
-    with open_archive(_write(tmp_path, data), salvage=True) as reader:
+    with open_archive(_write(tmp_path, data), config=SALVAGE) as reader:
         members = reader.members_report().members
         assert len(members) > 10
         assert not reader._archive.is_solid  # type: ignore[attr-defined]
@@ -1565,7 +1572,7 @@ def test_a_split_the_default_follows_is_followed_with_salvage(
     default = _list(path)
     config = ArchiveyConfig(
         max_retained_diagnostic_references=1 << 20,
-        salvage_limits=SalvageLimits(max_search_bytes=budget),
+        salvage=SalvageLimits(max_search_bytes=budget),
     )
     salvage = _list(path, salvage=True, config=config)
     assert default.names == ["payload.bin"]
@@ -1696,7 +1703,7 @@ def test_a_one_byte_flip_in_a_volume_set_lists_what_the_default_lists(
             except ArchiveyError:
                 continue
             try:
-                with open_archive(path, salvage=True) as reader:
+                with open_archive(path, config=SALVAGE) as reader:
                     salvage = [m.name for m in reader.members_report().members]
             except ArchiveyError as exc:
                 bad.append((index, offset, repr(exc)))
@@ -1732,7 +1739,9 @@ def test_a_volume_merge_keeps_what_the_walk_left_apart() -> None:
     the walk did, and does not refuse the set as a mismatched split."""
     from dataclasses import replace
 
-    from archivey.internal.backends.rar import parser as rar_parser
+    from archivey.internal.backends.rar import (
+        parser as rar_parser,
+    )
 
     with open(_RAR / "tinyvol_cut.part1.rar", "rb") as f:
         first = rar_parser.parse_rar_archive(f)
@@ -1779,7 +1788,7 @@ def test_an_unconfirmed_rar4_member_does_not_judge_the_password_candidates(
     end = max(raw.data_offset + raw.compress_size for raw in raws)  # type: ignore[union-attr]
     crafted = data[:first] + b"\xff" * 9 + lost + b"\xff\xfe" + block(big) + data[end:]
     path = _write(tmp_path, crafted)
-    with open_archive(path, salvage=True, password=["wrong", "password"]) as reader:
+    with open_archive(path, config=SALVAGE, password=["wrong", "password"]) as reader:
         members = reader.members_report().members
         by_name = {member.name: member for member in members}
         found = {m.name: m._raw.found for m in members}  # type: ignore[union-attr]
@@ -1799,8 +1808,11 @@ def test_an_unconfirmed_member_is_never_joined(which: str) -> None:
     join nothing."""
     from dataclasses import replace
 
-    from archivey.internal.backends.rar import parser as rar_parser
-    from archivey.internal.backends.rar.parser import RarFound
+    from archivey.internal.backends.rar import (
+        headers as rar_headers,
+        parser as rar_parser,
+    )
+    from archivey.internal.backends.rar.headers import RarFound
 
     with open(_RAR / "tinyvol_cut.part1.rar", "rb") as f:
         a, b = rar_parser.parse_rar_archive(f).members
@@ -1811,9 +1823,9 @@ def test_an_unconfirmed_member_is_never_joined(which: str) -> None:
         first.found = unconfirmed
     else:
         second.found = unconfirmed
-    members = rar_parser._MemberList()
+    members = rar_headers._MemberList()
     members.append(first)
-    rar_parser._emit_walked_member(
+    rar_headers._emit_walked_member(
         members, second, max_members=None, max_metadata_bytes=None
     )
     assert len(members) == 2
@@ -1829,7 +1841,7 @@ def test_packed_data_cut_by_its_volume_never_reads_the_next_volume(
     would catch)."""
     data = (_RAR / "tinyvol.part1.rar").read_bytes()
     path = _tinyvol(tmp_path, data[:800])
-    with open_archive(path, salvage=salvage) as reader:
+    with open_archive(path, config=with_salvage(None, salvage)) as reader:
         [member] = reader.members_report().members
         member._raw.crc32 = None  # type: ignore[union-attr]  # nothing checks it
         with pytest.raises(TruncatedError, match="past the end of its volume"):
@@ -1846,7 +1858,7 @@ def test_an_intact_end_block_after_a_search_ends_the_volume(
     data = _archive(key).data
     damaged = _zeroed(data, len(data) // 2, 64) + random.Random(5).randbytes(256)
     path = _write(tmp_path, damaged)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         reader.members_report()
         archive = reader._archive  # type: ignore[attr-defined]
         assert not archive.salvage_ended_in_damage
@@ -2004,7 +2016,7 @@ def test_a_stream_pass_with_found_rows_reads_the_prefix_as_the_default_does(
     outcomes = {}
     for salvage in (False, True):
         with open_archive(
-            io.BytesIO(data), salvage=salvage, format="rar", config=config
+            io.BytesIO(data), format="rar", config=with_salvage(config, salvage)
         ) as reader:
             outcomes[salvage] = _pass_outcomes(
                 reader, access, tmp_path / f"out-{salvage}"
@@ -2038,7 +2050,9 @@ def test_found_rows_leave_the_prefixs_solid_pass_plan_as_it_was(
     )
     plans = {}
     for salvage in (False, True):
-        with open_archive(io.BytesIO(data), salvage=salvage, format="rar") as reader:
+        with open_archive(
+            io.BytesIO(data), format="rar", config=with_salvage(None, salvage)
+        ) as reader:
             assert isinstance(reader, RarReader)
             reader.members_report()
             archive = reader._archive
@@ -2100,7 +2114,7 @@ def test_a_found_member_with_its_own_solid_flag_across_lost_bytes_is_refused(
     continues a stream whose start (b.txt, c.txt) is lost either way."""
     make = _solid_groups if main_solid else _solid_groups_main_not_solid
     path = make(tmp_path, 98, 162)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = reader.members_report().members
         assert [m.name for m in members] == ["a.txt", "d.txt"]
         with pytest.raises(CorruptionError, match="solid stream runs through"):
@@ -2132,7 +2146,7 @@ def test_a_pass_decodes_found_solid_streams_in_a_bounded_number_of_runs(
         original = {m.name: reader.read(m) for m in reader.members() if m.is_file}
     data = src[:24] + bytes(46) + src[24:264] * 10 + _RAR5_END
     path = _write(tmp_path, data)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = reader.members_report().members
         assert len(members) == 40
         spawns = []
@@ -2272,7 +2286,7 @@ def test_a_damaged_rar5_header_after_a_found_one_was_not_searched_for(
         + _RAR5_END
     )
     path = _write(tmp_path, data)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = reader.members_report().members
     found = {m.name: m._raw.found for m in members}  # type: ignore[union-attr]
     assert list(found) == ["a", "b", "d", "e"]
@@ -2291,7 +2305,7 @@ def test_a_lost_start_whose_member_continues_a_missing_volume_lists_it(
     "Incomplete RAR multi-volume set" at open."""
     data = (_RAR / "tinyvol.part2.rar").read_bytes()[8 + 17 :]
     opened: object = io.BytesIO(data) if source == "stream" else _write(tmp_path, data)
-    with open_archive(opened, format=ArchiveFormat.RAR, salvage=True) as reader:  # type: ignore[arg-type]
+    with open_archive(opened, format=ArchiveFormat.RAR, config=SALVAGE) as reader:  # type: ignore[arg-type]
         report = reader.members_report()
     assert [m.name for m in report.members] == ["payload.bin"]
     assert isinstance(report.error, CorruptionError)
@@ -2337,7 +2351,7 @@ def test_a_damaged_header_past_lost_bytes_continues_nothing(tmp_path: Path) -> N
         + whole[-7:]
     )
     path = _write(tmp_path, data)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = reader.members_report().members
         assert [m.name for m in members] == ["a.txt", "d.txt", "e.txt"]
         d = members[1]
@@ -2385,7 +2399,7 @@ def test_after_a_damaged_main_an_inner_main_is_a_nested_archives(
     listing = _list(path, salvage=True)
     assert listing.names == ["i", "e"]
     assert type(listing.error) is CorruptionError
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         reader.members_report()
         archive = reader._archive  # type: ignore[attr-defined]
         assert not archive.is_solid
@@ -2415,7 +2429,7 @@ def test_a_solid_stream_through_an_unconfirmed_member_is_refused(
         + _rar3_block(0x7B, 0x4000, b"")
     )
     path = _write(tmp_path, data)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = {m.name: m for m in reader.members_report().members}
         assert set(members) == {"a", "u", "c"}
         with pytest.raises(CorruptionError, match="solid stream runs through"):
@@ -2432,7 +2446,7 @@ def test_a_set_whose_first_volume_lost_its_main_is_solid_by_any_volume(
     b = _rar5_block(bytes([2, 0, 0, 0, 0, 0x40, 0, 1]) + b"b")  # its own solid flag
     (tmp_path / "v.part1.rar").write_bytes(bytes(8) + a + _rar5_block(b"\x05\x00\x01"))
     (tmp_path / "v.part2.rar").write_bytes(bytes(8) + b + _RAR5_END)
-    with open_archive(tmp_path / "v.part1.rar", salvage=True) as reader:
+    with open_archive(tmp_path / "v.part1.rar", config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
         assert names == ["a", "b"]
         assert reader._archive.is_solid  # type: ignore[attr-defined]
@@ -2453,7 +2467,7 @@ def test_a_lost_start_solid_stream_keeps_a_damaged_service_headers_mark(
     d = _rar5_block(bytes([2, 0x02, 4, 0, 4, 0, 0xC0, 0x03, 0, 1]) + b"d") + b"dddd"
     data = bytes(64) + c + bytes(service) + d + _RAR5_END
     path = _write(tmp_path, data)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         members = {m.name: m for m in reader.members_report().members}
         assert set(members) == {"c", "d"}
         assert reader._archive.is_solid  # type: ignore[attr-defined]

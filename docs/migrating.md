@@ -133,8 +133,9 @@ holds. Archivey puts a creation time in `member.created` and a change time in `m
 `created` never holds a change time.
 
 When an archive holds a name twice, zipfile, tarfile and archivey all list it twice, and reading by
-name gives the last copy. Going through the member list, `member.is_current` tells you which copy
-that is ([Members with the same name](opening.md#members-with-the-same-name)).
+name gives the last copy (in a ZIP, the one its central directory lists last). Going through the
+member list, `member.is_current` tells you which copy that is ([Members with the same
+name](opening.md#members-with-the-same-name)).
 
 ## Reading members
 

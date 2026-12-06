@@ -425,7 +425,7 @@ data its pass keeps for link targets beside it.
   A ZIP read from a pipe has no directory at open: its forward pass charges
   `max_members` on each local header as it yields the member, and again on the
   directory's entries after the last member, whose text it weighs against
-  `max_metadata_bytes` as it arrives (`zip_forward_reader.py`). Until the directory
+  `max_metadata_bytes` as it arrives (`zip/forward_reader.py`). Until the directory
   says which members are links, the pass also keeps the data of every member short
   enough to be one (4096 bytes decoded, 8 KiB of an unread encrypted member's
   ciphertext, a reparse buffer's start of longer data). That is files' data, which a
@@ -513,7 +513,7 @@ data its pass keeps for link targets beside it.
   one `unrar` spawn each) and its packed bytes (held until the decode), and checks the
   sum against `max_metadata_bytes` before decoding any. RAR5 quick-open records that
   are not FILE never become members; their bound is `_RAR5_QO_PAYLOAD_MAX` (16 MiB,
-  `internal/backends/rar/parser.py`) and their parse is linear.
+  `internal/backends/rar/rar5.py`) and their parse is linear.
 - ISO checks both caps while its parsers build the trees, inside `open_archive`
   (`internal/backends/iso9660.py`, `udf.py`). Every directory tree of the image is
   parsed there, several times its stored size in Python objects per record, so the
@@ -837,7 +837,7 @@ no password matches, which costs 4.4 s per member per candidate (0.013 s at the 
 2026-10-07; `2**27` from 2026-09-23) bounds summed declared rounds per open archive. `internal/config.py`
 `KeyDerivationBudget.spend` charges a cache miss before the derivation runs, since the
 derivation runs in `hashlib` and cannot be interrupted. The caches
-(`internal/backends/sevenzip/aes.py` `SevenZipKeyCache`, `rar/parser.py` `RarKdfCache`)
+(`internal/backends/sevenzip/aes.py` `SevenZipKeyCache`, `rar/crypto.py` `RarKdfCache`)
 make an honest archive cost one or two derivations. RAR3 is charged its fixed `2**18`;
 makeself openssl's fixed 10 000 PBKDF2 rounds are charged per payload, salt and
 candidate, cached on the reader (`makeself_reader.py` `_derive`), because a crafted

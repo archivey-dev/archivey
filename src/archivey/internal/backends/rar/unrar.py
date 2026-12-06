@@ -35,19 +35,19 @@ from archivey.exceptions import (
     ReadError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar.parser import (
+from archivey.internal.backends.rar.crypto import (
+    _normalize_password_utf8,
+    _normalize_password_utf16le,
+)
+from archivey.internal.backends.rar.headers import _RAR3_FILE_PASSWORD, _RAR3_M0, RAR_ID
+from archivey.internal.backends.rar.rar3 import (
     _RAR3_FILE,
-    _RAR3_FILE_PASSWORD,
     _RAR3_FILE_SALT,
     _RAR3_LONG_BLOCK,
-    _RAR3_M0,
     _RAR3_MAIN,
     _S_BLK_HDR,
     _S_FILE_HDR,
     RAR3_MAX_COMMENT_SIZE,
-    RAR_ID,
-    _normalize_password_utf8,
-    _normalize_password_utf16le,
 )
 from archivey.internal.external.cli import (
     spawn_for_stdout,
@@ -501,7 +501,7 @@ def _password_stdin_bytes(password: str | bytes, *, rar5: bool) -> bytes:
     """Encode a password for ``unrar``'s stdin, refusing one it would silently cut.
 
     What is sent is the password the native path hashes
-    (:func:`rar.parser._normalize_password_utf16le`): its first 127 UTF-16 code
+    (:func:`rar.crypto._normalize_password_utf16le`): its first 127 UTF-16 code
     units, written as UTF-8. ``unrar`` truncates as well (measured on 7.00: a RAR5 archive whose
     password is 127 characters decrypts with 100 000 more appended), but its
     ``wchar_t`` is not UTF-16 on every platform, so its count may differ once a
@@ -525,7 +525,7 @@ def _password_stdin_bytes(password: str | bytes, *, rar5: bool) -> bytes:
     whose password is ``ab`` decrypts when ``"ab\\nXX"`` is supplied, and a RAR4
     member whose password is ``password`` decrypts with ``"password\\x00zz"``.
     That is a wrong password accepted, and nothing downstream can tell. The native
-    header path (:func:`rar.parser._rar3_s2k` / :func:`~rar.parser._rar5_s2k`)
+    header path (:func:`rar.crypto._rar3_s2k` / :func:`~rar.crypto._rar5_s2k`)
     hashes past a newline or NUL, so the same argument would also mean two
     different things on the two paths. Refuse it instead of clamping it.
     """

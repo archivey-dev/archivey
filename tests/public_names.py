@@ -35,12 +35,31 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
             yield from ((node.module, alias.name) for alias in node.names)
 
 
+# The stub scan's names a reader behind a stub uses until core runs the scan from the
+# entry: the hit validator's outcome and peek, the scan at open, and the file offset
+# for a message.
+_SFX_NAMES = frozenset(
+    {
+        "VALIDATOR_PEEK_MAX",
+        "HitOutcome",
+        "PeekSource",
+        "ScanNeedle",
+        "ShortPeek",
+        "file_offset",
+        "rebased_source",
+        "scan_miss_error",
+        "scan_reader_source",
+    }
+)
+
+
 def assert_only_public_archivey(
     module_file: str | None, *, siblings: Iterable[str] = ()
 ) -> None:
     """Every archivey name the module imports is public, comes from one of
     ``siblings``, the modules that leave core in the same package, or is one of the
-    salvage search's three names, which have no plugin hook yet. Core registers the
+    salvage search's three names or one of the stub scan's (:data:`_SFX_NAMES`), which
+    have no plugin hook yet. Core registers the
     module's handler from its table (``internal/format_table.py``), and the module
     carries its own ``override`` shim, as a format from outside would."""
     assert module_file is not None
@@ -53,6 +72,13 @@ def assert_only_public_archivey(
             # The salvage search, which plugins get later through a hook of their
             # own (openspec/changes/salvage-mode, design decision 4).
             assert name in ("HeaderSearch", "WalkSalvage", "walk_salvage"), name
+            continue
+        if module == "archivey.internal.sfx":
+            # The self-extracting stub scan, which the format table declares for a
+            # format today and core runs from the entry later (plugin-platform task
+            # 4.8). Until then a reader that may sit behind a stub (LHA) runs the
+            # scan for a forced ``format=`` and validates a hit with these names.
+            assert name in _SFX_NAMES, name
             continue
         assert module in public, module
         assert name in public[module], (module, name)

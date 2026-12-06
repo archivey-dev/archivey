@@ -768,3 +768,25 @@ class TestSliceResumeOffset:
         assert second.read(4) == payload[10:14]
         assert first.read(4) == payload[4:8]
         assert second.read() == payload[14:20]
+
+
+def test_a_slice_is_closed_even_when_its_owned_inner_s_close_raises() -> None:
+    """A second ``close`` must not close the owned inner again."""
+    from archivey.internal.streams.streamtools.slice import SlicingStream
+
+    class _CloseRaises(io.BytesIO):
+        def __init__(self) -> None:
+            super().__init__(b"abc")
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+            raise OSError("inner close failed")
+
+    inner = _CloseRaises()
+    view = SlicingStream(inner, start=0, length=3, owns_inner=True)
+    with pytest.raises(OSError, match="inner close failed"):
+        view.close()
+    assert view.closed
+    view.close()
+    assert inner.close_calls == 1

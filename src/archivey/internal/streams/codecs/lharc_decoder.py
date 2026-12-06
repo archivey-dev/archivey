@@ -23,10 +23,18 @@ window, so there is no other damage to catch before the CRC.
 
 from __future__ import annotations
 
+import typing
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.lzh_decoder import LhaBitDecoder
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 # ── -lh1- ───────────────────────────────────────────────────────────────────────────
 

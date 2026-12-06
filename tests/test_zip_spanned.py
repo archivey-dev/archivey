@@ -20,7 +20,7 @@ import pytest
 
 from archivey import ArchiveyConfig, Diagnostic, DiagnosticCode, open_archive
 from archivey.exceptions import CorruptionError, OpenError, TruncatedError
-from archivey.internal.backends import zip_parser
+from archivey.internal.backends.zip import parser as zip_parser
 from tests.conftest import requires_binary, run_7z
 from tests.streams_util import NonSeekableBytesIO
 

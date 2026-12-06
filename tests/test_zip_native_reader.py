@@ -43,8 +43,8 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import zip_parser
-from archivey.internal.backends.zip_reader import ZipReader
+from archivey.internal.backends.zip import parser as zip_parser
+from archivey.internal.backends.zip.reader import ZipReader
 from archivey.types import ArchiveFormat, HashAlgorithm
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.pe_build import pe_file
@@ -345,8 +345,9 @@ def test_an_offset_no_file_can_seek_to_is_corruption(
     offset: int, damaged: bool, tmp_path: object
 ) -> None:
     """A directory entry whose ZIP64 field puts its local header beyond what a file
-    on disk can seek to: the listing goes on, damaged directory or not, and that
-    entry's read raises ``CorruptionError``, never the seek's ``OSError``."""
+    on disk can seek to: the listing goes on, damaged directory or not, with that
+    entry last in data order, and its read raises ``CorruptionError``, never the
+    seek's ``OSError``."""
     from pathlib import Path
 
     data = _zip()
@@ -357,14 +358,14 @@ def test_an_offset_no_file_can_seek_to_is_corruption(
     with open_archive(path) as reader:
         report = reader.members_report()
         names = [m.name for m in report.members]
-        assert names == ["a.txt", "a.txt", "b.txt", "c.txt"]
+        assert names == ["a.txt", "b.txt", "c.txt", "a.txt"]
         if damaged:
             assert type(report.error) is CorruptionError
         else:
             assert report.error is None
         with raises_corruption_not_truncation(match="Absurd local-header offset"):
-            reader.read(report.members[1])
-        assert reader.read(report.members[2]) == b"b.txtb.txtb.txt"
+            reader.read(report.members[3])
+        assert reader.read(report.members[1]) == b"b.txtb.txtb.txt"
 
 
 def test_a_zip_missing_its_first_bytes_says_so(tmp_path: object) -> None:
@@ -1218,7 +1219,7 @@ def test_a_failure_met_walking_ahead_is_raised_where_the_pass_reaches_it() -> No
 def test_decoded_name_field_order_is_pinned() -> None:
     # The ASCII fast path in _decode_member_name builds _DecodedName positionally
     # with tuple.__new__, which cannot notice a reordered or added field.
-    from archivey.internal.backends.zip_reader import _DecodedName
+    from archivey.internal.backends.zip.reader import _DecodedName
 
     assert _DecodedName._fields == (
         "text",
