@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable
+from typing import IO
 
 import pytest
 
@@ -1308,3 +1309,100 @@ def test_a_borrowing_buffer_closes_when_the_raw_flush_raises() -> None:
         finally:
             raw.fail_flush = False
             buf.close()
+
+
+class _AnswersSize:
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+
+    def try_get_size(self) -> object:
+        return self.answer
+
+
+class _HasSizeAttribute:
+    def __init__(self, size: object) -> None:
+        self.size = size
+
+
+@pytest.mark.parametrize(
+    ("inner", "expected"),
+    [
+        (None, None),
+        (object(), None),
+        (_AnswersSize(7), 7),
+        (_AnswersSize(None), None),
+        (_AnswersSize(True), None),
+        (_AnswersSize("7"), None),
+        (_HasSizeAttribute(9), 9),
+        (_HasSizeAttribute(False), None),
+    ],
+)
+def test_ask_cheap_size_takes_only_a_plain_int(
+    inner: object, expected: int | None
+) -> None:
+    from archivey.internal.streams.streamtools.binaryio import ask_cheap_size
+
+    assert ask_cheap_size(inner) == expected
+
+
+def test_ask_cheap_size_prefers_the_method_over_the_attribute() -> None:
+    from archivey.internal.streams.streamtools.binaryio import ask_cheap_size
+
+    both = _AnswersSize(None)
+    both.size = 5  # type: ignore[attr-defined]
+    # A method that answers "unknown" wins: the attribute may be stale.
+    assert ask_cheap_size(both) is None
+
+
+def test_source_byte_size_takes_no_bool_from_try_get_size() -> None:
+    from archivey.internal.streams.streamtools.binaryio import source_byte_size
+
+    assert source_byte_size(_AnswersSize(True)) is None  # type: ignore[arg-type]
+    assert source_byte_size(_AnswersSize(7)) == 7  # type: ignore[arg-type]
+
+
+class _AnswersOffset:
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+
+    def nearest_resume_offset(self, _target: int) -> object:
+        return self.answer
+
+
+def test_ask_resume_offset_takes_no_bool() -> None:
+    from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
+
+    assert ask_resume_offset(_AnswersOffset(True), 10) is None
+    assert ask_resume_offset(_AnswersOffset(4), 10) == 4
+
+
+class _SeekEndAnswersBool(io.RawIOBase):
+    """A pass-through over a real file whose ``seek`` answers ``True``."""
+
+    peel_for_source_size = True
+
+    def __init__(self, inner: IO[bytes]) -> None:
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._inner.tell()
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        self._inner.seek(offset, whence)
+        return True  # type: ignore[return-value]
+
+
+def test_source_byte_size_takes_no_bool_from_seek_end() -> None:
+    import tempfile
+
+    from archivey.internal.streams.streamtools.binaryio import source_byte_size
+
+    with tempfile.TemporaryFile() as handle:
+        handle.write(b"abc")
+        assert source_byte_size(_SeekEndAnswersBool(handle)) is None  # type: ignore[arg-type]

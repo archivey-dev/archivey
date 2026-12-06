@@ -61,7 +61,8 @@ def ask_resume_offset(inner: object | None, target: int) -> int | None:
     """Ask ``inner`` for the decompressed offset a seek to ``target`` would resume from.
 
     Named ``ask_`` so this is a query of the inner, not a forward (SEEK_CUR) seek.
-    ``None`` means the inner cannot answer (no method, or a non-int result), which
+    ``None`` means the inner cannot answer (no method, or a result that is not a
+    plain ``int``; a ``bool`` is not an offset), which
     the caller treats as "no cost signal" rather than "free".
 
     The method name ``nearest_resume_offset`` is archivey-specific; this helper
@@ -72,8 +73,33 @@ def ask_resume_offset(inner: object | None, target: int) -> int | None:
     ask = getattr(inner, "nearest_resume_offset", None)
     if ask is None:
         return None
-    offset = ask(target)
-    return offset if isinstance(offset, int) else None
+    return _plain_int(ask(target))
+
+
+def ask_cheap_size(inner: object | None) -> int | None:
+    """Ask ``inner`` for its size without reading: its ``try_get_size()``, else its
+    ``size`` attribute.
+
+    ``None`` means unknown: no inner, no answer, or an answer that is not a plain
+    ``int`` (a ``bool`` is not a size). A ``try_get_size`` method that answers ``None``
+    wins over a ``size`` attribute, which may be stale. The wrappers that change no
+    bytes (counting, ratio guards, the ZIP codec wrapper) forward the question with
+    this, and ``ArchiveStreamImpl.size`` asks its inner with it.
+    """
+    if inner is None:
+        return None
+    try_get_size = getattr(inner, "try_get_size", None)
+    return _plain_int(
+        try_get_size() if callable(try_get_size) else getattr(inner, "size", None)
+    )
+
+
+def _plain_int(value: object) -> int | None:
+    """``value`` if it is an ``int`` and not a ``bool``, else ``None``: the answer
+    the size and offset probes take from a layer below."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
 
 
 def decode_to(stream: BinaryIO, target: int) -> int:
@@ -739,13 +765,13 @@ def source_byte_size(source: object) -> int | None:
     outer = source
     peeled = _peel_passthrough(source)
     metadata_source = underlying_stream(source)
-    size = getattr(metadata_source, "size", None)
-    if isinstance(size, int) and not isinstance(size, bool):
+    size = _plain_int(getattr(metadata_source, "size", None))
+    if size is not None:
         return size
     try_get_size = getattr(metadata_source, "try_get_size", None)
     if callable(try_get_size):
         result = try_get_size()
-        return result if isinstance(result, int) else None
+        return _plain_int(result)
     if not is_seekable(outer):
         return None
     metadata_end = _metadata_end_size(peeled)
@@ -765,7 +791,7 @@ def source_byte_size(source: object) -> int | None:
             seek(pos)
         except OSError:
             return None
-        return end if isinstance(end, int) else None
+        return _plain_int(end)
     return None
 
 
