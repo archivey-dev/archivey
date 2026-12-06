@@ -9,12 +9,12 @@ their stored bytes, which the read checks (0 means none).
 
 A folder is stored, MSZIP (one raw deflate stream per block, each with the previous
 block's output as its dictionary), LZX (one bit stream over all the blocks, decoded by
-:mod:`~archivey.internal.streams.codecs.lzx_decoder`) or Quantum, which archivey lists
-but does not read. A compressed folder is solid: a file is reached by decoding its
-folder from the start. The reader keeps the folder decoder the last member stream left
-behind, so members read in data order decode each folder once. The members come in table
-order, or sorted into data order when table order would decode a block twice
-(:meth:`CabReader.iter_members`).
+:mod:`~archivey.internal.streams.codecs.lzx_decoder`, or archivey-speedups' kernel when
+it can run) or Quantum, which archivey lists but does not read. A compressed folder is
+solid: a file is reached by decoding its folder from the start. The reader keeps the
+folder decoder the last member stream left behind, so members read in data order decode
+each folder once. The members come in table order, or sorted into data order when table
+order would decode a block twice (:meth:`CabReader.iter_members`).
 
 The listing is the file table: each ``CFFILE`` record becomes a ``FILE`` member whose
 locator is its folder and its offset in that folder's output. Opening a member reads
@@ -31,11 +31,11 @@ from __future__ import annotations
 import io
 import struct
 import threading
+import typing
 import zlib
 from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
-from archivey.config import ProcessIsolation
 from archivey.diagnostics import DiagnosticCode, UnexpectedNameDuplicateContext
 from archivey.exceptions import (
     ArchiveyError,
@@ -54,16 +54,13 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
-from archivey.internal import kernels
-from archivey.internal.config import check_decoder_memory
-from archivey.internal.listing_limits import metadata_limit_error
-from archivey.internal.nesting import refusal_stamp_of
-from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.lzx_decoder import (
     FRAME_SIZE,
     MAX_WINDOW_BITS,
     MIN_WINDOW_BITS,
+    Decompressor as PythonLzx,
 )
+from archivey.speedups import LzxDecompressor, LzxFactory
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -75,6 +72,13 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 MAGIC = b"MSCF\0\0\0\0"
 
@@ -468,7 +472,7 @@ class CabReader(IndexedReader[_Location]):
             # The blocks of nearly every cabinet carry checksums, and a read
             # checks them; the first open settles it at LENGTH when a block of
             # this file has none.
-            member._listing_checksum = True
+            self._context.mark_checked(member)
         self._context.set_dos_time(member, "modified", record.stamp, source="dos")
         if repeated:
             self._context.report(
@@ -554,12 +558,10 @@ class CabReader(IndexedReader[_Location]):
 
     def _table_limit(self, index: int, block: int) -> ResourceLimitError:
         assert self._max_meta is not None
-        return metadata_limit_error(
-            self._max_meta,
+        return self._context.metadata_limit_error(
             f"the block tables kept weigh {self._table_bytes} bytes, and folder "
             f"{index}'s passes the limit at block {block} of "
-            f"{self._folders[index].blocks}",
-            owner=refusal_stamp_of(self._context),
+            f"{self._folders[index].blocks}"
         )
 
     @override
@@ -583,11 +585,9 @@ class CabReader(IndexedReader[_Location]):
                 f"2**{folder.window_bits} bytes"
             )
         if folder.method == _LZX:
-            check_decoder_memory(
+            self._context.check_decoder_memory(
                 1 << folder.window_bits,
-                limits=self._context.config.decoder_limits,
                 what=f"folder {locator.folder}'s LZX window",
-                usage=self._context._usage,
             )
         size = member.size or 0
         if not size:
@@ -804,21 +804,17 @@ class _FolderStream:
         self._history = b""
         # Set when a decode raised, so the stream is not parked for the next member.
         self.failed = False
-        self._lzx: kernels.LzxDecompressor | None = None
+        self._lzx: LzxDecompressor | None = None
         # LZX: the next block whose bytes the decoder pulls through ``_lzx_more``.
         self._lzx_input = self._next
         # LZX: the decoder knows the folder's size, and its input has ended.
         self._lzx_sized = False
         self._lzx_ended = False
         if folder.method == _LZX:
-            config = reader._context.config
-            lzx = kernels.lzx(
-                config.formats._libraries_off,
-                isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
-            )
+            make: LzxFactory = reader._context.speedup("lzx") or PythonLzx
             # The decoder sets the last frame's length from the folder's size.
             size = table.output[-1] if table.complete else None
-            self._lzx = lzx.Decompressor(folder.window_bits, output_size=size)
+            self._lzx = make(folder.window_bits, output_size=size)
             self._lzx_sized = size is not None
 
     def release(self) -> None:
@@ -958,9 +954,15 @@ class _FolderStream:
         """Pass ``n`` bytes of output. A compressed folder decodes them, and draws
         them from the reader's budget here: a member's own stream draws only what
         its caller reads."""
-        budget = self._reader._context._nest if self._folder.method != _STORED else None
+        if self._folder.method != _STORED:
+            # Up to a block or frame (32 KiB) past the budget is decoded before the
+            # draw refuses it, as a read stops one decoder call past it. ``read``
+            # never returns ``b""``: past the folder's end it raises, so
+            # ``skip_decoded`` always skips all ``n`` bytes and its count is not needed.
+            self._reader._context.skip_decoded(self.read, n)
+            return
         while n > 0:
-            if not self._pending and self._folder.method == _STORED:
+            if not self._pending:
                 # Whole stored blocks are skipped without reading them.
                 block = (
                     self._table.blocks[self._next]
@@ -972,14 +974,7 @@ class _FolderStream:
                     self.position += block.decoded
                     n -= block.decoded
                     continue
-            if budget is None:
-                n -= len(self.read(n))
-                continue
-            # Up to a block or frame (32 KiB) past the budget is decoded before the
-            # draw refuses it, as a read stops one decoder call past it.
-            skipped = len(self.read(budget._read_cap(n)))
-            budget._draw_bytes(skipped)
-            n -= skipped
+            n -= len(self.read(n))
 
 
 class _MemberStream(io.RawIOBase):
