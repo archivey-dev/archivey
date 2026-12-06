@@ -2128,7 +2128,7 @@ class Diagnostic:
     # dataclasses.replace, which would escape a second time.
 
     occurrence_id: str
-    """A random id, unique to this occurrence."""
+    """An opaque id, unique to this occurrence within the process."""
 
     code: DiagnosticCode
     """What kind of event this is."""
