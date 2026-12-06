@@ -295,10 +295,18 @@ class _BoundedPeekReader(ReadOnlyIOStream):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
+        return self._offset
+
+    @property
+    def consumed(self) -> int:
+        """The read offset, also once closed: a codec that owns this reader closes
+        it, and the probe charges what it read afterwards."""
         return self._offset
 
     @override
     def seek(self, offset: int, whence: int = 0, /) -> int:
+        self._checkClosed()
         if whence == 0:  # SEEK_SET
             new_pos = offset
         elif whence == 1:  # SEEK_CUR
@@ -315,6 +323,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         past_limit = n < 0 or self._offset + n > self._limit
         end = self._limit if n < 0 else min(self._offset + n, self._limit)
         if end > len(self._buf):
@@ -571,7 +580,7 @@ def _probe_inner_container(
     if workspace is not None:
         # Charged on every path: a decode that ran and then failed did the work too.
         workspace.charge_decode(
-            input_bytes=source.tell(),
+            input_bytes=source.consumed,
             output_bytes=len(head),
         )
         if unavailable:

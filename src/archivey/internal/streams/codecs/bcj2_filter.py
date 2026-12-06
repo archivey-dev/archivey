@@ -167,6 +167,7 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
         A position at or past the end is recorded without decoding up to it, as a
         file would, and reads there return nothing.
         """
+        self._checkClosed()
         here = self.tell()
         if not self._seekable:
             raise io.UnsupportedOperation("seek")

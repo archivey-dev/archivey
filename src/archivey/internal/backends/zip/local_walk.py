@@ -549,6 +549,7 @@ class MemberData(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         if self._settled:
             raise ValueError("member data read after settle()")
         if n < 0:
@@ -706,6 +707,7 @@ class _CodecData(MemberData):
 
     @override
     def readall(self) -> bytes:
+        self._checkClosed()
         return self.read(-1)
 
     @property

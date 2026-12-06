@@ -399,6 +399,7 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
 
     @override
     def read(self, size: int | None = -1) -> bytes:
+        self._checkClosed()
         if size is None:  # read to EOF, as on any ``io`` stream
             size = -1
         # Past the end nothing is left to read, and a position the caller seeked
@@ -438,12 +439,14 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         return (
             self._cipher_len - self._cipher_remaining - len(self._buf) + self._overshoot
         )
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         pos = self.tell()
         target = resolve_seek(offset, whence, pos=pos, end=lambda: self._cipher_len)
         if target == pos:
@@ -508,6 +511,7 @@ class WinZipAesCodecEnd(DelegatingStream):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
+        self._checkClosed()
         if n is None:
             n = -1
         try:
@@ -638,6 +642,7 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
     @override
     def readall(self) -> bytes:
         # Through ``read(-1)``, so a ``hold_back`` stream refuses it too.
+        self._checkClosed()
         return self.read(-1)
 
     def authenticate_end(self, data_len: int, passed_over: bytes) -> None:
@@ -673,6 +678,7 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
 
     @override
     def read(self, size: int | None = -1) -> bytes:
+        self._checkClosed()
         if size is None:
             size = -1
         if size < 0 and not self._ends_with_data:

@@ -15,13 +15,17 @@ caller's stream enters archivey, so no inner layer ever sees one.
 
 ``test_every_stream_class_is_in_the_matrix_or_says_why_not`` keeps the table honest:
 a new subclass must get a factory here or a line in ``_NOT_BUILT`` naming what it
-needs that a plain inner stream cannot give. A class in ``_NOT_BUILT`` is not held to
-these rules by this file.
+needs that a plain inner stream cannot give. A class in ``_NOT_BUILT`` is held to the
+closed rule by reading its source instead
+(``test_a_stream_not_built_here_checks_closed_first``).
 """
 
 from __future__ import annotations
 
+import ast
+import inspect
 import io
+import textwrap
 import threading
 from collections.abc import Callable, Mapping, Set as AbstractSet
 from typing import BinaryIO, cast
@@ -315,3 +319,55 @@ def test_a_stream_that_says_it_cannot_seek_refuses_seek(
             stream.seek(0)
     finally:
         stream.close()
+
+
+_IO_METHODS = frozenset({"read", "readinto", "readall", "seek", "tell"})
+
+
+def _checks_closed_first(method: ast.FunctionDef) -> bool:
+    """Whether ``method`` refuses a closed stream before it does anything else: in its
+    first two statements, a ``_checkClosed()`` / ``_raise_if_closed()`` call, an
+    ``if`` on ``closed``, or a call to the same method on ``super()`` (whose own
+    check then runs). An abstract body (only a docstring, or a ``raise
+    NotImplementedError``) passes."""
+    body = method.body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+    ):
+        body = body[1:]
+    if not body or (
+        isinstance(body[0], ast.Raise) and "NotImplementedError" in ast.unparse(body[0])
+    ):
+        return True
+    for statement in body[:2]:
+        first_line = ast.unparse(statement).split("\n")[0]
+        if "_checkClosed()" in first_line or "_raise_if_closed()" in first_line:
+            return True
+        if isinstance(statement, ast.If) and "closed" in ast.unparse(statement.test):
+            return True
+        if f"super().{method.name}(" in first_line:
+            return True
+    return False
+
+
+def test_a_stream_not_built_here_checks_closed_first() -> None:
+    """The closed rule for the classes the matrix cannot build, read from source: each
+    ``read``, ``readinto``, ``readall``, ``seek`` and ``tell`` such a class defines
+    refuses a closed stream before anything else, as the built ones are shown to."""
+    _import_all_archivey_modules()
+    missing = []
+    for cls in _readonly_stream_subclasses():
+        if cls.__qualname__ not in _NOT_BUILT:
+            continue
+        tree = ast.parse(textwrap.dedent(inspect.getsource(cls))).body[0]
+        assert isinstance(tree, ast.ClassDef)
+        missing.extend(
+            f"{cls.__qualname__}.{node.name}"
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in _IO_METHODS
+            and not _checks_closed_first(node)
+        )
+    assert not missing, f"start each with self._checkClosed(): {sorted(missing)}"

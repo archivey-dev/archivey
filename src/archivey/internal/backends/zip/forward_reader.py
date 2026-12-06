@@ -1908,6 +1908,7 @@ class _CutShortWatch(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         try:
             chunk = self._data.read(n)
         except TruncatedError:

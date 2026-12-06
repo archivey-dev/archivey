@@ -1021,6 +1021,7 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
+        self._checkClosed()
         if n is None or n < 0:
             return self._read_all()
         # The common case, inlined: a sized read of a source whose length is a fact —
@@ -1139,6 +1140,7 @@ class ArchiveSource(ReadOnlyIOStream):
     def readinto(self, b: WriteableBuffer, /) -> int:
         # The caller already allocated ``b``, so only the clamp matters here, not the
         # step. A replayed prefix or the gathering strategy goes through ``read``.
+        self._checkClosed()
         if self._replay or self._gatherer is not None or self._reader is None:
             return super().readinto(b)
         # A stop holds before any I/O, and at the end too, as in ``read`` (inlined,
@@ -1312,6 +1314,7 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         if not self._seekable:
             raise io.UnsupportedOperation("seek")
         pos = self._pos

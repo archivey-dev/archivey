@@ -1529,6 +1529,7 @@ class _SolidPassPipe(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         if n == 0:
             return b""
         while True:
@@ -1640,6 +1641,7 @@ class _CheckedRun(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         batch = self._batch
         if n == 0 or self._ended or self._position >= len(batch.sizes):
             return b""

@@ -2518,6 +2518,7 @@ class _DataWalkStream(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         return self._window.tell()
 
     @override

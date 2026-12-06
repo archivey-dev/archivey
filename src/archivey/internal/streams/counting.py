@@ -188,6 +188,7 @@ class BudgetDrawStream(DelegatingStream):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
+        self._checkClosed()
         budget = self._budget
         budget._check_bytes_left()
         room = budget._bytes_room()
@@ -219,10 +220,12 @@ class BudgetDrawStream(DelegatingStream):
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
+        self._checkClosed()
         return readinto_via_read(self, b)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         budget = self._budget
         room = budget._bytes_room()
         if whence == io.SEEK_SET:

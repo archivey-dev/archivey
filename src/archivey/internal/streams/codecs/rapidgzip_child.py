@@ -1103,6 +1103,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         # First, what ``on_source_read`` raised: the caller's own stop wins over every
         # other error, and a stop that reached a region check mid-read never reaches
         # the rewind below, which would take it for a dead child.
+        self._checkClosed()
         for report in self._region_reports:
             report.reporter.raise_if_stopped()
         # Before the buffer: a closed or dead stream raises even with read-ahead left.
@@ -1202,6 +1203,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
 
     @override
     def readall(self) -> bytes:
+        self._checkClosed()
         return self.read(-1)
 
     @override
@@ -1210,6 +1212,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         self._raise_if_unusable()
         if whence in (io.SEEK_SET, io.SEEK_CUR):
             if whence == io.SEEK_CUR and self._pos is None:
@@ -1261,6 +1264,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         self._raise_if_unusable()
         if self._pos is None:
             self._drop_buffer()
