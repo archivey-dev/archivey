@@ -1477,6 +1477,14 @@ def test_a_stop_holds_for_replayed_bytes_of_a_piped_url_source() -> None:
         assert len(piped.peek(10)) == 10
         with pytest.raises(RuntimeError, match="user stop"):
             piped.peek(100_000)
+        # The prefix still holds these bytes: each of these must raise, not serve
+        # them. ``read(10)`` goes last because it drains the prefix.
+        with pytest.raises(RuntimeError, match="user stop"):
+            piped.peek(10)
+        with pytest.raises(RuntimeError, match="user stop"):
+            piped.read(0)
+        with pytest.raises(RuntimeError, match="user stop"):
+            piped.read_arrived(5)
         with pytest.raises(RuntimeError, match="user stop"):
             piped.read(10)
     finally:

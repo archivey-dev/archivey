@@ -399,9 +399,9 @@ class ArchiveSource(ReadOnlyIOStream):
     # file or stream; ``None`` when unset, and for a range source, which reports its
     # requests itself (:meth:`report_reads`).
     _progress: SourceReadReporter | LocalPartsReporter | None = None
-    # The reporter for a local source or for the range sources under it. Every
-    # stop check reads this one, never ``_progress``, which is ``None`` for a
-    # source made only of range sources.
+    # The reporter for a local source or for the range sources under it. This
+    # source's own reads check a stop through this one, not ``_progress``, which
+    # is ``None`` for a source made only of range sources.
     _reporter: SourceReadReporter | None = None
     _owned_beneath: BinaryIO | None = None
     _fsspec_decompressed: FsspecDecompressed | None = None
