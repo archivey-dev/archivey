@@ -698,6 +698,7 @@ class _CodecData(MemberData):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         if n < 0:
             raise ValueError(
                 "a codec member's data has no known end, and only the last "

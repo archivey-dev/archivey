@@ -385,6 +385,7 @@ class _GzipTruncationCheckStream(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         # A seek short of the end leaves the checks armed. A seek that stops at the end
         # of rapidgzip's output runs them there (class docstring).
         if whence == io.SEEK_CUR:

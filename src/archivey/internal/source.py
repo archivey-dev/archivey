@@ -1470,12 +1470,12 @@ class ArchiveSource(ReadOnlyIOStream):
             finally:
                 if self._replay is not None:
                     self._replay.clear()
-                # Dropping the readers is what refuses a read after close, at no cost
-                # to the read path: every read that would touch the stream then reaches
-                # ``_stream()``, which checks ``closed`` (``read(0)`` and an empty
-                # ``readinto`` return first, as nothing is read). A borrowed caller
-                # stream would otherwise go on serving bytes to whatever still holds
-                # this source.
+                # ``read``, ``readinto``, ``seek`` and ``tell`` check ``closed``
+                # first (about 50 ns a call), so a closed ``read(0)`` raises as any
+                # ``io`` stream does. Dropping the readers still refuses the paths without that
+                # check (``peek``, ``peek_arrived``): they reach ``_stream()``, which
+                # checks ``closed``. A borrowed caller stream would otherwise go on
+                # serving bytes to whatever still holds this source.
                 self._reader = None
                 self._gatherer = None
                 self._full_count = None

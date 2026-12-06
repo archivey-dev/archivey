@@ -324,11 +324,38 @@ def test_a_stream_that_says_it_cannot_seek_refuses_seek(
 _IO_METHODS = frozenset({"read", "readinto", "readall", "seek", "tell"})
 
 
+def _is_self_call(node: ast.expr, names: frozenset[str]) -> bool:
+    """Whether ``node`` is ``self.<one of names>()``."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in names
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "self"
+    )
+
+
+def _is_super_call(node: ast.expr | None, name: str) -> bool:
+    """Whether ``node`` is ``super().<name>(...)``."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == name
+        and isinstance(node.func.value, ast.Call)
+        and isinstance(node.func.value.func, ast.Name)
+        and node.func.value.func.id == "super"
+    )
+
+
+_CLOSED_CHECKS = frozenset({"_checkClosed", "_raise_if_closed"})
+
+
 def _checks_closed_first(method: ast.FunctionDef) -> bool:
-    """Whether ``method`` refuses a closed stream before it does anything else: in its
-    first two statements, a ``_checkClosed()`` / ``_raise_if_closed()`` call, an
-    ``if`` on ``closed``, or a call to the same method on ``super()`` (whose own
-    check then runs). An abstract body (only a docstring, or a ``raise
+    """Whether ``method`` refuses a closed stream before it does anything else. Its
+    first statement (after a docstring) is one of: ``self._checkClosed()`` or
+    ``self._raise_if_closed()``; ``if self.closed:`` whose body only raises; or a
+    call of the same method on ``super()`` (whose own check then runs), alone or
+    returned or assigned. An abstract body (only a docstring, or a ``raise
     NotImplementedError``) passes."""
     body = method.body
     if (
@@ -337,19 +364,56 @@ def _checks_closed_first(method: ast.FunctionDef) -> bool:
         and isinstance(body[0].value, ast.Constant)
     ):
         body = body[1:]
-    if not body or (
-        isinstance(body[0], ast.Raise) and "NotImplementedError" in ast.unparse(body[0])
-    ):
+    if not body:
         return True
-    for statement in body[:2]:
-        first_line = ast.unparse(statement).split("\n")[0]
-        if "_checkClosed()" in first_line or "_raise_if_closed()" in first_line:
-            return True
-        if isinstance(statement, ast.If) and "closed" in ast.unparse(statement.test):
-            return True
-        if f"super().{method.name}(" in first_line:
-            return True
+    first = body[0]
+    if isinstance(first, ast.Raise):
+        return "NotImplementedError" in ast.unparse(first)
+    if isinstance(first, ast.Expr):
+        return _is_self_call(first.value, _CLOSED_CHECKS) or _is_super_call(
+            first.value, method.name
+        )
+    if isinstance(first, ast.If):
+        test = first.test
+        return (
+            isinstance(test, ast.Attribute)
+            and test.attr == "closed"
+            and isinstance(test.value, ast.Name)
+            and test.value.id == "self"
+            and len(first.body) == 1
+            and isinstance(first.body[0], ast.Raise)
+            and not first.orelse
+        )
+    if isinstance(first, (ast.Return, ast.Assign)):
+        return _is_super_call(first.value, method.name)
     return False
+
+
+@pytest.mark.parametrize(
+    ("source", "passes"),
+    [
+        ("def read(self, n=-1):\n    self._checkClosed()\n    return b''", True),
+        ("def read(self, n=-1):\n    self._raise_if_closed()\n    return b''", True),
+        (
+            "def read(self, n=-1):\n    if self.closed:\n        raise ValueError()",
+            True,
+        ),
+        ("def read(self, n=-1):\n    return super().read(n)", True),
+        ('def tell(self):\n    """Doc."""\n    raise NotImplementedError', True),
+        # Each of these lets a closed stream through.
+        ("def read(self, n=-1):\n    if not self.closed:\n        pass\n", False),
+        ("def read(self, n=-1):\n    if self.closed:\n        return b''\n", False),
+        ("def read(self, n=-1):\n    self._inner._checkClosed()\n", False),
+        ("def read(self, n=-1):\n    x = 1\n    self._checkClosed()\n", False),
+        ("def read(self, n=-1):\n    return super().seek(n)", False),
+    ],
+)
+def test_the_closed_first_guard_reads_the_first_statement_exactly(
+    source: str, *, passes: bool
+) -> None:
+    method = ast.parse(source).body[0]
+    assert isinstance(method, ast.FunctionDef)
+    assert _checks_closed_first(method) is passes
 
 
 def test_a_stream_not_built_here_checks_closed_first() -> None:
