@@ -13,7 +13,12 @@
 - [ ] 0.2 For each of the other ten readers, one pull request: the reader still lives
   in core, the public interface gains what it needs (tasks 0.4 to 0.9, the probe
   context), and its module joins the list of 0.1. What each
-  still takes from `archivey.internal` is listed in design.md §5
+  still takes from `archivey.internal` is listed in design.md §5. LHA is done: its
+  reader and its two decoders on the list as one package, the CRC-16 from
+  `context.speedup("crc16_arc")` with the Python twin in the reader, LZH with its own
+  copy of the Huffman table builder (LZX keeps core's for CAB), and the stub scan's
+  names (`internal.sfx`) allowed by the test until core runs the scan from the
+  entry (task 4.8)
 - [ ] 0.3 The same for the eight stream codecs that move (the seven of R11 and pbzx,
   whose xz chunks come from `CodecCall` as capped core decoders), onto `CodecHandler`
   with the hooks of R15; `.Z` goes first among those that need the richer decoder (its

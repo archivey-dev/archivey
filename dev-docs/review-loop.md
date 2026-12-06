@@ -77,7 +77,9 @@ Nothing reads them: the rounds are counted from the closing comments below, beca
 status label that steered the rounds is what went wrong with the `loop:round-N` labels
 this replaced. A round that did not finish or did not run leaves the label as it was.
 A label left on after later pushes is stale; the closing comment names the commit that
-was reviewed. `OUTCOME_LABELS` in the gate holds the mapping.
+was reviewed. That commit is the head when the run starts, not when the label went on: a
+round queued behind another can start minutes later, and the prompt pins the reviewer to
+the commit the run checked out (#1930). `OUTCOME_LABELS` in the gate holds the mapping.
 
 **Approvals are labels, and a required status reads them.** An approving round also
 puts `ok:opus` on, and any other finished round takes it off (`APPROVAL_LABEL` in the
