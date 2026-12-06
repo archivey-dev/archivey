@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+import archivey
 from archivey.cli import cat_cmd, extract_cmd, info_cmd, list_cmd, test_cmd
 from archivey.cli.main import main
 from archivey.cli.progress import STATUS_DELAY, ProgressCallback
@@ -341,3 +342,80 @@ def test_no_line_is_printed_onto_the_status_line(
         assert "B/s]" not in s or s.rstrip().endswith("]"), repr(s)
     # The bars are closed before the command's last lines: none is drawn under them.
     assert "B/s]" not in [s for s in shown if s.strip()][-1], text
+
+
+# --- a status line that fails to clear (S79-A23) --------------------------------------
+
+
+class _CloseFails:
+    """A progress line whose ``close`` raises, as a write to a closed stderr does."""
+
+    def source_read(self, event: SourceProgress) -> None:
+        pass
+
+    def guard(self, stream: Any) -> Any:
+        return stream
+
+    def close(self) -> None:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def _spy_on(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[Any]:
+    opened: list[Any] = []
+    real = getattr(module, name)
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        handle = real(*args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(module, name, spy)
+    monkeypatch.setattr(module, "make_progress_callback", lambda **_: _CloseFails())
+    return opened
+
+
+def test_info_closes_the_reader_when_the_status_line_fails_to_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "a.tar"
+    with tarfile.open(path, "w") as tf:
+        info = tarfile.TarInfo("a.txt")
+        tf.addfile(info, io.BytesIO())
+    opened = _spy_on(monkeypatch, info_cmd, "open_archive")
+    with pytest.raises(BrokenPipeError):
+        info_cmd.run_info(
+            archive=str(path),
+            password=None,
+            track_io=False,
+            verbose=False,
+            out=io.StringIO(),
+            err=io.StringIO(),
+        )
+    assert len(opened) == 1
+    # No public flag on a reader: a closed reader refuses to list.
+    with pytest.raises(archivey.ArchiveyUsageError):
+        opened[0].members()
+
+
+def test_cat_outer_closes_the_stream_when_the_status_line_fails_to_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gzip
+
+    path = tmp_path / "a.gz"
+    path.write_bytes(gzip.compress(b"hello"))
+    opened = _spy_on(monkeypatch, cat_cmd, "open_stream")
+    with pytest.raises(BrokenPipeError):
+        cat_cmd.run_cat(
+            archive=str(path),
+            patterns=[],
+            exclude=[],
+            outer=True,
+            verbose=False,
+            password=None,
+            track_io=False,
+            sink=io.BytesIO(),
+            err=io.StringIO(),
+        )
+    assert len(opened) == 1
+    assert opened[0].closed

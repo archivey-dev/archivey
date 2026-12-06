@@ -386,3 +386,18 @@ def test_cat_into_a_closed_pipe_exits_141(tmp_path: Path) -> None:
         assert main(["cat", str(path)], out=out, err=io.StringIO()) == (
             EXIT_BROKEN_PIPE
         )
+
+
+def test_cat_outer_usage_error_text_is_escaped_once(
+    tar_xz: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import archivey
+    from archivey.cli import cat_cmd
+
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise archivey.ArchiveyUsageError("bad\x1bname")
+
+    monkeypatch.setattr(cat_cmd, "open_stream", refuse)
+    run = _Run(["cat", str(tar_xz), "--outer"])
+    assert run.code == EXIT_USAGE
+    assert "archivey: --outer: bad\\x1bname\n" in run.stderr
