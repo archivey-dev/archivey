@@ -640,6 +640,7 @@ class MemberVerifier:
                 self._abandon()
                 raise
         delivered = self._furthest_read_pos
+        probe_found_end = False
         if expected_size is not None and delivered >= expected_size:
             # Delivered the declared size; the underlying must have nothing more. Any
             # trailing byte is corruption independent of the checksum, so a seek that
@@ -652,7 +653,7 @@ class MemberVerifier:
                 # later reads ask the inner again, and raise it again.
                 self._abandon()
                 raise
-            self._probe_found_end = past == b""
+            probe_found_end = past == b""
             if past:
                 raise CorruptionError(
                     "Decompressed content exceeds its declared size of "
@@ -669,6 +670,8 @@ class MemberVerifier:
         if resume is not None:
             inner.seek(resume)
         self._check_digests_if_complete()
+        # Committed with the clean end: a digest that fails leaves the flag unset.
+        self._probe_found_end = probe_found_end
         self._ended_clean = True
 
     def _after_conclusion(self, data: bytes, *, at_eof: bool) -> bytes:

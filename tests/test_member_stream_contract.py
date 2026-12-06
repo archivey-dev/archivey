@@ -1560,3 +1560,56 @@ def test_a_closed_stream_does_not_report_a_size_its_inner_withdrew() -> None:
     stream.read(120_000)
     stream.close()
     assert stream.size is None
+
+
+@requires_zstd()
+def test_size_after_close_reads_nothing_from_a_shared_source() -> None:
+    """Cold review A1 (1953): a member stream closed before its size was known
+    answers ``None``. It must not run the index scan on the archive's source, which
+    stays open for the reader and its other streams."""
+    from archivey import open_archive
+    from tests.conftest import zstd_backend
+    from tests.streams_util import CountingBytesIO, seekable_zstd_table
+
+    zstd = zstd_backend()
+    parts = [bytes([65 + i]) * 30_000 for i in range(4)]
+    frames = [zstd.compress(p) for p in parts]
+    sizes = [(len(f), len(p)) for f, p in zip(frames, parts, strict=True)]
+    source = CountingBytesIO(b"".join(frames) + seekable_zstd_table(sizes))
+
+    with open_archive(source, seekable_members=True) as reader:
+        member = reader.members()[0]
+        stream = reader.open(member)
+        stream.close()
+        position = source.tell()
+        reads = source.read_calls
+        assert stream.size is None
+        assert source.tell() == position
+        assert source.read_calls == reads
+
+
+def test_a_read_after_close_began_does_not_run_the_lazy_open() -> None:
+    """Cold review A2 (1953): once ``close()`` has marked the stream closing, a read
+    that races it refuses before claiming the open, so the backend open never runs."""
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+
+    calls: list[int] = []
+
+    def open_fn() -> io.BytesIO:
+        calls.append(1)
+        return io.BytesIO(b"data")
+
+    stream = ArchiveStreamImpl(open_fn, translate=lambda _e: None, lazy=True)
+    outcome: list[object] = []
+
+    def flush() -> None:
+        # Inside close(): ``_closing`` is set, ``closed`` is not yet.
+        try:
+            outcome.append(stream.read(1))
+        except ValueError as e:
+            outcome.append(e)
+
+    stream.flush = flush  # type: ignore[method-assign]
+    stream.close()
+    assert isinstance(outcome[0], ValueError)
+    assert calls == []

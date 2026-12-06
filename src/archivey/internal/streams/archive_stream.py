@@ -677,6 +677,10 @@ class ArchiveStreamImpl(ArchiveStream):
         with self._open_lock:
             if self._inner is not None:
                 return self._inner
+            if self._closing:
+                # ``close`` started: claiming now would run the open only to close
+                # what it opened.
+                raise ValueError("I/O operation on closed file.")
             if self._open_fn is None:
                 if self._inner_closed():
                     raise ValueError("I/O operation on closed file.")
