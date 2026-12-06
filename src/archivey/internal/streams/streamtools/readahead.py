@@ -54,9 +54,11 @@ class ReadAheadStream(DelegatingStream):
 
     Owns ``inner``, as every :class:`DelegatingStream` does. Seekable when ``inner``
     is: a seek drops the buffer and any held error, then seeks ``inner``. A seek to
-    a target the buffer still holds only moves within the buffer, also when
-    ``inner`` cannot seek and ``seekable()`` says so: a decoder fed from this buffer
-    steps back over bytes it read ahead (``tests/test_read_ahead.py``).
+    a target the buffer still holds only moves within the buffer. That works even
+    when ``inner`` cannot seek and ``seekable()`` returns False: a decoder fed from
+    this buffer steps back over bytes it read ahead
+    (``tests/test_read_ahead.py::test_seeks_and_tell_inside_the_surplus``). A
+    :meth:`read_arrived` fill is not kept, so a seek back past it is refused.
 
     ``rewind_oversize`` is for an inner whose seek is a pointer move. A read larger
     than the buffer then rewinds any prefetched tail and returns that one inner read.
@@ -184,6 +186,10 @@ class ReadAheadStream(DelegatingStream):
             or self._read_ahead is None
         ):
             return self.read(min(n, buffered) if buffered else n)
+        # The buffer must hold the bytes just before the inner's position, which
+        # this fill moves past: a seek back into it would land in older bytes.
+        self._buffer = b""
+        self._offset = 0
         try:
             return self._read_ahead(1, n)
         except BaseException as err:

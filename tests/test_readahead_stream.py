@@ -257,3 +257,28 @@ def test_a_stop_raised_during_read_arrived_holds_for_later_reads() -> None:
             stream.read(4)
     finally:
         stream.close()
+
+
+def test_a_seek_after_read_arrived_never_lands_in_an_older_fill() -> None:
+    """S79 review K1: a fully read buffer must not survive a read_arrived fill."""
+
+    class _Pipe(io.BytesIO):
+        def seekable(self) -> bool:
+            return False
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            raise io.UnsupportedOperation("seek")
+
+        def read_ahead(self, need: int, n: int, /) -> bytes:
+            return self.read(n)
+
+    stream = ReadAheadStream(_Pipe(b"a" * 100 + b"b" * 1000), 100, fill_arrived=True)
+    try:
+        assert stream.read(10) + stream.read(90) == b"a" * 100
+        assert stream.read_arrived(100) == b"b" * 100
+        assert stream.tell() == 200
+        # The bytes at 150 left the buffer; the seek must refuse, not return "a"s.
+        with pytest.raises(io.UnsupportedOperation):
+            stream.seek(150)
+    finally:
+        stream.close()
