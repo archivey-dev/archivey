@@ -1222,7 +1222,7 @@ class _PluginAdapter(BaseArchiveReader):
         # walk can go back after it, into the data of a member the search found but
         # could not confirm, is the format's call, and a format that cannot records
         # SALVAGE_UNAVAILABLE (reason "forward_only_reader"). A caller's open_archive
-        # refuses ``streaming=True`` under salvage, unless it names a ``parent=``.
+        # refuses ``streaming=True`` under salvage, ``parent=`` or not.
         with (
             collector.member_ids_from(first),
             reading_inside(self),

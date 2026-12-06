@@ -206,8 +206,10 @@ replaces `salvage_limits`. Salvage says how archivey handles the archive, so it 
 in the config (the keyword-versus-config rule). It was never released, so nothing is
 deprecated. Q1 above and the `salvage=True` spellings in this document predate the
 ruling. The specs use the config field. A `parent=` reader with no `config=` takes its
-parent's config, salvage included. The refusal of `streaming=True` and `pipe=True`
-applies only to a reader opened without `parent=`.
+parent's config, salvage included. The refusal of `streaming=True` and `pipe=True` (Q9)
+covers that inherited salvage too (maintainer, 2026-12-06: salvage and pipes stay
+mutually exclusive for every caller open); only archivey's own nested readers search
+forward.
 
 ## Notes from the switch PR
 
