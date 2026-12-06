@@ -103,6 +103,7 @@ class LockedStream(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         with self._lock:
             return read_blocking(self._inner, n)
 
@@ -111,6 +112,7 @@ class LockedStream(DelegatingStream):
         # Stay under the lock for both the native and fallback path.
         # super().readinto() would call self.read() on fallback, and
         # LockedStream.read re-acquires this (non-reentrant) lock.
+        self._checkClosed()
         with self._lock:
             n = try_readinto(self._inner, b)
             if n is not None:
@@ -119,6 +121,7 @@ class LockedStream(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         if not self.seekable():
             raise io.UnsupportedOperation("seek")
         with self._lock:
@@ -126,6 +129,7 @@ class LockedStream(DelegatingStream):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
         with self._lock:
             return self._inner.tell()
 

@@ -273,6 +273,7 @@ class DelegatingStream(ReadOnlyIOStream):
         # A non-blocking inner's ``None`` ("nothing yet") is refused with
         # ``BlockingIOError``, as ``readinto`` already does via ``try_readinto``;
         # passing it on would hand callers a non-bytes they would take for EOF.
+        self._checkClosed()
         return read_blocking(self._inner, n)
 
     @override
@@ -281,6 +282,7 @@ class DelegatingStream(ReadOnlyIOStream):
         # readinto; otherwise route through self.read() so an overridden
         # read() is not bypassed. try_readinto treats a missing, refused, or
         # NotImplemented inner readinto as "not usable".
+        self._checkClosed()
         if self.readinto_passthrough:
             n = try_readinto(self._inner, b)
             if n is not None:
@@ -289,10 +291,12 @@ class DelegatingStream(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         return self._inner.seek(offset, whence)
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
         return self._inner.tell()
 
     @override

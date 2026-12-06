@@ -74,8 +74,8 @@ except ImportError:  # pragma: no cover - before that change
 
 DATA = bytes(range(256)) * 4
 
-# A factory builds the stream over ``inner``. ``None`` as the inner-taking flag means
-# the class holds its bytes itself (no inner to close or to make non-blocking).
+# A factory builds the stream over ``inner``; the classes that ignore it are in
+# ``_NO_INNER``.
 Factory = Callable[[BinaryIO], io.IOBase]
 
 
@@ -240,11 +240,20 @@ def test_every_stream_class_is_in_the_matrix_or_says_why_not() -> None:
         pytest.param(lambda s: s.tell(), id="tell"),
     ],
 )
+@pytest.mark.parametrize("inner_kind", ["plain", "close-raises"])
 def test_a_closed_stream_refuses_io(
-    cls: type, factory: Factory, call: Callable[[io.IOBase], object]
+    cls: type, factory: Factory, call: Callable[[io.IOBase], object], inner_kind: str
 ) -> None:
-    stream = factory(io.BytesIO(DATA))
-    stream.close()
+    # Over an inner whose close fails, the inner stays open: the refusal must come
+    # from the stream's own closed check, not from the inner's.
+    if inner_kind == "close-raises" and cls in _NO_INNER:
+        pytest.skip("no inner")
+    inner = io.BytesIO(DATA) if inner_kind == "plain" else _CloseRaises(DATA)
+    stream = factory(inner)
+    try:
+        stream.close()
+    except OSError:
+        pass
     with pytest.raises(ValueError):
         call(stream)
 

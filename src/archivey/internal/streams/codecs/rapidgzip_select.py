@@ -305,6 +305,7 @@ class _StdlibSeekContract(DelegatingStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         # tell() can be a round trip to the child: ask only when the seek is relative.
+        self._checkClosed()
         pos = self.tell() if whence == io.SEEK_CUR else 0
         target = resolve_seek(offset, whence, pos=pos, end=self._end_offset)
         self._past_end = None
@@ -325,6 +326,7 @@ class _StdlibSeekContract(DelegatingStream):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
         if self._past_end is not None:
             return self._past_end
         return self._inner.tell()
