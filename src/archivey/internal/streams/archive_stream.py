@@ -1089,8 +1089,6 @@ class ArchiveStreamImpl(ArchiveStream):
                 data = verifier.read(inner, n)
                 if waiting is None and verifier.deferred is not None:
                     self._note_deferred(verifier.deferred)
-            elif n == 0:
-                return b""
             else:
                 data = inner.read(n)
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
@@ -1099,7 +1097,7 @@ class ArchiveStreamImpl(ArchiveStream):
             verdict is None
             and (
                 n < 0
-                or (n != 0 and not data)
+                or not data
                 # An exact-size read: the verifier's probe past the declared size
                 # found the inner's end, where a checking codec ran its checksum.
                 or (verifier is not None and verifier.inner_ended)
@@ -1113,7 +1111,7 @@ class ArchiveStreamImpl(ArchiveStream):
             # Not when a check failed and its error waits for the next read
             # (``return_failed_chunks``).
             self._ended_from_start = True
-        if self._level_member is not None and n != 0:
+        if self._level_member is not None:
             if not data or self._reached_end(n, data):
                 # The read reached the end (EOF, a short return, or a full count landing
                 # at the declared size), where the end-of-data checks run: tell the
@@ -1121,7 +1119,7 @@ class ArchiveStreamImpl(ArchiveStream):
                 self._sync_member_level()
             elif self._frames_pending:
                 self._sync_frame_unchecked()
-        if verdict is not None and n != 0 and self._reached_end(n, data):
+        if verdict is not None and self._reached_end(n, data):
             # A rewound stream reached its end: the damage is still there, and the
             # seek may have paused the check that found it (a seek back to its
             # frontier resumes it). Withhold the bytes, as the

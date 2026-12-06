@@ -375,6 +375,56 @@ def test_a_second_forward_verify_raises_the_missing_password_again() -> None:
             streams.close()
 
 
+def test_a_second_forward_verify_names_an_interrupted_first_verify() -> None:
+    """S79-C1 (review K1): a forward-only verify interrupted by a BaseException (Ctrl-C
+    at the password prompt) does not answer NONE when asked again: it raises
+    ArchiveyUsageError naming the interruption, as read() on the same stream does."""
+    from archivey import ArchiveyUsageError, open_archive
+    from tests.zipcrypto import build_zipcrypto_zip
+
+    def interrupted(_request: object) -> str:
+        raise KeyboardInterrupt
+
+    data = build_zipcrypto_zip(b"right", b"x", b"data")
+    with open_archive(io.BytesIO(data), password=interrupted) as reader:
+        streams = reader.stream_members()
+        try:
+            _, stream = next(streams)
+            with pytest.raises(KeyboardInterrupt):
+                stream.verify()
+            with pytest.raises(ArchiveyUsageError, match="KeyboardInterrupt") as first:
+                stream.verify()
+            with pytest.raises(ArchiveyUsageError, match="KeyboardInterrupt") as second:
+                stream.verify()
+            assert second.value is not first.value
+        finally:
+            streams.close()
+
+
+def test_read_zero_after_a_consuming_verify_still_refuses() -> None:
+    """S79-C2 (review K3): the read(0) no-op does not skip the refusal of a stream
+    that a forward-only verify() consumed."""
+    from archivey import ArchiveyUsageError, open_archive
+
+    data = io.BytesIO()
+    import zipfile
+
+    with zipfile.ZipFile(data, "w") as writer:
+        writer.writestr("x", b"payload")
+    data.seek(0)
+    with open_archive(data, pipe=True) as reader:
+        streams = reader.stream_members()
+        try:
+            _, stream = next(streams)
+            stream.verify()
+            with pytest.raises(ArchiveyUsageError):
+                stream.read(0)
+            with pytest.raises(ArchiveyUsageError):
+                stream.readinto(bytearray())
+        finally:
+            streams.close()
+
+
 def test_read_zero_does_not_open_an_encrypted_member() -> None:
     """S79-C2: read(0) and an empty readinto are no-ops: no lazy open, no password."""
     from archivey import EncryptionError, open_archive

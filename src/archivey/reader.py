@@ -27,6 +27,7 @@ from archivey.diagnostics import (
     MemberListReport,
     VerifyReport,
 )
+from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.arg_checks import check_bool
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
@@ -246,8 +247,19 @@ class ArchiveStream(ReadOnlyIOStream):
             else:
                 try:
                     self._verify_read_on(None)
-                except Exception as exc:
-                    self._keep_verify_failure(exc)
+                except BaseException as exc:
+                    # A Ctrl-C (or another BaseException) still consumes the stream:
+                    # a later verify() names the interruption, as read() does, rather
+                    # than answering NONE. The interruption itself is not kept.
+                    if isinstance(exc, Exception):
+                        self._keep_verify_failure(exc)
+                    else:
+                        self._keep_verify_failure(
+                            ArchiveyUsageError(
+                                "Cannot verify this member stream: an earlier verify() "
+                                f"of it was interrupted ({type(exc).__name__})."
+                            )
+                        )
                     raise
                 finally:
                     self._mark_verify_consumed()
