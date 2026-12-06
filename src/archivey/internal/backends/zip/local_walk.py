@@ -90,6 +90,7 @@ from archivey.internal.backends.zip.parser import (
     read_local_header,
     read_zip64_locator,
     step_over_directory,
+    truncated_local_header,
     zip64_record_matches,
 )
 from archivey.internal.overrides import override
@@ -1320,11 +1321,11 @@ class LocalHeaderWalk:
         offset = self.source.offset
         fixed = self.source.read(LOCAL_HEADER_SIZE)
         if len(fixed) != LOCAL_HEADER_SIZE:
-            raise TruncatedError(f"ZIP stream ends inside local header #{self._index}")
+            raise truncated_local_header()
         variable_len = local_header_variable_length(fixed)
         variable = self.source.read(variable_len)
         if len(variable) != variable_len:
-            raise TruncatedError(f"ZIP stream ends inside local header #{self._index}")
+            raise truncated_local_header()
         header = local_header_from(
             fixed, variable, self.source.offset, zip64_sizes=True
         )
