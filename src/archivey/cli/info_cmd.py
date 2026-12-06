@@ -13,6 +13,7 @@ from archivey.cli.common import (
     reject_stdin_token,
     source_read,
 )
+from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.format import (
     escape_path,
     format_access_summary,
@@ -28,11 +29,6 @@ from archivey.cost import CostReceipt
 from archivey.detection import FormatInfo
 from archivey.exceptions import ArchiveyError
 from archivey.terminal import escape_control_chars
-from archivey.types import ArchiveFormat
-
-
-def _format_label(fmt: ArchiveFormat) -> str:
-    return format_format_label(fmt)
 
 
 def _field(key: str, text: str, out: TextIO) -> None:
@@ -78,7 +74,7 @@ def _print_identity(archive: str, detected: FormatInfo, out: TextIO) -> None:
         _field("path", escape_control_chars(url_label(archive)), out)
     else:
         _field("path", escape_path(archive), out)
-    _line("format", _format_label(detected.format), out)
+    _line("format", format_format_label(detected.format), out)
     _line("confidence", detected.confidence.value, out)
     _line("detected_by", detected.detected_by, out)
     if detected.payload_offset:
@@ -143,10 +139,16 @@ def run_info(
                 config=config,
                 on_source_read=source_read(progress),
             )
-        finally:
+        except BaseException:
+            # Cleared before the error is printed.
             if progress is not None:
                 progress.close()
+            raise
         with opened as reader:
+            # Cleared before the first line. Inside the ``with``: a close that raises
+            # (stderr gone) still closes the reader.
+            if progress is not None:
+                progress.close()
             # The open already detected the format; print what it found rather than
             # detecting a second time. No format= is passed, so it is never None.
             detected = reader.format_info
@@ -187,5 +189,5 @@ def run_info(
             _field("open", escape_control_chars(refusal), err)
         else:
             _field("open", format_error_detail(exc), err)
-        return 1
-    return 0
+        return EXIT_FAIL
+    return EXIT_OK
