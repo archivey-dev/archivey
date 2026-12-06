@@ -7,7 +7,7 @@ from random import Random
 
 import pytest
 
-from archivey.internal.streams.streamtools import ReadAheadStream
+from archivey.internal.streams.readahead import ReadAheadStream
 
 
 class _DeferredCut(io.RawIOBase):

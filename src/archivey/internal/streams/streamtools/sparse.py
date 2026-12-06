@@ -39,7 +39,6 @@ from collections.abc import Callable, Sequence
 from typing import BinaryIO
 
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_callers_source
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     check_read_size,
@@ -58,6 +57,11 @@ class SparseStream(DelegatingStream):
 
     ``draw_hole``, when given, is called with the size of each hole read before its
     zeros are made and returns how many to make (at least one), or raises.
+
+    ``raise_now``, when given, picks out inner errors that must raise from the read
+    that met them even when bytes are already gathered, rather than wait one read
+    (for example a stop the caller's own source raised). Without it, every such
+    error waits.
     """
 
     # read() transforms the inner's bytes, so readinto must go through it.
@@ -71,9 +75,11 @@ class SparseStream(DelegatingStream):
         size: int,
         *,
         draw_hole: Callable[[int], int] | None = None,
+        raise_now: Callable[[BaseException], bool] | None = None,
     ) -> None:
         super().__init__(inner)
         self._draw_hole = draw_hole
+        self._raise_now = raise_now
         # A zero-length chunk's end equals its start. Keeping it can make a
         # fragment ask the inner stream for zero bytes. Dropping it keeps the
         # ends increasing, so adding one to the index matches the search.
@@ -156,13 +162,17 @@ class SparseStream(DelegatingStream):
                 # inner read gets nothing. A sized read that already holds bytes,
                 # holes included, returns them first (ADR 0014) and raises this same
                 # error on the next read. The position is still at the failed chunk.
-                # Nothing is converted here, only delayed by one read. A stop from
-                # ``on_source_read`` (or the caller's source failing) is not delayed:
-                # it is the caller's, and raises from this read. The bytes gathered
+                # Nothing is converted here, only delayed by one read. An error
+                # ``raise_now`` picks out (the owner passes the caller's stops and
+                # source failures) is not delayed: it raises from this read. The bytes gathered
                 # are dropped, and the position stays past them: safe for a stop,
                 # which every later read raises again; an error from the caller's
                 # source that does not repeat lets a retry skip them.
-                if whole or not parts or from_callers_source(exc):
+                if (
+                    whole
+                    or not parts
+                    or (self._raise_now is not None and self._raise_now(exc))
+                ):
                     raise
                 self._pending = exc
                 break
