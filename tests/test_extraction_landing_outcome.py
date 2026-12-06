@@ -361,3 +361,77 @@ def test_a_taken_over_placeholder_stays_out_of_its_sources_failure(
     assert by_name["link"].status is ExtractionStatus.OVERWRITTEN
     assert by_name["link2"].status is ExtractionStatus.FAILED
     assert by_name["link2"].failure_group_size == 1
+
+
+def _aliased_links_archive(tmp_path: Path, first: str) -> Path:
+    """``source``, then hardlinks ``first`` (mtime 1e6) and ``real/f`` (mtime 2e6) to
+    it."""
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "source", b"data")
+        for name, mtime in ((first, 1_000_000), ("real/f", 2_000_000)):
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.LNKTYPE
+            info.linkname = "source"
+            info.mtime = mtime
+            tar.addfile(info)
+    return archive
+
+
+def _extract_aliased(tmp_path: Path, first: str):
+    """Extract into a destination holding the caller's ``alias -> real``, so
+    ``alias/f`` and ``real/f`` are two spellings of one entry."""
+    dest = tmp_path / "out"
+    (dest / "real").mkdir(parents=True)
+    (dest / "alias").symlink_to("real", target_is_directory=True)
+    report = open_and_extract(
+        _aliased_links_archive(tmp_path, first),
+        dest,
+        members=[first, "real/f"],
+        policy="standard",
+        overwrite="replace",
+        on_problem="continue",
+    )
+    return dest, list(report.results)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize(
+    ("first", "earlier_status"),
+    [
+        ("alias/f", ExtractionStatus.OVERWRITTEN),
+        # The control: the same name twice, so the first copy is not current.
+        ("real/f", ExtractionStatus.SUPERSEDED),
+    ],
+)
+def test_a_link_taking_over_a_placeholder_by_another_spelling_ends_it(
+    tmp_path: Path, first: str, earlier_status: ExtractionStatus
+) -> None:
+    """A held link that replaces an earlier held link's placeholder under another
+    spelling of the same entry takes it over: the second pass fills the entry with
+    the later link's metadata, as for the same spelling."""
+    dest, results = _extract_aliased(tmp_path, first)
+    assert [r.status for r in results] == [earlier_status, ExtractionStatus.EXTRACTED]
+    assert (dest / "real" / "f").read_bytes() == b"data"
+    assert (dest / "real" / "f").stat().st_mtime == 2_000_000
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_placeholder_taken_over_by_another_spelling_stays_out_of_the_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write = ExtractionCoordinator._write_file_atomic
+
+    def fail_source(self, stream, path, member, **kwargs):
+        copy_begins = kwargs.get("copy_begins")
+        if copy_begins is None:
+            return write(self, stream, path, member, **kwargs)
+        copy_begins()
+        raise OSError(errno.EIO, "injected source read failure")
+
+    monkeypatch.setattr(ExtractionCoordinator, "_write_file_atomic", fail_source)
+    """When the source then fails, only the link that owns the entry fails with it."""
+    _dest, (earlier, later) = _extract_aliased(tmp_path, "alias/f")
+    assert earlier.status is ExtractionStatus.OVERWRITTEN
+    assert later.status is ExtractionStatus.FAILED
+    assert later.failure_group_size == 1

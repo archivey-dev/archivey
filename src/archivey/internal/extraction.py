@@ -4382,6 +4382,14 @@ class ExtractionCoordinator:
         ):
             current.old_entry = how
         self._forget_source_path(path)
+        owner = current.owner
+        if owner is not None and owner.path != path:
+            # The entry this member took over was claimed under another spelling
+            # (through a caller's directory symlink, as ``alias/f`` is ``real/f``):
+            # the records of that spelling name the same entry, so they go too. The
+            # claim names this one directory entry, so other hard-link names of the
+            # file stay recorded.
+            self._forget_source_path(owner.path)
 
     def _forget_source_path(self, path: Path) -> bool:
         """Stop offering ``path`` as a hardlink source: something else is going there.
