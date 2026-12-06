@@ -5,8 +5,9 @@ from __future__ import annotations
 EXIT_OK = 0
 EXIT_FAIL = 1  # operational failure / aborted extract (STOP-path failure / always-stop)
 EXIT_USAGE = 2  # CLI usage error (argparse default)
-# Q8 Option A: completed extract with ≥1 policy BLOCKED and no FAILED (safe members on disk).
-# Applies under CONTINUE or STOP — STOP never aborts on a policy block.
+# A completed extract with at least one member BLOCKED by policy and none FAILED (the
+# safe members are on disk). Not used when --stop-on-error stops the run early: that
+# stop, a policy block included, exits EXIT_FAIL.
 EXIT_POLICY = 3
 # 4 to 127 reserved
 # Interrupted by Ctrl-C: 128 + SIGINT (2), the shell's convention for a signal.

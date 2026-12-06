@@ -146,7 +146,10 @@ from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
 )
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_callback,
+)
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
 from archivey.internal.streams.codecs.segmented import (
     SEGMENT_SPAN,
@@ -160,6 +163,7 @@ from archivey.internal.streams.codecs.segments import (
     segment_codec,
 )
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
+from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.resume import (
     ask_resume_offset,
     restarts_follow_decoding,
@@ -167,7 +171,6 @@ from archivey.internal.streams.resume import (
 from archivey.internal.streams.streamtools import (
     HandleLock,
     LockedStream,
-    ReadAheadStream,
     ReadOnlyIOStream,
     SharedView,
     SparseStream,
@@ -3671,6 +3674,7 @@ class TarReader(BaseArchiveReader):
                 span.sparse.lengths,
                 span.size,
                 draw_hole=self._hole_drawer(),
+                raise_now=from_callers_source,
             )
         if self._streaming:
             assert self._handle_lock is not None

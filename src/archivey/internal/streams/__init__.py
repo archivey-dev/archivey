@@ -59,6 +59,9 @@ Package map:
   (``CheckedSpans``), so a compressed TAR reader raises the members they cover.
 - :mod:`.respawn` — ``RespawnStream``: seeks over a stream that only reads forward,
   reading through on a forward seek and reopening it on a backward one.
+- :mod:`.readahead` — ``ReadAheadStream``: a read buffer over a full-count stream
+  that keeps its short-is-terminal rule and holds its errors one read. Outside
+  ``streamtools`` because it knows archivey's kept errors and the caller's-source mark.
 - :mod:`.blocks` — ``BlockStream``: a file stored as fixed-size blocks that each
   decode on their own, for ``archivey.formats.block_stream``.
 - :mod:`.read_hints` — the span of the archive a plugin's view (or a decoder over

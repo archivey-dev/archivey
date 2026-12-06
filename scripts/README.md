@@ -7,7 +7,7 @@ a different sort of attention.
 
 | Folder | What is in it | A change to it runs |
 |---|---|---|
-| `ci/` | What `ci.yml` and `atheris-fuzz.yml` run to test the library: the queue scope rule, the native-module runner, the JUnit summaries, the unrar, unar and 7-Zip installers | every leg |
+| `ci/` | What `ci.yml`, `atheris-fuzz.yml` and `speedups-publish.yml` run to test the library and archivey-speedups: the queue scope rule, the native-module runner, the JUnit summaries, the unrar, unar and 7-Zip installers, the archivey-speedups installed-package tests | every leg |
 | `fixtures/` | Generators of the committed test fixtures and the pins library tests read | every leg |
 | `checks/` | Repository gates `check.sh` runs: the API surface, the docs tree and links, OpenSpec, tracker URLs, line width | every leg (a library test runs `api_surface.py`) |
 | `investigations/` | Benchmarks, stress runs, sweeps, one-off repros and `exploration/`; several are run by scheduled workflows or by library tests | every leg |
