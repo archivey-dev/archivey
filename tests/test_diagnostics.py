@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import tarfile
+import threading
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -40,7 +41,11 @@ from archivey.exceptions import (
     DiagnosticRaisedError,
     FilterRejectionError,
 )
-from archivey.internal.diagnostics_collector import DiagnosticCollector, EmitLog
+from archivey.internal.diagnostics_collector import (
+    DiagnosticCollector,
+    EmitLog,
+    new_occurrence_id,
+)
 from archivey.types import ArchiveFormat, ExtractionStatus, MemberType
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
@@ -1285,10 +1290,8 @@ def test_stream_diagnostics_count_its_unverifiable_digest(lazy: bool) -> None:
 
 
 def test_occurrence_ids_are_unique_across_threads_and_collectors() -> None:
-    import threading
-
-    from archivey.internal.diagnostics_collector import new_occurrence_id
-
+    # Fails if the counter is per collector or restarts at zero (the two collectors'
+    # ids collide). The thread half guards the lock only on a free-threaded build.
     ids: list[str] = []
     lock = threading.Lock()
 
@@ -1306,3 +1309,22 @@ def test_occurrence_ids_are_unique_across_threads_and_collectors() -> None:
     second = _emit_norm(DiagnosticCollector())
     ids += [first.occurrence_id, second.occurrence_id]
     assert len(set(ids)) == len(ids) == 16002
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_draws_its_own_occurrence_ids() -> None:
+    parent_first = new_occurrence_id()
+    read_end, write_end = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - runs in the child
+        try:
+            os.write(write_end, new_occurrence_id().encode())
+        finally:
+            os._exit(0)
+    os.close(write_end)
+    with os.fdopen(read_end, "rb") as pipe:
+        child = pipe.read().decode()
+    os.waitpid(pid, 0)
+    parent = new_occurrence_id()
+    assert child.rpartition("-")[0] != parent.rpartition("-")[0]
+    assert parent_first.rpartition("-")[0] == parent.rpartition("-")[0]

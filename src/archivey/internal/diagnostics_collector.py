@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
 import secrets
 import threading
 from collections import Counter
@@ -56,12 +57,24 @@ T = TypeVar("T")
 
 # A diagnostic's occurrence id: a per-process random prefix and a counter, about five
 # times cheaper than uuid4 (0.07 s against 0.33 s for 262k ids), for an archive that
-# reports a diagnostic per member. The prefix keeps ids
-# from two processes apart in a log that mixes them; the public promise is only
-# "unique within the process".
-_OCCURRENCE_PREFIX = secrets.token_hex(6)
+# reports a diagnostic per member. A forked child draws a new prefix (and gets a fresh
+# counter and lock), so a pool's workers that share a log handler do not repeat the
+# parent's ids; the public promise is only "unique within the process".
+_occurrence_prefix = secrets.token_hex(6)
 _occurrence_counter = itertools.count()
 _occurrence_lock = threading.Lock()
+
+
+def _reset_occurrence_ids_after_fork() -> None:
+    global _occurrence_prefix, _occurrence_counter, _occurrence_lock
+    _occurrence_prefix = secrets.token_hex(6)
+    _occurrence_counter = itertools.count()
+    # A lock another thread held at the fork stays held in the child for good.
+    _occurrence_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_occurrence_ids_after_fork)
 
 
 def new_occurrence_id() -> str:
@@ -70,7 +83,7 @@ def new_occurrence_id() -> str:
     # free-threaded build too.
     with _occurrence_lock:
         n = next(_occurrence_counter)
-    return f"{_OCCURRENCE_PREFIX}-{n:x}"
+    return f"{_occurrence_prefix}-{n:x}"
 
 
 @dataclass(frozen=True)
