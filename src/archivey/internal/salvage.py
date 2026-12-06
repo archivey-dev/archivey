@@ -1323,9 +1323,11 @@ class WalkSalvage:
             # A held link has no data to move back into.
             self._moves_back = not confirmed
         # The header the walk went on at past a segment's lost bytes, at a decoded
-        # offset the stream's structure gives: its position is checked.
+        # offset the stream's structure gives, or a member the walk reached on from
+        # it before any later search: its position is checked.
         went_on = searched and not held and offset == self._went_on_at
-        if went_on:
+        walked = not held and self._went_on_at is not None
+        if walked:
             unchecked = tuple(u for u in unchecked if u != "position")
         segment, known, shown = None, True, offset
         if self._segments is not None:
@@ -1348,6 +1350,11 @@ class WalkSalvage:
             )
         elif searched:
             where = "by a header search"
+        elif walked:
+            where = (
+                "by walking on from a member the walk went on at past the bytes the "
+                "compressed stream lost"
+            )
         else:
             where = "by walking on from a member a header search found"
         if held:
@@ -1370,7 +1377,7 @@ class WalkSalvage:
                     "held_link"
                     if held
                     else "stream_segment"
-                    if went_on
+                    if walked
                     else "header_search"
                 ),
                 offset=shown,

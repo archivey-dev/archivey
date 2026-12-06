@@ -188,6 +188,13 @@ def test_a_cpio_xz_walk_goes_on_at_the_expected_header() -> None:
     assert first.unchecked == ()
     assert first.decoded_offset_known is True
     assert first.offset == offsets["tail00.bin"]
+    # The walk goes on from it, with no search: each later member's position is
+    # as checked as the first one's.
+    for index in range(1, 20):
+        context = found[f"tail{index:02d}.bin"]
+        assert context.offset == offsets[context.member_name]
+        assert context.method == "stream_segment", context
+        assert "position" not in context.unchecked, context
     assert contents["tail05.bin"] == dict(files)["tail05.bin"]
     assert not [r for r in _regions(contexts) if r.segment == 2]
 
