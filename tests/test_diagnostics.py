@@ -1342,7 +1342,9 @@ def test_a_held_callback_error_ends_the_emit() -> None:
         held = pending()
     assert isinstance(held, CallbackBoom)
     assert checkpoints == []
-    assert log.raised is None
+    # The policy's raise is still recorded, for a replay to repeat (review K1).
+    assert log.raised is not None
+    assert isinstance(log.raised[0], DiagnosticRaisedError)
 
 
 def test_a_log_handler_error_is_held_like_a_callback_error() -> None:
@@ -1374,3 +1376,40 @@ def test_a_log_handler_error_is_held_like_a_callback_error() -> None:
         assert called == []
     finally:
         logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_a_replay_raises_where_the_callback_failed_the_first_run(
+    deferred: bool,
+) -> None:
+    """Review K1 (1956): a retried walk that replays an emit whose code is in
+    ``raise_on`` raises there, however the first run's delivery ended."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    def callback(_d: Diagnostic) -> None:
+        raise RuntimeError("callback")
+
+    collector = DiagnosticCollector(
+        policy=DiagnosticPolicy(raise_on={DiagnosticCode.EMPTY_ARCHIVE}),
+        on_diagnostic=callback,
+    )
+    ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+    log = EmitLog()
+
+    def work() -> None:
+        collector.emit(code=DiagnosticCode.EMPTY_ARCHIVE, message="empty", context=ctx)
+
+    def run() -> None:
+        if not deferred:
+            collector.call_replaying(log, work)
+            return
+        with collector.deferring_raises() as pending:
+            collector.call_replaying(log, work)
+            held = pending()
+        if held is not None:
+            raise held
+
+    with pytest.raises(RuntimeError, match="callback"):
+        run()
+    with pytest.raises(DiagnosticRaisedError):
+        run()
