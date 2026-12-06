@@ -595,8 +595,10 @@ class DiagnosticCollector:
                 self._emitting_threads.add(thread_id)
 
         try:
-            if not ignored:
-                self._deliver(diagnostic, log, thread_id)
+            if not ignored and self._deliver(diagnostic, log, thread_id):
+                # A deferring block holds the log's or the callback's error; as when
+                # it propagates, the rest of this emit does not run.
+                return diagnostic
             if checkpoint is not None:
                 checkpoint()
             # Only the raise this emit makes is part of what a replay repeats; one out of
@@ -776,32 +778,37 @@ class DiagnosticCollector:
 
     def _deliver(
         self, diagnostic: Diagnostic, log: logging.Logger, thread_id: int
-    ) -> None:
-        """Log ``diagnostic`` and pass it to ``on_diagnostic``.
+    ) -> bool:
+        """Log ``diagnostic`` and pass it to ``on_diagnostic``. True when an error
+        was held.
 
-        An ``Exception`` out of the callback is held for an open
-        :meth:`deferring_raises` block, or raised.
+        An ``Exception`` out of a log handler or the callback is held for an open
+        :meth:`deferring_raises` block, or raised. After a log handler's error the
+        callback is not called, as when that error propagates.
         """
         code = diagnostic.code
         level = logging.INFO if code in _INFO_LOG_CODES else logging.WARNING
-        log.log(
-            level,
-            "%s",
-            diagnostic.message,
-            extra={
-                "diagnostic_code": code,
-                "diagnostic_occurrence_id": diagnostic.occurrence_id,
-            },
-            # The record names ``emit``, the collector's entry point, not this helper.
-            stacklevel=2,
-        )
-        if self._on_diagnostic is not None:
-            try:
+        try:
+            log.log(
+                level,
+                "%s",
+                diagnostic.message,
+                extra={
+                    "diagnostic_code": code,
+                    "diagnostic_occurrence_id": diagnostic.occurrence_id,
+                },
+                # The record names ``emit``, the collector's entry point, not this
+                # helper.
+                stacklevel=2,
+            )
+            if self._on_diagnostic is not None:
                 with user_callback():
                     self._on_diagnostic(diagnostic)
-            except Exception as exc:
-                if not self._hold(thread_id, exc):
-                    raise
+        except Exception as exc:
+            if not self._hold(thread_id, exc):
+                raise
+            return True
+        return False
 
     def escalate_only(
         self,
@@ -833,6 +840,9 @@ class DiagnosticCollector:
         validate_code_context(code, context)
         if code not in self._policy.raise_on:
             return
+        # As in ``emit``: inside ``member_ids_from`` the raise names the member as the
+        # outer listing numbers it.
+        context = self._shift_member_id(context)
         raised = DiagnosticRaisedError(
             message,
             diagnostic=Diagnostic(

@@ -1282,3 +1282,95 @@ def test_stream_diagnostics_count_its_unverifiable_digest(lazy: bool) -> None:
     with stream:
         assert stream.diagnostics.counts == {DiagnosticCode.DIGEST_UNVERIFIABLE: 1}
         assert stream.read() == b"data"
+
+
+def test_escalate_only_names_the_outer_member_inside_member_ids_from() -> None:
+    """S79-A19: the raise ``escalate_only`` makes inside ``member_ids_from`` names
+    the member as ``emit`` does, shifted into the outer listing."""
+    from archivey.diagnostics import StreamRewindContext
+
+    collector = DiagnosticCollector(
+        policy=DiagnosticPolicy(raise_on={DiagnosticCode.STREAM_REWIND_REDECOMPRESSES})
+    )
+    ctx = StreamRewindContext(
+        archive_name="outer.deb",
+        member_name="inner.txt",
+        member_id=2,
+        codec="gzip",
+        from_offset=100,
+        to_offset=0,
+        accelerator="none",
+    )
+    with (
+        collector.member_ids_from(10),
+        pytest.raises(DiagnosticRaisedError) as raised,
+    ):
+        collector.escalate_only(
+            code=DiagnosticCode.STREAM_REWIND_REDECOMPRESSES,
+            message="rewound",
+            context=ctx,
+        )
+    assert raised.value.diagnostic.context.member_id == 12
+
+
+def test_a_held_callback_error_ends_the_emit() -> None:
+    """S79-A20: once ``deferring_raises`` holds the callback's error, the emit stops:
+    no checkpoint, and no raise recorded for a replay to repeat."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    class CallbackBoom(RuntimeError):
+        pass
+
+    def callback(_d: Diagnostic) -> None:
+        raise CallbackBoom("callback")
+
+    checkpoints: list[int] = []
+    collector = DiagnosticCollector(
+        policy=DiagnosticPolicy(raise_on={DiagnosticCode.EMPTY_ARCHIVE}),
+        on_diagnostic=callback,
+    )
+    ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+    log = EmitLog()
+    with collector.deferring_raises() as pending:
+        with collector.replaying(log):
+            collector.emit(
+                code=DiagnosticCode.EMPTY_ARCHIVE,
+                message="empty",
+                context=ctx,
+                checkpoint=lambda: checkpoints.append(1),
+            )
+        held = pending()
+    assert isinstance(held, CallbackBoom)
+    assert checkpoints == []
+    assert log.raised is None
+
+
+def test_a_log_handler_error_is_held_like_a_callback_error() -> None:
+    """S79-A20: inside ``deferring_raises`` a raising log handler is held, and the
+    callback is not called after it."""
+    from archivey.diagnostics import EmptyArchiveContext
+
+    class HandlerBoom(RuntimeError):
+        pass
+
+    class FailingHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            raise HandlerBoom("handler")
+
+    logger = logging.getLogger("archivey.test_s79_a20_failing_handler")
+    logger.propagate = False
+    handler = FailingHandler()
+    logger.addHandler(handler)
+    called: list[Diagnostic] = []
+    try:
+        collector = DiagnosticCollector(logger=logger, on_diagnostic=called.append)
+        ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
+        with collector.deferring_raises() as pending:
+            collector.emit(
+                code=DiagnosticCode.EMPTY_ARCHIVE, message="empty", context=ctx
+            )
+            held = pending()
+        assert isinstance(held, HandlerBoom)
+        assert called == []
+    finally:
+        logger.removeHandler(handler)
