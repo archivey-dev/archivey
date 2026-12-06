@@ -19,13 +19,16 @@ The CLI never enters the ``OpenFile``, never turns the URL into a ``Path`` and n
 passes ``compression=``: the URL reaches fsspec exactly as typed.
 
 A URL can carry a secret: ``user:password@`` in its authority, or a signature in an
-HTTP query. :func:`display_label` is what the CLI prints for one, and
+HTTP query. :func:`url_label` is what the CLI prints for one, and
 :func:`redact` replaces the exact URL text in third-party error messages before they
 reach the terminal. :func:`display_url` is a copy of the library's internal display
 policy, which the CLI may not import; ``tests/test_cli_urls.py`` pins the two together.
 
-Resolution runs once per argument and invocation: :func:`reset` clears the cache at the
-start and end of each ``main()`` run, so detection and the open see one ``OpenFile``.
+Resolution runs once per argument and invocation: :func:`reset` starts a new
+:class:`_Invocation` at the start and end of each ``main()`` run, so detection and the
+open see one ``OpenFile``. The state is module-wide rather than in a ``ContextVar``:
+the library's worker threads log through the CLI's handler, which redacts, and a new
+thread would start with an empty context and print the URL unredacted.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ import os
 import re
 import sys
 import unicodedata
+from dataclasses import dataclass, field
 from typing import Any
 
 from archivey.cli.errors import CliError
@@ -45,16 +49,39 @@ _BARE_PROTOCOL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+", re.ASCII)
 # A URL inside a message: a scheme, ``://`` and everything up to whitespace or a quote.
 _URL_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://[^\s'\"<>]+", re.ASCII)
 
-# Arguments resolved in this invocation: the argument → its OpenFile.
-_resolved: dict[str, Any] = {}
-# (exact text, label) pairs for :func:`redact`.
-_redactions: dict[str, str] = {}
+
+@dataclass
+class _Invocation:
+    """What one ``main()`` run knows about its URL arguments."""
+
+    # The URL argument being set up or already resolved: from the moment fsspec is
+    # handed it, its errors are the remote source's, at setup as during reads.
+    active: str | None = None
+    # Arguments resolved in this run: the argument → its OpenFile.
+    resolved: dict[str, Any] = field(default_factory=dict)
+    # (exact text, label) pairs for :func:`redact`.
+    redactions: dict[str, str] = field(default_factory=dict)
+
+
+_run = _Invocation()
 
 
 def reset() -> None:
-    """Forget the URLs resolved so far; ``main()`` calls it around each run."""
-    _resolved.clear()
-    _redactions.clear()
+    """Forget this run's remote source, its resolved URLs and redactions; ``main()``
+    calls it around each run."""
+    global _run
+    _run = _Invocation()
+
+
+def begin_remote(arg: str) -> None:
+    """Mark ``arg`` as this run's remote source, and redact it from now on."""
+    _run.active = arg
+    pairs = {arg: url_label(arg)}
+    for link in arg.split("::"):
+        pairs[link] = display_url(link)
+    for text, label in pairs.items():
+        if text and text != label:
+            _run.redactions[text] = label
 
 
 def first_protocol(arg: str) -> str | None:
@@ -104,8 +131,8 @@ def resolve_archive(arg: str) -> Any:
     the ``OpenFile`` (a chain's archive or cache file system reads the remote object)
     propagate, as the same errors do during later reads.
     """
-    if arg in _resolved:
-        return _resolved[arg]
+    if arg in _run.resolved:
+        return _run.resolved[arg]
     protocol = first_protocol(arg)
     if protocol is None or os.path.lexists(arg):
         return arg
@@ -113,7 +140,7 @@ def resolve_archive(arg: str) -> Any:
     fsspec = _import_fsspec(label)
     if not _is_registered(protocol):
         return arg
-    _register_redactions(arg)
+    begin_remote(arg)
     try:
         # url_to_fs and OpenFile rather than fsspec.open: fsspec 2024.2 open()
         # globbed a read path holding '*', so 'a*[1].zip' could open another object.
@@ -126,7 +153,7 @@ def resolve_archive(arg: str) -> Any:
             f"{label}: the {protocol!r} protocol needs a package that is not "
             f"installed: {redact(str(exc))}"
         ) from exc
-    _resolved[arg] = source
+    _run.resolved[arg] = source
     return source
 
 
@@ -167,21 +194,26 @@ def _http_options(arg: str) -> dict[str, Any]:
 
 def is_remote(arg: str) -> bool:
     """Whether ``arg`` resolved to an ``OpenFile`` in this invocation."""
-    return arg in _resolved
+    return arg in _run.resolved
 
 
 def remote_label() -> str | None:
-    """The label of the URL resolved in this invocation, or ``None`` when none was."""
-    # The CLI resolves one archive argument per run, so the last one is the source.
-    return url_label(next(reversed(_resolved))) if _resolved else None
+    """The label of this invocation's remote source, or ``None`` when it has none.
+
+    Set before fsspec first sees the URL, so an error while setting it up is named
+    after it too. The CLI opens one archive argument per run.
+    """
+    return url_label(_run.active) if _run.active is not None else None
 
 
 def remote_error_text(exc: OSError) -> str | None:
-    """The message for an ``OSError`` that the resolved URL raised, or ``None``.
+    """The message for an ``OSError`` that this run's remote source raised, or ``None``.
 
-    fsspec back ends raise without a ``filename``, with the URL or the object's path
-    as the whole text. Only an error of that shape is named after the URL: any other
-    filename-less ``OSError`` (a full disk under stdout) did not come from the source.
+    The source counts from the moment fsspec is handed it, so a setup failure counts
+    too. fsspec back ends raise without a ``filename``, with the URL, one link of a
+    chain or the object's path as the whole text. Only an error of that shape is
+    named after the URL: any other filename-less ``OSError`` (a full disk under
+    stdout) did not come from the source.
 
     fsspec's HTTP back end turns every failure to reach the object into
     ``FileNotFoundError(url)`` and chains the real error, so the cause is reported
@@ -189,16 +221,24 @@ def remote_error_text(exc: OSError) -> str | None:
     The cause's own text is never printed for an aiohttp error, which re-encodes the
     URL (:func:`http_error_text`).
     """
-    if not _resolved:
+    arg = _run.active
+    if arg is None:
         return None
-    arg = next(reversed(_resolved))
     text = str(exc)
-    path = str(getattr(_resolved[arg], "path", ""))
-    if text not in (arg, path) and redact(text) == text:
+    # Before the OpenFile exists (a setup failure) there is no path; a chain's link
+    # can raise with its own URL as the text.
+    path = str(getattr(_run.resolved.get(arg), "path", ""))
+    if text not in (arg, path, *arg.split("::")) and redact(text) == text:
         return None
     label = url_label(arg)
     cause = exc.__cause__
     while isinstance(exc, FileNotFoundError) and cause is not None:
+        if isinstance(cause, FileNotFoundError) and cause.__cause__ is not None:
+            # A wrapper: fsspec's OpenFile wraps a missing-object error in another
+            # when the path has glob characters (a signed URL's '?'). Its own cause
+            # still says why.
+            cause = cause.__cause__
+            continue
         if (
             isinstance(cause, FileNotFoundError)
             or getattr(cause, "status", None) == 404
@@ -262,28 +302,20 @@ def url_label(arg: str) -> str:
     return "::".join(display_url(link) for link in arg.split("::"))
 
 
-def _register_redactions(arg: str) -> None:
-    pairs = {arg: url_label(arg)}
-    for link in arg.split("::"):
-        pairs[link] = display_url(link)
-    for text, label in pairs.items():
-        if text and text != label:
-            _redactions[text] = label
-
-
 def redact(text: str) -> str:
-    """``text`` with every resolved URL in it replaced by its label.
+    """``text`` with this run's remote URL, and each of its links, replaced by labels.
 
     First every exact occurrence, longest first, so a whole chain is replaced before
-    one of its links. Then, in a run that resolved a URL, every other ``scheme://``
+    one of its links. Then, in a run with a remote source, every other ``scheme://``
     token goes through :func:`display_url` too: aiohttp re-encodes the request URL in
     some messages (``user:pw@`` dropped, ``%2F`` decoded to ``/``), so the exact text
     is not there to find, but the query is still cut at its ``?``. A backend that
     prints a credential on its own, outside a URL, is not covered.
     """
-    for original in sorted(_redactions, key=len, reverse=True):
-        text = text.replace(original, _redactions[original])
-    if _resolved:
+    redactions = _run.redactions
+    for original in sorted(redactions, key=len, reverse=True):
+        text = text.replace(original, redactions[original])
+    if _run.active is not None:
         text = _URL_TOKEN.sub(lambda match: display_url(match.group(0)), text)
     return text
 
