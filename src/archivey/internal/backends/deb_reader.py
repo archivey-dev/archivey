@@ -28,7 +28,7 @@ that is not an MD5 and a name is skipped, as ``dpkg --verify`` skips it.
 The reader uses archivey's public names only, as a format added from outside would
 (``tests/test_plugin_modules_use_public_api.py`` checks), apart from the salvage
 search's names (``internal.salvage``, which has no plugin hook yet) and the ar
-reader's, which ships in the same plugin package. With ``open_archive(salvage=True)``,
+reader's, which ships in the same plugin package. With ``ArchiveyConfig(salvage=...)``,
 damage to an ar header after ``debian-binary`` starts a search for the next one
 (``_search``), with the ar reader's header search and confirmation.
 
@@ -182,7 +182,7 @@ class DebReader(SequentialReader):
         self._count(size, "debian-binary member")
         self._read_version(stream.read_exact(size))
         stream.read(size & 1)
-        # Salvage (``open_archive(salvage=True)``): where an ar header after
+        # Salvage (``ArchiveyConfig(salvage=...)``): where an ar header after
         # debian-binary is damaged, the walk searches on for the next ar header, as
         # the ar reader does, and lists the tar it finds; the pass ends in the first
         # damage. The tars themselves are read as they are.

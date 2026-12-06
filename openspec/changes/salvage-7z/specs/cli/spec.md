@@ -5,7 +5,7 @@
 ### Requirement: --salvage reads in salvage mode
 
 `--salvage` on `list`, `test`, `extract` and `info` SHALL open the archive with
-`open_archive(salvage=True)`. `extract --salvage` SHALL extract with
+`ArchiveyConfig(salvage=SalvageLimits())`. `extract --salvage` SHALL extract with
 `OnError.KEEP_PARTIAL`. `list` SHALL mark each member with `MEMBER_FOUND_BY_SCAN` or
 `MEMBER_NAME_UNKNOWN` (a note in the long listing, `found by search` or `name unknown`,
 and a field in JSON output that holds the code). The exit code SHALL be the one the

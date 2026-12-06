@@ -4,7 +4,7 @@
 
 ### Requirement: Salvage lists later segments of a single-file stream as members
 
-With `salvage=True`, the single-file reader SHALL list its one default member first,
+In salvage mode, the single-file reader SHALL list its one default member first,
 unchanged: name, fields, bytes, diagnostics and the error where its decode stops. For
 each later segment (`compressed-streams`) it SHALL list one `FILE` member named
 `<default member name>.segment-<n>`, where `n` is the segment's number with at least
@@ -20,7 +20,7 @@ Each such member SHALL carry `MEMBER_NAME_UNKNOWN` and no other salvage code, wi
 plus `"position"` when the offset is unknown.
 
 Opening SHALL decode no more than it does without salvage: the one-byte probe on a
-seekable source stays. With `salvage=True`, a probe that fails with a damage error at
+seekable source stays. In salvage mode, a probe that fails with a damage error at
 the first unit SHALL NOT raise; it SHALL start the segment search, and the default
 member SHALL then hold no bytes. The listing SHALL yield the default member before any
 further decode, and SHALL decode to the next damage only when the next member is asked
@@ -35,9 +35,9 @@ Its read SHALL end where its codec ends it.
 
 | Case | Expected |
 | --- | --- |
-| `data.txt.bz2` with one damaged block, `salvage=True` | `data.txt` (as the default, raising at the damage), then `data.txt.segment-0002` with `MEMBER_NAME_UNKNOWN`, `verifiable=CHECKSUM`; then the default's error |
-| Intact `data.txt.xz`, `salvage=True` | One member, as the default; the listing decodes the stream once |
+| `data.txt.bz2` with one damaged block, salvage on | `data.txt` (as the default, raising at the damage), then `data.txt.segment-0002` with `MEMBER_NAME_UNKNOWN`, `verifiable=CHECKSUM`; then the default's error |
+| Intact `data.txt.xz`, salvage on | One member, as the default; the listing decodes the stream once |
 | `data.txt.xz`, index intact, two damaged blocks apart | `data.txt`, `.segment-0002`, `.segment-0003`, each with a known offset and size |
-| Same file, `salvage=False` | One member, as today |
-| Any single-file stream, `salvage=True` | `ListingCost.REQUIRES_DECOMPRESSION` (not `INDEXED`); `AccessCost.DIRECT` |
+| Same file, salvage off | One member, as today |
+| Any single-file stream, salvage on | `ListingCost.REQUIRES_DECOMPRESSION` (not `INDEXED`); `AccessCost.DIRECT` |
 | `data.txt.bz2` whose first block is damaged, magic intact | Opens; `data.txt` with no bytes, raising at the damage; `data.txt.segment-0002` |

@@ -1191,7 +1191,7 @@ class SevenZipReader(BaseArchiveReader):
             budget=self._stage_draws,
         )
 
-    # Salvage (open_archive(salvage=True)) --------------------------------------------
+    # Salvage (ArchiveyConfig(salvage=...)) --------------------------------------------
 
     def _salvage_archive(
         self, error: CorruptionError | TruncatedError

@@ -1,4 +1,4 @@
-"""Salvage mode's header search for RAR (``open_archive(salvage=True)``).
+"""Salvage mode's header search for RAR (``ArchiveyConfig(salvage=...)``).
 
 The shared search driver (:mod:`archivey.internal.salvage`) asks a format for a
 ``find_header(window, start, stop)`` that is pure on bytes. This module holds RAR's two:

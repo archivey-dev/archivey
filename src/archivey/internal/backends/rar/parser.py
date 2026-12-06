@@ -105,8 +105,8 @@ def parse_rar_archive(
     as 8-bit bytes that are not valid UTF-8 (``_decode_rar3_8bit_name``). RAR5
     names are UTF-8.
 
-    ``salvage`` is the reader's salvage state when it was opened with
-    ``salvage=True``: where the walk stops on damage it searches on for the next
+    ``salvage`` is the reader's salvage state when it was opened in salvage mode:
+    where the walk stops on damage it searches on for the next
     header (:class:`_RarSalvage`). ``None``, or a state that does not salvage, reads
     as the default.
     """

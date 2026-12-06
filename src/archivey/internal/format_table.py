@@ -6,7 +6,7 @@ module defines a handler, and an entry here names that handler by dotted path an
 what a handler cannot declare yet. Those additions are data, as they will be in a
 manifest: a trailer at the end of the source, a refinement of another format's magic,
 whether the format's magic may sit behind a self-extracting stub, and whether the
-reader searches past damage under ``open_archive(salvage=True)``. Code an entry
+reader searches past damage under ``ArchiveyConfig(salvage=...)``. Code an entry
 needs (a refinement check, a stub-hit validator) is named by dotted path too.
 
 A reader written against ``BaseArchiveReader`` (ZIP, TAR, 7z, RAR, single-file and
@@ -49,7 +49,7 @@ class HandlerEntry:
     may sit behind an executable stub, which detection then scans for, calling
     ``stub_validator`` on each hit; ``stub_parser_scans`` says the reader runs its
     own capped scan at open. ``salvage`` says the reader searches past damage when
-    opened with ``salvage=True`` (``ReadBackend.SUPPORTS_SALVAGE``); a reader without
+    opened in salvage mode (``ReadBackend.SUPPORTS_SALVAGE``); a reader without
     it reads as the default and records ``SALVAGE_UNAVAILABLE``.
     """
 

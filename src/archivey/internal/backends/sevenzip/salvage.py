@@ -1,4 +1,4 @@
-"""Salvage mode for 7z (``open_archive(salvage=True)``): finding an end header the
+"""Salvage mode for 7z (``ArchiveyConfig(salvage=...)``): finding an end header the
 start header no longer leads to.
 
 The default open reads the start header, checks its CRC, and reads the next header

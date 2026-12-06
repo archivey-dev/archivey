@@ -1333,8 +1333,9 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 
 ### 2.7 Salvage mode
 
-`open_archive(salvage=True)` (`openspec/changes/salvage-rar-search/design.md`). Where
-the walk stops on damage, `rar.search` searches forward through the shared driver
+`ArchiveyConfig(salvage=SalvageLimits())`
+(`openspec/changes/salvage-rar-search/design.md`). Where the walk stops on damage,
+`rar.search` searches forward through the shared driver
 (`internal/salvage.search_forward`) and the walk reads on from the header it finds.
 
 - **Finders.** RAR5: a header that passes its CRC-32. Headers over 4 KiB get their CRC
