@@ -137,13 +137,15 @@ def _cat_outer(
             stream = open_stream(
                 source, config=config, on_source_read=source_read(progress)
             )
-        finally:
-            # Before the first byte goes out.
+        except BaseException:
+            # Cleared before the error is printed.
             if progress is not None:
                 progress.close()
+            raise
     except ArchiveyUsageError as exc:
         # Not an ArchiveyError, so main() would not catch it: a usage exit instead.
-        raise CliError(f"--outer: {exc}", code=EXIT_USAGE) from exc
+        # main() escapes the CliError's text, so it takes the unescaped text here.
+        raise CliError(f"--outer: {exc.raw_message}", code=EXIT_USAGE) from exc
     except FormatDetectionError as exc:
         fmt = exc.source_format
         if fmt is None:
@@ -153,6 +155,10 @@ def _cat_outer(
         raise no_compression_layer(shown, fmt, verb="write") from exc
     try:
         with stream:
+            # Cleared before the first byte goes out. Inside the ``with``: a close
+            # that raises (stderr gone) still closes the stream.
+            if progress is not None:
+                progress.close()
             _copy(stream, sink)
     except _SinkWriteError as exc:
         raise exc.error from None

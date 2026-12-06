@@ -302,3 +302,17 @@ def test_interrupted_teardown_still_marks_the_lifecycle_complete(
     reader.close()  # quiet; the claim flag, not the lifecycle, refuses a second run
     assert calls == 1
     assert reader._state.lifecycle is LifecycleState.TEARDOWN_COMPLETE
+
+
+def test_overrun_probe_on_a_closed_source_does_not_claim_the_inner_ended() -> None:
+    """Review K1 (1953): a closed-file fallback is "nothing more", not "the decoder
+    reached its end", so it proves no checksum a decoder would run there."""
+    closed = ValueError("I/O operation on closed file.")
+    with VerifyingStream(
+        _ExactThenFails(b"x" * 10, closed), {}, expected_size=10
+    ) as stream:
+        assert stream.read(10) == b"x" * 10
+        assert not stream._verifier.inner_ended
+    with VerifyingStream(io.BytesIO(b"x" * 10), {}, expected_size=10) as stream:
+        assert stream.read(10) == b"x" * 10
+        assert stream._verifier.inner_ended

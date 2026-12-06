@@ -36,8 +36,14 @@ from archivey.types import (
     ContainerFormat,
     MemberType,
     StreamFormat,
+    Verification,
 )
-from tests.conftest import assert_raised_again, requires, unrar_reads_from_pipes
+from tests.conftest import (
+    assert_raised_again,
+    requires,
+    requires_zstd,
+    unrar_reads_from_pipes,
+)
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.sample_archives import (
     CORPUS,
@@ -1308,3 +1314,302 @@ def test_a_stream_built_open_over_an_archive_stream_collapses_it() -> None:
     assert not isinstance(outer._inner, ArchiveStreamImpl)
     assert nested.closed
     assert outer.read() == b"abc"
+
+
+# --- S79 sweep: size, a raced lazy open, and the end of an exact-size read ---------------
+
+
+def test_size_reports_its_scan_s_diagnostic_on_the_stream() -> None:
+    """``size`` may scan an index; what that scan emits belongs to this stream."""
+    import lzma
+
+    from archivey import DiagnosticCode, open_stream
+
+    damaged = bytearray(lzma.compress(b"hello world"))
+    damaged[-1] ^= 0xFF  # the footer: the backward index scan gives up
+    with open_stream(io.BytesIO(bytes(damaged)), seekable=True) as stream:
+        assert stream.size is None
+        assert DiagnosticCode.SEEK_INDEX_DEGRADED in stream.diagnostics.counts
+
+
+def test_size_after_the_caller_closed_the_source_raises_the_usage_error() -> None:
+    import lzma
+
+    from archivey import open_stream
+
+    source = io.BytesIO(lzma.compress(b"hello world"))
+    stream = open_stream(source, seekable=True)
+    try:
+        source.close()
+        with pytest.raises(ArchiveyUsageError):
+            _ = stream.size
+    finally:
+        stream.close()
+
+
+def test_a_lazy_open_overtaken_by_close_closes_the_new_inner_outside_the_lock() -> None:
+    """The stream-state lock is released before an inner's close, which may take a
+    backend lock or emit a diagnostic (``reader-concurrency``)."""
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+
+    lock_held_during_close: list[bool] = []
+    holder: list[ArchiveStreamImpl] = []
+
+    class _Probe(io.BytesIO):
+        def close(self) -> None:
+            lock_held_during_close.append(holder[0]._open_lock.locked())
+            super().close()
+
+    def open_fn() -> io.BytesIO:
+        holder[0].close()
+        return _Probe(b"data")
+
+    stream = ArchiveStreamImpl(open_fn, translate=lambda _e: None, lazy=True)
+    holder.append(stream)
+    with pytest.raises(ValueError, match="closed"):
+        stream.read(1)
+    assert lock_held_during_close == [False]
+
+
+def test_an_exact_size_read_over_a_checking_codec_proves_its_checksum() -> None:
+    """The verifier's probe past the expected size ends the codec stream and runs its
+    checksum, so ``verified`` rises without one more empty read."""
+    import bz2
+
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl, _Opened
+    from archivey.internal.streams.codecs.base import Codec
+    from archivey.internal.streams.codecs.registry import open_codec_stream
+
+    data = b"hello world" * 10
+    codec = open_codec_stream(
+        Codec.BZIP2, io.BytesIO(bz2.compress(data)), seekable=False
+    )
+    with ArchiveStreamImpl(
+        _Opened(codec),
+        translate=lambda _e: None,
+        seekable=False,
+        expected_size=len(data),
+        size=len(data),
+    ) as stream:
+        assert stream.read(len(data)) == data
+        assert stream.verified is Verification.CHECKSUM
+
+
+def _bz2_member_stream(data: bytes, *, seekable: bool, bounded: bool = False):
+    import bz2
+
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl, _Opened
+    from archivey.internal.streams.codecs.base import Codec
+    from archivey.internal.streams.codecs.registry import open_codec_stream
+
+    codec = open_codec_stream(
+        Codec.BZIP2, io.BytesIO(bz2.compress(data)), seekable=seekable
+    )
+    return ArchiveStreamImpl(
+        _Opened(codec),
+        translate=lambda _e: None,
+        seekable=seekable,
+        expected_size=len(data),
+        size=len(data),
+        bounded=bounded,
+    )
+
+
+def test_an_exact_size_read_after_a_rewind_needs_its_own_end() -> None:
+    """Review K1: the probe's end proof from a tail read does not survive ``seek(0)``.
+
+    Mutation it fails against: ``inner_ended`` kept across ``_rearm``."""
+    data = b"hello world" * 10
+    with _bz2_member_stream(data, seekable=True) as stream:
+        stream.seek(len(data) - 5)
+        assert stream.read(5) == data[-5:]
+        stream.seek(0)
+        assert stream.read(1) == data[:1]
+        assert stream.verified is Verification.LENGTH
+
+
+def test_an_exact_size_read_after_a_seek_is_not_a_checksum_proof() -> None:
+    """Review K2: a seek before the exact read leaves ``verified`` at ``LENGTH``.
+
+    Mutation it fails against: dropping ``self._uninterrupted`` from the A7 clause."""
+    data = b"hello world" * 10
+    with _bz2_member_stream(data, seekable=True) as stream:
+        stream.seek(3)
+        assert stream.read(len(data) - 3) == data[3:]
+        assert stream.verified is Verification.LENGTH
+
+
+def test_an_exact_size_read_over_a_bounded_inner_is_not_a_checksum_proof() -> None:
+    """Review K2: a bounded inner skips the probe, so nothing proves its end.
+
+    Mutation it fails against: dropping ``not self._bounded`` from ``inner_ended``."""
+    data = b"hello world" * 10
+    with _bz2_member_stream(data, seekable=False, bounded=True) as stream:
+        assert stream.read(len(data)) == data
+        assert stream.verified is Verification.LENGTH
+
+
+@pytest.mark.parametrize("query_while_open", [True, False])
+@pytest.mark.parametrize("codec", ["xz", "bz2"])
+def test_a_closed_stream_still_reports_a_size_it_knows(
+    codec: str, query_while_open: bool
+) -> None:
+    """Proof pass P1: ``size`` after ``close()`` gives the size learned while open
+    (a read to the end, or an earlier query), as before, without I/O."""
+    import bz2
+    import lzma
+
+    from archivey import open_stream
+
+    data = b"hello world" * 1000
+    packed = lzma.compress(data) if codec == "xz" else bz2.compress(data)
+    stream = open_stream(io.BytesIO(packed), seekable=True)
+    assert stream.read() == data
+    if query_while_open:
+        assert stream.size == len(data)
+    stream.close()
+    assert stream.size == len(data)
+
+
+def test_a_lazy_open_publishing_after_close_read_the_inner_is_closed() -> None:
+    """Proof pass P2: ``close()`` reads the inner and marks itself closing under the
+    open lock, so an open that publishes after that point (here inside close's
+    ``flush``, before ``closed`` is set) closes what it opened instead of reading."""
+    import threading
+
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+
+    entered, go = threading.Event(), threading.Event()
+    opened: list[io.BytesIO] = []
+    outcome: list[object] = []
+
+    def open_fn() -> io.BytesIO:
+        entered.set()
+        assert go.wait(5)
+        opened.append(io.BytesIO(b"data"))
+        return opened[0]
+
+    stream = ArchiveStreamImpl(open_fn, translate=lambda _e: None, lazy=True)
+
+    def reader() -> None:
+        try:
+            outcome.append(stream.read(1))
+        except ValueError as e:
+            outcome.append(e)
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    assert entered.wait(5)
+
+    def flush() -> None:
+        go.set()
+        thread.join(5)
+
+    stream.flush = flush  # type: ignore[method-assign]
+    stream.close()
+    thread.join(5)
+    assert isinstance(outcome[0], ValueError)
+    assert opened[0].closed
+
+
+@requires_zstd()
+@pytest.mark.parametrize("query_after_read", [True, False])
+def test_size_follows_a_decode_that_corrects_a_lying_seek_table(
+    query_after_read: bool,
+) -> None:
+    """Review K4 (1953): a size the inner corrected after a decode is what ``size``
+    reports, open and closed; a kept answer never outlives the correction."""
+    from archivey import open_stream
+    from tests.conftest import zstd_backend
+    from tests.streams_util import seekable_zstd_table
+
+    zstd = zstd_backend()
+    parts = [bytes([65 + i]) * 50_000 for i in range(4)]
+    frames = [zstd.compress(p) for p in parts]
+    sizes = [(len(f), len(p)) for f, p in zip(frames, parts, strict=True)]
+    sizes[-1] = (sizes[-1][0], sizes[-1][1] + 10)  # the table overstates the last frame
+    blob = b"".join(frames) + seekable_zstd_table(sizes)
+    data = b"".join(parts)
+
+    stream = open_stream(io.BytesIO(blob), seekable=True)
+    assert stream.size == len(data) + 10  # the table's figure, before any decode
+    assert stream.read() == data
+    if query_after_read:
+        assert stream.size == len(data)
+    stream.close()
+    assert stream.size == len(data)
+
+
+@requires_zstd()
+def test_a_closed_stream_does_not_report_a_size_its_inner_withdrew() -> None:
+    """Review K4 round 4 (1953): a decode that contradicts the seek table partway
+    through withdraws the table's size; after ``close()`` it stays withdrawn."""
+    from archivey import open_stream
+    from tests.conftest import zstd_backend
+    from tests.streams_util import seekable_zstd_table
+
+    zstd = zstd_backend()
+    parts = [bytes([65 + i]) * 50_000 for i in range(4)]
+    frames = [zstd.compress(p) for p in parts]
+    sizes = [(len(f), len(p)) for f, p in zip(frames, parts, strict=True)]
+    sizes[0] = (sizes[0][0], sizes[0][1] + 10)  # the table overstates frame 0
+    blob = b"".join(frames) + seekable_zstd_table(sizes)
+
+    stream = open_stream(io.BytesIO(blob), seekable=True)
+    assert stream.size == 200_010
+    stream.read(120_000)
+    stream.close()
+    assert stream.size is None
+
+
+@requires_zstd()
+def test_size_after_close_reads_nothing_from_a_shared_source() -> None:
+    """Cold review A1 (1953): a member stream closed before its size was known
+    answers ``None``. It must not run the index scan on the archive's source, which
+    stays open for the reader and its other streams."""
+    from archivey import open_archive
+    from tests.conftest import zstd_backend
+    from tests.streams_util import CountingBytesIO, seekable_zstd_table
+
+    zstd = zstd_backend()
+    parts = [bytes([65 + i]) * 30_000 for i in range(4)]
+    frames = [zstd.compress(p) for p in parts]
+    sizes = [(len(f), len(p)) for f, p in zip(frames, parts, strict=True)]
+    source = CountingBytesIO(b"".join(frames) + seekable_zstd_table(sizes))
+
+    with open_archive(source, seekable_members=True) as reader:
+        member = reader.members()[0]
+        stream = reader.open(member)
+        stream.close()
+        position = source.tell()
+        reads = source.read_calls
+        assert stream.size is None
+        assert source.tell() == position
+        assert source.read_calls == reads
+
+
+def test_a_read_after_close_began_does_not_run_the_lazy_open() -> None:
+    """Cold review A2 (1953): once ``close()`` has marked the stream closing, a read
+    that races it refuses before claiming the open, so the backend open never runs."""
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+
+    calls: list[int] = []
+
+    def open_fn() -> io.BytesIO:
+        calls.append(1)
+        return io.BytesIO(b"data")
+
+    stream = ArchiveStreamImpl(open_fn, translate=lambda _e: None, lazy=True)
+    outcome: list[object] = []
+
+    def flush() -> None:
+        # Inside close(): ``_closing`` is set, ``closed`` is not yet.
+        try:
+            outcome.append(stream.read(1))
+        except ValueError as e:
+            outcome.append(e)
+
+    stream.flush = flush  # type: ignore[method-assign]
+    stream.close()
+    assert isinstance(outcome[0], ValueError)
+    assert calls == []

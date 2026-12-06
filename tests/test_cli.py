@@ -5522,3 +5522,62 @@ def test_hoist_does_not_merge_a_tree_with_a_symlink_into_an_existing_directory(
     assert not os.path.lexists(work / "top" / "l")
     if not dry_run:
         assert os.readlink(work / "pkg" / "top" / "l") == "e"
+
+
+# --- test: errors the pass and the link check catch (S79-A22) -------------------------
+
+
+def test_a_broken_pipe_while_the_test_pass_advances_is_not_a_member_failure(
+    sample_zip: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    def _pipe_gone(self: BaseArchiveReader, members: object = None) -> object:
+        raise BrokenPipeError(32, "Broken pipe")
+        yield  # pragma: no cover - makes this a generator
+
+    monkeypatch.setattr(BaseArchiveReader, "stream_members", _as_pass(_pipe_gone))
+    assert main(["test", "--hide-progress", str(sample_zip)]) == EXIT_BROKEN_PIPE
+    assert "FAIL" not in capsys.readouterr().err
+
+
+def _a_link() -> ArchiveMember:
+    return ArchiveMember(type=MemberType.SYMLINK, name="link", link_target="target")
+
+
+def test_a_broken_pipe_while_checking_a_link_is_not_a_link_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _pipe_gone(*_args: object) -> None:
+        raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(test_cmd, "_verify_link", _pipe_gone)
+    with pytest.raises(BrokenPipeError):
+        test_cmd._verify_links(
+            None,  # type: ignore[arg-type]
+            [_a_link()],
+            verbose=False,
+            err=io.StringIO(),
+        )
+
+
+def test_an_http_error_while_checking_a_link_is_a_link_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aiohttp = pytest.importorskip("aiohttp")
+
+    def _http_fails(*_args: object) -> None:
+        raise aiohttp.ClientConnectionError("connection reset")
+
+    monkeypatch.setattr(test_cmd, "_verify_link", _http_fails)
+    err = io.StringIO()
+    failed = test_cmd._verify_links(
+        None,  # type: ignore[arg-type]
+        [_a_link()],
+        verbose=False,
+        err=err,
+    )
+    assert failed == 1
+    assert err.getvalue().startswith("FAIL link: ")

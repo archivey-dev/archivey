@@ -455,6 +455,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         counting,
         crypto,
         decompressor_stream,
+        readahead,
         respawn,
         verify,
     )
@@ -462,7 +463,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     from archivey.internal.streams.streamtools import (
         fullcount,
         locked,
-        readahead,
         solid,
         sparse,
     )
@@ -733,11 +733,10 @@ def test_delegating_stream_close_inventory() -> None:
     )
     from archivey.internal.backends.zip import aes as zip_aes, reader as zip_reader
     from archivey.internal.external import cli, unar
-    from archivey.internal.streams import codecs, counting
+    from archivey.internal.streams import codecs, counting, readahead
     from archivey.internal.streams.streamtools import (
         fullcount,
         locked,
-        readahead,
         sparse,
     )
 

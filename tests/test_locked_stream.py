@@ -218,3 +218,36 @@ def test_a_holder_with_nothing_deferred_runs_no_later_holders_close() -> None:
         pass
     assert len(ran) == 1, ran
     assert ran[0] != threading.get_ident()
+
+
+def test_a_half_built_locked_stream_closes_cleanly() -> None:
+    """``close`` on a LockedStream whose constructor raised needs its lock."""
+    from archivey.internal.streams.streamtools import HandleLock
+
+    class _SeekableRaises(io.BytesIO):
+        def seekable(self) -> bool:
+            raise RuntimeError("boom in seekable")
+
+    stream = LockedStream.__new__(LockedStream)
+    with pytest.raises(RuntimeError, match="boom"):
+        stream.__init__(_SeekableRaises(b"hi"), HandleLock())
+    stream.close()
+    assert stream.closed
+
+
+def test_read_refuses_a_non_blocking_none_as_readinto_does() -> None:
+    from archivey.internal.streams.streamtools import HandleLock
+
+    class _NonBlocking(io.RawIOBase):
+        def readable(self) -> bool:
+            return True
+
+        def read(self, n: int = -1) -> bytes | None:  # type: ignore[override]
+            return None
+
+    stream = LockedStream(_NonBlocking(), HandleLock())  # type: ignore[arg-type]
+    try:
+        with pytest.raises(BlockingIOError):
+            stream.read(4)
+    finally:
+        stream.close()

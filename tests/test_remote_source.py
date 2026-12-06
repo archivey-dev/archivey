@@ -1719,3 +1719,39 @@ def test_a_joined_set_of_range_sources_asks_the_volume_that_holds_the_target() -
     assert joined.nearest_resume_offset(3000) == 3000
     assert joined.nearest_resume_offset(5000) == 5000
     assert seeks_to_end_are_cheap(cast("BinaryIO", joined))
+
+
+@pytest.mark.parametrize(
+    ("offset", "whence"),
+    [(-22, io.SEEK_END), (-5, io.SEEK_CUR), (3, io.SEEK_END), (4, io.SEEK_SET)],
+)
+def test_a_range_source_seeks_as_bytesio_does(offset: int, whence: int) -> None:
+    """A relative seek before the start clamps to 0, as for every other source;
+    a backward probe from the end of a short object relies on it."""
+    data = b"0123456789"
+    src, _ = _source(data)
+    expected = io.BytesIO(data)
+    with src:
+        src.seek(2)
+        expected.seek(2)
+        assert src.seek(offset, whence) == expected.seek(offset, whence)
+        assert src.read() == expected.read()
+
+
+@pytest.mark.parametrize(
+    ("offset", "whence", "error"),
+    [(-1, io.SEEK_SET, ValueError), (0, 7, ValueError), (1.5, io.SEEK_SET, TypeError)],
+)
+def test_a_range_source_refuses_a_seek_as_bytesio_does(
+    offset: Any, whence: int, error: type[Exception]
+) -> None:
+    """A refused seek raises what io.BytesIO raises and leaves the position alone."""
+    data = b"0123456789"
+    src, _ = _source(data)
+    with src:
+        src.seek(2)
+        with pytest.raises(error):
+            io.BytesIO(data).seek(offset, whence)
+        with pytest.raises(error):
+            src.seek(offset, whence)
+        assert src.tell() == 2

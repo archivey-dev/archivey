@@ -31,7 +31,7 @@ from archivey.cost import AccessCost
 from archivey.diagnostics import UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.backends import cab_reader
-from archivey.internal.streams.codecs import deps, lzx_decoder
+from archivey.internal.streams.codecs import deps, huffman_table, lzx_decoder
 from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
 from archivey.types import CompressionAlgorithm, ExtractionStatus, Verification
 from tests.cab_util import (
@@ -1563,7 +1563,7 @@ def test_lzx_length_codes_longer_than_the_lookup_table() -> None:
             tokens += [_Token(literal=byte), _Token(length=length, slot=0)]
             expected += bytes([byte]) * (length + 1)
     freqs = counts + [0] * (249 - len(counts))
-    assert max(code_lengths(freqs, 16)) > lzx_decoder._ROOT_BITS
+    assert max(code_lengths(freqs, 16)) > huffman_table.ROOT_BITS
     assert _decode(_lzx_stream(tokens, len(expected)), len(expected)) == expected
 
 

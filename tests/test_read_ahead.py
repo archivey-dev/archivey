@@ -26,7 +26,7 @@ from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     SeekPoint,
 )
-from archivey.internal.streams.streamtools import ReadAheadStream
+from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.streamtools.binaryio import OneReadEachStream
 from archivey.types import HashAlgorithm
 from tests.conftest import assert_raised_again

@@ -23,6 +23,9 @@ name: archivey-speedups wheels
 # wheel runs them on 3.11 (its floor) and on 3.14. A free-threaded wheel must also leave
 # the GIL off after import (`-W error` turns CPython's re-enable warning into a
 # failure). musllinux wheels are tested in the same pypa musllinux image.
+# After an upload, two more jobs check what users get: the index lists every file this
+# run built, and on every platform `archivey-speedups==VERSION` installs by name from
+# that index as a wheel and passes the same tests.
 #
 # Trusted Publishing must be set up on the index side, once, for project
 # `archivey-speedups`, as a "pending publisher" (the project does not exist yet):
@@ -38,6 +41,7 @@ on:
     paths:
       - packages/archivey-speedups/**
       - .github/workflows/speedups-publish.yml
+      - scripts/ci/speedups_test_installed.sh
       # The Python twins and the decoders they wrap: the parity tests compare them
       # with the kernels, so a change to either side runs them.
       - src/archivey/internal/kernels/**
@@ -160,15 +164,9 @@ jobs:
             rm -rf "$RUNNER_TEMP/venv"
             uv venv --python "$py" "$RUNNER_TEMP/venv"
             VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$wheel" . pytest
-            # -c /dev/null: the repo's pytest settings ask for plugins (cov, xdist,
-            # timeout) this environment does not install.
             py_exe="$RUNNER_TEMP/venv/bin/python"
             [ -x "$py_exe" ] || py_exe="$RUNNER_TEMP/venv/Scripts/python.exe"
-            SPEEDUPS_REQUIRED=1 "$py_exe" -m pytest -q -c /dev/null \
-              --rootdir=. -p no:cacheprovider "$PACKAGE/tests"
-            case "$py" in
-              *t) "$py_exe" -W error -c 'import sys, archivey_speedups._speedups; assert not sys._is_gil_enabled()' ;;
-            esac
+            sh scripts/ci/speedups_test_installed.sh "$py_exe"
             echo "::endgroup::"
           done
       - name: Test each wheel on musl
@@ -186,13 +184,9 @@ jobs:
               py="/opt/python/$tag/bin/python"
               "$py" -m venv /tmp/venv
               /tmp/venv/bin/pip install -q "$wheel" . pytest
-              SPEEDUPS_REQUIRED=1 /tmp/venv/bin/python -m pytest -q -c /dev/null \
-                --rootdir=. -p no:cacheprovider "$0/tests"
-              case "$tag" in
-                *t) /tmp/venv/bin/python -W error -c "import sys, archivey_speedups._speedups; assert not sys._is_gil_enabled()" ;;
-              esac
+              sh scripts/ci/speedups_test_installed.sh /tmp/venv/bin/python
             done
-          ' "$PACKAGE"
+          '
       - name: Upload wheels
         uses: actions/upload-artifact@v4
         with:
@@ -240,8 +234,7 @@ jobs:
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/venv"
           VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install dist/archivey_speedups-*.tar.gz . pytest
-          SPEEDUPS_REQUIRED=1 "$RUNNER_TEMP/venv/bin/python" -m pytest -q -c /dev/null \
-            --rootdir=. -p no:cacheprovider "$PACKAGE/tests"
+          sh scripts/ci/speedups_test_installed.sh "$RUNNER_TEMP/venv/bin/python"
       - name: Upload sdist
         uses: actions/upload-artifact@v4
         with:
@@ -348,3 +341,121 @@ jobs:
           packages-dir: dist/
           skip-existing: true
           attestations: true
+
+  # After an upload: what users get. The jobs above test the wheels this run built; these
+  # install archivey-speedups by name from the index it went to, the way an installer
+  # does, and test what the installer picked. They catch a file that is missing or did
+  # not upload, and a wheel whose tags make the installer skip it (it would then build
+  # the sdist, which --only-binary refuses here).
+  published-files:
+    name: files on the index
+    needs: [pypi, testpypi]
+    if: >-
+      !cancelled() && (needs.pypi.result == 'success' || needs.testpypi.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      JSON_API: ${{ needs.pypi.result == 'success' && 'https://pypi.org/pypi' || 'https://test.pypi.org/pypi' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/
+          merge-multiple: true
+      - name: The index holds every file this run built
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^version = "(.*)"$/\1/p' "$PACKAGE/Cargo.toml" | head -n1)"
+          want="$(ls dist/ | LC_ALL=C sort | paste -sd' ')"
+          # The JSON API can lag the upload by a few minutes.
+          for attempt in $(seq 1 20); do
+            got="$(curl -fsSL "$JSON_API/archivey-speedups/$version/json" \
+              | python3 -c 'import json, sys; print(" ".join(sorted(u["filename"] for u in json.load(sys.stdin)["urls"])))' \
+              || true)"
+            [ "$got" = "$want" ] && { echo "all files present: $got"; exit 0; }
+            echo "attempt $attempt: index has [$got]"
+            sleep 30
+          done
+          echo "::error::$JSON_API lists [$got] for $version, this run built [$want]" >&2
+          exit 1
+
+  published-install:
+    name: install from the index / ${{ matrix.name }}
+    needs: [pypi, testpypi]
+    if: >-
+      !cancelled() && (needs.pypi.result == 'success' || needs.testpypi.result == 'success')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: manylinux x86_64, os: ubuntu-latest }
+          - { name: manylinux aarch64, os: ubuntu-24.04-arm }
+          - { name: musllinux x86_64, os: ubuntu-latest, musl: quay.io/pypa/musllinux_1_2_x86_64 }
+          - { name: musllinux aarch64, os: ubuntu-24.04-arm, musl: quay.io/pypa/musllinux_1_2_aarch64 }
+          - { name: macOS arm64, os: macos-latest }
+          - { name: macOS x86_64, os: macos-15-intel }
+          - { name: Windows x86_64, os: windows-latest }
+          - { name: Windows arm64, os: windows-11-arm }
+    env:
+      # The simple index the upload went to. Only archivey-speedups comes from it
+      # (--no-deps): it has no dependencies. archivey comes from this checkout, and
+      # its dependencies and pytest from PyPI.
+      INDEX: ${{ needs.pypi.result == 'success' && 'https://pypi.org/simple' || 'https://test.pypi.org/simple' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Version
+        run: echo "VERSION=$(sed -nE 's/^version = "(.*)"$/\1/p' "$PACKAGE/Cargo.toml" | head -n1)" >> "$GITHUB_ENV"
+      - name: Install uv
+        if: ${{ !matrix.musl }}
+        uses: astral-sh/setup-uv@v5
+      - name: Install by name and test
+        if: ${{ !matrix.musl }}
+        run: |
+          set -euo pipefail
+          uv python install 3.11 3.14 3.14t
+          for py in 3.11 3.14 3.14t; do
+            echo "::group::$py"
+            venv="$RUNNER_TEMP/venv-$py"
+            uv venv --python "$py" "$venv"
+            VIRTUAL_ENV="$venv" uv pip install . pytest
+            # The simple index can lag the upload by a few minutes.
+            for attempt in $(seq 1 20); do
+              VIRTUAL_ENV="$venv" uv pip install --no-deps --only-binary :all: --no-cache \
+                --index-url "$INDEX" "archivey-speedups==$VERSION" && break
+              [ "$attempt" = 20 ] && exit 1
+              sleep 30
+            done
+            py_exe="$venv/bin/python"
+            [ -x "$py_exe" ] || py_exe="$venv/Scripts/python.exe"
+            sh scripts/ci/speedups_test_installed.sh "$py_exe"
+            echo "::endgroup::"
+          done
+      - name: Install by name and test on musl
+        if: ${{ matrix.musl }}
+        run: |
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -e INDEX -e VERSION \
+            -v "$PWD":/w:ro -w /w "${{ matrix.musl }}" sh -euc '
+            for tag in cp311-cp311 cp314-cp314 cp314-cp314t; do
+              echo "$tag"
+              rm -rf /tmp/venv
+              "/opt/python/$tag/bin/python" -m venv /tmp/venv
+              /tmp/venv/bin/pip install -q . pytest
+              attempt=1
+              until /tmp/venv/bin/pip install -q --no-deps --only-binary=:all: --no-cache-dir \
+                  --index-url "$INDEX" "archivey-speedups==$VERSION"; do
+                [ "$attempt" = 20 ] && exit 1
+                attempt=$((attempt + 1))
+                sleep 30
+              done
+              sh scripts/ci/speedups_test_installed.sh /tmp/venv/bin/python
+            done
+          '
