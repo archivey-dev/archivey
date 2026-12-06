@@ -232,6 +232,7 @@ from archivey.internal.streams.streamtools import (
     source_byte_size,
 )
 from archivey.internal.streams.streamtools.binaryio import (
+    ask_cheap_size,
     ask_resume_offset,
     decode_to,
 )
@@ -854,13 +855,7 @@ class _ClosesPayload(DelegatingStream):
 
     def try_get_size(self) -> int | None:
         """The codec stream's cheap size, as ``ArchiveStreamImpl.size`` asks it."""
-        inner = self._inner
-        try_get_size = getattr(inner, "try_get_size", None)
-        if callable(try_get_size):
-            result = try_get_size()
-            return result if isinstance(result, int) else None
-        size = getattr(inner, "size", None)
-        return size if isinstance(size, int) and not isinstance(size, bool) else None
+        return ask_cheap_size(self._inner)
 
     @override
     def close(self) -> None:

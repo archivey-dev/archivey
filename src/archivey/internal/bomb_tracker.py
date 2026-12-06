@@ -35,6 +35,7 @@ from archivey.internal.streams.callers_source import from_callers_source
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
+    ask_cheap_size,
     decode_to,
     read_blocking,
     source_byte_size,
@@ -446,13 +447,7 @@ class _RatioCheck:
     def try_get_size(self) -> int | None:
         """The inner stream's cheap size, as ``ArchiveStreamImpl.size`` asks it: a
         guard changes no bytes, so the decoded length is the decoder's."""
-        inner = self._inner
-        try_get_size = getattr(inner, "try_get_size", None)
-        if callable(try_get_size):
-            result = try_get_size()
-            return result if isinstance(result, int) else None
-        size = getattr(inner, "size", None)
-        return size if isinstance(size, int) and not isinstance(size, bool) else None
+        return ask_cheap_size(self._inner)
 
     def _judge(self, position: int) -> None:
         """Raise if ``position`` decoded bytes break the rule; called as it grows."""

@@ -76,6 +76,25 @@ def ask_resume_offset(inner: object | None, target: int) -> int | None:
     return offset if isinstance(offset, int) else None
 
 
+def ask_cheap_size(inner: object | None) -> int | None:
+    """Ask ``inner`` for its size without reading: its ``try_get_size()``, else its
+    ``size`` attribute.
+
+    ``None`` means unknown: no inner, no answer, or an answer that is not a plain
+    ``int`` (a ``bool`` is not a size). A ``try_get_size`` method that answers ``None``
+    wins over a ``size`` attribute, which may be stale. The wrappers that change no
+    bytes (counting, ratio guards, the ZIP codec wrapper) forward the question with
+    this, and ``ArchiveStreamImpl.size`` asks its inner with it.
+    """
+    if inner is None:
+        return None
+    try_get_size = getattr(inner, "try_get_size", None)
+    result = try_get_size() if callable(try_get_size) else getattr(inner, "size", None)
+    if isinstance(result, int) and not isinstance(result, bool):
+        return result
+    return None
+
+
 def decode_to(stream: BinaryIO, target: int) -> int:
     """Move ``stream`` forward to ``target``, producing the data up to it, and return
     the position reached: ``target`` or more while the data goes on, less when it ends

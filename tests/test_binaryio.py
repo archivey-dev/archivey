@@ -1268,3 +1268,46 @@ def test_one_read_each_refuses_a_non_blocking_none() -> None:
 
     with pytest.raises(BlockingIOError):
         OneReadEachStream(_NothingYet()).read(4)
+
+
+class _AnswersSize:
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+
+    def try_get_size(self) -> object:
+        return self.answer
+
+
+class _HasSizeAttribute:
+    def __init__(self, size: object) -> None:
+        self.size = size
+
+
+@pytest.mark.parametrize(
+    ("inner", "expected"),
+    [
+        (None, None),
+        (object(), None),
+        (_AnswersSize(7), 7),
+        (_AnswersSize(None), None),
+        (_AnswersSize(True), None),
+        (_AnswersSize("7"), None),
+        (_HasSizeAttribute(9), 9),
+        (_HasSizeAttribute(False), None),
+    ],
+)
+def test_ask_cheap_size_takes_only_a_plain_int(
+    inner: object, expected: int | None
+) -> None:
+    from archivey.internal.streams.streamtools.binaryio import ask_cheap_size
+
+    assert ask_cheap_size(inner) == expected
+
+
+def test_ask_cheap_size_prefers_the_method_over_the_attribute() -> None:
+    from archivey.internal.streams.streamtools.binaryio import ask_cheap_size
+
+    both = _AnswersSize(None)
+    both.size = 5  # type: ignore[attr-defined]
+    # A method that answers "unknown" wins: the attribute may be stale.
+    assert ask_cheap_size(both) is None

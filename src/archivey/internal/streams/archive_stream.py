@@ -59,6 +59,7 @@ from archivey.internal.streams.streamtools import (
     is_seekable,
     readinto_via_read,
 )
+from archivey.internal.streams.streamtools.binaryio import ask_cheap_size
 from archivey.internal.streams.verification import (
     NO_PROOFS,
     VerificationProofs,
@@ -73,6 +74,7 @@ from archivey.internal.streams.verify import (
     build_member_verifier,
     deferrable_failure,
     note_raised_seek,
+    raised_from_corruption,
 )
 from archivey.reader import ArchiveStream
 from archivey.terminal import quoted
@@ -653,17 +655,7 @@ class ArchiveStreamImpl(ArchiveStream):
 
     def _inner_size_raw(self) -> int | None:
         """The inner's ``try_get_size()`` (or ``size``), as an int or ``None``."""
-        inner = self._inner
-        if inner is None:
-            return None
-        try_get_size = getattr(inner, "try_get_size", None)
-        if callable(try_get_size):
-            result = try_get_size()
-        else:
-            result = getattr(inner, "size", None)
-        if isinstance(result, int) and not isinstance(result, bool):
-            return result
-        return None
+        return ask_cheap_size(self._inner)
 
     def _ensure_open(self) -> BinaryIO:
         if self._inner_closed():
@@ -925,7 +917,7 @@ class ArchiveStreamImpl(ArchiveStream):
         it) must still hear of it. The raise itself stays for the next read."""
         if isinstance(error, ArchiveyError):
             self._stamp(error)
-            if _is_content_verdict(error) and self._inner is not None:
+            if raised_from_corruption(error) and self._inner is not None:
                 retire_decoder_children(self._inner)
 
     def _fail_unless_closed(self, e: Exception) -> NoReturn:
@@ -962,11 +954,11 @@ class ArchiveStreamImpl(ArchiveStream):
             try:
                 self._raise_translated(e)
             except ArchiveyError as raised:
-                if _is_content_verdict(raised) and self._inner is not None:
+                if raised_from_corruption(raised) and self._inner is not None:
                     # A digest mismatch found here, above the decoder: a decoder process
                     # that produced the bad bytes must not serve another member.
                     retire_decoder_children(self._inner)
-                if not self._repeat_verdict or not _is_content_verdict(raised):
+                if not self._repeat_verdict or not raised_from_corruption(raised):
                     raise
                 repeat = self._verdict is not None and self._verdict_rewound
                 if self._verdict is None:
@@ -1938,18 +1930,6 @@ def compose_translators(
         return outer(exc)
 
     return composed
-
-
-def _is_content_verdict(error: BaseException) -> bool:
-    """Whether ``error``, or an error it was raised from, says the data is damaged."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        if isinstance(current, CorruptionError):
-            return True
-        seen.add(id(current))
-        current = current.__cause__
-    return False
 
 
 def _level_of(proofs: VerificationProofs) -> Verification:
