@@ -177,6 +177,27 @@ fail as if no password had been given.
 `--password` passes it on the command line instead. If you use it, other users of the machine can
 see the password in the process list, and your shell may keep it in its history.
 
+## Reading a damaged archive
+
+`--salvage` reads past damage that ends the normal listing. archivey searches the rest of the file
+for the next header the format accepts and goes on from there:
+
+```bash
+archivey list damaged.tar --salvage
+archivey extract damaged.tar --salvage -d recovered
+```
+
+`list` marks each member found this way with `(found by salvage)`, and `list --details` adds a
+`found:` line that says how it was found. `extract` keeps the bytes of a member whose data fails
+part-way, rather than removing the file. The damage still ends the command with the exit code it
+gives without `--salvage`. TAR (compressed or not), CPIO, ar, `.deb`, RAR and 7z can search; other
+formats read as usual.
+
+A found member may not belong to the archive: a header inside a member's data, or one planted
+there, passes the same checks. Use `--salvage` to recover files from an archive you trust, never
+to decide what an archive holds or whether it's safe ([Security](security.md)). It needs a file
+that can seek, so a pipe or `-` is refused.
+
 ## Reading from a pipe
 
 `archivey cat -` reads the archive from stdin. The other commands take a path, and a pipe can

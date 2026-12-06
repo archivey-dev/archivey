@@ -1,0 +1,202 @@
+"""``--salvage``: the CLI's verbs read in salvage mode
+(``ArchiveyConfig(salvage=SalvageLimits())``).
+
+``list``, ``test``, ``extract``, ``info`` and ``cat`` take the flag before or after
+the verb. ``list`` marks each member salvage found; ``extract`` keeps the bytes of a
+member whose data fails part-way (``on_problem="keep_partial"``). The exit code is
+the one the damage gives without the flag. A pipe is refused: salvage needs a file
+that can seek.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
+from archivey.cli.extract_cmd import _problem_handling
+from archivey.cli.main import main
+from tests.test_tar_salvage import _build, _zeroed
+
+FOUND = "(found by salvage)"
+
+
+@pytest.fixture
+def damaged(tmp_path: Path) -> tuple[Path, list[str], int]:
+    """A TAR whose fifth header is zeroed: the default lists four members, salvage
+    finds the ones after the zeroed range. Returns the path, every member name and
+    the count of members the default lists."""
+    tar = _build(12)
+    path = tmp_path / "damaged.tar"
+    path.write_bytes(_zeroed(tar.data, tar.offsets[4]))
+    return path, tar.names, 4
+
+
+def _run(argv: list[str]) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = main(argv, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def _listed(out: str) -> list[str]:
+    return [line for line in out.splitlines() if "dir/file" in line]
+
+
+@pytest.mark.parametrize("before_verb", [False, True], ids=["after", "before"])
+def test_list_salvage_lists_and_marks_found_members(
+    damaged: tuple[Path, list[str], int], before_verb: bool
+) -> None:
+    path, names, default_count = damaged
+    default_code, default_out, _ = _run(["list", str(path)])
+    argv = (
+        ["--salvage", "list", str(path)]
+        if before_verb
+        else ["list", str(path), "--salvage"]
+    )
+    code, out, err = _run(argv)
+    assert code == default_code == EXIT_FAIL
+    assert len(_listed(default_out)) == default_count
+    lines = _listed(out)
+    assert len(lines) > default_count
+    # The default's members come first and unmarked; every later one is marked.
+    assert lines[:default_count] == _listed(default_out)
+    assert all(FOUND not in line for line in lines[:default_count])
+    assert all(line.endswith(FOUND) for line in lines[default_count:])
+    assert lines[-1].startswith("f") and names[-1] in lines[-1]
+    assert "salvage mode searched past it" in err
+
+
+def test_list_long_salvage_marks_found_members(
+    damaged: tuple[Path, list[str], int],
+) -> None:
+    path, _, default_count = damaged
+    code, out, _ = _run(["list", "--long", str(path), "--salvage"])
+    assert code == EXIT_FAIL
+    lines = _listed(out)
+    assert all(FOUND not in line for line in lines[:default_count])
+    assert all(line.endswith(FOUND) for line in lines[default_count:])
+    assert len(lines) > default_count
+
+
+def test_list_details_salvage_marks_found_members(
+    damaged: tuple[Path, list[str], int],
+) -> None:
+    path, names, _ = damaged
+    code, out, _ = _run(["list", "--details", str(path), "--salvage", names[-1]])
+    assert code == EXIT_FAIL
+    [line] = [line for line in out.splitlines() if line.startswith("found:")]
+    assert line.split(None, 1)[1] == "by salvage (header_search)"
+
+
+def test_salvage_on_an_intact_archive_changes_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "intact.tar"
+    path.write_bytes(_build(5).data)
+    assert _run(["list", str(path), "--salvage"]) == _run(["list", str(path)])
+    assert _run(["list", str(path), "--salvage"])[0] == EXIT_OK
+
+
+def test_extract_salvage_writes_found_members(
+    damaged: tuple[Path, list[str], int], tmp_path: Path
+) -> None:
+    path, names, default_count = damaged
+    default_code, _, _ = _run(["extract", str(path), "-d", str(tmp_path / "plain")])
+    code, _, _ = _run(
+        ["extract", str(path), "--salvage", "-d", str(tmp_path / "salvaged")]
+    )
+    assert code == default_code
+    assert code != EXIT_OK
+    plain = sorted(p.name for p in (tmp_path / "plain" / "dir").iterdir())
+    salvaged = sorted(p.name for p in (tmp_path / "salvaged" / "dir").iterdir())
+    assert len(plain) == default_count
+    assert set(plain) < set(salvaged)
+    assert Path(names[-1]).name in salvaged
+
+
+def test_extract_salvage_keeps_partial_output() -> None:
+    err = io.StringIO()
+    assert _problem_handling(False, None, err=err, keep_partial=True)[0] == (
+        "keep_partial"
+    )
+    # --stop-on-error still stops at the first problem.
+    assert _problem_handling(True, None, err=err, keep_partial=True)[0] == "stop"
+    assert _problem_handling(False, None, err=err)[0] == "continue"
+
+
+def test_extract_salvage_passes_keep_partial(
+    damaged: tuple[Path, list[str], int],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    seen: list[object] = []
+    original = BaseArchiveReader.extract_all
+
+    def spy(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(kwargs.get("on_problem"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(BaseArchiveReader, "extract_all", spy)
+    path, _, _ = damaged
+    _run(["extract", str(path), "--salvage", "-d", str(tmp_path / "a")])
+    _run(["extract", str(path), "-d", str(tmp_path / "b")])
+    assert seen == ["keep_partial", "continue"]
+
+
+def test_test_salvage_tests_found_members(
+    damaged: tuple[Path, list[str], int],
+) -> None:
+    path, _, _ = damaged
+    default_code, _, default_err = _run(["test", "-v", str(path)])
+    code, _, err = _run(["test", "-v", str(path), "--salvage"])
+    assert code == default_code == EXIT_FAIL
+    assert err.count("OK   ") > default_err.count("OK   ")
+
+
+def test_info_salvage_opens_in_salvage_mode(
+    damaged: tuple[Path, list[str], int],
+) -> None:
+    path, _, _ = damaged
+    code, out, _ = _run(["info", str(path), "--salvage"])
+    assert code == _run(["info", str(path)])[0]
+    assert "format:      tar" in out
+
+
+def test_cat_salvage_reads_a_found_member(
+    damaged: tuple[Path, list[str], int], capfdbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    path, names, _ = damaged
+    tar = _build(12)
+    code = main(["cat", str(path), names[-1], "--salvage"])
+    assert capfdbinary.readouterr().out == tar.contents[names[-1]]
+    # The damage still ends the run, as it does for a member before it.
+    assert code == EXIT_FAIL
+
+
+@pytest.mark.parametrize("verb", ["list", "test", "extract", "info", "cat"])
+def test_salvage_refuses_stdin(verb: str) -> None:
+    code, _, err = _run([verb, "-", "--salvage"])
+    assert code == EXIT_USAGE
+    assert "--salvage needs a file that can seek" in err
+    assert "save the input to a file first" in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo is Unix-only")
+def test_salvage_refuses_a_named_pipe(tmp_path: Path) -> None:
+    fifo = tmp_path / "pipe.tar"
+    os.mkfifo(fifo)
+    code, _, err = _run(["list", str(fifo), "--salvage"])
+    assert code == EXIT_USAGE
+    assert "--salvage needs a file that can seek" in err
+
+
+def test_a_reserved_verb_with_salvage_stays_reserved(tmp_path: Path) -> None:
+    path = tmp_path / "intact.tar"
+    path.write_bytes(_build(2).data)
+    code, _, err = _run(["hash", str(path), "--salvage"])
+    assert code == EXIT_USAGE
+    assert "--salvage" not in err

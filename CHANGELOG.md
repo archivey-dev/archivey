@@ -21,14 +21,15 @@ line. How to write the entry: see
   `CodecHandler.holds_back_errors` says the decoder returns its good bytes before it
   raises. See [Adding a format](docs/adding-a-format.md#seeking-to-a-block).
 - `ArchiveyConfig(salvage=SalvageLimits())` opts into salvage mode, capped by the
-  `SalvageLimits` given. TAR, CPIO, ar (a `.deb` package's outer layer
-  too) and RAR search past damage for the next header and list what they find, flagged
+  `SalvageLimits` given. TAR, CPIO, ar (a `.deb` package's outer layer too) and RAR
+  search past damage for the next header and list what they find, flagged
   (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. A `.tar.bz2`'s walk
   goes on past a damaged bzip2 block, from the next block that passes its check. 7z
   repairs a damaged start or end header, reads a cut archive's header from the copy in
   its packed area, or else lists its packed streams under `__salvaged__/`
   (`MEMBER_NAME_UNKNOWN`), each member flagged. Other formats read as before and record
-  `SALVAGE_UNAVAILABLE`.
+  `SALVAGE_UNAVAILABLE`. The CLI's `--salvage` turns it on: `list` marks what salvage
+  found, and `extract` keeps the bytes of a member whose data fails part-way.
 - `ArchiveyConfig(format_options=[...])` holds the settings of single formats, one
   object per format: `archivey.config.RarOptions` for RAR, and a plugin's format can
   have its own. A reader asks for its own with `ReaderContext.options(cls)`.

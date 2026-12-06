@@ -33,10 +33,16 @@ from typing import (
 )
 
 import archivey
-from archivey import ArchiveyConfig, ExtractionPolicy, FormatDetectionError
+from archivey import (
+    ArchiveyConfig,
+    ExtractionPolicy,
+    FormatDetectionError,
+    SalvageLimits,
+)
 from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
+from archivey.cli.common import refuse_salvage_without_seek
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import (
     EXIT_BROKEN_PIPE,
@@ -294,13 +300,16 @@ def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
             "whatever the file is named (off by default: random files can pass)"
         ),
     )
-    # Pre-verb globals include reserved --salvage so it gets the same "not yet"
-    # message as post-verb, not argparse's "unrecognized arguments".
     p.add_argument(
         "--salvage",
         action="store_true",
         default=default_false,
-        help="reserved: best-effort reads (not implemented yet)",
+        help=(
+            "read past damage: search for the next header the format accepts and "
+            "list what it finds there, marked 'found by salvage'; extract keeps the "
+            "bytes of a member whose data fails part-way (needs a file that can "
+            "seek; never use it to decide whether an archive is safe)"
+        ),
     )
     return p
 
@@ -717,27 +726,35 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         )
         return EXIT_OK
 
-    if args.salvage:
-        raise CliError("--salvage is not implemented yet", code=EXIT_USAGE)
-
     run = getattr(args, "_run", None)
     if run is None:
         build_parser().print_help(err)
         return EXIT_USAGE
 
+    salvage = bool(args.salvage) and run is not _refuse_reserved
+    if salvage:
+        refuse_salvage_without_seek(args.archive)
     common = _Common(
         archive=args.archive,
         password=args.password,
         track_io=bool(args.track_io),
         verbose=bool(args.verbose),
         hide_progress=bool(args.hide_progress),
-        config=ArchiveyConfig(always_probe_content=True)
-        if args.probe_content
-        else None,
+        config=_config(probe_content=bool(args.probe_content), salvage=salvage),
         out=out,
         err=err,
     )
     return cast(_Runner, run)(args, common)
+
+
+def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:
+    """The config the global flags ask for, or ``None`` for the library's default."""
+    if not (probe_content or salvage):
+        return None
+    return ArchiveyConfig(
+        always_probe_content=probe_content,
+        salvage=SalvageLimits() if salvage else None,
+    )
 
 
 def _format_os_error(exc: OSError) -> str:

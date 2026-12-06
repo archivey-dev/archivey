@@ -73,7 +73,11 @@ from archivey.types import (
 
 
 def _problem_handling(
-    stop_on_error: bool, abort_on: list[str] | None, *, err: TextIO
+    stop_on_error: bool,
+    abort_on: list[str] | None,
+    *,
+    err: TextIO,
+    keep_partial: bool = False,
 ) -> tuple[
     OnProblemStr | None, OnError | None, OnBlockedStr | None, frozenset[AbortOn] | None
 ]:
@@ -85,7 +89,9 @@ def _problem_handling(
     ``on_problem="continue"`` and gets the report back. ``--stop-on-error`` is
     ``on_problem="stop"``. ``--abort-on`` is deprecated: ``blocked-member`` acts as
     ``--stop-on-error``, and the name events keep their old meaning through the
-    deprecated keywords until 0.7.0.
+    deprecated keywords until 0.7.0. ``keep_partial`` (``--salvage``) keeps the bytes
+    of a member whose data fails part-way where the run goes on past it:
+    ``on_problem="keep_partial"``, or ``OnError.KEEP_PARTIAL`` on the deprecated path.
     """
     events = frozenset(from_cli_choice(AbortOn, item) for item in abort_on or ())
     if events:
@@ -107,12 +113,20 @@ def _problem_handling(
         stop_on_error = True
     name_events = events - {AbortOn.BLOCKED_MEMBER}
     if not name_events:
-        return ("stop" if stop_on_error else "continue"), None, None, None
+        if stop_on_error:
+            return "stop", None, None, None
+        return ("keep_partial" if keep_partial else "continue"), None, None, None
     if stop_on_error:
         name_events |= {AbortOn.BLOCKED_MEMBER}
     return (
         None,
-        (OnError.STOP if stop_on_error else OnError.CONTINUE),
+        (
+            OnError.STOP
+            if stop_on_error
+            else OnError.KEEP_PARTIAL
+            if keep_partial
+            else OnError.CONTINUE
+        ),
         "skip",
         name_events,
     )
@@ -1677,7 +1691,11 @@ def run_extract(
     policy_enum = from_cli_choice(ExtractionPolicy, policy)
     overwrite_enum = from_cli_choice(OverwritePolicy, overwrite)
     on_problem, on_error, on_blocked, abort_on_events = _problem_handling(
-        stop_on_error, abort_on, err=err
+        stop_on_error,
+        abort_on,
+        err=err,
+        # --salvage: a member salvage found may be cut by the damage after it.
+        keep_partial=config is not None and config.salvage is not None,
     )
     # --outer opens the compression layer as a one-file archive: its member is the
     # tar of a .tar.gz, so the extraction writes that file, as gunzip -k would.
