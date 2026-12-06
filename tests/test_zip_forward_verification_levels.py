@@ -243,6 +243,9 @@ def test_a_carried_code_proof_refuses_a_different_end() -> None:
     with stage() as good:
         good.carry_proof(size)
         assert good.read() == b"x" * 50
-    with stage() as bad, pytest.raises(CorruptionError, match="recorded size"):
+    with (
+        stage() as bad,
+        pytest.raises(CorruptionError, match="not the .* its code was checked over"),
+    ):
         bad.carry_proof(size + 1)
         bad.read()

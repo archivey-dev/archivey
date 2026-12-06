@@ -608,7 +608,8 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         them. A ``hold_back=n`` stream decrypts each chunk as it is read. A
         ``hold_back=None`` stream decrypts bytes as they enter the HMAC, so the MAC
         is never decrypted, and when ``source`` ends it checks the held bytes as the
-        MAC.
+        MAC. After :meth:`carry_proof` nothing is hashed, and the end is checked
+        against the carried length instead of the MAC.
         """
         chunk = self._source.read(FORWARD_READ)
         if not chunk:
@@ -653,8 +654,8 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         elif data_len != self._proven_len:
             self._mac_failed = True
             raise CorruptionError(
-                "WinZip AES member's recorded size does not match where its data "
-                f"ended ({data_len} bytes recorded)"
+                f"WinZip AES member's data ends after {data_len} bytes, not the "
+                f"{self._proven_len} its code was checked over"
             )
         else:
             self._mac_matched = True
@@ -685,6 +686,8 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         read, which the end's search read instead. Raises ``CorruptionError`` on a
         data length too short for the envelope, one that ends before the bytes the
         codec already read or past the bytes at hand, or a code that does not match.
+        After :meth:`carry_proof` it checks ``data_len`` against the carried length
+        instead of the code.
         """
         assert not self._ends_with_data, (
             "a stream that ends with its data checks itself"
