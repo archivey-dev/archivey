@@ -218,9 +218,9 @@ class SalvageState:
     says the format came from ``format=`` or the name's extension, so the archive's
     first header may be lost (decision 9 of
     ``openspec/changes/archive/2026-12-06-salvage-mode/design.md``), for a format whose
-    search depends on it: a RAR reader whose first header does not parse searches for
-    one from the start (CPIO's and ar's search will read it too, in a later PR; TAR does
-    not).
+    search depends on it: a RAR reader whose first header does not parse, and a CPIO or
+    ar reader with no magic at offset 0, searches for one from the start (TAR's search
+    does not depend on it).
 
     A format calls :func:`search_forward` with this state, and :meth:`finish` when its
     walk ends, which records the ``report_limit`` record if any range went
