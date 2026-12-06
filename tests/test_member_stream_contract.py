@@ -1505,3 +1505,30 @@ def test_a_lazy_open_publishing_after_close_read_the_inner_is_closed() -> None:
     thread.join(5)
     assert isinstance(outcome[0], ValueError)
     assert opened[0].closed
+
+
+@pytest.mark.parametrize("query_after_read", [True, False])
+def test_size_follows_a_decode_that_corrects_a_lying_seek_table(
+    query_after_read: bool,
+) -> None:
+    """Review K4 (1953): a size the inner corrected after a decode is what ``size``
+    reports, open and closed; a kept answer never outlives the correction."""
+    from archivey import open_stream
+    from tests.conftest import zstd_backend
+    from tests.streams_util import seekable_zstd_table
+
+    zstd = zstd_backend()
+    parts = [bytes([65 + i]) * 50_000 for i in range(4)]
+    frames = [zstd.compress(p) for p in parts]
+    sizes = [(len(f), len(p)) for f, p in zip(frames, parts, strict=True)]
+    sizes[-1] = (sizes[-1][0], sizes[-1][1] + 10)  # the table overstates the last frame
+    blob = b"".join(frames) + seekable_zstd_table(sizes)
+    data = b"".join(parts)
+
+    stream = open_stream(io.BytesIO(blob), seekable=True)
+    assert stream.size == len(data) + 10  # the table's figure, before any decode
+    assert stream.read() == data
+    if query_after_read:
+        assert stream.size == len(data)
+    stream.close()
+    assert stream.size == len(data)

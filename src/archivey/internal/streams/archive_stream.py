@@ -615,17 +615,16 @@ class ArchiveStreamImpl(ArchiveStream):
         """
         if self._size is not None:
             return self._size
-        if self._inner_known_size is not None:
-            return self._inner_known_size
         if self._inner is None:
             return None
         if self._inner_closed():
             # A closed inner still answers a size it already knows, with no I/O; one
-            # it would have to look up is ``None``, not an error.
+            # it would have to look up falls back to the last answer kept while open.
             try:
-                return self._inner_size_raw()
+                size = self._inner_size_raw()
             except Exception:  # noqa: BLE001 - a closed source: nothing to report
-                return None
+                size = None
+            return size if size is not None else self._inner_known_size
         # ``try_get_size`` may read the source (an index scan), so this is a call on
         # the stream like ``read``: counted on a reader, inside this stream's
         # diagnostics scope, and its errors translated. On a closed reader it
@@ -635,7 +634,7 @@ class ArchiveStreamImpl(ArchiveStream):
             return self._in_scope(self._inner_size)
         entry = calls.enter_stream_call()
         if entry is REFUSED:
-            return None
+            return self._inner_known_size
         try:
             return self._in_scope(self._inner_size)
         finally:
@@ -646,9 +645,10 @@ class ArchiveStreamImpl(ArchiveStream):
             size = self._inner_size_raw()
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
             self._fail_unless_closed(e)
-        if size is not None:
-            # Kept, so a closed stream or reader still reports it (``size``).
-            self._inner_known_size = size
+        # Kept, so a closed stream or reader still reports it (``size``). Every open
+        # query replaces it, ``None`` included: an inner's size can change after it
+        # gave one (a decode that contradicts an index drops the index's figure).
+        self._inner_known_size = size
         return size
 
     def _inner_size_raw(self) -> int | None:
