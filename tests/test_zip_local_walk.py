@@ -40,6 +40,7 @@ from archivey.internal.backends.zip.parser import (
     CentralDirectoryWalk,
     CentralEntry,
     EndRecord,
+    read_local_header,
 )
 from archivey.internal.sfx import SFX_MAX
 from tests.zip_descriptors import without_descriptor_signatures
@@ -1088,3 +1089,18 @@ def test_a_descriptor_compressed_size_past_2_63_is_an_archivey_error() -> None:
         archivey.open_archive(io.BytesIO(header + descriptor)) as reader,
     ):
         reader.members()
+
+
+@pytest.mark.parametrize("cut", [12, 31])
+def test_truncated_local_header_message_agrees(cut: int) -> None:
+    """The file read and the pipe walk word a cut inside a local header alike, in the
+    fixed header (12) and in the name (31)."""
+    with io.BytesIO() as out:
+        with zipfile.ZipFile(out, "w") as zf:
+            zf.writestr("hello.txt", b"data")
+        raw = out.getvalue()[:cut]
+    with pytest.raises(TruncatedError) as file_error:
+        read_local_header(lambda offset, size: raw[offset : offset + size], 0)
+    with _Unseekable(raw) as pipe, pytest.raises(TruncatedError) as pipe_error:
+        LocalHeaderWalk(pipe, find_start=False).next_entry()
+    assert str(pipe_error.value) == str(file_error.value)

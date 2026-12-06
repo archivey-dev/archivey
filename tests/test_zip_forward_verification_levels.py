@@ -180,3 +180,69 @@ def test_a_winzip_aes_code_that_does_not_match_raises_nothing(bit3: bool) -> Non
     member, error = _pass_read(_bit3(blob) if bit3 else blob, b"pw")
     assert error is not None
     assert member.verified < Verification.LENGTH
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("method", [0, 8], ids=["stored", "deflate"])
+def test_confirmed_forward_aes_member_authenticates_once(
+    monkeypatch: pytest.MonkeyPatch, method: int
+) -> None:
+    """A short bit-3 WinZip AES member picked among several passwords by its code is
+    served from the same kept bytes, so the code is not checked a second time, and
+    the member still reaches CHECKSUM."""
+    from archivey.internal.backends.zip.aes import WinZipAesForwardStream
+
+    checks: list[bytes] = []
+    real_check = WinZipAesForwardStream._check_mac
+
+    def count_check(self: WinZipAesForwardStream, mac: bytes) -> None:
+        checks.append(mac)
+        real_check(self, mac)
+
+    monkeypatch.setattr(WinZipAesForwardStream, "_check_mac", count_check)
+    data = b"payload" * 100
+    raw = _bit3(
+        build_aes_zip([(b"a", data)], password=b"pw", vendor_version=2, method=method)
+    )
+    with (
+        NonSeekableBytesIO(raw) as pipe,
+        open_archive(pipe, pipe=True, password=["wrong", "pw"]) as reader,
+        reader.stream_members() as members,
+    ):
+        member, stream = next(members)
+        assert stream is not None
+        assert stream.read() == data
+        assert list(members) == []
+    assert len(checks) == 1, len(checks)
+    assert member.verified == Verification.CHECKSUM
+
+
+@requires("cryptography")
+def test_a_carried_code_proof_refuses_a_different_end() -> None:
+    """A stage that took another stage's code match refuses data that ends anywhere
+    else than where that code matched."""
+    from archivey.exceptions import CorruptionError
+    from archivey.internal.backends.zip.aes import (
+        WinZipAesInfo,
+        open_winzip_aes_forward,
+    )
+
+    blob = build_aes_zip([(b"a", b"x" * 50)], password=b"pw", method=0)
+    local = blob.index(b"PK\x03\x04")
+    (size,) = struct.unpack_from("<I", blob, local + 18)
+    name_len, extra_len = struct.unpack_from("<HH", blob, local + 26)
+    start = local + 30 + name_len + extra_len
+    ciphertext = blob[start : start + size]
+    aes = WinZipAesInfo(2, 3, 0)
+
+    def stage() -> io.BufferedIOBase:
+        return open_winzip_aes_forward(
+            io.BytesIO(ciphertext), aes=aes, password=b"pw", hold_back=None
+        )
+
+    with stage() as good:
+        good.carry_proof(size)
+        assert good.read() == b"x" * 50
+    with stage() as bad, pytest.raises(CorruptionError, match="recorded size"):
+        bad.carry_proof(size + 1)
+        bad.read()

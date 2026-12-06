@@ -595,6 +595,11 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         self._ended = False
         self._mac_failed = False
         self._mac_matched = False
+        #: The data length (salt to MAC) a matched code covered.
+        self._matched_len: int | None = None
+        #: The data length another stage's code over the same bytes already proved
+        #: (:meth:`carry_proof`): this one hashes nothing and checks no code.
+        self._proven_len: int | None = None
 
     def _pull(self) -> None:
         """Read one chunk from ``source``.
@@ -609,7 +614,7 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         if not chunk:
             self._ended = True
             if self._ends_with_data:
-                self._check_mac(bytes(self._held))
+                self._end_at(self._header_len + self._read, bytes(self._held))
             return
         self._read += len(chunk)
         if not self._ends_with_data:
@@ -618,10 +623,42 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         held += chunk
         over = len(held) - self._hold_back
         if over > 0:
-            self._hmac.update(held[:over])
+            if self._proven_len is None:
+                self._hmac.update(held[:over])
             if self._ends_with_data:
                 self._buf += self._ctr.process(bytes(held[:over]))
             del held[:over]
+
+    def carry_proof(self, data_len: int) -> None:
+        """Take a code another stage matched over these same bytes, ``data_len`` of
+        them (salt to MAC), instead of checking it again.
+
+        A password confirm (``_PassData._confirm_password``) checks the winner's code
+        over data that ended inside the bytes it kept, then replays those bytes to a
+        fresh stage. Call before the first read. The data must still end at
+        ``data_len``: an end elsewhere contradicts the code that matched there, and
+        raises ``CorruptionError`` as a size the code does not fit does.
+        """
+        self._proven_len = data_len
+
+    def proven_length(self) -> int | None:
+        """The data length (salt to MAC) whose code matched, for :meth:`carry_proof`;
+        ``None`` before a match."""
+        return self._matched_len
+
+    def _end_at(self, data_len: int, mac: bytes) -> None:
+        """Check ``mac`` for data ``data_len`` bytes long, or take the carried proof."""
+        if self._proven_len is None:
+            self._check_mac(mac)
+        elif data_len != self._proven_len:
+            self._mac_failed = True
+            raise CorruptionError(
+                "WinZip AES member's recorded size does not match where its data "
+                f"ended ({data_len} bytes recorded)"
+            )
+        else:
+            self._mac_matched = True
+        self._matched_len = data_len
 
     def _check_mac(self, mac: bytes) -> None:
         if not hmac.compare_digest(mac, self._hmac.digest()[:_HMAC_LEN]):
@@ -668,8 +705,11 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
                 "WinZip AES member's recorded size does not match where its data "
                 f"ended ({data_len} bytes recorded)"
             )
-        self._hmac.update(rest[: cipher_len - hashed])
-        self._check_mac(rest[cipher_len - hashed : cipher_len - hashed + _HMAC_LEN])
+        if self._proven_len is None:
+            self._hmac.update(rest[: cipher_len - hashed])
+        self._end_at(
+            data_len, rest[cipher_len - hashed : cipher_len - hashed + _HMAC_LEN]
+        )
 
     @override
     def read(self, size: int | None = -1) -> bytes:
