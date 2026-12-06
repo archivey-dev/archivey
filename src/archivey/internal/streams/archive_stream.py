@@ -373,6 +373,9 @@ class ArchiveStreamImpl(ArchiveStream):
     # (``kept_errors``). Every later read and seek raises it again (see ``_fail``),
     # caused by its first raise, where the damage was found.
     _verdict: KeptError | None = None
+    # What the verify() that consumed this forward-only stream raised, raised again by
+    # every later verify() (``_verify_raise_again``).
+    _verify_failure: KeptError | None = None
     # Whether the caller has seeked since the verdict last raised. A seek restarts the
     # decode, so the prefix reads again; the read that reaches the end raises.
     _verdict_rewound = False
@@ -1028,13 +1031,18 @@ class ArchiveStreamImpl(ArchiveStream):
         # fails inside a decoder after its compressed chunk has left the source, and the
         # member would then report damage on every later read, even after ``seek(0)``.
         n = check_read_size(n)
-        # A closed stream's ValueError first, and ``read(0)`` stays a no-op that
-        # leaves a waiting error for the next read that asks for bytes.
+        if n == 0:
+            # A no-op, as on any ``io`` stream: no lazy open (a password prompt), and
+            # a waiting error or kept verdict stays for the next read that asks for
+            # bytes. A closed or verify-consumed stream still refuses it.
+            if self._inner_closed():
+                raise ValueError("I/O operation on closed file.")
+            if self._consumed_by_verify:
+                raise _consumed_by_verify_error()
+            return b""
         if self._returns_failed_chunks and not self._inner_closed():
             pending = self._pending_failure
             if pending is not None:
-                if n == 0:
-                    return b""
                 self._pending_failure = None
                 raise pending
             if n < 0:
@@ -1073,8 +1081,6 @@ class ArchiveStreamImpl(ArchiveStream):
                 data = verifier.read(inner, n)
                 if waiting is None and verifier.deferred is not None:
                     self._note_deferred(verifier.deferred)
-            elif n == 0:
-                return b""
             else:
                 data = inner.read(n)
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
@@ -1083,7 +1089,7 @@ class ArchiveStreamImpl(ArchiveStream):
             verdict is None
             and (
                 n < 0
-                or (n != 0 and not data)
+                or not data
                 # An exact-size read: the verifier's probe past the declared size
                 # found the inner's end, where a checking codec ran its checksum.
                 or (verifier is not None and verifier.inner_ended)
@@ -1097,7 +1103,7 @@ class ArchiveStreamImpl(ArchiveStream):
             # Not when a check failed and its error waits for the next read
             # (``return_failed_chunks``).
             self._ended_from_start = True
-        if self._level_member is not None and n != 0:
+        if self._level_member is not None:
             if not data or self._reached_end(n, data):
                 # The read reached the end (EOF, a short return, or a full count landing
                 # at the declared size), where the end-of-data checks run: tell the
@@ -1105,7 +1111,7 @@ class ArchiveStreamImpl(ArchiveStream):
                 self._sync_member_level()
             elif self._frames_pending:
                 self._sync_frame_unchecked()
-        if verdict is not None and n != 0 and self._reached_end(n, data):
+        if verdict is not None and self._reached_end(n, data):
             # A rewound stream reached its end: the damage is still there, and the
             # seek may have paused the check that found it (a seek back to its
             # frontier resumes it). Withhold the bytes, as the
@@ -1159,11 +1165,27 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def _verify_raise_again(self) -> None:
+        # Whatever the consuming verify() raised, the content verdict or not (a
+        # missing password is a failed open, not a verdict on the bytes).
+        failed = self._verify_failure
+        if failed is not None:
+            failed.raise_again()
         self._raise_verdict()
+
+    @override
+    def _keep_verify_failure(self, exc: Exception) -> None:
+        self._verify_failure = KeptError.of(exc)
 
     @override
     def _mark_verify_consumed(self) -> None:
         self._consumed_by_verify = True
+
+    @override
+    def readall(self) -> bytes:
+        # ``read()``, not the base class's loop: that loop reads again after the end
+        # to find EOF, which at ``PartialDataRecovery.ALL`` raises the waiting verdict
+        # and drops the bytes ``read()`` returns.
+        return self.read(-1)
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
@@ -1828,6 +1850,7 @@ class ArchiveStreamImpl(ArchiveStream):
             # would leave the stream for the cycle collector.
             self._open_error = None
             self._verdict = None
+            self._verify_failure = None
             on_close = self._on_close
             self._on_close = None
             teardown_exc: Exception | None = None
@@ -1892,11 +1915,14 @@ def _translation(
 ) -> Exception | None:
     """The stamped error ``raise_translated`` raises for ``e``, or None to raise ``e``
     itself (stamped when it is an ``ArchiveyError``)."""
+    if from_source_callback(e):
+        # The caller's own, such as from ``on_source_read``: raised as itself, and not
+        # stamped even when it is an ``ArchiveyError`` (the reader's boundary checks
+        # the mark first too, ``base_reader``).
+        return None
     if isinstance(e, ArchiveyError):
         stamp(e)
         return None
-    if from_source_callback(e):
-        return None  # the caller's own, such as from ``on_source_read``
     translated_closed = as_closed_source_error(e, member_name)
     if translated_closed is not None:
         # The *inner* stream hit a closed handle underneath it — typically the
