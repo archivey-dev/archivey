@@ -4,7 +4,7 @@
 
 ### Requirement: Salvage mode searches past damage for the next ar header
 
-With `salvage=True`, where the walk ends on damage, it SHALL search forward at 2-byte
+In salvage mode, where the walk ends on damage, it SHALL search forward at 2-byte
 steps for a 60-byte header that ends in `` `\n ``, whose size and mode fields parse and
 whose date, uid and gid fields hold only digits and spaces. A found member SHALL be
 listed with `MEMBER_FOUND_BY_SCAN`; confirmed when the header after its (2-byte padded)

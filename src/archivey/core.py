@@ -787,9 +787,9 @@ def _source_reads(
 
 def _start_may_be_lost(detected: FormatInfo | None) -> bool:
     """Whether the archive's start may be lost, for salvage mode's lost start
-    (decision 9 of ``openspec/changes/salvage-mode/design.md``): the format came
-    from ``format=`` (``detected`` is ``None``) or from the source name's extension,
-    not from the archive's own bytes.
+    (decision 9 of ``openspec/changes/archive/2026-12-06-salvage-mode/design.md``): the
+    format came from ``format=`` (``detected`` is ``None``) or from the source name's
+    extension, not from the archive's own bytes.
 
     Detection already falls back to the extension when no signature matches, and
     ``format=`` skips it, so either one picks the reader. ``SalvageState.lost_start``

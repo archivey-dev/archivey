@@ -3,10 +3,11 @@
 The salvage design is
 [`dev-docs/investigations/salvage-design.md`](../../../dev-docs/investigations/salvage-design.md).
 Its §0 holds the maintainer's rulings of 2026-11-20 (Q1–Q18), which override its other
-text. "Q*n*" below is one of those rulings. Step 3 (`openspec/changes/salvage-mode`)
-defines `salvage=`, `SalvageLimits`, `MEMBER_FOUND_BY_SCAN`, `SalvageScanContext`,
-`ARCHIVE_REGION_SKIPPED` and the search driver. This change uses them and does not
-change them, except where §Diagnostics says so.
+text. "Q*n*" below is one of those rulings. Step 3
+(`openspec/changes/archive/2026-12-06-salvage-mode`) defines `salvage=`,
+`SalvageLimits`, `MEMBER_FOUND_BY_SCAN`, `SalvageScanContext`, `ARCHIVE_REGION_SKIPPED`
+and the search driver. This change uses them and does not change them, except where
+§Diagnostics says so.
 
 ## Context
 
