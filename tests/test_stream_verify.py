@@ -607,3 +607,73 @@ def test_tell_after_a_failed_conclusion_restore_is_the_callers_position() -> Non
         assert stream.tell() == 8
         assert stream.read(1) == b""
         assert stream.tell() == 8
+
+
+class _ReadAndSeekFail(io.BytesIO):
+    """A source whose ``read_fails``-th read and ``seek_fails``-th seek each raise once,
+    before moving. Seeks are counted once ``seeks`` is set."""
+
+    def __init__(self, data: bytes, read_fails: int, seek_fails: int) -> None:
+        super().__init__(data)
+        self.read_fails = read_fails
+        self.seek_fails = seek_fails
+        self.reads = 0
+        self.seeks: int | None = None
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == self.read_fails:
+            raise OSError("transient source failure")
+        return super().read(size)
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        if self.seeks is not None:
+            self.seeks += 1
+            if self.seeks == self.seek_fails:
+                raise OSError("transient seek failure")
+        return super().seek(offset, whence)
+
+
+@pytest.mark.parametrize(("offset", "whence"), [(0, 1), (0, 0)])
+def test_a_failed_seek_that_did_not_move_keeps_the_held_bytes(
+    offset: int, whence: int
+) -> None:
+    """S79-C7 (review K7): a seek that raised without moving the source leaves the
+    caller where it was: the bytes held for a retry stay, and are read next."""
+    from archivey.internal.streams.verify import _SIZED_DRAIN_CHUNK, VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    payload = os.urandom(2 * _SIZED_DRAIN_CHUNK + 1000)
+    src = _ReadAndSeekFail(payload, read_fails=2, seek_fails=1)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(payload)}, expected_size=len(payload)
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read()
+        src.seeks = 0
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.seek(offset, whence)
+        assert stream.tell() == 0
+        assert stream.read() == payload
+
+
+def test_a_failed_seek_that_did_not_move_keeps_the_conclusion_target() -> None:
+    """S79-C7 (review K7): after a failed gap read, a seek that raised without moving
+    the source leaves tell() at the caller's position."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _ReadAndSeekFail(b"abcdef", read_fails=2, seek_fails=3)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.read(2) == b"ab"
+        src.seeks = 0  # 1: the caller's seek(6), 2: to the gap, 3: seek(0, SEEK_CUR)
+        assert stream.seek(6) == 6
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.tell() == 6
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.seek(0, 1)
+        assert stream.tell() == 6
+        assert stream.read(1) == b""

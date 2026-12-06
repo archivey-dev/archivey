@@ -58,7 +58,7 @@ import hashlib
 import io
 import zlib
 from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, BinaryIO, Protocol
 
 from archivey.diagnostics import DiagnosticCode, DigestContext
@@ -363,6 +363,10 @@ class MemberVerifier:
         # The caller never got them: the retry returns them first. The caller's
         # position is ``len(_held)`` behind the inner's.
         self._held = b""
+        # Where the inner was when a seek started, taken only while ``_held`` or
+        # ``_conclude_resume`` records where the caller is: a seek that raised and left
+        # the inner there moved nothing, and keeps them (``note_raised_seek``).
+        self._seek_from: int | None = None
         # What the checks have proved, kept across a rewind (``_rearm``): the member's
         # bytes do not change, so a check that passed once stays passed. Read by the
         # stream's verification level (``proofs``).
@@ -972,12 +976,15 @@ class MemberVerifier:
         pauses the checksum once a read skips the gap (``_record_read``): a seek back
         to the frontier or behind it, then a read on to the end, completes it.
         """
-        if self._held:
-            # The inner is ahead of the caller by the held bytes: a relative seek is
-            # the caller's, and any seek lets them go.
+        self._seek_from = None
+        if self._held or self._conclude_resume is not None:
+            # The inner is not where the caller is: a relative seek is the caller's.
+            # The held bytes and the restore target go once the inner has moved
+            # (``note_seek``); a seek that raised without moving keeps them.
             if whence == 1:
                 offset, whence = self.tell(inner) + offset, 0
-            self._held = b""
+            with suppress(Exception):
+                self._seek_from = inner.tell()
         target = self._seek_target(offset, whence)
         due = self._read_through_due
         end = self._end()
@@ -998,6 +1005,10 @@ class MemberVerifier:
                 left_at = due[1] if due is not None else self._pos
                 self._read_through_due = (target, left_at)
                 self._pos = target
+                # ``read`` serves held bytes before it settles a read-through.
+                self._held = b""
+                self._conclude_resume = None
+                self._seek_from = None
                 if planned is not None:
                     raise planned
                 return target
@@ -1099,6 +1110,7 @@ class MemberVerifier:
         # and the bytes held for a retry.
         self._conclude_resume = None
         self._held = b""
+        self._seek_from = None
         if result == 0:
             self._rearm()
             return
@@ -1139,6 +1151,11 @@ def note_raised_seek(verifier: MemberVerifier | None, inner: BinaryIO) -> int | 
     except Exception:  # noqa: BLE001 - the seek's own error propagates instead
         return None
     if verifier is not None:
+        if verifier._seek_from is not None and after == verifier._seek_from:
+            # The inner did not move: the caller is where it was, and the bytes held
+            # for a retry or a conclusion's restore target stand.
+            verifier._seek_from = None
+            return verifier.tell(inner)
         verifier.note_seek(after)
     return after
 
