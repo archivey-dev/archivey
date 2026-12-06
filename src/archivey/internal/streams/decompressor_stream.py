@@ -1265,6 +1265,9 @@ class DecompressorStream(ReadOnlyIOStream):
         # ``damaged_unit_bit`` and ``damaged_unit_offset``), taken before
         # :meth:`_redecode_to_error` or :meth:`release_failed_decoder` replaces it.
         self._failed_unit: tuple[int | None, int | None] | None = None
+        # Whether to keep it at all (:meth:`keep_failed_units`): finding it can cost
+        # a decode (an xz block decoded alone), which only salvage needs.
+        self._keeps_failed_units = False
 
     @override
     def seekable(self) -> bool:
@@ -1692,9 +1695,9 @@ class DecompressorStream(ReadOnlyIOStream):
         seek, and a seek restarts from a seek point (:meth:`_seek_to`). The decoder
         left in its place is a fresh one at the stream's start, which that restart
         replaces before it decodes anything. :meth:`damaged_unit_bit` then answers
-        from what the last decoder that raised knew. A salvage walk calls this for each stream
-        segment that ended on damage, which it keeps open for later reads
-        (``codecs.segmented``)."""
+        from what the last decoder that raised knew (:meth:`keep_failed_units`). A
+        salvage walk calls this for each stream segment that ended on damage, which
+        it keeps open for later reads (``codecs.segmented``)."""
         spent = self._spent
         if spent is None or spent.callers_source:
             return
@@ -1714,7 +1717,7 @@ class DecompressorStream(ReadOnlyIOStream):
         (``codecs.segments``). When the decoder in place does not know it (a
         second decode, :meth:`_redecode_to_error`, ended on one that decoded to the
         error without raising), the answer is what the last decoder that raised
-        knew."""
+        knew, once :meth:`keep_failed_units` asked for it."""
         bit = getattr(self._decoder, "damaged_unit_bit", None)
         if bit is not None:
             return bit
@@ -2040,9 +2043,10 @@ class DecompressorStream(ReadOnlyIOStream):
         (:func:`probe_streams`), and not when the caller turned recovery off
         (:func:`redecoding_before_damage`). It returns ``b""`` when it cannot run or
         recovers nothing, and the error raises as it would have. The cost is a second
-        decode from the seek point and one more per probe that raises, and for xz one
-        decode alone of the blocks that may have failed, for each decoder that raised
-        (:meth:`_keep_failed_unit`), paid only on damaged data.
+        decode from the seek point and one more per probe that raises, paid only on
+        damaged data; in a salvage segment stream (:meth:`keep_failed_units`), for xz,
+        also one decode alone of the blocks that may have failed, for each decoder that
+        raised.
         """
         if (
             self._probe
@@ -2133,8 +2137,19 @@ class DecompressorStream(ReadOnlyIOStream):
             pos += len(out)
         return decoder if pos == target else None
 
+    def keep_failed_units(self) -> None:
+        """Keep what a decoder that raised knows of the unit that failed when
+        :meth:`_redecode_to_error` or :meth:`release_failed_decoder` replaces it, so
+        :meth:`damaged_unit_bit` still answers. Off by default, since finding the unit
+        can cost a decode; a salvage segment stream turns it on
+        (``codecs.segmented``)."""
+        self._keeps_failed_units = True
+
     def _keep_failed_unit(self, decoder: Decoder) -> None:
-        """Keep what ``decoder`` knows of the unit that failed, when it knows it."""
+        """Keep what ``decoder`` knows of the unit that failed, when it knows it and
+        :meth:`keep_failed_units` asked for it."""
+        if not self._keeps_failed_units:
+            return
         bit = getattr(decoder, "damaged_unit_bit", None)
         if bit is not None:
             self._failed_unit = (bit, getattr(decoder, "damaged_unit_offset", None))

@@ -1057,6 +1057,31 @@ def test_members_past_a_damaged_xz_block_are_listed() -> None:
         assert found[name].decoded_offset_known is False
 
 
+def test_a_default_tar_xz_listing_does_not_locate_the_failed_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the salvage walk asks where the failed xz block starts: the default
+    # listing's redecode must not decode the candidate blocks alone to find it.
+    from archivey.internal.streams.codecs.xz_decoder import XzDecoder
+
+    settled: list[object] = []
+    original = XzDecoder._settle
+
+    def counting(self: XzDecoder, unit: object) -> object:
+        settled.append(unit)
+        return original(self, unit)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(XzDecoder, "_settle", counting)
+    data, _ = _xz_damaged(3)
+    with _open(data, format=ArchiveFormat.TAR_XZ) as reader:
+        report = reader.members_report()
+    assert isinstance(report.error, CorruptionError)
+    names = [m.name for m in report.members]
+    assert names == _tar().names[: len(names)]
+    assert names
+    assert settled == []
+
+
 def test_a_later_xz_segment_member_reads_from_its_segment() -> None:
     data, starts = _xz_damaged(3)
     tar = _tar()
