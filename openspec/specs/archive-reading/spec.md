@@ -2378,12 +2378,11 @@ change. `open_archive()` SHALL have no `salvage` keyword, and `open_stream()` SH
 read the field. A reader opened with `parent=` and no `config=` SHALL salvage as its
 parent's config says.
 
-`open_archive(streaming=True)` or `pipe=True` with a config that turns salvage on and
-no `parent=` SHALL raise `ArchiveyUsageError` before the source is read; the message
-SHALL say that salvage needs a seekable file. A `parent=` reader SHALL NOT be refused:
-it searches forward as a nested reader archivey opens itself does. On a
-random-access reader, `members()`, `stream_members()`, `extract_all()` and
-`verify_all()` SHALL all see the salvage listing.
+`open_archive(streaming=True)` or `pipe=True` with a config that turns salvage on, the
+caller's own or, with no `config=`, the one inherited from `parent=`, SHALL raise
+`ArchiveyUsageError` before the source is read; the message SHALL say that salvage needs
+a seekable file. On a random-access reader, `members()`, `stream_members()`,
+`extract_all()` and `verify_all()` SHALL all see the salvage listing.
 
 In salvage mode the reader SHALL list every member the default lists, in the same
 order, with the same fields, data and diagnostics, and MAY list more members after
@@ -2405,6 +2404,7 @@ with `reason="no_salvage_search"`.
 | Case | Expected |
 | --- | --- |
 | `open_archive(path, streaming=True, config=ArchiveyConfig(salvage=SalvageLimits()))` | `ArchiveyUsageError`, source not read |
+| `open_archive(stream, streaming=True, parent=salvaging_reader)` | `ArchiveyUsageError`, source not read |
 | Intact TAR, salvage on | Same members, bytes and diagnostics as with salvage off |
 | Damaged TAR, salvage on, `members()` | The default's members first, unchanged, then the found ones, each with `MEMBER_FOUND_BY_SCAN`; then the default's error |
 | ZIP, salvage on | One `SALVAGE_UNAVAILABLE`; listing as the default |
