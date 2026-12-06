@@ -184,3 +184,33 @@ def test_keeping_an_error_copy_cannot_rebuild_leaves_its_first_raise_whole() -> 
         assert traceback.extract_tb(out.__traceback__)
     assert "Traceback" in kept[0].first_raise
     assert "the real cause" in kept[0].first_raise
+
+
+def test_a_member_stream_whose_forward_verify_failed_is_freed_without_the_collector(
+    no_gc: None,
+) -> None:
+    """A forward-only verify() keeps what it raised for the next verify(); an error
+    the copy cannot rebuild keeps its traceback, which holds the stream. Closing the
+    stream lets that go, as it does the open error and the verdict."""
+    from tests.zipcrypto import build_zipcrypto_zip
+
+    def provider(_request: object) -> str:
+        raise _NotCopyable("no password here", code=1)
+
+    data = build_zipcrypto_zip(b"right", b"x", b"data")
+    with open_archive(io.BytesIO(data), password=provider) as reader:
+        streams = reader.stream_members()
+        try:
+            _, stream = next(streams)
+            try:  # not pytest.raises, whose ExceptionInfo keeps the traceback
+                stream.verify()
+            except _NotCopyable:
+                pass
+            else:
+                pytest.fail("verify() with a failing provider passed")
+            stream.close()
+            alive = weakref.ref(stream)
+            del stream
+        finally:
+            streams.close()
+        assert alive() is None

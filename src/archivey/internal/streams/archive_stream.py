@@ -1858,6 +1858,7 @@ class ArchiveStreamImpl(ArchiveStream):
             # would leave the stream for the cycle collector.
             self._open_error = None
             self._verdict = None
+            self._verify_failure = None
             on_close = self._on_close
             self._on_close = None
             teardown_exc: Exception | None = None
