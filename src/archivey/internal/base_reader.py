@@ -348,6 +348,9 @@ are not read through this cap: the header parser has already allocated them, and
 # waiting for a whole listing.
 _DRAIN_BATCH = 256
 
+# The limits a reader with salvage off holds: one frozen instance, never read.
+_UNUSED_SALVAGE_LIMITS = SalvageLimits()
+
 
 # The read size verify_all() uses to read a member again for a spanning check.
 _VERIFY_ALL_CHUNK = 1 << 20
@@ -1136,7 +1139,7 @@ class BaseArchiveReader(ArchiveReader):
             requested=salvage_request.requested,
             enabled=salvage_request.requested and salvage_request.supported,
             # Salvage off: the state never searches, so its limits are never read.
-            limits=SalvageLimits() if limits is None else limits,
+            limits=_UNUSED_SALVAGE_LIMITS if limits is None else limits,
             collector=self._diagnostics_collector,
             archive_name=archive_name,
             format_name=format.display_name,
