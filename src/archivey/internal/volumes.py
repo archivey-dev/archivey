@@ -1673,7 +1673,10 @@ def _part_name(raw: object, item: Path | BinaryIO) -> PurePath | None:
 
     A path is its own name and an ``OpenFile`` has its remote path as archivey shows
     it: without credentials, and for HTTP(S) without the query that holds a URL's
-    signature. A caller's stream has no name to check.
+    signature. A caller's stream has no name to check. A URL that names its file
+    only in the query (``https://host/dl?file=x.zip.001``) keeps no part number
+    once the query is dropped, so a gap in a list of such URLs is not caught by
+    name: the query stays out because a signed URL keeps its secret there.
     """
     if isinstance(item, Path):
         return item
