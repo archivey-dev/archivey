@@ -432,9 +432,11 @@ class DiagnosticCollector:
         For code that emits from the middle of a state change it cannot unwind, such as
         a decompressor stream whose decoder reports a degraded seek index halfway
         through a read. Inside the block, an emit that would raise (a ``RAISE``
-        disposition, ``escalate_as``, or an ``Exception`` out of ``on_diagnostic``)
-        still counts, retains, logs and calls back, but hands the exception to the block
-        instead of raising it. :meth:`escalate_only` hands its raise over the same way.
+        disposition, ``escalate_as``, or an ``Exception`` out of a log handler or
+        ``on_diagnostic``) still counts, retains, logs and calls back, but hands the
+        exception to the block instead of raising it. After a log handler's exception
+        the callback is not called, and after either the emit stops there.
+        :meth:`escalate_only` hands its raise over the same way.
         The block calls the yielded function once its state is consistent and raises
         what it returns, the first exception held. A block raises once: an exception
         held after the first is dropped, the occurrence behind it having been evaluated
@@ -557,7 +559,10 @@ class DiagnosticCollector:
 
         ``checkpoint`` runs after delivery and before any raise this emit makes. An
         exception from it propagates in place of that raise; an exception from the
-        log handler or the callback comes first and propagates unchanged. An emit that
+        log handler or the callback comes first and propagates unchanged. Inside
+        :meth:`deferring_raises` that exception is held instead, and the emit returns
+        at once: no checkpoint, no raise of its own. Either way the raise the policy
+        asked for is recorded for a replay, which raises it at this emit. An emit that
         a replay repeats (:meth:`call_replaying`) does not run it: it repeats the
         first run's outcome without delivering. Inside :meth:`deferring_raises` its
         exception is not held: it propagates at once, while this emit's own raise
@@ -615,26 +620,33 @@ class DiagnosticCollector:
             if not ignored:
                 self._emitting_threads.add(thread_id)
 
+        # Only the raise this emit makes is part of what a replay repeats; one out of
+        # the logger or the callback, a KeyboardInterrupt included, is not. It is
+        # recorded however delivery ends, so a retried walk still stops here.
+        raised: BaseException | None = None
+        if escalate_as is not None:
+            msg = escalate_message if escalate_message is not None else message
+            kwargs = escalate_kwargs if escalate_kwargs is not None else {}
+            raised = escalate_as(msg, **kwargs)
+        elif raising:
+            raised = DiagnosticRaisedError(message, diagnostic=diagnostic)
+
         try:
             if not ignored:
-                self._deliver(diagnostic, log, thread_id)
+                try:
+                    held = self._deliver(diagnostic, log, thread_id)
+                except BaseException:
+                    _record_raise(replay, logged_at, raised)
+                    raise
+                if held:
+                    # A deferring block holds the log's or the callback's error; as
+                    # when it propagates, the rest of this emit does not run.
+                    _record_raise(replay, logged_at, raised)
+                    return diagnostic
             if checkpoint is not None:
                 checkpoint()
-            # Only the raise this emit makes is part of what a replay repeats; one out of
-            # the logger or the callback, a KeyboardInterrupt included, is not.
-            raised: BaseException | None = None
-            if escalate_as is not None:
-                msg = escalate_message if escalate_message is not None else message
-                kwargs = escalate_kwargs if escalate_kwargs is not None else {}
-                raised = escalate_as(msg, **kwargs)
-            elif raising:
-                raised = DiagnosticRaisedError(message, diagnostic=diagnostic)
             if raised is not None:
-                if replay is not None and logged_at is not None:
-                    # Recorded by index, for a replay to raise at the same emit.
-                    if replay.log.raised is None:
-                        replay.log.raised = {}
-                    replay.log.raised[logged_at] = raised
+                _record_raise(replay, logged_at, raised)
                 if not self._hold(thread_id, raised):
                     raise raised
         finally:
@@ -801,32 +813,37 @@ class DiagnosticCollector:
 
     def _deliver(
         self, diagnostic: Diagnostic, log: logging.Logger, thread_id: int
-    ) -> None:
-        """Log ``diagnostic`` and pass it to ``on_diagnostic``.
+    ) -> bool:
+        """Log ``diagnostic`` and pass it to ``on_diagnostic``. True when an error
+        was held.
 
-        An ``Exception`` out of the callback is held for an open
-        :meth:`deferring_raises` block, or raised.
+        An ``Exception`` out of a log handler or the callback is held for an open
+        :meth:`deferring_raises` block, or raised. After a log handler's error the
+        callback is not called, as when that error propagates.
         """
         code = diagnostic.code
         level = logging.INFO if code in _INFO_LOG_CODES else logging.WARNING
-        log.log(
-            level,
-            "%s",
-            diagnostic.message,
-            extra={
-                "diagnostic_code": code,
-                "diagnostic_occurrence_id": diagnostic.occurrence_id,
-            },
-            # The record names ``emit``, the collector's entry point, not this helper.
-            stacklevel=2,
-        )
-        if self._on_diagnostic is not None:
-            try:
+        try:
+            log.log(
+                level,
+                "%s",
+                diagnostic.message,
+                extra={
+                    "diagnostic_code": code,
+                    "diagnostic_occurrence_id": diagnostic.occurrence_id,
+                },
+                # The record names ``emit``, the collector's entry point, not this
+                # helper.
+                stacklevel=2,
+            )
+            if self._on_diagnostic is not None:
                 with user_callback():
                     self._on_diagnostic(diagnostic)
-            except Exception as exc:
-                if not self._hold(thread_id, exc):
-                    raise
+        except Exception as exc:
+            if not self._hold(thread_id, exc):
+                raise
+            return True
+        return False
 
     def escalate_only(
         self,
@@ -858,6 +875,9 @@ class DiagnosticCollector:
         validate_code_context(code, context)
         if code not in self._policy.raise_on:
             return
+        # As in ``emit``: inside ``member_ids_from`` the raise names the member as the
+        # outer listing numbers it.
+        context = self._shift_member_id(context)
         raised = DiagnosticRaisedError(
             message,
             diagnostic=Diagnostic(
@@ -869,6 +889,18 @@ class DiagnosticCollector:
         )
         if not self._hold(threading.get_ident(), raised):
             raise raised
+
+
+def _record_raise(
+    replay: _Replay | None, logged_at: int | None, raised: BaseException | None
+) -> None:
+    """Record ``raised`` at index ``logged_at`` of the replay log, for a replay to
+    raise at the same emit."""
+    if raised is None or replay is None or logged_at is None:
+        return
+    if replay.log.raised is None:
+        replay.log.raised = {}
+    replay.log.raised[logged_at] = raised
 
 
 def _attach_diagnostic(member: ArchiveMember, diagnostic: Diagnostic) -> None:
