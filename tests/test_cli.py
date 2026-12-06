@@ -492,23 +492,6 @@ def test_reserved_verbs(sample_zip: Path) -> None:
     assert main(["convert", str(sample_zip)]) == EXIT_USAGE
 
 
-def test_salvage_reserved(sample_zip: Path) -> None:
-    assert main(["list", str(sample_zip), "--salvage"]) == EXIT_USAGE
-    assert main(["--salvage", "list", str(sample_zip)]) == EXIT_USAGE
-    assert (
-        main(
-            [
-                "extract",
-                str(sample_zip),
-                "--salvage",
-                "-d",
-                str(sample_zip.parent / "o"),
-            ]
-        )
-        == EXIT_USAGE
-    )
-
-
 def test_top_level_errors_share_one_prefix(
     sample_zip: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -516,7 +499,7 @@ def test_top_level_errors_share_one_prefix(
     not_an_archive = tmp_path / "plain.bin"
     not_an_archive.write_bytes(b"not an archive at all\n" * 8)
     runs = {
-        "CliError": ["list", str(sample_zip), "--salvage"],
+        "CliError": ["list", "-"],
         "ArchiveyError": ["list", str(not_an_archive)],
         "OSError": ["list", str(tmp_path / "missing.zip")],
     }
