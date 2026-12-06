@@ -8,6 +8,9 @@ runs at every byte offset for a header with ``ustar`` magic, and the walk realig
 512 from a header that makes a member, for the chain it starts. Each member found there
 is flagged ``MEMBER_FOUND_BY_SCAN`` with the segment it is in and an offset that counts
 from the segment's first byte, and reads from that segment.
+
+The same walk runs over a multi-block ``.tar.xz``, from the next xz block that passes its
+check (PR 4's segment search), with a later segment's offset still treated as unknown.
 """
 
 from __future__ import annotations
@@ -1015,3 +1018,113 @@ def test_a_walk_started_over_does_not_count_the_streams_it_closed() -> None:
     again = _listing_started_over(data, **kwargs)
     assert again[0] == fresh[0]
     assert type(again[1]) is type(fresh[1])
+
+
+# -- the walk over xz segments ---------------------------------------------------------
+
+
+def _xz_damaged(*blocks: int, block: int = 100_000) -> tuple[bytes, list[int]]:
+    """The fixture tar as a multi-block xz stream (blocks of ``block`` decoded bytes),
+    with 64 bytes zeroed in the middle of each block named; and each block's decoded
+    start."""
+    from tests.test_salvage_segments_xz import _stream
+
+    blob, starts = _stream(_tar().raw, block=block)
+    out = bytearray(blob)
+    for index in blocks:
+        middle = (starts[index][0] + starts[index + 1][0]) // 2
+        out[middle : middle + 64] = bytes(64)
+    return bytes(out), [decoded for _, decoded in starts]
+
+
+def test_members_past_a_damaged_xz_block_are_listed() -> None:
+    data, starts = _xz_damaged(3)
+    seen: list[Diagnostic] = []
+    with _open(data, seen, salvage=True, format=ArchiveFormat.TAR_XZ) as reader:
+        report = reader.members_report()
+    names = [m.name for m in report.members]
+    assert isinstance(report.error, CorruptionError)
+    tar = _tar()
+    lost = [(starts[3], starts[4])]
+    expected = [n for n in tar.names if _readable(n, lost)]
+    assert set(expected) <= set(names)
+    later = [n for n in names if tar.offsets[n] > starts[4]]
+    assert later
+    # Each member past the damage is flagged as found by the search, in segment 2.
+    found = {c.member_name: c for c in _found(seen)}
+    for name in later:
+        assert found[name].segment == 2
+        assert found[name].decoded_offset_known is False
+
+
+def test_a_default_tar_xz_listing_does_not_locate_the_failed_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the salvage walk asks where the failed xz block starts: the default
+    # listing's redecode must not decode the candidate blocks alone to find it.
+    from archivey.internal.streams.codecs.xz_decoder import XzDecoder
+
+    settled: list[object] = []
+    original = XzDecoder._settle
+
+    def counting(self: XzDecoder, unit: object) -> object:
+        settled.append(unit)
+        return original(self, unit)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(XzDecoder, "_settle", counting)
+    data, _ = _xz_damaged(3)
+    with _open(data, format=ArchiveFormat.TAR_XZ) as reader:
+        report = reader.members_report()
+    assert isinstance(report.error, CorruptionError)
+    names = [m.name for m in report.members]
+    assert names == _tar().names[: len(names)]
+    assert names
+    assert settled == []
+
+
+def test_a_later_xz_segment_member_reads_from_its_segment() -> None:
+    data, starts = _xz_damaged(3)
+    tar = _tar()
+    later = next(
+        n
+        for n in tar.names
+        if tar.offsets[n] > starts[4] and _readable(n, [(starts[3], starts[4])])
+    )
+    with _open(data, salvage=True, format=ArchiveFormat.TAR_XZ) as reader:
+        reader.members_report()
+        assert reader.read(later) == tar.contents[later]
+
+
+def test_an_intact_tar_xz_lists_the_same_in_salvage_mode() -> None:
+    data, _starts = _xz_damaged()
+    plain = _listing(data, format=ArchiveFormat.TAR_XZ)
+    salvaged = _listing(data, salvage=True, format=ArchiveFormat.TAR_XZ)
+    assert plain == salvaged == (_tar().names, None)
+
+
+def test_the_walk_crosses_every_damaged_xz_block() -> None:
+    # Small blocks, every other one damaged: where the stream decodes the damaged
+    # block again to hand back the bytes before the error, the decoder it ends with
+    # is not the one that raised. The failed block must still be known, or the walk
+    # stops there with no record of why.
+    from tests.test_salvage_segments_xz import _stream
+
+    rng = random.Random(11)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for index in range(800):
+            data = bytes(rng.getrandbits(8) for _ in range(3000))
+            info = tarfile.TarInfo(f"m{index:03d}.bin")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    blob, starts = _stream(buf.getvalue(), block=7000)
+    out = bytearray(blob)
+    for index in range(1, len(starts) - 1, 2):
+        middle = (starts[index][0] + starts[index + 1][0]) // 2
+        out[middle : middle + 16] = bytes(16)
+    seen: list[Diagnostic] = []
+    with _open(bytes(out), seen, salvage=True, format=ArchiveFormat.TAR_XZ) as reader:
+        names = [m.name for m in reader.members_report().members]
+    assert names[-1] == "m799.bin"
+    assert not any(r.reason == "search_limit" for r in _regions(seen))
+    assert len(names) == 577

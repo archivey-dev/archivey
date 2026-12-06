@@ -60,7 +60,9 @@ sizes, data), and its diagnostics a subset.
 
 PR 2 builds the TAR walk over bzip2's segments. The rules that need a codec bzip2 is
 not (a known or hinted offset, a layer that is not count-exact) and the CPIO and ar
-walks come in PR 2b, with a codec to test them on.
+walks come in PR 2b, with a codec to test them on. After xz's segments (PR 4) merged,
+the TAR walk takes them too (`segment_codec`), with every later segment's offset still
+treated as unknown until PR 2b.
 
 - [x] 2.1 TAR: move to the next segment on codec damage, where `_salvage_next` now ends
   the search (`SegmentedStream`: one offset space, each later segment from an origin
