@@ -1,5 +1,5 @@
 """TAR in salvage mode (``ArchiveyConfig(salvage=...)``,
-``openspec/changes/salvage-mode`` design decisions 4, 5, 6 and 9).
+``openspec/changes/archive/2026-12-06-salvage-mode`` design decisions 4, 5, 6 and 9).
 
 Where the default walk ends on damage, the walk searches forward one 512-byte block at
 a time for a header whose checksum passes and whose magic is ``ustar``. It lists each
