@@ -413,6 +413,7 @@ class UnverifiedPasswordReadWatch(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         start = self._watch_pos
         try:
             data = super().read(n)
@@ -443,6 +444,7 @@ class UnverifiedPasswordReadWatch(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         try:
             position = super().seek(offset, whence)
         except BaseException:

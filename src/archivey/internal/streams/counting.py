@@ -65,12 +65,14 @@ class CountingReader(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         data = read_blocking(self._inner, n)
         self._bytes_read += len(data)
         return data
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
+        self._checkClosed()
         n = try_readinto(self._inner, b)
         if n is None:
             # No usable inner readinto (missing, or advertised and refused): fill from
@@ -99,12 +101,14 @@ class OutputCountingStream(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         data = read_blocking(self._inner, n)
         self._counter.add(len(data))
         return data
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
+        self._checkClosed()
         n = try_readinto(self._inner, b)
         if n is None:
             # Same fallback as CountingReader: self.read() already counts.
@@ -137,6 +141,7 @@ class SeekCountingStream(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = 0, /) -> int:
+        self._checkClosed()
         self._counter.record()
         return self._inner.seek(offset, whence)
 
