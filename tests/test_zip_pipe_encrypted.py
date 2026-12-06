@@ -33,6 +33,7 @@ from archivey.exceptions import (
     raw_message_of,
 )
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
+from archivey.types import Verification
 from tests.conftest import importorskip, requires
 from tests.streams_util import NonSeekableBytesIO, open_mode
 from tests.zip_descriptors import without_descriptor_signatures
@@ -1675,3 +1676,110 @@ def test_a_special_entry_with_a_crc_lists_as_from_a_file(password: object) -> No
     assert expected == [("fifo", archivey.MemberType.OTHER, {})]
     with NonSeekableBytesIO(bytes(raw)) as pipe:
         assert listed(pipe, pipe=True) == expected
+
+
+@pytest.mark.parametrize("tamper", [False, True], ids=["intact", "tampered"])
+def test_a_sized_aes_codec_member_gets_its_hmac_verdict_at_its_end(
+    tamper: bool,
+) -> None:
+    """A codec reads ahead: here it takes the whole ciphertext to answer the first
+    read. The HMAC verdict still comes from the read that completes the member, as
+    from a file (ADR 0014): the first read returns bytes. (With several passwords,
+    the confirm checks the HMAC of data this short before the first read, as from a
+    file.)"""
+    importorskip("cryptography")
+    payload = b"data-" * 8192
+    from tests.zip_aes_fixture import build_aes_zip
+
+    data = build_aes_zip(
+        [(b"a.txt", payload)],
+        password=_PASSWORD,
+        method=8,
+        tamper_hmac=tamper,
+    )
+    with archivey.open_archive(
+        NonSeekableBytesIO(data), pipe=True, password=_PASSWORD
+    ) as reader:
+        for _member, stream in reader.stream_members():
+            assert stream is not None
+            assert stream.read(1) == payload[:1]
+            if tamper:
+                with pytest.raises(CorruptionError, match="HMAC mismatch"):
+                    stream.read()
+            else:
+                assert stream.read() == payload[1:]
+        if not tamper:
+            # The HMAC matched: the member is checksum-verified, as from a file.
+            (report,) = reader.members_report().members
+            assert report.verified is Verification.CHECKSUM
+
+
+def _cut_deflate(payload: bytes) -> bytes:
+    # A raw deflate stream missing its last 20 bytes, cut before encryption: the
+    # ciphertext and its MAC are whole.
+    return zlib.compress(payload)[2:-4][:-20]
+
+
+@pytest.mark.parametrize(
+    "password", [_PASSWORD, [b"not the password", _PASSWORD]], ids=["one", "list"]
+)
+def test_an_aes_hmac_mismatch_wins_over_the_codec_ending_in_an_error(
+    password: object,
+) -> None:
+    """A codec that raises before the member's end (a deflate stream cut short inside
+    a whole ciphertext) still gets the HMAC verdict first, as from a file."""
+    importorskip("cryptography")
+    from tests.zip_aes_fixture import build_aes_zip
+
+    data = build_aes_zip(
+        [(b"a.txt", b"data-" * 8192)],
+        password=_PASSWORD,
+        method=8,
+        encode=_cut_deflate,
+        tamper_hmac=True,
+    )
+    expected = _file_read(data, password)
+    assert expected["a.txt"][0] is CorruptionError  # type: ignore[index]
+    assert _pipe_read(data, password) == expected
+
+
+@pytest.mark.parametrize("vendor_version", [1, 2], ids=["AE-1", "AE-2"])
+def test_a_tampered_aes_member_drained_to_its_reparse_prefix_is_not_verified(
+    vendor_version: int,
+) -> None:
+    """A sized AES codec member over the link-target cap whose data is a reparse
+    buffer ending exactly at the data's end: the pass's drain decodes that prefix,
+    which reaches the declared size with no read past it. The HMAC is still checked
+    before the member counts as verified, so a tampered one is not, as from a file."""
+    importorskip("cryptography")
+    from tests.zip_aes_fixture import build_aes_zip
+
+    body = 4991
+    payload = struct.pack("<IHH", 0xA000000C, body, 0) + b"x" * body + b"y"
+    data = build_aes_zip(
+        [(b"a.lnk", payload), (b"b.txt", b"hello")],
+        password=_PASSWORD,
+        method=8,
+        tamper_hmac=True,
+        vendor_version=vendor_version,
+    )
+
+    def verified(source: object, *, pipe: bool) -> object:
+        with archivey.open_archive(
+            source,  # type: ignore[arg-type]
+            pipe=pipe,
+            password=_PASSWORD,
+        ) as reader:
+            with reader.stream_members() as members:
+                for member, stream in members:
+                    if member.name == "a.lnk":
+                        assert stream is not None
+                        stream.read(1)
+            (report,) = [
+                m for m in reader.members_report().members if m.name == "a.lnk"
+            ]
+            return report.verified
+
+    expected = verified(io.BytesIO(data), pipe=False)
+    assert expected is Verification.NONE
+    assert verified(NonSeekableBytesIO(data), pipe=True) == expected

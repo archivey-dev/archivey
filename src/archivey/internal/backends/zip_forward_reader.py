@@ -45,6 +45,8 @@ from archivey.internal.backends.zip_aes import (
     _HMAC_LEN,
     FORWARD_READ,
     ZIP_WRONG_PASSWORD_MSG,
+    WinZipAesCodecEnd,
+    WinZipAesDecryptStream,
     WinZipAesForwardStream,
     WinZipAesInfo,
     local_first,
@@ -796,7 +798,23 @@ class _PassData:
         )
         self._unconfirmed = loc.aes is None
         self._check = "weak_open_check"
-        return decode(decrypted)
+        return self._decode_stage(decrypted, decode)
+
+    def _decode_stage(
+        self, stage: BinaryIO, decode: Callable[[BinaryIO], BinaryIO]
+    ) -> BinaryIO:
+        """``decode`` over the decrypt ``stage`` this member's read opened.
+
+        A sized WinZip AES stage under a codec leaves its HMAC to the member's end,
+        as from a file (:class:`WinZipAesCodecEnd`): the codec reads ahead, and can
+        take the whole ciphertext to answer the first read. The verdict is deferred
+        before the codec opens, which can read the start of the data. A bit-3 one's
+        is checked once the descriptor says where the data ended (``_finish``).
+        """
+        if not isinstance(stage, WinZipAesDecryptStream) or self._method() == 0:
+            return decode(stage)
+        stage.defer_verdict()
+        return WinZipAesCodecEnd(decode(stage), stage)
 
     def _stage(
         self,
@@ -942,7 +960,7 @@ class _PassData:
         )
         self._check = None if confirmed else "confirm_budget_exhausted"
         self._replay = _Replay(spool, raw)
-        return decode(self._stage(loc, self._replay, password))
+        return self._decode_stage(self._stage(loc, self._replay, password), decode)
 
     def _ends_in(self, spool: bytes, raw: BinaryIO) -> bool:
         """Whether the member's data ended inside ``spool``, read from ``raw``."""
@@ -1287,21 +1305,47 @@ class _PassData:
         """
         self.done = True
         self._checked = True
+        mac_error = self._authenticate_sized_stage()
         self._close_decoder()
         try:
-            return self._check_end(raise_mismatch=raise_mismatch)
+            return self._check_end(raise_mismatch=raise_mismatch, mac_error=mac_error)
         finally:
             # Only after ``_check_end``: a bit-3 WinZip AES member's stage checks
             # its code there (``authenticate_end``), so it must still be open.
             self._close_stage()
 
-    def _check_end(self, *, raise_mismatch: bool) -> CorruptionError | None:
+    def _authenticate_sized_stage(self) -> CorruptionError | None:
+        """Check a sized WinZip AES stage's HMAC once its data reached the declared
+        size, before the decoder closes it; returns the mismatch.
+
+        Under a codec the stage leaves its HMAC to a read that finds the data's end
+        (``WinZipAesCodecEnd``), and not every pass makes one: the drain stops once
+        the reparse prefix it keeps is in, which can be exactly the declared size.
+        A stage already checked returns at once, or raises its mismatch again.
+        """
+        stage = self._aes_stage
+        if (
+            not isinstance(stage, WinZipAesDecryptStream)
+            or self._deferred()
+            or self._size < self.entry.header.file_size
+        ):
+            return None
+        try:
+            stage.authenticate()
+        except CorruptionError as exc:
+            return exc
+        return None
+
+    def _check_end(
+        self, *, raise_mismatch: bool, mac_error: CorruptionError | None = None
+    ) -> CorruptionError | None:
         """``_finish``'s settling and checks, between closing the decoder and its
-        decrypt stage."""
+        decrypt stage. ``mac_error``: a sized AES stage's HMAC mismatch
+        (``_authenticate_sized_stage``)."""
         header = self.entry.header
         data = self._data
         member = self.member
-        error: CorruptionError | None = None
+        error: CorruptionError | None = mac_error
         if self._deferred():
             if self._method() == 0:
                 descriptor = data.settle()
