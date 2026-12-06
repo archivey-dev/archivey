@@ -355,7 +355,8 @@ the deduplication bookkeeping itself lives with the emitter, which is what knows
 **An operation that cannot unwind raises once, when it can.** A stream operation that
 emits from inside a decode or an index scan (a read, seek or size query on a
 decompressing stream) SHALL hold what an emit or an escalation-only evaluation would
-raise, a callback's exception included, and raise the first error it held once its own
+raise, a callback's or a logging handler's exception included, and raise the first
+error it held once its own
 state is consistent. Each occurrence is still evaluated and delivered as above. The
 operation raises at most once: a later occurrence in the same operation that would also
 raise is evaluated, and delivered if it is recorded, but not raised. The next operation

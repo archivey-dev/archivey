@@ -40,7 +40,7 @@ def _compile(
             predicates.append(match_glob(pattern, with_contents=True))
         except ArchiveyUsageError as exc:
             # match_glob's own reason, so the message names only what is wrong here.
-            reason = exc.message.removeprefix("match_glob(): ")
+            reason = exc.raw_message.removeprefix("match_glob(): ")
             raise CliError(
                 f"invalid member pattern: {reason}", code=EXIT_USAGE
             ) from None

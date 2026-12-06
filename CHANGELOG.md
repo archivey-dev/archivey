@@ -207,6 +207,13 @@ line. How to write the entry: see
 - **Breaking:** `ArchiveyConfig.rar_allow_glob_member_concatenation`, deprecated with no
   effect in 0.4.0. Passing it raises `TypeError`; drop the argument.
 
+### Security
+
+- `archivey` (the command): when a URL argument failed while fsspec was still setting it
+  up, an error message that repeated the URL in another spelling (`%2F` decoded) could
+  print its signed query (`?sig=…`) on stderr. Setup errors are now named and redacted
+  like errors during reading.
+
 ## [0.5.1] - 2026-11-20
 
 A patch release with fixes for reading archives from a URL.
