@@ -421,12 +421,85 @@ def _method_ast(function: object) -> ast.FunctionDef:
     return tree
 
 
+def _passes_to_super(method: ast.FunctionDef) -> bool:
+    """Whether ``method`` passes its closed check on to ``super()``: its first
+    statement (after a docstring) calls the same method there."""
+    body = method.body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+    ):
+        body = body[1:]
+    if not body:
+        return False
+    first = body[0]
+    value = (
+        first.value if isinstance(first, (ast.Expr, ast.Return, ast.Assign)) else None
+    )
+    return _is_super_call(value, method.name)
+
+
+def _unchecked_io_methods(
+    cls: type, *, left_to_matrix: Callable[[type], bool]
+) -> set[str]:
+    """The I/O methods of ``cls`` that can serve a closed stream: each name in
+    ``_IO_METHODS`` is followed along ``cls.__mro__``, through every ``super()`` pass,
+    until a method that checks ``closed`` itself or a class ``left_to_matrix``."""
+    missing = set()
+    for name in _IO_METHODS:
+        for base in cls.__mro__:
+            if name not in vars(base):
+                continue
+            if left_to_matrix(base):
+                break
+            method = _method_ast(vars(base)[name])
+            if not _checks_closed_first(method):
+                missing.add(f"{base.__qualname__}.{name}")
+                break
+            if not _passes_to_super(method):
+                break
+    return missing
+
+
+class _MixinWithoutCheck:
+    def read(self, n: int = -1, /) -> bytes:
+        return b""
+
+
+def test_the_closed_first_walk_follows_super_into_a_mixin() -> None:
+    from archivey.internal.streams.streamtools.base import (
+        DelegatingStream,
+        ReadOnlyIOStream,
+    )
+
+    class _PassesOn(_MixinWithoutCheck, DelegatingStream):
+        def read(self, n: int = -1, /) -> bytes:
+            return super().read(n)
+
+    class _Checks(_MixinWithoutCheck, DelegatingStream):
+        def read(self, n: int = -1, /) -> bytes:
+            self._checkClosed()
+            return super().read(n)
+
+    def left_to_matrix(base: type) -> bool:
+        return base in {ReadOnlyIOStream, DelegatingStream} or base.__module__ in {
+            "io",
+            "_io",
+        }
+
+    assert _unchecked_io_methods(_PassesOn, left_to_matrix=left_to_matrix) == {
+        "_MixinWithoutCheck.read"
+    }
+    assert _unchecked_io_methods(_Checks, left_to_matrix=left_to_matrix) == set()
+
+
 def test_a_stream_not_built_here_checks_closed_first() -> None:
     """The closed rule for the classes the matrix cannot build, read from source: each
     ``read``, ``readinto``, ``readall``, ``seek`` and ``tell`` such a class has, its own
-    or inherited (from a mixin too), refuses a closed stream before anything else, as
-    the built ones are shown to. The shared bases' own methods are left to the matrix,
-    which builds them."""
+    or inherited (from a mixin too, and through ``super()``), refuses a closed stream
+    before anything else, as the built ones are shown to. The shared bases' own
+    methods are left to the matrix, which builds them."""
     _import_all_archivey_modules()
     from archivey.internal.streams.streamtools.base import (
         DelegatingStream,
@@ -434,20 +507,12 @@ def test_a_stream_not_built_here_checks_closed_first() -> None:
     )
 
     shared_bases = {ReadOnlyIOStream, DelegatingStream}
+
+    def left_to_matrix(base: type) -> bool:
+        return base in shared_bases or not base.__module__.startswith("archivey")
+
     missing = set()
     for cls in _readonly_stream_subclasses():
-        if cls.__qualname__ not in _NOT_BUILT:
-            continue
-        for name in _IO_METHODS:
-            owner = next((base for base in cls.__mro__ if name in vars(base)), None)
-            if (
-                owner is None
-                or owner in shared_bases
-                or owner.__module__ in {"io", "_io"}
-            ):
-                continue
-            if owner is object or not owner.__module__.startswith("archivey"):
-                continue
-            if not _checks_closed_first(_method_ast(vars(owner)[name])):
-                missing.add(f"{owner.__qualname__}.{name}")
+        if cls.__qualname__ in _NOT_BUILT:
+            missing |= _unchecked_io_methods(cls, left_to_matrix=left_to_matrix)
     assert not missing, f"start each with self._checkClosed(): {sorted(missing)}"
