@@ -17,7 +17,7 @@ start header is zero and no end header was found.
 An archive opened this way SHALL emit `ARCHIVE_STRUCTURE_INCONSISTENT` once at open
 (`diagnostics`, "7z start-header repair is reported"), and its pass SHALL NOT end in an
 error. Every other start header that fails its CRC SHALL raise as it does today when
-`salvage=False`.
+salvage off.
 
 #### Scenario: zeroed start header
 
@@ -29,11 +29,11 @@ error. Every other start header that fails its CRC SHALL raise as it does today 
 | Zeroed, one non-zero byte appended | `CorruptionError` |
 | Zeroed, 16 zero bytes appended | `CorruptionError` (bytes after `kEnd`), as 7-Zip reports a headers error |
 | Zeroed, under `DiagnosticPolicy.STRICT` | `DiagnosticRaisedError` at open |
-| Only `StartHeaderCRC` damaged, `salvage=False` | `CorruptionError`, as today and as 7-Zip |
+| Only `StartHeaderCRC` damaged, salvage off | `CorruptionError`, as today and as 7-Zip |
 
 ### Requirement: Salvage repairs a damaged 7z start header or end header
 
-With `salvage=True`, when the start header fails its CRC and the default rule above does
+In salvage mode, when the start header fails its CRC and the default rule above does
 not open the archive, the reader SHALL try, in order, and use the first that passes:
 
 | Rule | Candidate | Accepted when |
@@ -67,12 +67,12 @@ that repaired the header.
 | Offset and size both damaged | R3 by the marker pair |
 | Bytes 8–31 zero, 16 zero bytes appended | R4; every member, flagged |
 | Next header fails its CRC, its encoded header decodes and passes its folder CRC | Members from it, `method="header_repair"` |
-| Any of these with `salvage=False` | As today |
+| Any of these with salvage off | As today |
 | `max_search_bytes=0`, two offset bytes damaged | No member; `ARCHIVE_REGION_SKIPPED(reason="search_limit")`; the error names the limit |
 
 ### Requirement: Salvage lists a 7z without a usable header as streams
 
-With `salvage=True`, when no next header is usable, the reader SHALL walk the packed
+In salvage mode, when no next header is usable, the reader SHALL walk the packed
 area from offset 32 to the next header's start (when the start header passes or was
 repaired and that start is in the source) or to the end of the source:
 
@@ -124,12 +124,12 @@ default raises at open.
 | AES-encrypted folders, cut | No member; one `ARCHIVE_REGION_SKIPPED` |
 | BCJ2 folder, cut | The main stream as a content member; then a search |
 | 4 KiB zeroed inside a non-solid archive, then cut | Members before the zeros; the next stream found by the search; one `ARCHIVE_REGION_SKIPPED` |
-| Any of these, `salvage=False` | As today |
+| Any of these, salvage off | As today |
 | Content member under `DiagnosticPolicy.STRICT` | Listed; the pass ends in the default's error |
 
 ### Requirement: Salvage opens a 7z whose start is lost
 
-With `salvage=True`, when detection finds no format and `format="7z"` or the source's
+In salvage mode, when detection finds no format and `format="7z"` or the source's
 extension picks 7z, the reader SHALL search the last 1 MiB as R4 does for an end header.
 When one is found, the count of lost bytes SHALL be
 `32 + (end of the last packed stream, as the header gives it) − (the header's found offset)`,

@@ -1123,13 +1123,20 @@ class BaseArchiveReader(ArchiveReader):
         # caps. A repeat reader (an inner archive built again to reach member data)
         # salvages as the first one did and records nothing: the first one did.
         salvage_request = take_salvage_request()
+        # The two openers (``open_archive`` and ``ReaderContext.open_nested``) ask
+        # for salvage only under a config whose ``salvage`` holds the limits: a
+        # nested reader's config is its parent's.
+        limits = self._config.salvage
+        if salvage_request.requested and limits is None:
+            raise AssertionError(
+                "a reader was asked to salvage under a config with salvage=None"
+            )
         state_cls = QuietSalvageState if salvage_request.repeat else SalvageState
         self._salvage_mode = state_cls(
             requested=salvage_request.requested,
             enabled=salvage_request.requested and salvage_request.supported,
-            # ``None`` only with salvage off, where nothing reads the limits: a
-            # nested reader's config is its parent's.
-            limits=self._config.salvage or SalvageLimits(),
+            # Salvage off: the state never searches, so its limits are never read.
+            limits=SalvageLimits() if limits is None else limits,
             collector=self._diagnostics_collector,
             archive_name=archive_name,
             format_name=format.display_name,

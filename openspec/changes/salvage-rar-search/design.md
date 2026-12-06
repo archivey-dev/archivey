@@ -1,5 +1,9 @@
 # Design — salvage, step 4: RAR header search
 
+> **2026-11-28:** the `salvage=` keyword this design names folded into
+> `ArchiveyConfig(salvage=SalvageLimits())` (`None` is off); see the salvage-mode
+> design, "The switch moved into the config". The delta specs use the config field.
+
 This is step 4 of the
 [salvage design](../../../dev-docs/investigations/salvage-design.md) (§11). It builds on
 two changes:

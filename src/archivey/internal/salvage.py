@@ -98,12 +98,13 @@ def requesting_salvage(
 ) -> Generator[None]:
     """Let the next reader built on this thread take this salvage request.
 
-    ``open_archive`` wraps the backend's ``open_read`` in it with the caller's
-    ``salvage=``, and ``ReaderContext.open_nested`` wraps the inner reader's build
-    with the outer reader's request, so an archive archivey opens inside another
-    salvages when the outer one was asked to. The first reader built in the block
-    takes the request (:func:`take_salvage_request`); one a password provider or a
-    diagnostic callback opens later in the same open does not. ``lost_start`` is
+    ``open_archive`` wraps the backend's ``open_read`` in it with whether the effective
+    config turns salvage on (``ArchiveyConfig.salvage``), and
+    ``ReaderContext.open_nested`` wraps the inner reader's build with the outer reader's
+    request, so an archive archivey opens inside another salvages when the outer one was
+    asked to. The first reader built in the block takes the request
+    (:func:`take_salvage_request`); one a password provider or a diagnostic callback
+    opens later in the same open does not. ``lost_start`` is
     :attr:`SalvageRequest.lost_start`; it counts only with ``requested``. ``repeat``
     marks a reader that reads again what an earlier one reported
     (:class:`SalvageRequest`).

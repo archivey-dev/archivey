@@ -2374,7 +2374,8 @@ member for a name whose mask selects other members.
 
 `ArchiveyConfig` SHALL take `salvage: SalvageLimits | None = None`; a `SalvageLimits`
 turns salvage mode on under its caps, and `None` leaves it off, where nothing SHALL
-change. `open_archive()` SHALL have no `salvage` keyword. A reader opened with
+change. `open_archive()` SHALL have no `salvage` keyword, and `open_stream()` SHALL
+not read the field. A reader opened with
 `parent=` and no `config=` SHALL salvage as its parent's config says.
 
 `open_archive(streaming=True)` or `pipe=True` with a config that turns salvage on and
