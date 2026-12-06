@@ -1211,3 +1211,45 @@ class TestCheckReadSize:
             check(bad)
         if CPYTHON:  # PyPy words it differently
             assert str(excinfo.value) == str(expected.value)
+
+
+def test_borrowing_wrappers_refuse_io_after_close() -> None:
+    """Closing leaves the borrowed source open but closes the wrapper itself."""
+    from archivey.internal.streams.streamtools.binaryio import (
+        BinaryIOWrapper,
+        OneReadEachStream,
+    )
+
+    class _PartialRaw:
+        def __init__(self) -> None:
+            self._b = io.BytesIO(b"abcdef")
+
+        def read(self, n: int = -1) -> bytes:
+            return self._b.read(n)
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            return self._b.seek(offset, whence)
+
+        def tell(self) -> int:
+            return self._b.tell()
+
+        def seekable(self) -> bool:
+            return True
+
+    wrapper = BinaryIOWrapper(_PartialRaw())
+    wrapper.close()
+    for call in (lambda: wrapper.read(1), lambda: wrapper.seek(0), wrapper.tell):
+        with pytest.raises(ValueError, match="closed"):
+            call()
+    with pytest.raises(ValueError, match="closed"):
+        wrapper.readinto(bytearray(1))
+
+    source = io.BytesIO(b"abcdef")
+    one = OneReadEachStream(source)
+    one.close()
+    assert not source.closed
+    for call in (lambda: one.read(1), lambda: one.read1(1)):
+        with pytest.raises(ValueError, match="closed"):
+            call()
+    with pytest.raises(ValueError, match="closed"):
+        one.readinto(bytearray(1))

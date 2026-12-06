@@ -288,3 +288,19 @@ def test_a_seek_from_the_end_that_does_not_move_ends_the_run(tmp_path: Path) -> 
         stream.seek(0)
         stream.read()
         assert stream.verified is Verification.CHECKSUM
+
+
+def test_a_closed_verifying_stream_refuses_io() -> None:
+    """Reads that the verifier could answer without its inner still raise."""
+    stream = VerifyingStream(io.BytesIO(b"hello"), {}, expected_size=5)
+    assert stream.read(5) == b"hello"
+    stream.close()
+    assert stream.closed
+    for call in (
+        lambda: stream.read(1),
+        lambda: stream.read(0),
+        lambda: stream.seek(0),
+        stream.tell,
+    ):
+        with pytest.raises(ValueError, match="closed"):
+            call()
