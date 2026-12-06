@@ -765,8 +765,8 @@ def source_byte_size(source: object) -> int | None:
     outer = source
     peeled = _peel_passthrough(source)
     metadata_source = underlying_stream(source)
-    size = getattr(metadata_source, "size", None)
-    if isinstance(size, int) and not isinstance(size, bool):
+    size = _plain_int(getattr(metadata_source, "size", None))
+    if size is not None:
         return size
     try_get_size = getattr(metadata_source, "try_get_size", None)
     if callable(try_get_size):
@@ -791,7 +791,7 @@ def source_byte_size(source: object) -> int | None:
             seek(pos)
         except OSError:
             return None
-        return end if isinstance(end, int) else None
+        return _plain_int(end)
     return None
 
 

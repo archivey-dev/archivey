@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable
+from typing import IO
 
 import pytest
 
@@ -1333,3 +1334,35 @@ def test_ask_resume_offset_takes_no_bool() -> None:
 
     assert ask_resume_offset(_AnswersOffset(True), 10) is None
     assert ask_resume_offset(_AnswersOffset(4), 10) == 4
+
+
+class _SeekEndAnswersBool(io.RawIOBase):
+    """A pass-through over a real file whose ``seek`` answers ``True``."""
+
+    peel_for_source_size = True
+
+    def __init__(self, inner: IO[bytes]) -> None:
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._inner.tell()
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        self._inner.seek(offset, whence)
+        return True  # type: ignore[return-value]
+
+
+def test_source_byte_size_takes_no_bool_from_seek_end() -> None:
+    import tempfile
+
+    from archivey.internal.streams.streamtools.binaryio import source_byte_size
+
+    with tempfile.TemporaryFile() as handle:
+        handle.write(b"abc")
+        assert source_byte_size(_SeekEndAnswersBool(handle)) is None  # type: ignore[arg-type]
