@@ -6,8 +6,9 @@ appends what it prints to ``$GITHUB_OUTPUT``: ``prompt`` (the filled-in
 `.github/review-loop-prompt.md`), and ``round`` and ``final`` for the round it is.
 Stdlib only.
 
-Reads ``PR``, ``GITHUB_REPOSITORY``, ``ROUND`` (the gate's round), ``MAX_ROUNDS`` and
-``PASS`` from the environment. ``PASS=opus`` is the pull request's Opus round
+Reads ``PR``, ``GITHUB_REPOSITORY``, ``ROUND`` (the gate's round), ``MAX_ROUNDS``,
+``HEAD_SHA`` (the commit the round checked out and records) and ``PASS`` from the
+environment. ``PASS=opus`` is the pull request's Opus round
 (`OPUS_PASS_TIERS` in the gate); anything else is an ordinary round.
 """
 
@@ -49,6 +50,7 @@ def render(env: dict[str, str]) -> tuple[str, int, bool]:
         "REPOSITORY": env["GITHUB_REPOSITORY"],
         "ROUND": str(rnd),
         "MAX_ROUNDS": str(max_rounds),
+        "HEAD_SHA": env["HEAD_SHA"],
         "PASS": OPUS_LATE if env.get("PASS") == "opus" and rnd > 1 else "",
     }
     for name, value in values.items():
