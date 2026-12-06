@@ -75,6 +75,14 @@ def _engine(stream: object) -> DecompressorStream | None:
     return None
 
 
+def _keep_failed_units(stream: object) -> None:
+    """Have the :class:`DecompressorStream` under ``stream`` keep the unit that failed
+    across a decoder swap, which :meth:`SegmentedStream.failed_bit` asks for."""
+    engine = _engine(stream)
+    if engine is not None:
+        engine.keep_failed_units()
+
+
 def _caused_by(exc: BaseException, cause: BaseException) -> bool:
     """Whether ``exc`` is ``cause``, or carries it as its cause or context."""
     seen: BaseException | None = exc
@@ -154,6 +162,7 @@ class SegmentedStream(ReadOnlyIOStream):
         self._failure: tuple[int, BaseException] | None = None
         # Each failed segment's ``failed_bit``, taken when its decode raised.
         self._failed_bits: dict[int, int | None] = {}
+        _keep_failed_units(first)
         # Present only when segment 1 keeps checked spans; each later segment adds
         # its own.
         first_spans = find_checked_spans(first)
@@ -194,6 +203,7 @@ class SegmentedStream(ReadOnlyIOStream):
         if segment.number > max_segments():
             raise AssertionError(f"segment {segment.number} is past the offsets")
         origin = self.origin(segment.number)
+        _keep_failed_units(stream)
         self._streams.append(stream)
         self._segments.append(segment)
         self._reached.append(0)
