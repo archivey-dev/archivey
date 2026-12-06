@@ -1311,3 +1311,25 @@ def test_ask_cheap_size_prefers_the_method_over_the_attribute() -> None:
     both.size = 5  # type: ignore[attr-defined]
     # A method that answers "unknown" wins: the attribute may be stale.
     assert ask_cheap_size(both) is None
+
+
+def test_source_byte_size_takes_no_bool_from_try_get_size() -> None:
+    from archivey.internal.streams.streamtools.binaryio import source_byte_size
+
+    assert source_byte_size(_AnswersSize(True)) is None  # type: ignore[arg-type]
+    assert source_byte_size(_AnswersSize(7)) == 7  # type: ignore[arg-type]
+
+
+class _AnswersOffset:
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+
+    def nearest_resume_offset(self, _target: int) -> object:
+        return self.answer
+
+
+def test_ask_resume_offset_takes_no_bool() -> None:
+    from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
+
+    assert ask_resume_offset(_AnswersOffset(True), 10) is None
+    assert ask_resume_offset(_AnswersOffset(4), 10) == 4

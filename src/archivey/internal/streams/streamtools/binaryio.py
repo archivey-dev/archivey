@@ -61,7 +61,8 @@ def ask_resume_offset(inner: object | None, target: int) -> int | None:
     """Ask ``inner`` for the decompressed offset a seek to ``target`` would resume from.
 
     Named ``ask_`` so this is a query of the inner, not a forward (SEEK_CUR) seek.
-    ``None`` means the inner cannot answer (no method, or a non-int result), which
+    ``None`` means the inner cannot answer (no method, or a result that is not a
+    plain ``int``; a ``bool`` is not an offset), which
     the caller treats as "no cost signal" rather than "free".
 
     The method name ``nearest_resume_offset`` is archivey-specific; this helper
@@ -72,8 +73,7 @@ def ask_resume_offset(inner: object | None, target: int) -> int | None:
     ask = getattr(inner, "nearest_resume_offset", None)
     if ask is None:
         return None
-    offset = ask(target)
-    return offset if isinstance(offset, int) else None
+    return _plain_int(ask(target))
 
 
 def ask_cheap_size(inner: object | None) -> int | None:
@@ -89,9 +89,16 @@ def ask_cheap_size(inner: object | None) -> int | None:
     if inner is None:
         return None
     try_get_size = getattr(inner, "try_get_size", None)
-    result = try_get_size() if callable(try_get_size) else getattr(inner, "size", None)
-    if isinstance(result, int) and not isinstance(result, bool):
-        return result
+    return _plain_int(
+        try_get_size() if callable(try_get_size) else getattr(inner, "size", None)
+    )
+
+
+def _plain_int(value: object) -> int | None:
+    """``value`` if it is an ``int`` and not a ``bool``, else ``None``: the answer
+    the size and offset probes take from a layer below."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
     return None
 
 
@@ -764,7 +771,7 @@ def source_byte_size(source: object) -> int | None:
     try_get_size = getattr(metadata_source, "try_get_size", None)
     if callable(try_get_size):
         result = try_get_size()
-        return result if isinstance(result, int) else None
+        return _plain_int(result)
     if not is_seekable(outer):
         return None
     metadata_end = _metadata_end_size(peeled)
