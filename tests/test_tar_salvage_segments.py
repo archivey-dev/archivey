@@ -1063,14 +1063,14 @@ def test_a_default_tar_xz_listing_does_not_locate_the_failed_block(
 ) -> None:
     # Only the salvage walk asks where the failed xz block starts: the default
     # listing's redecode must not decode the candidate blocks alone to find it.
-    from archivey.internal.streams.codecs.xz_decoder import XzDecoder
+    from archivey.internal.streams.codecs.xz_decoder import FailedUnit, XzDecoder
 
-    settled: list[object] = []
+    settled: list[FailedUnit] = []
     original = XzDecoder._settle
 
-    def counting(self: XzDecoder, unit: object) -> object:
+    def counting(self: XzDecoder, unit: FailedUnit) -> FailedUnit:
         settled.append(unit)
-        return original(self, unit)  # type: ignore[arg-type]
+        return original(self, unit)
 
     monkeypatch.setattr(XzDecoder, "_settle", counting)
     data, _ = _xz_damaged(3)
