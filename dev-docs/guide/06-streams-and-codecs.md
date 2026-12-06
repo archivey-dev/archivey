@@ -23,7 +23,7 @@ library takes over from where it was.
                            │  buffer, position, seek points, rewinds
                            │  └─ Decoder strategy     codecs/deflate_decoder.py (zlib)
                            ▼
-                         ZipCrypto / WinZip AES stage  backends/zip/zipcrypto.py, zip_aes.py
+                         ZipCrypto / WinZip AES stage  backends/zip/zipcrypto.py, aes.py
                            │  (only for an encrypted member)
                            ▼
                          SharedView [start, end)       streamtools/slice.py, shared.py
