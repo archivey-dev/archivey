@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import archivey
 from archivey.cli.exit_codes import (
     EXIT_BROKEN_PIPE,
     EXIT_FAIL,
@@ -401,3 +402,18 @@ def test_cat_outer_usage_error_text_is_escaped_once(
     run = _Run(["cat", str(tar_xz), "--outer"])
     assert run.code == EXIT_USAGE
     assert "archivey: --outer: bad\\x1bname\n" in run.stderr
+
+
+def test_an_invalid_member_pattern_is_escaped_once(sample_zip: Path) -> None:
+    # The CLI shows the library's reason as the library's own message escapes it,
+    # not escaped a second time.
+    from archivey.paths import match_glob
+
+    pattern = "x\x1b[z-a]"
+    with pytest.raises(archivey.ArchiveyUsageError) as refused:
+        match_glob(pattern, with_contents=True)
+    reason = refused.value.message.removeprefix("match_glob(): ")
+    err = io.StringIO()
+    code = main(["list", str(sample_zip), pattern], out=io.StringIO(), err=err)
+    assert code == EXIT_USAGE
+    assert err.getvalue() == f"archivey: invalid member pattern: {reason}\n"
