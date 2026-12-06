@@ -110,6 +110,7 @@ from archivey.config import (
     DecoderLimits,
     ExtractionLimits,
     PartialDataRecovery,
+    SalvageLimits,
 )
 from archivey.cost import CostReceipt
 from archivey.detection import FormatInfo
@@ -790,9 +791,9 @@ class ReadBackend(ABC):
     # assertion about this archive). ZIP sets this True; the native 7z/RAR readers too.
     SUPPORTS_PASSWORD: bool = False
     # Whether this backend's reader has a salvage search
-    # (``open_archive(salvage=True)``, ``archivey.internal.salvage``). A reader asked to
-    # salvage by a backend without one records SALVAGE_UNAVAILABLE at open and reads as
-    # it does without salvage.
+    # (``ArchiveyConfig(salvage=...)``, ``archivey.internal.salvage``). A reader asked
+    # to salvage by a backend without one records SALVAGE_UNAVAILABLE at open and reads
+    # as it does without salvage.
     SUPPORTS_SALVAGE: bool = False
     # Whether this backend applies the caller's fallback encoding when decoding member
     # names. False for backends that decode names some other way — 7z stores UTF-16LE,
@@ -1126,7 +1127,9 @@ class BaseArchiveReader(ArchiveReader):
         self._salvage_mode = state_cls(
             requested=salvage_request.requested,
             enabled=salvage_request.requested and salvage_request.supported,
-            limits=self._config.salvage_limits,
+            # ``None`` only with salvage off, where nothing reads the limits: a
+            # nested reader's config is its parent's.
+            limits=self._config.salvage or SalvageLimits(),
             collector=self._diagnostics_collector,
             archive_name=archive_name,
             format_name=format.display_name,

@@ -1,4 +1,4 @@
-"""Salvage mode (``open_archive(salvage=True)``): the per-reader state and the
+"""Salvage mode (``ArchiveyConfig(salvage=...)``): the per-reader state and the
 forward header search every salvaging format shares.
 
 Where damage stops a format's member walk, a reader in salvage mode searches forward
@@ -211,7 +211,7 @@ class SalvageState:
     """One reader's salvage mode: whether it salvages, its limits, the search budget,
     each layer's search position and the ``ARCHIVE_REGION_SKIPPED`` records.
 
-    ``requested`` is whether the reader was opened with ``salvage=True``; ``enabled``
+    ``requested`` is whether the reader was asked to salvage; ``enabled``
     is whether it salvages, which also needs its backend to have a salvage search.
     A reader asks ``enabled`` before it searches, and reads ``limits`` for the caps.
     ``lost_start`` says the format came from ``format=`` or the name's extension, so
@@ -579,7 +579,7 @@ def emit_salvage_unavailable(
     collector.emit(
         code=DiagnosticCode.SALVAGE_UNAVAILABLE,
         message=(
-            f"salvage=True has no effect on {format_name}: "
+            f"Salvage mode has no effect on {format_name}: "
             f"{_UNAVAILABLE_CAUSES[reason]}, so the archive is read as it is "
             "without it."
         ),

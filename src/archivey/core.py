@@ -7,7 +7,7 @@ package).
 
 1. Check the arguments: a wrong-typed or ``UNKNOWN`` ``format=``, a bad config or
    encoding, ``streaming=True`` or ``pipe=True`` with ``concurrent_operations=True``
-   or with ``salvage=True``.
+   or, outside a ``parent=`` nest, with a config that turns salvage on.
 2. Resolve the source (``resolve_source``): a path, a
    stream, or a list of volumes becomes one ``ArchiveSource``. Under ``pipe=True`` a
    source that can seek is then read as a pipe (``ArchiveSource.read_as_pipe``), and a
@@ -439,7 +439,6 @@ def open_archive(
     on_source_read: OnSourceRead | None = None,
     source_read_step: int | None = None,
     parent: ForwardArchiveReader | None = None,
-    salvage: bool = False,
 ) -> ArchiveReader: ...
 
 
@@ -459,7 +458,6 @@ def open_archive(
     on_source_read: OnSourceRead | None = None,
     source_read_step: int | None = None,
     parent: ForwardArchiveReader | None = None,
-    salvage: bool = False,
 ) -> ForwardArchiveReader: ...
 
 
@@ -479,7 +477,6 @@ def open_archive(
     on_source_read: OnSourceRead | None = None,
     source_read_step: int | None = None,
     parent: ForwardArchiveReader | None = None,
-    salvage: bool = False,
 ) -> ForwardArchiveReader: ...
 
 
@@ -498,7 +495,6 @@ def open_archive(
     on_source_read: OnSourceRead | None = None,
     source_read_step: int | None = None,
     parent: ForwardArchiveReader | None = None,
-    salvage: bool = False,
 ) -> ForwardArchiveReader:
     """Open an archive for reading.
 
@@ -580,13 +576,9 @@ def open_archive(
     most nine archives; opening a tenth raises
     :exc:`~archivey.exceptions.UnsupportedFeatureError`.
 
-    ``salvage=True`` reads past damage that ends the default listing: it searches for
-    the next header that passes the format's checks and adds the members found there,
-    flagged ``MEMBER_FOUND_BY_SCAN``, after every member the default lists. The listing
-    still ends in the default's error. Nothing proves a found member belongs to the
-    archive, so never use it to decide what an archive holds or whether it is safe.
-    ``config.salvage_limits`` caps the search. It needs a seekable source; a format
-    with no salvage search reads as usual and records ``SALVAGE_UNAVAILABLE``.
+    ``ArchiveyConfig(salvage=SalvageLimits())`` reads past damage that ends the
+    default listing (salvage mode, see ``ArchiveyConfig.salvage``). It needs a
+    seekable source, except in a reader opened with ``parent=``.
 
     Reader calls made after the open raise the same ``ReadError`` subclasses for damage,
     a wrong password or a missing link target that shows only when a member is read.
@@ -615,8 +607,9 @@ def open_archive(
             in the config raises on, recorded while the archive is detected or opened.
         ArchiveyUsageError: One argument has a type or value the call cannot use (then
             also a ``TypeError`` or ``ValueError``), ``streaming=True`` or
-            ``pipe=True`` is combined with ``concurrent_operations=True`` or with
-            ``salvage=True``, or ``pipe=True`` names a directory.
+            ``pipe=True`` is combined with ``concurrent_operations=True``, or,
+            without ``parent=``, with a config that turns salvage on, or
+            ``pipe=True`` names a directory.
         FileNotFoundError: The path does not exist. Other ``OSError`` from reading the
             source is not wrapped either.
     """
@@ -641,7 +634,6 @@ def open_archive(
         ("pipe", pipe),
         ("seekable_members", seekable_members),
         ("concurrent_operations", concurrent_operations),
-        ("salvage", salvage),
     ):
         check_bool(flag, call=f"open_archive({flag_name}=…)")
     check_config(config, call="open_archive(config=…)")
@@ -666,12 +658,20 @@ def open_archive(
             "concurrent_operations=True: a forward-only pass has one progressive decoder "
             "and cannot fan out concurrent member streams."
         )
-    if (streaming or pipe) and salvage:
+    # A ``parent=`` reader is the caller's nested reader: it searches forward as
+    # archivey's own nested readers do (``ReaderContext.open_nested``), and a format
+    # that cannot records SALVAGE_UNAVAILABLE.
+    if (
+        (streaming or pipe)
+        and parent is None
+        and config is not None
+        and config.salvage is not None
+    ):
         mode = "pipe=True" if pipe else "streaming=True"
         raise _UsageValueError(
-            f"open_archive(salvage=True) cannot be combined with {mode}: "
-            "salvage needs random access to a seekable file. Save the stream to a "
-            "file first, then open that file with salvage=True."
+            f"open_archive({mode}) cannot be combined with a config that turns "
+            "salvage on (ArchiveyConfig(salvage=...)): salvage needs random access "
+            "to a seekable file. Save the stream to a file first, then open that file."
         )
     # Pipe mode is a single forward pass: the streaming access mode over a source
     # read as a pipe.
@@ -754,7 +754,6 @@ def open_archive(
                 member_streams=member_streams,
                 open_site=open_site,
                 parent=cast("BaseArchiveReader | None", parent),
-                salvage=salvage,
             )
     except BaseException:
         # Once a reader exists it closes its source; until then nobody else will.
@@ -1368,7 +1367,6 @@ def _open_resolved(
     member_streams: MemberStreams,
     open_site: OpenSite | None,
     parent: BaseArchiveReader | None = None,
-    salvage: bool = False,
 ) -> ArchiveReader:
     """Detect the format of a resolved source and hand it to its backend.
 
@@ -1451,6 +1449,7 @@ def _open_resolved(
             # Only the backend's build sees the parent and the salvage request, so
             # detection's callbacks cannot join the nest; the first reader built
             # takes both.
+            salvage = config.salvage is not None
             with (
                 joining(parent),
                 requesting_salvage(
@@ -1482,7 +1481,7 @@ def _open_resolved(
             if reader._salvage_mode.requested is not salvage:
                 raise AssertionError(
                     f"{backend_cls.__name__}.open_read built a reader that did not "
-                    f"take open_archive(salvage=)'s request"
+                    f"take the config's salvage request"
                 )
             reader._format_provenance = provenance
             reader._format_info = decision.format_info

@@ -225,7 +225,7 @@ class RarOwner(NamedTuple):
 
 class RarFound(NamedTuple):
     """How salvage mode reached a member past the default walk's end
-    (``open_archive(salvage=True)``); the reader reports it as
+    (``ArchiveyConfig(salvage=...)``); the reader reports it as
     ``MEMBER_FOUND_BY_SCAN``.
 
     ``method`` is ``"header_search"`` for a member in a volume whose walk stopped at
@@ -890,7 +890,7 @@ def _charge_metadata(
 
 
 class _RarSalvage:
-    """Salvage mode's search over one volume (``open_archive(salvage=True)``).
+    """Salvage mode's search over one volume (``ArchiveyConfig(salvage=...)``).
 
     The walks call :meth:`search` where they stop on damage. ``volume`` is the
     volume's 0-based position in a set, or ``None`` for an archive in one file: each

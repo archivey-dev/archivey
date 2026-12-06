@@ -1,4 +1,4 @@
-"""TAR in salvage mode (``open_archive(salvage=True)``,
+"""TAR in salvage mode (``ArchiveyConfig(salvage=...)``,
 ``openspec/changes/salvage-mode`` design decisions 4, 5, 6 and 9).
 
 Where the default walk ends on damage, the walk searches forward one 512-byte block at
@@ -60,6 +60,7 @@ from archivey.internal.callback_scope import own_refusal
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.salvage import WINDOW_SIZE, SalvageState
 from tests.conftest import requires_zstd
+from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 # ---------------------------------------------------------------------------
 # Building and damaging archives
@@ -167,6 +168,7 @@ def _list(source: object, **kwargs: object) -> _Listing:
     and the error that ended the listing."""
     if isinstance(source, bytes):
         source = io.BytesIO(source)
+    salvage_kwargs(kwargs)
     with open_archive(source, **kwargs) as reader:  # type: ignore[call-overload]
         report = reader.members_report()
         members = []
@@ -189,6 +191,7 @@ def _pass(
         source = io.BytesIO(source)
     seen: list[tuple[str, bytes | None]] = []
     error: BaseException | None = None
+    salvage_kwargs(kwargs)
     with open_archive(source, **kwargs) as reader:  # type: ignore[call-overload]
         try:
             for member, stream in reader.stream_members():
@@ -538,7 +541,7 @@ def test_an_intact_archive_with_data_after_the_end_adds_nothing() -> None:
 def test_search_limit_zero_lists_nothing_past_the_damage() -> None:
     tar = _build(20)
     data = _zeroed(tar.data, tar.offsets[8])
-    config = ArchiveyConfig(salvage_limits=SalvageLimits(max_search_bytes=0))
+    config = ArchiveyConfig(salvage=SalvageLimits(max_search_bytes=0))
     salvage = _list(data, salvage=True, config=config)
     assert salvage.names == tar.names[:8]
     [region] = salvage.regions()
@@ -575,7 +578,7 @@ def test_reading_found_members_after_the_listing_searches_and_records_nothing(
         all_counts = reader.diagnostics.counts  # type: ignore[attr-defined]
         return {code: all_counts.get(code, 0) for code in salvage_codes}
 
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         report = reader.members_report()
         assert isinstance(report.error, CorruptionError)
         state = reader._salvage_mode  # type: ignore[attr-defined]
@@ -603,7 +606,7 @@ def test_stream_members_and_extract_all_see_the_salvage_listing(tmp_path: Path) 
     assert isinstance(error, CorruptionError)
     path = tmp_path / "d.tar"
     path.write_bytes(data)
-    with open_archive(path, salvage=True) as reader, pytest.raises(CorruptionError):
+    with open_archive(path, config=SALVAGE) as reader, pytest.raises(CorruptionError):
         reader.extract_all(tmp_path / "out")
     extracted = sorted(
         p.relative_to(tmp_path / "out").as_posix()
@@ -695,7 +698,7 @@ def test_lost_start_through_format_and_not_without(tmp_path: Path) -> None:
     path = tmp_path / "lost.bin"
     path.write_bytes(tar.data[4096:])
     with pytest.raises(FormatDetectionError):
-        open_archive(path, salvage=True)
+        open_archive(path, config=SALVAGE)
     with_format = _list(path, salvage=True, format="tar")
     via_name = tmp_path / "lost.tar"
     via_name.write_bytes(tar.data[4096:])
@@ -707,20 +710,20 @@ def test_lost_start_with_no_header_raises_at_open(tmp_path: Path) -> None:
     path = tmp_path / "junk.tar"
     path.write_bytes(random.Random(4).randbytes(20_000))
     with pytest.raises(CorruptionError, match="Not a TAR archive"):
-        open_archive(path, salvage=True)
+        open_archive(path, config=SALVAGE)
 
 
 def test_the_reader_knows_its_start_may_be_lost(tmp_path: Path) -> None:
     tar = _build(4)
     path = tmp_path / "lost.tar"
     path.write_bytes(tar.data[1024:])
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         assert reader._salvage_mode.lost_start  # type: ignore[attr-defined]
     good = tmp_path / "good.tar"
     good.write_bytes(tar.data)
-    with open_archive(good, salvage=True) as reader:
+    with open_archive(good, config=SALVAGE) as reader:
         assert not reader._salvage_mode.lost_start  # type: ignore[attr-defined]
-    with open_archive(good, salvage=True, format="tar") as reader:
+    with open_archive(good, config=SALVAGE, format="tar") as reader:
         assert reader._salvage_mode.lost_start  # type: ignore[attr-defined]
     with open_archive(good, format="tar") as reader:
         assert not reader._salvage_mode.lost_start  # type: ignore[attr-defined]
@@ -1066,7 +1069,7 @@ def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
     data = _tar_inside_a_big_member()
     direct = _list(data, salvage=True)
     with (
-        open_archive(io.BytesIO(_as_deb(data)), salvage=True) as reader,
+        open_archive(io.BytesIO(_as_deb(data)), config=SALVAGE) as reader,
         pytest.raises(CorruptionError),
     ):
         reader.extract_all(tmp_path)
@@ -1150,7 +1153,7 @@ def test_an_indexed_codec_tar_lists_what_the_tar_lists_and_decodes_it_once(
     two-gap test below makes it jump)."""
     data = _big_after_damage()
     plain = _list(data, salvage=True)
-    with open_archive(io.BytesIO(_indexed(kind, data)), salvage=True) as reader:
+    with open_archive(io.BytesIO(_indexed(kind, data)), config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
         assert reader._listing_decode is not None  # type: ignore[attr-defined]
         decoded = reader._listing_decode.drawn  # type: ignore[attr-defined]
@@ -1198,7 +1201,7 @@ def test_an_indexed_codec_tar_with_two_gaps_seeks_its_second_pass(kind: str) -> 
     instead, as a5be70b3 did, decodes about twice it)."""
     data = _two_gaps()
     plain = _list(data, salvage=True)
-    with open_archive(io.BytesIO(_indexed(kind, data)), salvage=True) as reader:
+    with open_archive(io.BytesIO(_indexed(kind, data)), config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
         assert reader._listing_decode is not None  # type: ignore[attr-defined]
         decoded = reader._listing_decode.drawn  # type: ignore[attr-defined]
@@ -1298,8 +1301,7 @@ def test_dense_headers_cost_the_decoded_length_on_a_gzip_tar() -> None:
     limits = ListingLimits(max_decoded_bytes=2 * len(data))
     with open_archive(
         io.BytesIO(gzip.compress(data)),
-        salvage=True,
-        config=ArchiveyConfig(listing_limits=limits),
+        config=with_salvage(ArchiveyConfig(listing_limits=limits)),
     ) as reader:
         report = reader.members_report()
     assert len(report.members) == 301
@@ -1372,8 +1374,7 @@ def test_dense_headers_cost_little_through_a_deb(
     limits = ListingLimits(max_decoded_bytes=2 * len(data))
     with open_archive(
         io.BytesIO(_as_deb(data)),
-        salvage=True,
-        config=ArchiveyConfig(listing_limits=limits),
+        config=with_salvage(ArchiveyConfig(listing_limits=limits)),
     ) as reader:
         report = reader.members_report()
     assert len(report.members) == count + 2
@@ -1508,7 +1509,7 @@ def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
     data = _liars(count, claimed, apart)
     plain = _list(data, salvage=True)
     source = _CountingSource(gzip.compress(data, compresslevel=1))
-    with open_archive(source, salvage=True) as reader:
+    with open_archive(source, config=SALVAGE) as reader:
         report = reader.members_report()
     assert [m.name for m in report.members] == plain.names
     assert len(report.members) == count + 1
@@ -1688,8 +1689,7 @@ def test_the_seekable_view_charges_the_outer_listing_limits(
     def listed(limits: ListingLimits) -> None:
         with open_archive(
             io.BytesIO(deb),
-            salvage=True,
-            config=ArchiveyConfig(listing_limits=limits),
+            config=with_salvage(ArchiveyConfig(listing_limits=limits)),
         ) as reader:
             reader.members_report()
 
@@ -1780,7 +1780,7 @@ def test_a_deb_s_damaged_data_tar_records_its_salvage_once() -> None:
     )
     seen: list[DiagnosticCode] = []
     config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))
-    with open_archive(io.BytesIO(raw), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(raw), config=with_salvage(config)) as reader:
         files = [m for m in reader.members_report().members if m.is_file]
         listed = list(seen)
         assert listed.count(DiagnosticCode.ARCHIVE_REGION_SKIPPED) == 1
@@ -1876,7 +1876,7 @@ def test_an_on_source_read_error_during_the_search_escapes_unchanged(
             raise mine
 
     with (
-        open_archive(path, salvage=True, on_source_read=on_read) as reader,
+        open_archive(path, config=SALVAGE, on_source_read=on_read) as reader,
         pytest.raises(CorruptionError) as raised,
     ):
         reader.members()
@@ -1908,7 +1908,7 @@ def test_a_global_header_after_a_gap_does_not_apply_to_what_pass_two_finds() -> 
     data += member("t", 10) + bytes(2 * BLOCKSIZE)
 
     def owners(source: bytes) -> list[tuple[str, str | None]]:
-        with open_archive(io.BytesIO(source), salvage=True) as reader:
+        with open_archive(io.BytesIO(source), config=SALVAGE) as reader:
             return [(m.name, m.uname) for m in reader.members_report().members]
 
     plain = owners(data)
@@ -1979,7 +1979,7 @@ def test_a_global_header_inside_a_gap_applies_to_the_held_members(
     pass stands, so the layer still decodes at most twice."""
 
     def listed(source: bytes) -> tuple[list[object], list[object], int | None]:
-        with open_archive(io.BytesIO(source), salvage=True) as reader:
+        with open_archive(io.BytesIO(source), config=SALVAGE) as reader:
             members = reader.members_report().members
             decode = reader._listing_decode  # type: ignore[attr-defined]
             drawn = None if decode is None else decode.drawn
@@ -2015,7 +2015,7 @@ def test_members_held_for_the_second_pass_count_against_the_listing_limits(
     config = ArchiveyConfig(listing_limits=limits)
     with (
         open_archive(
-            io.BytesIO(_gap_then_members()), salvage=True, config=config
+            io.BytesIO(_gap_then_members()), config=with_salvage(config)
         ) as reader,
         pytest.raises(ResourceLimitError, match="held for the second salvage pass"),
     ):
@@ -2044,11 +2044,11 @@ def test_the_listing_limit_keeps_the_members_before_the_later_ones(
     )
     names: list[str] = []
     with (
-        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        open_archive(io.BytesIO(data), config=with_salvage(config)) as reader,
         pytest.raises(ResourceLimitError),
     ):
         names.extend(member.name for member, _ in reader.stream_members())
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         everything = [member.name for member in reader.members_report().members]
     assert names == everything[: len(names)]
     assert names[:3] == ["a", "liar1", "s0"]
@@ -2072,7 +2072,7 @@ def test_a_listing_limit_hit_in_the_first_pass_still_rewalks_the_gaps(
     def names(limits: ListingLimits) -> list[str]:
         config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
         out: list[str] = []
-        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
             try:
                 out.extend(member.name for member, _ in reader.stream_members())
             except ArchiveyError:
@@ -2107,7 +2107,7 @@ def test_a_metadata_limit_on_found_headers_keeps_the_members_before_them(
     def names(limits: ListingLimits) -> tuple[list[str], ArchiveyError | None]:
         config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
         out: list[str] = []
-        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
             try:
                 out.extend(member.name for member, _ in reader.stream_members())
             except ArchiveyError as exc:
@@ -2139,7 +2139,7 @@ def test_a_decoder_ratio_refusal_in_the_first_pass_keeps_the_held_members() -> N
     )
     names: list[str] = []
     with (
-        open_archive(io.BytesIO(source), salvage=True, config=config) as reader,
+        open_archive(io.BytesIO(source), config=with_salvage(config)) as reader,
         pytest.raises(ResourceLimitError, match="ratio"),
     ):
         names.extend(member.name for member, _ in reader.stream_members())
@@ -2169,7 +2169,7 @@ def test_the_second_pass_parses_a_pax_header_in_the_room_later_members_hold(
     def names(limits: ListingLimits) -> tuple[list[str], ArchiveyError | None]:
         config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
         out: list[str] = []
-        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
             try:
                 out.extend(member.name for member, _ in reader.stream_members())
             except ArchiveyError as exc:
@@ -2199,7 +2199,7 @@ def test_a_pax_header_too_big_for_the_cap_in_a_gap_ends_the_listing_there(
     def names(limits: ListingLimits) -> tuple[list[str], ArchiveyError | None]:
         config = ArchiveyConfig(listing_limits=limits, decoder_limits=lifted)
         out: list[str] = []
-        with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+        with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
             try:
                 out.extend(member.name for member, _ in reader.stream_members())
             except ArchiveyError as exc:
@@ -2229,7 +2229,7 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
 
     def names() -> tuple[list[str], ArchiveyError | None]:
         out: list[str] = []
-        with open_archive(io.BytesIO(data), salvage=True, config=lifted) as reader:
+        with open_archive(io.BytesIO(data), config=with_salvage(lifted)) as reader:
             try:
                 out.extend(member.name for member, _ in reader.stream_members())
             except ArchiveyError as exc:
@@ -2358,7 +2358,7 @@ def _limited_listing(
         listing_limits=limits, decoder_limits=DecoderLimits(max_ratio=None)
     )
     out: list[str] = []
-    with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
         try:
             out.extend(member.name for member, _ in reader.stream_members())
         except ArchiveyError as exc:
@@ -2472,7 +2472,7 @@ def test_a_rewalk_whose_reached_chain_drops_the_held_tail_lists_a_prefix(
     )
     limited: list[str] = []
     with (
-        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        open_archive(io.BytesIO(data), config=with_salvage(config)) as reader,
         pytest.raises(ResourceLimitError),
     ):
         limited.extend(member.name for member, _ in reader.stream_members())
@@ -2531,7 +2531,7 @@ def test_a_refusal_at_a_reached_chain_past_the_held_entries_keeps_the_confirmed(
     )
     limited: list[str] = []
     with (
-        open_archive(io.BytesIO(data), salvage=True, config=config) as reader,
+        open_archive(io.BytesIO(data), config=with_salvage(config)) as reader,
         pytest.raises(ResourceLimitError),
     ):
         limited.extend(member.name for member, _ in reader.stream_members())
@@ -2580,7 +2580,7 @@ def _nested_listing(
     with (
         open_archive(outer_tar, seekable_members=True, config=config) as outer,
         outer.open("inner.tar") as member,
-        open_archive(member, parent=outer, salvage=True) as nested,
+        open_archive(member, parent=outer, config=SALVAGE) as nested,
     ):
         try:
             out.extend(m.name for m, _ in nested.stream_members())
@@ -2611,7 +2611,7 @@ def _salvage_listing(
     """The names a salvage listing of ``data`` under ``config`` yields, and the
     error that ends it, if any."""
     out: list[str] = []
-    with open_archive(io.BytesIO(data), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
         try:
             out.extend(member.name for member, _ in reader.stream_members())
         except ArchiveyError as exc:
@@ -2768,7 +2768,7 @@ def test_a_callbacks_limit_error_in_the_first_pass_leaves_the_read_at_once(
 
     with (
         open_archive(
-            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+            io.BytesIO(_two_gaps()), config=SALVAGE, on_diagnostic=callback
         ) as reader,
         pytest.raises(ResourceLimitError) as info,
     ):
@@ -2812,7 +2812,7 @@ def test_a_callbacks_refusal_of_the_same_nest_leaves_the_read_at_once() -> None:
     yielded_after: list[str] = []
     with (
         open_archive(
-            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+            io.BytesIO(_two_gaps()), config=SALVAGE, on_diagnostic=callback
         ) as reader,
         pytest.raises(ResourceLimitError) as info,
     ):
@@ -2886,7 +2886,7 @@ def test_a_same_nest_refusal_the_callers_code_relays_leaves_the_read_at_once(
     yielded_after: list[str] = []
     try:
         with (
-            open_archive(Source(_two_gaps()), salvage=True) as reader,
+            open_archive(Source(_two_gaps()), config=SALVAGE) as reader,
             pytest.raises(ResourceLimitError) as info,
         ):
             outer_box.append(reader)
@@ -2929,7 +2929,7 @@ def test_a_logging_handlers_limit_error_leaves_the_read_at_once(kind: str) -> No
     yielded_after: list[str] = []
     try:
         with (
-            open_archive(io.BytesIO(_two_gaps()), salvage=True) as reader,
+            open_archive(io.BytesIO(_two_gaps()), config=SALVAGE) as reader,
             pytest.raises(ResourceLimitError) as info,
         ):
             for member, _ in reader.stream_members():
@@ -2971,7 +2971,7 @@ def test_a_log_record_factorys_limit_error_leaves_the_read_at_once(kind: str) ->
     yielded_after: list[str] = []
     try:
         with (
-            open_archive(io.BytesIO(_two_gaps()), salvage=True) as reader,
+            open_archive(io.BytesIO(_two_gaps()), config=SALVAGE) as reader,
             pytest.raises(ResourceLimitError) as info,
         ):
             for member, _ in reader.stream_members():
@@ -3012,7 +3012,7 @@ def test_a_callers_sources_limit_error_leaves_the_read_at_once(kind: str) -> Non
 
     yielded_after: list[str] = []
     with (
-        open_archive(Source(data), salvage=True) as reader,
+        open_archive(Source(data), config=SALVAGE) as reader,
         pytest.raises(ResourceLimitError) as info,
     ):
         for member, _ in reader.stream_members():
@@ -3050,7 +3050,7 @@ def test_an_fsspec_file_systems_relayed_refusal_leaves_the_read_at_once() -> Non
     of = fsspec.core.OpenFile(fs, "/c23/a.tar")
     yielded_after: list[str] = []
     with (
-        open_archive(of, salvage=True) as reader,
+        open_archive(of, config=SALVAGE) as reader,
         pytest.raises(ResourceLimitError) as info,
     ):
         for member, _ in reader.stream_members():
@@ -3093,7 +3093,7 @@ def test_a_callbacks_exception_that_refuses_attributes_propagates_as_itself() ->
 
     with (
         open_archive(
-            io.BytesIO(_two_gaps()), salvage=True, on_diagnostic=callback
+            io.BytesIO(_two_gaps()), config=SALVAGE, on_diagnostic=callback
         ) as reader,
         pytest.raises(_Unwritable) as caught,
     ):
@@ -3433,7 +3433,7 @@ def _names_on(path: str, data: bytes) -> list[str]:
     if path == "stream_members":
         # Names only: a member whose size lies past the end fails its read.
         names: list[str] = []
-        with open_archive(io.BytesIO(data), salvage=True) as reader:
+        with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
             try:
                 for member, _ in reader.stream_members():
                     names.append(member.name)
@@ -3580,7 +3580,7 @@ def test_a_member_cut_short_after_a_found_one_ends_the_pass_in_its_error(
     if path == "stream_members":
         names: list[str] = []
         with (
-            open_archive(io.BytesIO(data), salvage=True) as reader,
+            open_archive(io.BytesIO(data), config=SALVAGE) as reader,
             pytest.raises(CorruptionError),
         ):
             for member, _ in reader.stream_members():
@@ -3707,7 +3707,7 @@ def _gap_filler() -> bytes:
 
 
 def _pax_listing(data: bytes) -> list[tuple[str, object]]:
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         members = reader.members_report().members
         return [(m.name, m.extra.get("tar.pax_headers")) for m in members]
 
@@ -3775,7 +3775,7 @@ def _salvage_snapshot(source: bytes) -> tuple[list[tuple[object, ...]], str]:
     zlib-ng) compress past the default ``max_ratio``: the ratio guard is lifted, the
     same for the plain tar and the gzip one, so the two compare like for like."""
     config = ArchiveyConfig(decoder_limits=DecoderLimits(max_ratio=None))
-    with open_archive(io.BytesIO(source), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(source), config=with_salvage(config)) as reader:
         report = reader.members_report()
         scans = {
             d.context.member_id: (d.context.confirmed, "walk reached it" in d.message)
@@ -4031,7 +4031,7 @@ def test_the_headers_a_search_finds_are_charged_to_the_listing(codec: str) -> No
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=64 << 10))
     source = data if codec == "plain" else gzip.compress(data, 1)
     with (
-        open_archive(io.BytesIO(source), salvage=True, config=config) as reader,
+        open_archive(io.BytesIO(source), config=with_salvage(config)) as reader,
         pytest.raises(ResourceLimitError, match="headers the salvage search found"),
     ):
         reader.members_report()
@@ -4099,10 +4099,10 @@ def _capped_snapshot(source: bytes, cap: int) -> tuple[list[str], list[str]]:
     """The names a salvage listing under ``max_search_bytes=cap`` lists, and the
     reasons of its ``ARCHIVE_REGION_SKIPPED`` records."""
     config = ArchiveyConfig(
-        salvage_limits=SalvageLimits(max_search_bytes=cap),
+        salvage=SalvageLimits(max_search_bytes=cap),
         decoder_limits=DecoderLimits(max_ratio=None),
     )
-    with open_archive(io.BytesIO(source), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(source), config=with_salvage(config)) as reader:
         names = [m.name for m in reader.members_report().members]
         reasons = [
             d.context.reason
@@ -4192,7 +4192,7 @@ def test_a_plain_tar_walk_seeks_past_a_found_members_data(deb: bool) -> None:
     if deb:
         data = _as_deb(data)
     source = _ReadCounting(data)
-    with open_archive(source, salvage=True) as reader:
+    with open_archive(source, config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
     if deb:
         names = [name.removeprefix("data.tar/") for name in names]
@@ -4262,7 +4262,7 @@ def test_a_deb_closes_the_views_of_its_tars(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(formats._TakenView, "__init__", record)
     data = _as_deb(_member("a", b"a") + bytes(2 * BLOCKSIZE))
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         reader.members()
     assert len(views) == 2
     assert all(view.closed for view in views)
@@ -4319,7 +4319,7 @@ def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_o
             return super().__getattribute__(name)
 
     monkeypatch.setattr(tar_reader, "_Held", Counting)
-    with open_archive(io.BytesIO(data), salvage=True) as reader:
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
     held = sum(name.startswith("u") for name in names)
     assert held >= (gaps - 1) * per_gap
@@ -4348,7 +4348,7 @@ def test_a_deb_closes_the_view_of_a_tar_whose_first_read_fails(
     data = _as_deb(_member("a", b"a") + bytes(2 * BLOCKSIZE))
     with (
         pytest.raises((ArchiveyError, OSError)),
-        open_archive(io.BytesIO(data), salvage=True) as reader,
+        open_archive(io.BytesIO(data), config=SALVAGE) as reader,
     ):
         reader.members()
     assert views
@@ -4378,7 +4378,7 @@ def test_a_plain_tar_from_a_short_reading_source_lists_the_same() -> None:
     file ends: a source whose reads come back short lists what a full-count one
     lists (review K2 on #1889: one short read lost ``inside``)."""
     data = _header_inside_a_member()
-    with open_archive(_ShortReads(data), salvage=True) as reader:
+    with open_archive(_ShortReads(data), config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
     assert names == [name for name, *_ in _salvage_snapshot(data)[0]]
     assert "inside" in names
@@ -4475,6 +4475,6 @@ def test_a_flood_of_found_headers_reads_a_plain_file_about_once() -> None:
         data += _header(f"h{i}", (2000 - i + rng.randrange(1, 50)) * BLOCKSIZE)
     data += rng.randbytes(8 << 20)
     source = _ReadCounting(data)
-    with open_archive(source, salvage=True) as reader:
+    with open_archive(source, config=SALVAGE) as reader:
         reader.members_report()
     assert source.read_bytes < 6 * len(data), source.read_bytes / len(data)

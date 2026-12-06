@@ -1,8 +1,9 @@
-"""``open_archive(salvage=True)``: the switch.
+"""``ArchiveyConfig(salvage=SalvageLimits())``: the switch.
 
 Salvage needs a seekable file, so ``streaming=True`` is refused before the source is
-read. A format without a salvage search (ZIP here) reads exactly as the default and
-records ``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, CPIO, ar, deb,
+read, unless the reader is opened inside another one (``parent=``). A format without a
+salvage search (ZIP here) reads exactly as the default and records
+``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, CPIO, ar, deb,
 RAR) records none on an intact archive. ``salvage=False`` records none of the salvage
 codes. The searches themselves are tested in ``tests/test_tar_salvage.py``,
 ``tests/test_salvage_cpio_ar.py`` and ``tests/test_rar_salvage.py``.
@@ -29,10 +30,11 @@ from archivey.diagnostics import (
     SalvageUnavailableContext,
     validate_code_context,
 )
-from archivey.exceptions import ArchiveyUsageError
+from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState, emit_salvage_unavailable
+from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 _RAR_FIXTURE = Path(__file__).parent / "fixtures" / "rar" / "basic_nonsolid__.rar"
 
@@ -92,7 +94,7 @@ _SALVAGING_IDS = ["tar", "cpio", "ar", "deb", "rar"]
 
 
 def _listing(path: Path, **kwargs: object) -> list[tuple[object, ...]]:
-    with open_archive(path, **kwargs) as reader:  # type: ignore[call-overload]
+    with open_archive(path, **salvage_kwargs(kwargs)) as reader:  # type: ignore[call-overload]
         return [
             (m.name, m.type, m.size, m.member_id, reader.read(m) if m.is_file else None)
             for m in reader.members()
@@ -114,14 +116,20 @@ class _Unread(io.RawIOBase):
 
 def test_salvage_with_streaming_is_refused_before_the_source_is_read() -> None:
     with pytest.raises(ArchiveyUsageError, match="seekable file") as caught:
-        open_archive(_Unread(), streaming=True, salvage=True)  # type: ignore[arg-type]
+        open_archive(_Unread(), streaming=True, config=SALVAGE)  # type: ignore[arg-type]
     assert isinstance(caught.value, ValueError)
     assert "Save the stream to a file first" in str(caught.value)
 
 
-def test_salvage_takes_a_real_bool(tmp_path: Path) -> None:
+def test_open_archive_has_no_salvage_keyword(tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match="salvage"):
+        open_archive(_zip(tmp_path / "a.zip"), salvage=True)  # type: ignore[call-overload]
+
+
+@pytest.mark.parametrize("value", [True, "yes", {}])
+def test_config_salvage_takes_salvage_limits_or_none(value: object) -> None:
     with pytest.raises(ArchiveyUsageError, match="salvage"):
-        open_archive(_zip(tmp_path / "a.zip"), salvage="yes")  # type: ignore[call-overload]
+        ArchiveyConfig(salvage=value)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -139,7 +147,7 @@ def test_a_format_without_salvage_records_unavailable_once(
     make, fmt: str, tmp_path: Path
 ) -> None:
     path = make(tmp_path / ("a." + make.__name__.strip("_")))
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         reader.members()
         list(reader.stream_members())
         counts = reader.diagnostics.counts
@@ -164,7 +172,7 @@ def test_a_format_without_salvage_records_unavailable_once(
 def test_a_salvage_format_salvages_and_records_no_unavailable(
     make, suffix: str, tmp_path: Path
 ) -> None:
-    with open_archive(make(tmp_path / f"a.{suffix}"), salvage=True) as reader:
+    with open_archive(make(tmp_path / f"a.{suffix}"), config=SALVAGE) as reader:
         reader.members()
         list(reader.stream_members())
         assert not SALVAGE_CODES & set(reader.diagnostics.counts)
@@ -191,27 +199,64 @@ def test_without_salvage_no_salvage_code_is_recorded(
 def test_strict_does_not_raise_on_salvage_unavailable(tmp_path: Path) -> None:
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     path = _zip(tmp_path / "a.zip")
-    with open_archive(path, salvage=True, config=config) as reader:
+    with open_archive(path, config=with_salvage(config)) as reader:
         assert len(reader.members()) == 2
     assert not SALVAGE_CODES & ARCHIVE_INTEGRITY_CODES
 
 
-def test_a_reader_opened_with_parent_takes_its_own_flag(tmp_path: Path) -> None:
+def test_a_reader_opened_with_parent_salvages_as_its_config_says(
+    tmp_path: Path,
+) -> None:
+    """With no ``config=``, a ``parent=`` reader uses its parent's config, salvage
+    included; a config of its own decides for it."""
     outer_path = _tar(tmp_path / "outer.tar")
     inner_path = _zip(tmp_path / "inner.zip")
-    with open_archive(outer_path, salvage=True) as outer:
+    with open_archive(outer_path, config=SALVAGE) as outer:
         with open_archive(inner_path, parent=outer) as inner:
             assert isinstance(inner, BaseArchiveReader)
-            assert not inner._salvage_mode.requested
-        with open_archive(inner_path, parent=outer, salvage=True) as inner:
-            assert isinstance(inner, BaseArchiveReader)
             assert inner._salvage_mode.requested
+        with open_archive(inner_path, parent=outer, config=ArchiveyConfig()) as inner:
+            assert isinstance(inner, BaseArchiveReader)
+            assert not inner._salvage_mode.requested
+    with (
+        open_archive(outer_path) as outer,
+        open_archive(inner_path, parent=outer, config=SALVAGE) as inner,
+    ):
+        assert isinstance(inner, BaseArchiveReader)
+        assert inner._salvage_mode.requested
+
+
+def test_a_forward_reader_opened_with_parent_salvages_as_nested_readers_do(
+    tmp_path: Path,
+) -> None:
+    """A ``parent=`` reader over a member's stream is the caller's nested reader: it
+    is not refused, and searches forward past damage as archivey's own nested
+    readers do."""
+    from tests.test_tar_salvage import _build, _zeroed
+
+    tar = _build(12)
+    damaged = _zeroed(tar.data, tar.offsets[4])
+    with (
+        open_archive(_tar(tmp_path / "outer.tar"), config=SALVAGE) as outer,
+        open_archive(
+            io.BytesIO(damaged), streaming=True, parent=outer, format="tar"
+        ) as inner,
+    ):
+        assert isinstance(inner, BaseArchiveReader)
+        assert inner._salvage_mode.enabled
+        names = []
+        with pytest.raises(CorruptionError):
+            for member, _ in inner.stream_members():
+                names.append(member.name)
+    assert names[:4] == tar.names[:4]
+    assert names[4:] == tar.names[-len(names) + 4 :]
+    assert len(names) > 4
 
 
 def test_the_reader_reads_its_salvage_limits_from_the_config(tmp_path: Path) -> None:
     limits = SalvageLimits(max_search_bytes=4096, max_reported_regions=3)
-    config = ArchiveyConfig(salvage_limits=limits)
-    with open_archive(_zip(tmp_path / "a.zip"), salvage=True, config=config) as r:
+    config = ArchiveyConfig(salvage=limits)
+    with open_archive(_zip(tmp_path / "a.zip"), config=config) as r:
         assert isinstance(r, BaseArchiveReader)
         state = r._salvage_mode
         assert isinstance(state, SalvageState)
@@ -222,7 +267,7 @@ def test_salvage_limits_defaults_and_frozen() -> None:
     limits = SalvageLimits()
     assert limits.max_search_bytes is None
     assert limits.max_reported_regions == 1000
-    assert ArchiveyConfig().salvage_limits == limits
+    assert ArchiveyConfig().salvage is None
     with pytest.raises(dataclasses.FrozenInstanceError):
         limits.max_reported_regions = 5  # type: ignore[misc]
 
@@ -243,9 +288,10 @@ def test_salvage_limits_refuse_bad_values(kwargs: dict[str, object]) -> None:
         SalvageLimits(**kwargs)  # type: ignore[arg-type]
 
 
-def test_config_refuses_a_salvage_limits_that_is_not_one() -> None:
-    with pytest.raises(ArchiveyUsageError, match="salvage_limits"):
-        ArchiveyConfig(salvage_limits=None)  # type: ignore[arg-type]
+def test_config_salvage_none_is_off(tmp_path: Path) -> None:
+    with open_archive(_tar(tmp_path / "a.tar"), config=ArchiveyConfig()) as reader:
+        assert isinstance(reader, BaseArchiveReader)
+        assert not reader._salvage_mode.requested
 
 
 @pytest.mark.parametrize(
@@ -385,7 +431,7 @@ def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
             if isinstance(d.context, SalvageUnavailableContext)
         ]
 
-    with open_archive(io.BytesIO(_deb()), salvage=True, config=config) as reader:
+    with open_archive(io.BytesIO(_deb()), config=with_salvage(config)) as reader:
         members = reader.members()
         assert unavailable(reader) == []
         files = [m for m in members if m.is_file]
@@ -409,7 +455,7 @@ def test_7z_salvages_and_records_no_unavailable(tmp_path: Path) -> None:
     path = tmp_path / "a.7z"
     path.write_bytes(write_7z(source_files(3)))
     assert _listing(path, salvage=True) == _listing(path)
-    with open_archive(path, salvage=True) as reader:
+    with open_archive(path, config=SALVAGE) as reader:
         reader.members()
         list(reader.stream_members())
         assert not SALVAGE_CODES & set(reader.diagnostics.counts)
@@ -437,7 +483,7 @@ def test_a_reader_built_again_opens_its_own_inner_readers_as_repeats() -> None:
         with registration_scope():
             register_format(BoxesHandler)
             with open_archive(
-                io.BytesIO(_nest(2)), salvage=True, config=config
+                io.BytesIO(_nest(2)), config=with_salvage(config)
             ) as reader:
                 [member] = reader.members()
                 assert member.name == "0/0/a"
