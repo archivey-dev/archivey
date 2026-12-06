@@ -470,3 +470,38 @@ def test_a_digest_error_built_by_the_caller_is_raised_again(sized: bool) -> None
     with pytest.raises(EncryptionError) as second:
         verifier.read(inner, 1 if sized else -1)
     assert second.value is not first.value
+
+
+class _NthSeekFails(io.BytesIO):
+    """A source whose ``fail_at``-th seek (counted once armed) raises once."""
+
+    def __init__(self, data: bytes, fail_at: int) -> None:
+        super().__init__(data)
+        self.fail_at = fail_at
+        self.seeks: int | None = None
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        if self.seeks is not None:
+            self.seeks += 1
+            if self.seeks == self.fail_at:
+                raise OSError("transient seek failure")
+        return super().seek(offset, whence)
+
+
+def test_a_retry_after_the_conclusion_restore_seek_fails_still_checks_the_crc() -> None:
+    """S79-C7 (review K4): the conclusion gives every verdict before it puts the inner
+    back at the caller's position, so a failing restore seek cannot skip the CRC."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthSeekFails(b"abXdef", fail_at=3)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.read(2) == b"ab"
+        src.seeks = 0  # 1: the caller's seek(6), 2: to the gap, 3: the restore
+        assert stream.seek(6) == 6
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read(1)
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read(1)

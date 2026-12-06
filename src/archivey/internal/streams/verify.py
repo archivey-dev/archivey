@@ -652,11 +652,11 @@ class MemberVerifier:
             expected_size is not None
             and self._furthest_read_pos < expected_size <= self._pos
         ):
-            resume = self._conclude_resume
-            if resume is None:
-                resume = inner.tell()
-                self._conclude_resume = resume
             try:
+                resume = self._conclude_resume
+                if resume is None:
+                    resume = inner.tell()
+                    self._conclude_resume = resume
                 inner.seek(self._furthest_read_pos)
                 while self._furthest_read_pos < expected_size:
                     want = min(
@@ -703,13 +703,16 @@ class MemberVerifier:
                 f"Decompressed content ended after {delivered} of "
                 f"{expected_size} expected bytes."
             )
-        if resume is not None:
-            inner.seek(resume)
-            self._conclude_resume = None
         self._check_digests_if_complete()
         # Committed with the clean end: a digest that fails leaves the flag unset.
         self._probe_found_end = probe_found_end
         self._ended_clean = True
+        if resume is not None:
+            # Last, after every verdict: a restore that fails leaves only the inner's
+            # position off, past the declared size, where bounded reads return b""
+            # without asking the inner. A verdict that fails skips it (we are raising).
+            self._conclude_resume = None
+            inner.seek(resume)
 
     def _after_conclusion(self, data: bytes, *, at_eof: bool) -> bytes:
         """Record a read made after the length verdict; it may complete the hash.
