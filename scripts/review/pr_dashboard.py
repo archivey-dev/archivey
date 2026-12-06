@@ -21,15 +21,21 @@ One row per pull request:
   (`label_changes`). The commit count starts from the last approving round's SHA (for
   `ok:opus`), else the model's latest approving review's, else the label's time by
   commit date. Light and standard need `ok:opus`;
-  deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on.
+  deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on
+  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it).
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
   `needs-decision` label, or a `merge: maintainer` pull request that is approved, green
   and mergeable.
 
-Before that it puts each second model's `ok:` label on or takes it off from that
-model's latest review (`label_changes`), so nobody adds those labels by hand.
+Before that it puts each second model's `ok:` label on or takes it off from that model's
+latest review (`label_changes`), so nobody adds those labels by hand. It also takes a
+`READY_LABEL` (`cold-review: <model>`) off once it is stale: after a push, after that
+model's review, once its `COLD_REVIEW_ROUNDS` are spent, or, on a recheck, when Opus had
+not approved after the model's review and before the label went on
+(`ready_label_removals`). The "Cold review queue" section lists the pull requests that
+carry one, per model.
 
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs (`approvals_status`), which branch protection can
@@ -50,6 +56,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 MARKER = "<!-- archivey-pr-dashboard -->"
 TITLE = "PR dashboard"
@@ -81,6 +88,26 @@ STATUS_CONTEXT = "approvals"
 #: Put on a deep pull request by the maintainer when Opus alone is enough (a port, or a
 #: public name the deep-reviewed plan already covers).
 WAIVER_LABEL = "second-model: waived"
+#: Put on a deep pull request by its implementer when the second model reads it at the
+#: feature-end sweep instead of on its own: an opt-in feature still being built, or the
+#: fix for a sweep's finding (`dev-docs/review-loop.md`, "Per pull request or at the
+#: sweep"). Opus alone approves it for now.
+SWEEP_LABEL = "second-model: sweep"
+#: Replaces `SWEEP_LABEL` once the sweep has read the pull request (on its hub), so
+#: an open pull request keeps the exemption and a label query lists only owed reads.
+SWEPT_LABEL = "second-model: swept"
+#: The label the implementer puts on a pull request when its head is ready for that
+#: model's cold round (`dev-docs/review-loop.md`, "Second-model reviews");
+#: `batch_cold_review.py` picks only pull requests that carry it.
+READY_LABEL = "cold-review: {model}"
+#: The models that read from `READY_LABEL`.
+COLD_REVIEWERS = ("codex", "antigravity")
+#: Automatic rounds per model: the first read and two rechecks. After them the label
+#: comes off and the pull request waits on the maintainer (`batch_cold_review.py`'s
+#: `MAX_ROUNDS`).
+COLD_REVIEW_ROUNDS = 3
+#: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
+REVIEW_WINDOW = 100
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
 LABEL_WINDOW = 100
 
@@ -88,6 +115,10 @@ _FIELD = re.compile(r"(\w+)=(\S+)")
 _REVIEW_HEAD = re.compile(
     r"^## Round \d+ · (?P<verdict>[^\n]*)\n+\*\*(?P<who>[^*\n]+)\*\*"
 )
+
+
+def ready_label(model: str) -> str:
+    return READY_LABEL.format(model=model)
 
 
 def parse_review(body: str) -> tuple[str, str] | None:
@@ -133,6 +164,10 @@ class Row:
     maintainer_merges: bool
     waits: list[str] = field(default_factory=list)
     stacked_on: str = ""
+    #: A deep pull request whose second model reads it at the feature sweep.
+    sweep: bool = False
+    #: The models whose `READY_LABEL` is on: their cold round is queued.
+    cold_ready: list[str] = field(default_factory=list)
 
     @property
     def missing(self) -> list[str]:
@@ -169,13 +204,8 @@ def _commits_after_time(commits: list[dict], at: str) -> int:
     return sum(1 for c in commits if c["commit"].get("committedDate", "") > at)
 
 
-def _records(pr: dict) -> dict[str, tuple[str, str]]:
-    """The approved commit each model's latest approval names: ``(kind, sha)``.
-
-    For the loop, the last round's marker when its verdict approves; for another model,
-    its latest review when it approves. The kind only says where the SHA came from."""
-    records: dict[str, tuple[str, str]] = {}
-
+def _last_round(pr: dict) -> tuple[str, dict[str, str]] | None:
+    """The loop's last round marker: ``(createdAt, fields)``, or ``None``."""
     rounds = []
     for c in _nodes(pr, "comments"):
         if _login(c) not in WORKFLOW_AUTHORS:
@@ -184,12 +214,27 @@ def _records(pr: dict) -> dict[str, tuple[str, str]]:
         if line.startswith(ROUND_MARKER + " "):
             fields = dict(_FIELD.findall(line))
             if fields.get("n", "").isdigit():
-                rounds.append((int(fields["n"]), fields))
-    if rounds:
-        _, last = max(rounds, key=lambda r: r[0])
-        verdict = last.get("verdict", "").rstrip("->")
-        if verdict in APPROVING_ROUND and last.get("sha"):
-            records["opus"] = ("round", last["sha"].rstrip("->"))
+                rounds.append((int(fields["n"]), c.get("createdAt") or "", fields))
+    if not rounds:
+        return None
+    _, at, fields = max(rounds, key=lambda r: r[0])
+    return at, fields
+
+
+def _approves(fields: dict[str, str]) -> bool:
+    return fields.get("verdict", "").rstrip("->") in APPROVING_ROUND
+
+
+def _records(pr: dict) -> dict[str, tuple[str, str]]:
+    """The approved commit each model's latest approval names: ``(kind, sha)``.
+
+    For the loop, the last round's marker when its verdict approves; for another model,
+    its latest review when it approves. The kind only says where the SHA came from."""
+    records: dict[str, tuple[str, str]] = {}
+
+    last = _last_round(pr)
+    if last and _approves(last[1]) and last[1].get("sha"):
+        records["opus"] = ("round", last[1]["sha"].rstrip("->"))
 
     latest: dict[str, tuple[str, str, str]] = {}
     for r in _nodes(pr, "reviews"):
@@ -266,6 +311,72 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
             if label not in labels and at > off.get(label, ""):
                 changes.append(("add", label))
         elif label in labels and at > on.get(label, ""):
+            changes.append(("remove", label))
+    return changes + ready_label_removals(pr)
+
+
+def _cold_rounds(pr: dict) -> dict[str, list[tuple[str, str]]]:
+    """Model -> its trusted reviews as ``(submittedAt, verdict)``, oldest first.
+
+    Only the newest `REVIEW_WINDOW` reviews are fetched (every Opus round and every
+    thread reply is one), so on a longer pull request an early round can be out of
+    sight and the count low; `batch_cold_review.py` reads them all and still refuses a
+    fourth round."""
+    rounds: dict[str, list[tuple[str, str]]] = {}
+    for r in _nodes(pr, "reviews"):
+        if _login(r) not in TRUSTED_REVIEWERS:
+            continue
+        parsed = parse_review(r.get("body") or "")
+        if parsed and parsed[0] in COLD_REVIEWERS:
+            rounds.setdefault(parsed[0], []).append(
+                (r.get("submittedAt") or "", parsed[1])
+            )
+    return {m: sorted(v) for m, v in rounds.items()}
+
+
+def _opus_approved_at(pr: dict) -> str:
+    """When the loop's last round was posted, if it approved (conditional included);
+    else ``""``. By order, not commit, like `batch_cold_review.opus_approved_since`: a
+    head that only adds a conditional approval's fixes needs no new round."""
+    last = _last_round(pr)
+    return last[0] if last and _approves(last[1]) else ""
+
+
+def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
+    """The `READY_LABEL`s to take off. The label says the head it went on with is
+    ready for that model, so it comes off after a commit made since, after the model's
+    review (`batch_cold_review.py` takes it off when it posts; this covers a review
+    posted another way), and once the model's `COLD_REVIEW_ROUNDS` are spent.
+
+    "Made since" is the commit's own date, not its push: a commit made before the label
+    went on and pushed after it leaves the label on. What still guards that head is the
+    batch script's checks (an Opus approval newer than the model's last review, a head
+    not already reviewed).
+
+    For a recheck (the model has reviewed before), the label also comes off unless the
+    loop's last round approved (conditional included) after that review and before the
+    label went on: the recheck label goes on only once Opus has approved the fixes."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    on = _label_times(pr, "LabeledEvent")
+    last_commit = max(
+        (c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
+        default="",
+    )
+    rounds = _cold_rounds(pr)
+    changes = []
+    for model in COLD_REVIEWERS:
+        label = ready_label(model)
+        if label not in labels:
+            continue
+        at = on.get(label, "")
+        own = rounds.get(model, [])
+        approved = _opus_approved_at(pr)
+        if (
+            last_commit > at
+            or any(t > at for t, _ in own)
+            or len(own) >= COLD_REVIEW_ROUNDS
+            or (own and not own[-1][0] < approved <= at)
+        ):
             changes.append(("remove", label))
     return changes
 
@@ -354,7 +465,7 @@ def summarize(pr: dict) -> Row:
     )
     head = _nodes(pr, "headCommit")
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
-    deep = tier == "deep" and WAIVER_LABEL not in labels
+    deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
     needed = ["opus", "second model"] if deep else ["opus"]
     current = next(
         (
@@ -387,6 +498,8 @@ def summarize(pr: dict) -> Row:
         head_sha=pr.get("headRefOid", ""),
         status=current,
         maintainer_merges="merge: maintainer" in labels,
+        sweep=tier == "deep" and SWEEP_LABEL in labels and WAIVER_LABEL not in labels,
+        cold_ready=[m for m in COLD_REVIEWERS if ready_label(m) in labels],
     )
     requested = {
         (rr.get("requestedReviewer") or {}).get("login", "")
@@ -396,6 +509,11 @@ def summarize(pr: dict) -> Row:
         row.waits.append("decision")
     if MAINTAINER in requested:
         row.waits.append("review")
+    if "second model" in row.missing and any(
+        len(v) >= COLD_REVIEW_ROUNDS and v[-1][1] != "approve"
+        for v in _cold_rounds(pr).values()
+    ):
+        row.waits.append("rounds")
     if (
         row.maintainer_merges
         and row.approved
@@ -415,6 +533,8 @@ def approvals_status(row: Row) -> tuple[str, str]:
     if got:
         text += ": " + ", ".join(got)
     if row.approved:
+        if row.sweep:
+            text += "; second model at the feature sweep"
         return "success", text
     names = {
         "opus": "opus",
@@ -503,6 +623,44 @@ def _table(rows: list[Row]) -> str:
     return _HEADER + "\n" + "\n".join(_line(r) for r in rows)
 
 
+#: The prompt the maintainer pastes into Codex or Antigravity to review the next pull
+#: request in `cold_review_queue`; the dashboard shows it under the queue.
+PASTE_PROMPT = os.path.join(os.path.dirname(__file__), "cold_review_paste_prompt.md")
+
+
+def cold_review_queue(rows: list[Row]) -> dict[str, list[Row]]:
+    """Model -> the open pull requests carrying its `READY_LABEL`, oldest first: what
+    `batch_cold_review.py --next` picks from (it applies the finer checks)."""
+    return {
+        m: sorted(
+            (r for r in rows if not r.draft and m in r.cold_ready),
+            key=lambda r: r.number,
+        )
+        for m in COLD_REVIEWERS
+    }
+
+
+def _queue_section(rows: list[Row]) -> str:
+    queue = cold_review_queue(rows)
+    lines = "\n".join(
+        f"- **{m.capitalize()}** (`{ready_label(m)}`): "
+        + (" ".join(f"[#{r.number}]({r.url})" for r in q) or "_none_")
+        for m, q in queue.items()
+    )
+    total = len({r.number for q in queue.values() for r in q})
+    try:
+        with open(PASTE_PROMPT, encoding="utf-8") as f:
+            prompt = f.read().strip()
+    except OSError:
+        prompt = "(scripts/review/cold_review_paste_prompt.md is missing)"
+    return (
+        f"## Cold review queue ({total})\n\n{lines}\n\n"
+        "<details><summary>Prompt to paste into Codex or Antigravity: one pull request"
+        " per new conversation</summary>\n\n"
+        f"```text\n{prompt}\n```\n\n</details>\n\n"
+    )
+
+
 def render(rows: list[Row], updated: str) -> str:
     rows = sorted(rows, key=lambda r: (r.draft, -r.number))
     waiting = [r for r in rows if r.waits]
@@ -513,12 +671,14 @@ def render(rows: list[Row], updated: str) -> str:
         "edits here are overwritten._\n\n"
         f"## Waiting on the maintainer ({len(waiting)})\n\n{_table(waiting)}\n\n"
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
+        f"{_queue_section(rows)}"
         "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`. "
-        "Maintainer: decision, review (requested from the "
-        "maintainer), merge (`merge: maintainer`, approved, green), merges (the maintainer's "
-        "to merge, not ready yet)."
+        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}` or `{SWEPT_LABEL}`. "
+        "Maintainer: decision, review (requested from the maintainer), rounds (a second "
+        f"model's {COLD_REVIEW_ROUNDS} automatic rounds spent without its approval), "
+        "merge (`merge: maintainer`, approved, green), merges (the maintainer's to merge, "
+        "not ready yet)."
         "</sub>\n"
     )
 
@@ -548,8 +708,8 @@ query($owner: String!, $name: String!, $after: String) {
           nodes { requestedReviewer { ... on User { login } } }
         }
         reviewThreads(first: 100) { nodes { isResolved } }
-        reviews(last: 50) { nodes { author { login } body submittedAt commit { oid } } }
-        comments(last: 100) { nodes { author { login } body } }
+        reviews(last: 100) { nodes { author { login } body submittedAt commit { oid } } }
+        comments(last: 100) { nodes { author { login } body createdAt } }
         commits(last: 100) { nodes { commit { oid committedDate } } }
         headCommit: commits(last: 1) {
           nodes {
@@ -687,7 +847,7 @@ def sync_labels(
                     "api",
                     "--method",
                     "DELETE",
-                    f"repos/{repo}/issues/{number}/labels/{label}",
+                    f"repos/{repo}/issues/{number}/labels/{quote(label, safe='')}",
                 )
         except subprocess.CalledProcessError as exc:
             errors.append(f"#{number}: could not {action} {label}: {exc}")

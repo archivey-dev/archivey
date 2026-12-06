@@ -33,14 +33,14 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import sevenzip_aes
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip import aes as sevenzip_aes
+from archivey.internal.backends.sevenzip.parser import (
     SevenZipCoder,
     SevenZipFileRecord,
     SevenZipFolder,
 )
-from archivey.internal.backends.sevenzip_pipeline import open_folder_pipeline
-from archivey.internal.backends.sevenzip_reader import (
+from archivey.internal.backends.sevenzip.pipeline import open_folder_pipeline
+from archivey.internal.backends.sevenzip.reader import (
     SevenZipReader,
     load_sevenzip_archive,
 )
@@ -471,7 +471,7 @@ def _patch_codec_raises_truncated(
     and never reaches confirm. Patch ``_execute_stage``: that is the
     coder-stage open, and production never routes through a reader method.
     """
-    import archivey.internal.backends.sevenzip_pipeline as pipeline_mod
+    import archivey.internal.backends.sevenzip.pipeline as pipeline_mod
     from archivey.internal.streams.crypto import AesDecryptStream
 
     original = pipeline_mod._execute_stage
@@ -870,7 +870,7 @@ def test_header_encrypted_empty_decoded_header_rejected(
     # HEADER + END → PlainHeader with zero file records (legitimate empty archives use
     # nextHeaderSize == 0 instead, never an encrypted empty header).
     monkeypatch.setattr(
-        "archivey.internal.backends.sevenzip_reader.decode_encoded_header",
+        "archivey.internal.backends.sevenzip.reader.decode_encoded_header",
         lambda *args, **kwargs: b"\x01\x00",
     )
 
@@ -889,7 +889,7 @@ def test_fuzz_header_target_reaches_the_encrypted_header_pipeline(
     fuzzer never reaches the folder pipeline or the O8 check behind it.
     """
     pytest.importorskip("py7zr")
-    from archivey.internal.backends import sevenzip_pipeline
+    from archivey.internal.backends.sevenzip import pipeline as sevenzip_pipeline
     from tests.atheris_fuzz.targets import sevenzip_header_one
     from tests.sample_archives import CORPUS, corpus_archive_path
 
@@ -1176,7 +1176,7 @@ def test_7z_multi_password_rejects_wrong_candidate_via_crc(
                 f"7z CLI cannot build multi-password 7z fixture: {result.stderr}"
             )
 
-    import archivey.internal.backends.sevenzip_reader as sevenzip_reader_mod
+    import archivey.internal.backends.sevenzip.reader as sevenzip_reader_mod
 
     # Patch the module-level function the reader actually calls. Patching a method on
     # SevenZipReader looks equivalent and is not: production has never routed through
@@ -1241,7 +1241,7 @@ def test_password_confirm_does_not_request_the_whole_folder(
     to the unpack size is the previous gather. Store+AES so a wrong-key path
     cannot fail fast inside LZMA and hide the request size.
     """
-    import archivey.internal.backends.sevenzip_reader as sevenzip_reader_mod
+    import archivey.internal.backends.sevenzip.reader as sevenzip_reader_mod
 
     folder_size = 2 * 1024 * 1024
     payload = tmp_path / "payload.bin"
@@ -1716,7 +1716,7 @@ def test_files_info_count_is_bounded_against_header_size() -> None:
     # reject it against the header size instead of pre-allocating one object per claimed
     # file and OOM-ing the process (threat-model O1 / review L1). Encode num_files = 2**40
     # in the 7z uint64 form (0xFF marker + 8 LE bytes) and feed it straight to the reader.
-    from archivey.internal.backends.sevenzip_parser import _Cursor, _read_files_info
+    from archivey.internal.backends.sevenzip.parser import _Cursor, _read_files_info
 
     huge = (1 << 40).to_bytes(8, "little")
     cur = _Cursor(b"\xff" + huge)  # a 9-byte "header" claiming 2**40 files
@@ -1732,7 +1732,7 @@ _MAX_NUM_STREAMS = 65536
 
 def test_num_unpack_streams_count_is_bounded() -> None:
     """``kNumUnPackStream`` is not bounded by remaining header bytes (S2-F1 / O13)."""
-    from archivey.internal.backends.sevenzip_parser import (
+    from archivey.internal.backends.sevenzip.parser import (
         PlainHeader,
         parse_header_block,
     )
@@ -1763,7 +1763,7 @@ def test_num_unpack_streams_count_is_bounded() -> None:
 
 def test_num_unpack_streams_sum_across_folders_is_bounded() -> None:
     """Per-folder counts under the header-size cap can still sum past it."""
-    from archivey.internal.backends.sevenzip_parser import parse_header_block
+    from archivey.internal.backends.sevenzip.parser import parse_header_block
 
     # Two COPY folders, counts that each fit in this ~24-byte header (20 < 24)
     # but sum past it (40 > 24).
@@ -1781,7 +1781,7 @@ def test_num_unpack_streams_sum_across_folders_is_bounded() -> None:
 def test_member_scaled_counts_respect_max_members() -> None:
     """Honest counts over ``listing_limits.max_members`` are ResourceLimitError, not corrupt."""
     from archivey.exceptions import ResourceLimitError
-    from archivey.internal.backends.sevenzip_parser import parse_header_block
+    from archivey.internal.backends.sevenzip.parser import parse_header_block
 
     header = _num_unpack_stream_header(200, header_pad=200, with_sizes=True)
     parse_header_block(header)
@@ -1805,7 +1805,7 @@ def test_member_scaled_counts_respect_max_members() -> None:
 
 def test_cursor_truncated_property_payload_raises() -> None:
     """A property size larger than remaining header bytes must raise CorruptionError."""
-    from archivey.internal.backends.sevenzip_parser import _Cursor, _read_files_info
+    from archivey.internal.backends.sevenzip.parser import _Cursor, _read_files_info
 
     # FILES_INFO: num_files=1, then NAME property (0x11) claiming 100-byte payload
     # with only a few bytes left → truncated at slice().
@@ -1815,7 +1815,7 @@ def test_cursor_truncated_property_payload_raises() -> None:
 
 
 def test_cursor_fixed_width_field_at_eof_raises() -> None:
-    from archivey.internal.backends.sevenzip_parser import _Cursor
+    from archivey.internal.backends.sevenzip.parser import _Cursor
 
     cur = _Cursor(b"\x01\x02")  # only 2 bytes; uint32 needs 4
     with pytest.raises(CorruptionError, match="Truncated 7z UINT32"):
@@ -1849,7 +1849,7 @@ def test_next_header_offset_overflow_is_typed_corruption() -> None:
     import struct
     import zlib
 
-    from archivey.internal.backends.sevenzip_parser import MAGIC_7Z
+    from archivey.internal.backends.sevenzip.parser import MAGIC_7Z
 
     # Valid signature CRC over a start_header that claims an absurd next-header offset.
     next_offset = (1 << 64) - 1
@@ -1867,7 +1867,7 @@ def test_next_header_size_cap_is_typed_corruption() -> None:
     import struct
     import zlib
 
-    from archivey.internal.backends.sevenzip_parser import (
+    from archivey.internal.backends.sevenzip.parser import (
         MAGIC_7Z,
         MAX_NEXT_HEADER_SIZE,
     )
@@ -1888,7 +1888,7 @@ def test_archive_property_payload_size_is_bounded() -> None:
     import struct
     import zlib
 
-    from archivey.internal.backends.sevenzip_parser import MAGIC_7Z
+    from archivey.internal.backends.sevenzip.parser import MAGIC_7Z
 
     # Minimal next-header: HEADER + ARCHIVE_PROPERTIES + prop_id + 0xFF-encoded u64 size.
     # Mirrors the CI crash input shape (payload claim >> remaining header bytes).
@@ -1936,7 +1936,7 @@ def test_encoded_header_huge_unpack_size_is_typed_corruption() -> None:
 
 
 def _sevenzip_blob(*, packed: bytes, next_header: bytes) -> bytes:
-    from archivey.internal.backends.sevenzip_parser import MAGIC_7Z
+    from archivey.internal.backends.sevenzip.parser import MAGIC_7Z
 
     next_crc = zlib.crc32(next_header) & 0xFFFFFFFF
     start_header = struct.pack("<QQI", len(packed), len(next_header), next_crc)
@@ -2066,7 +2066,7 @@ def test_encoded_header_to_empty_header_opens() -> None:
 )
 def test_decoded_encoded_header_is_refused_before_its_body(decoded: bytes) -> None:
     """The nesting verdict comes before the body parse, so it is always CorruptionError."""
-    from archivey.internal.backends.sevenzip_parser import parse_decoded_header
+    from archivey.internal.backends.sevenzip.parser import parse_decoded_header
 
     with raises_corruption_not_truncation(match=_NESTED):
         parse_decoded_header(decoded, max_members=100)
@@ -2097,7 +2097,7 @@ def test_unknown_archive_property_is_skipped(prop_id: bytes) -> None:
 
 def test_encoded_header_unpack_size_is_capped() -> None:
     """A COPY folder claiming more than the next-header cap is refused before decoding."""
-    from archivey.internal.backends.sevenzip_parser import MAX_NEXT_HEADER_SIZE
+    from archivey.internal.backends.sevenzip.parser import MAX_NEXT_HEADER_SIZE
 
     next_header = (
         bytes.fromhex("17060001090100070b010001000c")
@@ -2372,7 +2372,7 @@ def test_empty_archive_opens_with_zero_members() -> None:
 
 
 def test_infer_nameless_member_name_matrix() -> None:
-    from archivey.internal.backends.sevenzip_reader import _infer_nameless_member_name
+    from archivey.internal.backends.sevenzip.reader import _infer_nameless_member_name
 
     assert _infer_nameless_member_name(None) == "data"
     assert _infer_nameless_member_name("/tmp/github_14.7z") == "github_14"
@@ -2510,7 +2510,7 @@ def test_lz4_7z_fixture_reads_members() -> None:
 
 
 def test_decode_utf16_names_bulk() -> None:
-    from archivey.internal.backends.sevenzip_parser import _decode_utf16_names
+    from archivey.internal.backends.sevenzip.parser import _decode_utf16_names
 
     blob = _names_payload(["a.txt", "dir/b"])
     # _names_payload includes the external flag byte; strip it for the decoder.
@@ -2530,7 +2530,7 @@ def test_decode_utf16_names_bulk() -> None:
 
 
 def test_is_aes_matches_primary_id_and_aliases() -> None:
-    from archivey.internal.backends.sevenzip_methods import METHOD_AES, is_aes
+    from archivey.internal.backends.sevenzip.methods import METHOD_AES, is_aes
 
     assert is_aes(METHOD_AES.method_id)
     assert not is_aes(b"\x00")
@@ -2542,7 +2542,7 @@ def test_is_aes_matches_primary_id_and_aliases() -> None:
 
 def test_map_files_to_folders_solid_and_nonsolid() -> None:
     """Per-folder cache must assign indices correctly for both folder shapes."""
-    from archivey.internal.backends.sevenzip_parser import (
+    from archivey.internal.backends.sevenzip.parser import (
         SevenZipCoder,
         SevenZipFileRecord,
         SevenZipFolder,
@@ -2657,7 +2657,7 @@ def test_external_comment_is_refused_like_every_other_external_property() -> Non
     refuses the same byte.
     """
     from archivey.exceptions import UnsupportedFeatureError
-    from archivey.internal.backends.sevenzip_parser import _Cursor, _read_comment
+    from archivey.internal.backends.sevenzip.parser import _Cursor, _read_comment
 
     # external == 0: the payload after it is the comment.
     assert _read_comment(_Cursor(b"\x00" + "hi".encode("utf-16le"))) == "hi"
@@ -2672,7 +2672,7 @@ def test_comment_terminator_is_trimmed_a_code_unit_at_a_time() -> None:
     "hi" is ``68 00 69 00``; stripping trailing zero *bytes* leaves ``68 00 69``, an
     odd-length payload that raised ``CorruptionError`` for a well-formed comment.
     """
-    from archivey.internal.backends.sevenzip_parser import _Cursor, _read_comment
+    from archivey.internal.backends.sevenzip.parser import _Cursor, _read_comment
 
     assert _read_comment(_Cursor(b"\x00" + "hi\x00".encode("utf-16le"))) == "hi"
     assert _read_comment(_Cursor(b"\x00" + "hi\x00\x00".encode("utf-16le"))) == "hi"
@@ -2695,7 +2695,7 @@ def test_comment_terminator_trim_is_one_pass_over_a_long_run_of_nuls() -> None:
     import itertools
     import sys
 
-    from archivey.internal.backends.sevenzip_parser import _Cursor, _read_comment
+    from archivey.internal.backends.sevenzip.parser import _Cursor, _read_comment
 
     payload = "hi".encode("utf-16le") + b"\x00" * 65_536
     cursor = _Cursor(b"\x00" + payload)

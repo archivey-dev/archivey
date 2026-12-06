@@ -16,8 +16,8 @@ from random import Random
 import pytest
 
 from archivey import ArchiveyError
-from archivey.internal.backends.sevenzip_parser import MAGIC_7Z
-from archivey.internal.backends.sevenzip_reader import load_sevenzip_archive
+from archivey.internal.backends.sevenzip.parser import MAGIC_7Z
+from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
 from archivey.internal.password import _PasswordCandidates
 from tests.sample_archives import CORPUS, CorpusEntry, corpus_archive_path
 

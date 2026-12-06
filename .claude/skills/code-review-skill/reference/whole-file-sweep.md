@@ -90,10 +90,11 @@ landed in is, and the old path stays in the orphan list as the record. First use
 
 **Why this exists.** Findings are evidence of a read; the absence of findings is not. The
 hand-counted coverage figure was overstated by twelve points in two consecutive snapshots because threads were counted as
-coverage, and `backends/rar_parser.py` — the largest file in the repository and its most
-exposed hostile-input surface — was believed swept when no agent had ever read it. Two sweep
-threads also reached opposite conclusions about the same two files from the same evidence.
-Markers make "was this file swept?" answerable by looking rather than by inference.
+coverage, and `backends/rar/parser.py` — then the largest file in the repository and its
+most exposed hostile-input surface — was believed swept when no agent had ever read it.
+Two sweep threads also reached opposite conclusions about the same two files from the
+same evidence. Markers make "was this file swept?" answerable by looking rather than by
+inference.
 
 The marker line carries the reviewer and the head, so on this comment type it **replaces**
 the "Open every comment with a header" opener (`SKILL.md` §6) rather than sitting under it

@@ -17,3 +17,6 @@ artifacts/
 
 # Claude Code agent worktrees (transient; .claude/ is otherwise tracked)
 .claude/worktrees/
+
+# The batch cold-review agent writes its result here (scripts/review/batch_cold_review.py).
+.cold-review/

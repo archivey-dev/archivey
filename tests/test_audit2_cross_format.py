@@ -44,7 +44,7 @@ from archivey.exceptions import (
     ReadError,
     TruncatedError,
 )
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.parser import (
     parse_rar_archive,
     parse_rar_volumes,
 )
@@ -478,7 +478,7 @@ def _rar3_reencrypt_header(
     key, so a test can change a field the cipher would otherwise scramble."""
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-    from archivey.internal.backends.rar_parser import RarKdfCache
+    from archivey.internal.backends.rar.crypto import RarKdfCache
 
     salt = data[salt_at : salt_at + 8]
     start = salt_at + 8
@@ -1131,7 +1131,7 @@ def _rar5_hp_reencrypt_endarc(data: bytes, password: str = _HP_PASSWORD) -> byte
     (16 IV bytes, then one cipher block)."""
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-    from archivey.internal.backends.rar_parser import RarKdfCache
+    from archivey.internal.backends.rar.crypto import RarKdfCache
 
     # The ENCRYPTION header follows the signature: CRC32, size, type 4, flags 0,
     # algorithm, encryption flags, KDF count, then the 16-byte salt.

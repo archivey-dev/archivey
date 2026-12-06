@@ -29,15 +29,12 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
-from archivey.internal.backends import rar_reader as rr, rar_synthetic as rs
-from archivey.internal.backends.rar_parser import (
-    RarArchive,
-    RarKdfCache,
-    RarMemberInfo,
-    parse_rar_archive,
-)
-from archivey.internal.backends.rar_reader import RarReader
-from archivey.internal.backends.rar_unrar import open_unrar_p
+from archivey.internal.backends.rar import reader as rr, synthetic as rs
+from archivey.internal.backends.rar.crypto import RarKdfCache
+from archivey.internal.backends.rar.headers import RarArchive, RarMemberInfo
+from archivey.internal.backends.rar.parser import parse_rar_archive
+from archivey.internal.backends.rar.reader import RarReader
+from archivey.internal.backends.rar.unrar import open_unrar_p
 from archivey.internal.streams.streamtools.solid import SolidBlockReader
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 
@@ -475,7 +472,7 @@ def test_backward_seek_respawns_on_the_same_file(synthetic_spy: _TempSpy) -> Non
 def test_large_member_of_a_file_on_disk_keeps_the_original(
     monkeypatch: pytest.MonkeyPatch, synthetic_spy: _TempSpy
 ) -> None:
-    from archivey.internal.backends import rar_reader
+    from archivey.internal.backends.rar import reader as rar_reader
 
     monkeypatch.setattr(rar_reader, "_SYNTHETIC_IN_PLACE_THRESHOLD", 0)
     with open_archive(_FIXTURES / "wildcard_names__.rar") as reader:
@@ -487,7 +484,7 @@ def test_large_member_of_a_file_on_disk_keeps_the_original(
 def test_header_changed_after_open_is_refused_before_unrar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.backends import rar_reader
+    from archivey.internal.backends.rar import reader as rar_reader
 
     def refuse(*args: object, **kwargs: object) -> object:
         raise AssertionError("unrar was spawned")
@@ -731,7 +728,7 @@ def test_a_solid_stream_copy_over_the_spool_limit_is_refused_and_not_recorded() 
 def test_a_solid_member_of_a_large_stream_on_disk_keeps_the_original(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.backends import rar_reader
+    from archivey.internal.backends.rar import reader as rar_reader
 
     monkeypatch.setattr(rar_reader, "_SYNTHETIC_IN_PLACE_THRESHOLD", 0)
     with open_archive(_FIXTURES / "basic_solid__.rar") as reader:
@@ -747,7 +744,7 @@ def test_the_chain_dictionary_counts_the_stream_alone() -> None:
     group's window and bytes, not the archive's from its start."""
     with open_archive(_FIXTURES / "solid_groups__.rar") as reader:
         assert isinstance(reader, RarReader)
-        from archivey.internal.backends.rar_reader import _chain_dictionary_cost
+        from archivey.internal.backends.rar.reader import _chain_dictionary_cost
 
         members = reader._archive.members
         last = len(members) - 1

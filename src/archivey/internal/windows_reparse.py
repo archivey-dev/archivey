@@ -28,6 +28,7 @@ __all__ = [
     "REPARSE_HEADER_BYTES",
     "ReparsePoint",
     "entry_is_junction",
+    "is_junction",
     "normalize_windows_link_target",
     "parse_reparse_data",
     "reparse_payload_length",
@@ -43,18 +44,25 @@ IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003  # junction
 IO_REPARSE_TAG_SYMLINK = 0xA000000C
 
 
+def is_junction(st: os.stat_result) -> bool:
+    """True if ``st``, an ``lstat`` result, is of a Windows NTFS junction: its reparse
+    tag says so (``st_reparse_tag``, set on Windows only, on every supported Python).
+    ``os.lstat`` reports a junction as a directory, and ``os.path.isjunction`` only
+    exists on Python 3.12+. On every other platform, where junctions don't exist, this
+    returns False."""
+    return getattr(st, "st_reparse_tag", 0) == IO_REPARSE_TAG_MOUNT_POINT
+
+
 def entry_is_junction(entry: os.DirEntry[str], st: os.stat_result) -> bool:
     """True if a scandir entry is a Windows NTFS junction.
 
     ``st`` is the entry's ``stat(follow_symlinks=False)``. ``os.DirEntry.is_junction()``
-    only exists on Python 3.12+; before it, the junction's reparse tag in ``st`` says
-    so (``st_reparse_tag``, set on Windows only). On every other platform, where
-    junctions don't exist, this returns False.
+    only exists on Python 3.12+; before it, ``is_junction(st)`` answers.
     """
-    is_junction = getattr(entry, "is_junction", None)
-    if is_junction is not None:
-        return bool(is_junction())
-    return getattr(st, "st_reparse_tag", 0) == IO_REPARSE_TAG_MOUNT_POINT
+    entry_says = getattr(entry, "is_junction", None)
+    if entry_says is not None:
+        return bool(entry_says())
+    return is_junction(st)
 
 
 # REPARSE_DATA_BUFFER: ULONG ReparseTag, USHORT ReparseDataLength, USHORT Reserved.

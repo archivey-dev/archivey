@@ -629,6 +629,38 @@ def test_a_bit3_aes_member_past_the_kept_window_reads_as_from_a_file(
     assert _pipe_read(data, _PASSWORD) == expected
 
 
+@requires("cryptography")
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        pytest.param(lambda real: 100, id="tiny"),
+        pytest.param(lambda real: 4096, id="short"),
+        pytest.param(lambda real: real + 200_000, id="long"),
+        pytest.param(lambda real: 0xFFFF_FF00, id="huge"),
+    ],
+)
+def test_a_bit3_aes_descriptor_size_the_data_cannot_have_is_corruption(
+    recorded: Callable[[int], int],
+) -> None:
+    """A damaged descriptor whose compressed size ends the data before the bytes
+    the codec already decoded, or past the bytes at hand. The signature, CRC-32 and
+    uncompressed size still match, so the walk accepts the descriptor; the size is
+    the archive's claim, and a wrong one is ``CorruptionError`` naming it, never an
+    ``AssertionError`` or a slice from the wrong end."""
+    from tests.zip_aes_fixture import build_aes_zip
+
+    payload = random.Random(0).randbytes(5 << 20)
+    data = bytearray(
+        _bit3(build_aes_zip([(b"a.txt", payload)], password=_PASSWORD, method=8))
+    )
+    at = data.index(b"PK\x07\x08") + 8
+    (real,) = struct.unpack_from("<I", data, at)
+    struct.pack_into("<I", data, at, recorded(real))
+    kind, message = _pipe_read(bytes(data), _PASSWORD)["a.txt"]  # type: ignore[misc]
+    assert kind is CorruptionError
+    assert "recorded size does not match" in message
+
+
 def _bit3(data: bytes) -> bytes:
     """``data``'s one member written as a pipe writer would: bit 3, zero CRC and
     sizes in the local header, a signed descriptor after the data."""
@@ -1020,8 +1052,11 @@ def _unverified(reader: archivey.ArchiveReader) -> list[EncryptedVerificationCon
     ]
 
 
-@pytest.mark.parametrize("read_all", [True, False])
-def test_a_partial_read_is_reported_as_unverified(read_all: bool) -> None:
+@pytest.mark.parametrize("read", ["all", "exact", "short"])
+def test_a_partial_read_is_reported_as_unverified(read: str) -> None:
+    """A read that stops before the member's check is reported; one that reaches it
+    is not. A sized member's check runs on the read that reaches its size, so a read
+    of exactly its size is not partial, as from a file."""
     data = _with_plain_member(
         build_zipcrypto_zip(_PASSWORD, b"a.txt", _TEXT, compression=zipfile.ZIP_STORED)
     )
@@ -1032,14 +1067,14 @@ def test_a_partial_read_is_reported_as_unverified(read_all: bool) -> None:
             assert stream is not None
             if member.name == "a.txt":
                 with stream:
-                    if read_all:
+                    if read == "all":
                         assert stream.read() == _TEXT
-                    else:
-                        # Even all of its bytes: the CRC runs on the read that finds
-                        # the end.
+                    elif read == "exact":
                         assert stream.read(len(_TEXT)) == _TEXT
+                    else:
+                        assert stream.read(len(_TEXT) - 1) == _TEXT[:-1]
         contexts = _unverified(reader)
-    if read_all:
+    if read != "short":
         assert contexts == []
     else:
         (context,) = contexts

@@ -22,7 +22,7 @@ from typing import BinaryIO
 import pytest
 
 import archivey
-import archivey.internal.backends.sevenzip_reader as sevenzip_reader_mod
+import archivey.internal.backends.sevenzip.reader as sevenzip_reader_mod
 from archivey import open_archive
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyError, EncryptionError, ResourceLimitError

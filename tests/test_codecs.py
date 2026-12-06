@@ -37,7 +37,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import sevenzip_aes
+from archivey.internal.backends.sevenzip import aes as sevenzip_aes
 from archivey.internal.config import (
     AcceleratorMode,
     StreamConfig,

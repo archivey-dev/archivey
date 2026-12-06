@@ -159,7 +159,8 @@ codec layer for the actual method.
 
 A wrong password SHALL fail fast on the 2-byte verification value with
 `EncryptionError` (no bytes returned). A ciphertext HMAC mismatch SHALL raise
-at the terminal read (`CorruptionError`), whether one password or several were
+at the terminal read of the member (`CorruptionError`), even when a codec read the
+whole ciphertext to answer an earlier read, whether one password or several were
 tried: a wrong password passes the verification value once in 65 536, so a member
 that every candidate passing it fails is reported as damaged, with the type the
 damage has on the one-password path (`TruncatedError` for data that ends before its
@@ -662,7 +663,10 @@ and SHALL report a code with `LocalHeaderContext`:
   two headers disagree on the encryption. So SHALL method 99 in both headers when the
   two AES records differ in any field (version, strength, real method) or one side's is
   missing or unparseable: the pass would decode by the local record and a file read by
-  the directory's.
+  the directory's. So SHALL data encrypted in one header only (bit 0, or method 99):
+  a file read refuses it when it opens the member, and the pass at the end, unless
+  the local header alone says encrypted and the pass fails on the password first
+  (the scenarios below).
 - **A CRC-32 of 0** (`MEMBER_LOCAL_CRC_USED`, which `STRICT` reads: the data is still
   checked; maintainer ruling 2026-10-15). The directory stores 0 for a file or link of
   one byte or more, not WinZip AE-2 (whose HMAC checks the data, above), and the local
@@ -696,6 +700,8 @@ SHALL behave as a file read: the same members, data, reports and files on disk.
 | Directory method 99 (WinZip AES), local method 8 | `CorruptionError` from a file; from a pipe the local header says ZipCrypto, so `EncryptionError` |
 | Local method 99 (WinZip AES), directory method 8 | `CorruptionError` from a file, and from a pipe at the end of the pass |
 | Method 99 in both, local AES record naming stored, the directory's deflate | `CorruptionError` from a file, and from a pipe at the end of the pass |
+| Bit 0 (encrypted) in the directory only, over stored data | `CorruptionError` from a file, with or without a password, and from a pipe at the end of the pass |
+| Bit 0 in the local header only, over stored data | `CorruptionError` from a file; from a pipe the local header says ZipCrypto, so `EncryptionError` |
 | Directory names stored over a deflated body the local header names | `compression` and `extra["zip.compress_type"]` say stored; the data reads deflated |
 
 ### Requirement: Report bytes after the end of a ZIP archive
@@ -1063,6 +1069,16 @@ gets a working read when the size is real. A lone password raises the same noted
 unchanged: a garbage size needs a wrong password that passes the 16-bit `pw_verify`.
 Rejected-candidate streams SHALL be closed before trying the next candidate.
 
+A lone ZipCrypto password SHALL follow the same rule for damage: once the caller's reads
+from the start of a compressed member whose codec rejects a wrong key have decoded the
+bounded prefix without an error, a later integrity failure SHALL raise as for the same
+damage unencrypted. An integrity failure before that point, or in a member the prefix
+cannot confirm (one that fits the prefix, a STORED member, a codec that does not
+reject), SHALL raise the `EncryptionError` that names both a wrong password and damage.
+When the caller reads from the start, the same damaged member SHALL raise the same type
+with one password or a list. A forward seek decodes nothing a read returned, so it
+confirms nothing for a lone password.
+
 #### Scenario: ZipCrypto confirmation matrix
 
 | Case | Expected |
@@ -1078,6 +1094,9 @@ Rejected-candidate streams SHALL be closed before trying the next candidate.
 | STORED member with several surviving candidates | One shared ciphertext pass computes every candidate CRC; matching candidate accepted and reopened |
 | Multiple STORED CRC matches | Earliest matching candidate in order wins |
 | Corruption beyond confirmed prefix | Caller read raises what the codec layer raises for the same damage unencrypted (`CorruptionError` or `TruncatedError`) |
+| Lone password, corruption after reads decoded the prefix | The same as with a list: what the codec layer raises for the damage unencrypted |
+| Lone password, corruption inside the prefix or in a STORED member | `EncryptionError` naming a wrong password and damage, as with a list |
+| Lone password, a seek past the prefix before reads decoded it, then corruption | `EncryptionError`, while a list, confirmed at open, raises what the codec layer raises |
 | ZipCrypto candidates fail confirmation | `EncryptionError` says password may be wrong or member corrupt; no bytes returned |
 | WinZip AES candidates all fail after passing `pw_verify` | `CorruptionError` (`TruncatedError` for a short member); no bytes returned |
 | `OSError` from the source | Propagates unchanged; failed stream is closed |

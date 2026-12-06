@@ -71,13 +71,13 @@ None.
 
 ## Impact
 
-- `src/archivey/internal/backends/sevenzip_parser.py`: the zeroed rule in
+- `src/archivey/internal/backends/sevenzip/parser.py`: the zeroed rule in
   `read_signature_and_next_header`; R1–R4; a header parse that stops at `kEnd` for the
   header copy.
-- `src/archivey/internal/backends/sevenzip_reader.py`: the salvage cascade in
+- `src/archivey/internal/backends/sevenzip/reader.py`: the salvage cascade in
   `load_sevenzip_archive`; synthetic one-coder folders for content members;
   `supports_salvage`.
-- `src/archivey/internal/backends/sevenzip_salvage.py` (new): the LZMA2 chunk-chain walk
+- `src/archivey/internal/backends/sevenzip/salvage.py` (new): the LZMA2 chunk-chain walk
   and search, the LZMA1 trial, the header-copy check, names.
 - `src/archivey/diagnostics.py`: the code, `DiagnosticCodeStr`, the context docstrings.
 - `src/archivey/cli/`: the `list` mark.

@@ -20,21 +20,25 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar_parser import (
+from archivey.internal.backends.rar.crypto import (
     RarKdfCache,
-    _check_rar5_password,
     _HeaderDecryptStream,
     _rar3_s2k,
     _Rar3Sha1,
-    _rar5_dictionary_size,
-    _settle_rar15_solid,
-    parse_rar_archive,
-    parse_rar_volumes,
     rar5_data_key,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar_synthetic import solid_chain
-from archivey.internal.backends.sevenzip_aes import SevenZipKeyCache
+from archivey.internal.backends.rar.parser import (
+    _settle_rar15_solid,
+    parse_rar_archive,
+    parse_rar_volumes,
+)
+from archivey.internal.backends.rar.rar5 import (
+    _check_rar5_password,
+    _rar5_dictionary_size,
+)
+from archivey.internal.backends.rar.synthetic import solid_chain
+from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 from tests.corruption_util import raises_corruption_not_truncation
 
@@ -239,14 +243,14 @@ def test_encrypted_header_plaintext_tell_breaks_the_walk(
     the file, so the walk lists file1.txt and reports a cut in the header that starts at
     byte 114.
     """
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import crypto as rar_crypto
 
-    orig_tell = rar_parser._HeaderDecryptStream.tell
+    orig_tell = rar_crypto._HeaderDecryptStream.tell
 
-    def plaintext_tell(self: rar_parser._HeaderDecryptStream) -> int:
+    def plaintext_tell(self: rar_crypto._HeaderDecryptStream) -> int:
         return orig_tell(self) - len(self._buf)
 
-    monkeypatch.setattr(rar_parser._HeaderDecryptStream, "tell", plaintext_tell)
+    monkeypatch.setattr(rar_crypto._HeaderDecryptStream, "tell", plaintext_tell)
     path = _fixture(name)
     with path.open("rb") as handle:
         if expected_names is None:
@@ -317,10 +321,10 @@ _TINYVOL_HP = [f"tinyvol_hp.part{n}.rar" for n in range(1, 5)]
 
 def _count_rar5_derivations(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Record the round count of every RAR5 PBKDF2 the parser runs."""
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import crypto as rar_crypto
 
     rounds: list[int] = []
-    real = rar_parser.pbkdf2_hmac
+    real = rar_crypto.pbkdf2_hmac
 
     def counting(
         name: str, password: bytes, salt: bytes, iterations: int, dklen: int
@@ -328,7 +332,7 @@ def _count_rar5_derivations(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         rounds.append(iterations)
         return real(name, password, salt, iterations, dklen)
 
-    monkeypatch.setattr(rar_parser, "pbkdf2_hmac", counting)
+    monkeypatch.setattr(rar_crypto, "pbkdf2_hmac", counting)
     return rounds
 
 
@@ -369,17 +373,17 @@ def test_kdf_cache_carries_header_keys_between_parses(
     The reader parses once per password candidate, and a caller that passes its
     own cache shares header keys with its member reads.
     """
-    from archivey.internal.backends import rar_parser
+    from archivey.internal.backends.rar import crypto as rar_crypto
 
     rounds = _count_rar5_derivations(monkeypatch)
     rar3_calls: list[bytes] = []
-    real_rar3 = rar_parser._rar3_key_iv
+    real_rar3 = rar_crypto._rar3_key_iv
 
     def counting_rar3(wstr: bytes, salt: bytes) -> tuple[bytes, bytes]:
         rar3_calls.append(salt)
         return real_rar3(wstr, salt)
 
-    monkeypatch.setattr(rar_parser, "_rar3_key_iv", counting_rar3)
+    monkeypatch.setattr(rar_crypto, "_rar3_key_iv", counting_rar3)
     cache = RarKdfCache()
     path = _fixture(name)
     with path.open("rb") as handle:

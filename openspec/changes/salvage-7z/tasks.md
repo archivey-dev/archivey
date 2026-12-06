@@ -24,7 +24,7 @@ stack on step 3's switch PR (`salvage-mode`).
 
 - [x] 2.1 `supports_salvage` for 7z; `method` values `"header_repair"` and
       `"header_search"`.
-- [x] 2.2 R1, R2, R3 (a, b, c), R4 in `sevenzip_parser.py`, pure on bytes; search bytes
+- [x] 2.2 R1, R2, R3 (a, b, c), R4 in `sevenzip/parser.py`, pure on bytes; search bytes
       counted through the step 3 driver.
 - [x] 2.3 A next header that fails its CRC: parse anyway, accept under the folder CRC.
 - [ ] 2.4 Lost start (decision 11): R4 search, the lost-byte count, folders after it.
@@ -33,7 +33,7 @@ stack on step 3's switch PR (`salvage-mode`).
 
 ## 3. Salvage: content (PR 3)
 
-- [x] 3.1 `sevenzip_salvage.py`: LZMA2 chunk-chain walk (no decode), the stream search,
+- [x] 3.1 `sevenzip/salvage.py`: LZMA2 chunk-chain walk (no decode), the stream search,
       the LZMA1 trial at offset 32, the header-copy check (parse to `kEnd`, pack layout
       agreement) and its tail search.
 - [x] 3.2 A header parse that stops at `kEnd` and reports where (for the copy).

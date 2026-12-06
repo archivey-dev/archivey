@@ -1679,6 +1679,44 @@ class DecompressorStream(ReadOnlyIOStream):
             frame_unchecked=self._frames_unchecked_now(),
         )
 
+    def release_failed_decoder(self) -> None:
+        """Give back what the decoder that raised holds (its buffers, its native
+        object or child process), keeping the seek-point table.
+
+        Only after a decode raised a verdict on the data (``_spent``): nothing feeds
+        that decoder again, since every read after it raises the kept error until a
+        seek, and a seek restarts from a seek point (:meth:`_seek_to`). The decoder
+        left in its place is a fresh one at the stream's start, which that restart
+        replaces before it decodes anything. :meth:`damaged_unit_bit` answers
+        ``None`` afterwards: ask it first. A salvage walk calls this for each stream
+        segment that ended on damage, which it keeps open for later reads
+        (``codecs.segmented``)."""
+        spent = self._spent
+        if spent is None or spent.callers_source:
+            return
+        old = self._decoder
+        old.close()
+        self._frame_checks.merge(getattr(old, "frame_checks", None))
+        self._decoder = old.recreate(self._seek_points[0], self._inner)
+
+    def damaged_unit_bit(self) -> int | None:
+        """After a decode raised on damage, the bit of this stream's source where the
+        codec unit that failed starts, when the decoder knows it
+        (``FramedDecoder.damaged_unit_bit``: the bytes after an ended stream whose
+        further stream header is damaged, for any framed codec, or the failed block of a
+        bzip2 stream); ``None`` otherwise, and before any damage. Salvage searches for
+        the next segment from there
+        (``codecs.segments``)."""
+        return getattr(self._decoder, "damaged_unit_bit", None)
+
+    def damaged_unit_offset(self) -> int | None:
+        """With :meth:`damaged_unit_bit`, the offset in this stream's output where
+        the unit that failed starts, when the decoder knows it (an xz block, from
+        the blocks walked before it); ``None`` otherwise. Salvage turns it into a
+        segment's known decoded offset when the stream's structure gives the failed
+        unit's size (``codecs.segments``)."""
+        return getattr(self._decoder, "damaged_unit_offset", None)
+
     def _frames_unchecked_now(self) -> bool:
         """Whether a frame seen so far carries no check (``find_frame_watch``)."""
         if self._frame_checks.unchecked:

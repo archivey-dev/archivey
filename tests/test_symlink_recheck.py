@@ -536,6 +536,42 @@ def test_removing_a_link_rechecks_a_link_that_passed_through_it_earlier(
     assert not os.path.lexists(root / "m")
 
 
+@pytest.mark.parametrize(
+    ("target", "changed"),
+    [
+        ("a/../d", "a."),
+        ("a/../d", "a "),
+        ("a/../d", "A. "),
+        # The reverse: a target is not trimmed under any policy, so the default
+        # STRICT reaches this one too.
+        ("a./../d", "a"),
+    ],
+)
+def test_a_change_under_a_trimmed_spelling_rechecks_the_link(
+    tmp_path: Path, target: str, changed: str
+) -> None:
+    # Win32 trims a trailing dot or space: `a.` is `a` there, so a link made at
+    # `a.` changes what `l -> a/../d` resolves through, and a link made at `a`
+    # changes `l -> a./../d`. The index keys components as the collision map does,
+    # so the change reaches `l` on every platform.
+    root = tmp_path / "out"
+    root.mkdir()
+    (root / "d").mkdir()
+    (root / "l").symlink_to(target)
+    watch = link_watch.LinkWatch(root, budget=None)
+    watch.track(root / "l", target, result_index=0)
+    watch.recheck(lambda path, target: False)  # l passed when it was created
+    calls: list[str] = []
+
+    def escapes(path: Path, target: str) -> bool:
+        calls.append(path.name)
+        return False
+
+    watch.note_change(root / changed)
+    watch.recheck(escapes)
+    assert calls == ["l"]
+
+
 def _refuse_unlinking(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Make ``os.unlink`` of an entry called ``name`` fail, as a filesystem that
     refuses the removal does."""

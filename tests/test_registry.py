@@ -661,7 +661,7 @@ def test_container_optional_codecs_match_method_tables() -> None:
     # The registry keeps its own list of each container's optional member codecs. It
     # once left LZ4 out of 7z, so 7z reported FULL without ``lz4``. Every codec a
     # method table uses that needs a package must be on the list, and nothing else.
-    from archivey.internal.backends.sevenzip_methods import _METHODS
+    from archivey.internal.backends.sevenzip.methods import _METHODS
     from archivey.internal.backends.zip_reader import _ZIP_METHOD_CODECS
     from archivey.internal.registry import _CONTAINER_OPTIONAL_CODECS
     from archivey.internal.streams.codecs.registry import codec_requirement
@@ -683,7 +683,7 @@ def test_7z_partial_without_lz4(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _hide_rarlab_unrar(monkeypatch: pytest.MonkeyPatch) -> None:
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
 
     def _missing(_program: str | None = None) -> str:
         # As the real finder raises: the refusal text and the component it names.
@@ -739,7 +739,7 @@ def test_rar_hint_names_a_too_old_unrar(
 def test_check_programs_false_runs_no_program(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
 
     def _fail() -> str:
         raise AssertionError("probed for unrar")
@@ -751,7 +751,7 @@ def test_check_programs_false_runs_no_program(
 
 
 def test_rar_full_with_unrar(monkeypatch: pytest.MonkeyPatch) -> None:
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
 
     monkeypatch.setattr(
         rar_unrar, "find_rarlab_unrar", lambda _program=None: "/usr/bin/unrar"
@@ -764,7 +764,7 @@ def test_rar_full_with_unrar(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_open_path_does_not_probe_for_unrar(monkeypatch: pytest.MonkeyPatch) -> None:
     # The probe runs a binary, so only the public query pays for it. The open path
     # (reader_for_format) and list_supported_formats get the same answer without it.
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
 
     def _fail() -> str:
         raise AssertionError("probed for unrar")

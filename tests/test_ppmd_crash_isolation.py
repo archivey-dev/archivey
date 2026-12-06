@@ -42,10 +42,10 @@ from archivey.exceptions import (
     ResourceUnavailableError,
     TruncatedError,
 )
-from archivey.internal.backends.sevenzip_aes import SevenZipKeyCache
-from archivey.internal.backends.sevenzip_parser import SevenZipCoder, SevenZipFolder
-from archivey.internal.backends.sevenzip_pipeline import decode_folder_to_bytes
-from archivey.internal.backends.sevenzip_reader import _ReadAheadStream
+from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
+from archivey.internal.backends.sevenzip.parser import SevenZipCoder, SevenZipFolder
+from archivey.internal.backends.sevenzip.pipeline import decode_folder_to_bytes
+from archivey.internal.backends.sevenzip.reader import _ReadAheadStream
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams.child_process import is_crash, is_no_verdict
 from archivey.internal.streams.codecs import (

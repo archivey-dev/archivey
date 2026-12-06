@@ -388,7 +388,7 @@ def test_a_rar_file_copy_is_refused_by_its_sources_method(streaming: bool) -> No
 def test_a_compressed_rar3_comment_is_not_decoded_when_rar_is_excluded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.backends import rar_reader
+    from archivey.internal.backends.rar import reader as rar_reader
 
     def _fail(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("the RAR decoder was started for the comment")

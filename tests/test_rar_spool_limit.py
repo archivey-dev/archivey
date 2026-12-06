@@ -24,7 +24,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     ResourceLimitError,
 )
-from archivey.internal.backends import rar_reader
+from archivey.internal.backends.rar import reader as rar_reader
 from archivey.internal.spool import SpoolBudget
 from archivey.types import ArchiveFormat
 from tests.conftest import requires_binary

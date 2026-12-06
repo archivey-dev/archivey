@@ -555,7 +555,7 @@ def _ncompress_available() -> bool:
 def _unrar_available() -> bool:
     """True when RARLAB ``unrar`` is on PATH (needed for RAR *data* cases)."""
     try:
-        from archivey.internal.backends.rar_unrar import find_rarlab_unrar
+        from archivey.internal.backends.rar.unrar import find_rarlab_unrar
 
         find_rarlab_unrar()
         return True

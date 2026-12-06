@@ -1,0 +1,108 @@
+"""Core's codecs written on the public interface (:class:`~archivey.formats.CodecHandler`),
+as entries of the codec registry.
+
+This is the codec side of ``internal/format_table.py``, and the first form of a
+manifest's codec entry (``openspec/changes/plugin-platform``, step 1): the entry holds
+what detection and the stream rules read (the stream format, the magic, the flags),
+and names the handler by ``"module:Class"``. The handler's module imports
+``archivey.formats``, which the registry cannot import while it loads, so the handler
+is loaded on the first decode. ``tests/test_unix_compress_handler.py`` checks that an
+entry declares what its handler does.
+
+A handler here keeps a built-in stream format and codec id, so detection, the format
+lists and ``FormatInfo.from_plugin`` do not change; ``register_codec`` would refuse
+both. Its decoder runs as a registered codec's does (``codec_adapter``): through
+``CodecCall``, with the speedups it takes given back when the stream ends, and its
+block states checked as plain values.
+"""
+
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, ClassVar
+
+from archivey.exceptions import ArchiveyError
+from archivey.internal.config import StreamConfig
+from archivey.internal.overrides import override
+from archivey.internal.streams.codecs.base import (
+    Codec,
+    CodecParams,
+    StreamCodec,
+)
+from archivey.types import (
+    ArchiveFormat,
+    ContainerFormat,
+    MagicSignature,
+    StreamFormat,
+)
+
+if TYPE_CHECKING:
+    from archivey.formats import CodecHandler, Decompressor
+
+
+class CoreHandlerCodec(StreamCodec):
+    """A codec of core's whose decoder is a :class:`~archivey.formats.CodecHandler`,
+    named by ``handler_path`` (``"module:Class"``) and loaded on first use.
+    :func:`core_handler_codec` makes one subclass per entry."""
+
+    handler_path: ClassVar[str]
+    plugin_block_states = True
+    _handler: CodecHandler | None = None
+
+    @property
+    def handler(self) -> CodecHandler:
+        """The handler, imported and made on first use."""
+        handler = self._handler
+        if handler is None:
+            module, _, name = self.handler_path.partition(":")
+            handler = self._handler = getattr(importlib.import_module(module), name)()
+        return handler
+
+    @override
+    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
+        from archivey.internal.codec_adapter import handler_decompressor
+
+        return handler_decompressor(self.handler, params, config)
+
+    @override
+    def translate(self, exc: Exception) -> ArchiveyError | None:
+        return self.handler.translate_exception(exc)
+
+
+def core_handler_codec(
+    handler: str,
+    *,
+    codec: Codec,
+    stream_format: StreamFormat,
+    magic: tuple[bytes, ...],
+    concatenated: bool,
+    restart_points: bool,
+    holds_back_errors: bool,
+) -> CoreHandlerCodec:
+    """The registry's entry for ``handler``, with what detection and the stream rules
+    read: each ``magic`` at offset 0, and the handler's flags."""
+    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
+    attrs: dict[str, object] = {
+        "handler_path": handler,
+        "codec": codec,
+        "stream_format": stream_format,
+        "magic": tuple(MagicSignature(0, m, fmt) for m in magic),
+        "concatenated": concatenated,
+        "restart_points": restart_points,
+        "holds_back_errors": holds_back_errors,
+    }
+    name = handler.rpartition(":")[2]
+    return type(f"{name}Codec", (CoreHandlerCodec,), attrs)()
+
+
+def unix_compress() -> CoreHandlerCodec:
+    """``.Z``, Unix ``compress``."""
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.unix_compress_codec:UnixCompressHandler",
+        codec=Codec.UNIX_COMPRESS,
+        stream_format=StreamFormat.UNIX_COMPRESS,
+        magic=(b"\x1f\x9d",),
+        concatenated=False,
+        restart_points=True,
+        holds_back_errors=True,
+    )

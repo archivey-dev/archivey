@@ -277,7 +277,7 @@ def next_header_span(data: bytes) -> tuple[int, int]:
 
 def header_stream_start(data: bytes) -> int:
     """Where the packed stream of an intact archive's encoded header starts."""
-    from archivey.internal.backends.sevenzip_parser import (
+    from archivey.internal.backends.sevenzip.parser import (
         EncodedHeader,
         encoded_header_slice,
         parse_header_block,

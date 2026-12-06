@@ -257,7 +257,7 @@ def test_a_failed_open_does_not_close_the_caller_s_stream(
 
     The three keys are the ones whose first 64 bytes actually reach a backend and fail
     there, measured on this HEAD: ``zip`` raises from ``zip_reader.__init__``, ``7z``
-    from ``sevenzip_reader.__init__``, ``rar`` from ``rar_reader.__init__``. A RAR cut
+    from ``sevenzip.reader.__init__``, ``rar`` from ``rar.reader.__init__``. A RAR cut
     inside a header opens and lists the members before the cut, so the ``rar`` key
     also damages the main header's CRC, which is refused at open. A ZIP cut inside a
     member's data opens and lists that member, so the ``zip`` key is cut inside the

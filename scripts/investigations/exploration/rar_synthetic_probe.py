@@ -46,7 +46,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from archivey.internal.backends.rar_parser import _rar3_s2k, _rar5_s2k, load_vint
+from archivey.internal.backends.rar.crypto import _rar3_s2k, _rar5_s2k
+from archivey.internal.backends.rar.rar5 import load_vint
 
 TIMEOUT = 120
 PASSWORD = "synthetic-pw"

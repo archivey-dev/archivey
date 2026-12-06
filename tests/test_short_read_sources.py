@@ -28,7 +28,7 @@ import pytest
 
 from archivey import ArchiveyConfig, open_archive, open_stream
 from archivey.exceptions import ArchiveyError
-from archivey.internal.backends.rar_parser import parse_rar_archive
+from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.format_args import outer_stream_format
 from archivey.types import ArchiveFormat, ContainerFormat, MemberType
 from tests.sample_archives import (

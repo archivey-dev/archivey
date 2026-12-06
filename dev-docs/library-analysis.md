@@ -356,13 +356,13 @@ CPython.
 
 ### unix-compress (`.Z`) — native LZW
 
-LZW (`.Z`) decode via Archivey's native `LzwState` / `UnixCompressDecompressorStream`
-(adapted from uncompresspy under BSD-3-Clause attribution). Forward decode works on
-non-seekable sources; on a seekable source with seekability declared, CLEAR boundaries
-become `SeekPoint`s. Reserved header flags (`0x60`) raise `UnsupportedFeatureError`.
-Truncation is best-effort via nonzero leftover bits after the last complete code
-(`TruncatedError` on the next empty `read()`). `ncompress` remains a *compressor* only
-(test-fixture generator in the `dev` group).
+LZW (`.Z`) decode via Archivey's native `LzwState` (adapted from uncompresspy under
+BSD-3-Clause attribution), behind `UnixCompressHandler`, a public `CodecHandler`.
+Forward decode works on non-seekable sources; on a seekable source with seekability
+declared, CLEAR boundaries become `SeekPoint`s. Reserved header flags (`0x60`) raise
+`UnsupportedFeatureError`. Truncation is best-effort via nonzero leftover bits after the
+last complete code (`TruncatedError` on the next empty `read()`). `ncompress` remains a
+*compressor* only (test-fixture generator in the `dev` group).
 
 ### Deflate64 — `inflate64`
 

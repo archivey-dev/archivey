@@ -5,8 +5,13 @@
 predicate over :class:`~archivey.types.ArchiveMember`. For the collection form that
 predicate is a :class:`CollectionSelector`, whose
 :meth:`~CollectionSelector.report_unmatched` reports the entries that matched no member.
-``extract_all`` calls it once every member has been offered, before it writes anything
-(so a refusal leaves no directory) and before it places staged members.
+``extract_all`` calls it once every member has been offered, which happens at one of
+three points. With an undamaged free listing it is before anything is written, so a
+refusal leaves no directory. For a pass that stages its members (a ZIP from a pipe) it
+is once the walk has ended, before any staged member is placed. For any other forward
+pass (a TAR from a pipe, say) it is only at the end of the pass, after the selected
+members were written: a refusal then comes after them. A pass that raises (damage in the
+listing, a stop) reports nothing: the members after the damage were never offered.
 ``stream_members`` calls it when the pass reaches the end.
 """
 

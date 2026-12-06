@@ -98,6 +98,7 @@ from archivey.internal.pe_resources import ProgramResources
 
 if TYPE_CHECKING:
     from archivey.internal.bomb_tracker import ReadRatioTally
+    from archivey.internal.config import StreamConfig
     from archivey.internal.password import _PasswordCandidates
     from archivey.internal.registry import ContentProbe
     from archivey.internal.streams.streamtools import HandleLock
@@ -311,7 +312,7 @@ did not give a resource for the read (``ResourceUnavailableError``: no descripto
 memory or process slot to start ``unrar``) says nothing about the archive, so it does
 not fail the listing either. ``ReadError`` for a command line that is too long cannot
 happen here: a link is read through a placeholder, or through a plain name no longer
-than ``rar_unrar.unrar_plain_name_max``, which keeps the mask within argv limits.
+than ``rar.unrar.unrar_plain_name_max``, which keeps the mask within argv limits.
 Listing and a data pass leave the link targetless and report it
 (``_report_unreadable_link_target``); opening or extracting the link reads it again and
 raises the error itself. ``EncryptionError`` is not here: the backends catch it where
@@ -4757,8 +4758,6 @@ class BaseArchiveReader(ArchiveReader):
         in every use, not only in ``extract_all``.
         """
         # Imported here: the codec layer imports reader-side modules at load.
-        from archivey.internal.bomb_tracker import DecodeRatioGuard
-        from archivey.internal.config import stream_config_from_archivey
         from archivey.internal.streams.codecs import (
             codec_for_stream_format,
             open_codec_stream,
@@ -4773,26 +4772,7 @@ class BaseArchiveReader(ArchiveReader):
         decoded = open_codec_stream(
             codec,
             codec_source,
-            config=replace(
-                stream_config_from_archivey(
-                    self._config,
-                    streaming=streaming,
-                    seekable=MemberStreams.SEEKABLE in member_streams,
-                    usage=self._usage,
-                ),
-                report_trailing_data=True,
-                # Random access reads members after the listing has decoded past
-                # them, so each read seeks back. Restart points let it resume near
-                # the member and not decode again from the start. A streaming walk
-                # never seeks back, so it keeps none.
-                restart_points=not streaming,
-                # The members are read through this stream, several small ones to
-                # one read (the TAR walk reads ahead): a failing call that lost its
-                # bytes would take whole members before the damage with it. So it
-                # recovers them whatever the caller set.
-                redecode_before_damage=True,
-                source_origin=source.payload_origin,
-            ),
+            config=self._outer_codec_config(source, streaming, member_streams),
             stamp=lambda exc: self._stamp_error_context(exc),
             collector=self._diagnostics_collector,
             # Random access reads it only through views. A read seeks the shared
@@ -4801,9 +4781,52 @@ class BaseArchiveReader(ArchiveReader):
             # read that reaches the damage; each member stream repeats its own.
             repeat_verdict=streaming,
         )
-        # The archive stream is the decode stage: it draws every byte decoded, the
-        # headers and the members a walk skips too, so its members draw nothing more
-        # (``draw_budget=False``).
+        return self._codec_stage(decoded)
+
+    def _outer_codec_config(
+        self, source: ArchiveSource, streaming: bool, member_streams: MemberStreams
+    ) -> StreamConfig:
+        """The stream config of the archive's own codec stream
+        (:meth:`_open_outer_codec_stream`), which a salvage walk's later stream
+        segments decode with too."""
+        from archivey.internal.config import stream_config_from_archivey
+
+        return replace(
+            stream_config_from_archivey(
+                self._config,
+                streaming=streaming,
+                seekable=MemberStreams.SEEKABLE in member_streams,
+                usage=self._usage,
+            ),
+            report_trailing_data=True,
+            # Random access reads members after the listing has decoded past
+            # them, so each read seeks back. Restart points let it resume near
+            # the member and not decode again from the start. A streaming walk
+            # never seeks back, so it keeps none.
+            restart_points=not streaming,
+            # The members are read through this stream, several small ones to
+            # one read (the TAR walk reads ahead): a failing call that lost its
+            # bytes would take whole members before the damage with it. So it
+            # recovers them whatever the caller set.
+            redecode_before_damage=True,
+            source_origin=source.payload_origin,
+        )
+
+    def _codec_stage(
+        self,
+        decoded: BinaryIO,
+        *,
+        tally: ReadRatioTally | None = None,
+        key: int = 0,
+    ) -> BinaryIO:
+        """``decoded``, a decode of the archive's own codec stream, as a decode stage:
+        it draws every byte decoded, the headers and the members a walk skips too, so
+        its members draw nothing more (``draw_budget=False``), and it is held to the
+        archive-wide ratio. ``tally`` and ``key``: one of several such decodes whose
+        bytes count toward one total (a salvage walk's stream segments)."""
+        # Imported here: the codec layer imports reader-side modules at load.
+        from archivey.internal.bomb_tracker import DecodeRatioGuard
+
         decoded = self._budget_drawn(decoded, stage=True)
         limits = self._ratio_limits()
         if limits.max_ratio is None:
@@ -4814,6 +4837,33 @@ class BaseArchiveReader(ArchiveReader):
             static_size=self._trusted_source_size(),
             consumed=self._live_consumed(),
             nest=self._nest,
+            tally=tally,
+            key=key,
+        )
+
+    def _draw_stage_bytes(self, count: int, tally: ReadRatioTally, key: int) -> None:
+        """Count ``count`` bytes a listing decode produced outside any stream (a
+        salvage search's trial decode) as :meth:`_codec_stage` counts a stream's:
+        toward ``ListingLimits.max_decoded_bytes`` and, under ``tally`` and ``key``,
+        the archive-wide ratio."""
+        from archivey.internal.bomb_tracker import refuse_past_archive_ratio
+
+        budget = self._stage_draws
+        if budget is not None and not (
+            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
+        ):
+            budget._check_bytes_left()
+            budget._draw_bytes(count)
+        limits = self._ratio_limits()
+        if limits.max_ratio is None:
+            return
+        refuse_past_archive_ratio(
+            tally.advance(key, count),
+            limits=limits,
+            static_size=self._trusted_source_size(),
+            consumed=self._live_consumed(),
+            counted="the archive decoded",
+            owner=self._nest.refusal_stamp,
         )
 
     # --- Public API: listing ----------------------------------------------------------

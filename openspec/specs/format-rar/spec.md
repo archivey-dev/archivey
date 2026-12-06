@@ -1446,7 +1446,7 @@ passes.
 ("Read a RAR archive forward from a non-seekable source") SHALL follow a damaged header
 by the same rule, with the same result as a file, while the source still holds the
 bytes from the damaged header's data to the confirming header: the last 4 MiB it read
-(`rar_forward.KEEP_BYTES`), which it keeps for its other seeks back. When the check has
+(`rar.forward.KEEP_BYTES`), which it keeps for its other seeks back. When the check has
 to read further than that, the walk SHALL stop at the damaged header as it did before,
 and the `CorruptionError` message SHALL say that the archive read from a file would go
 on past the damage. Nothing unconfirmed is listed from a pipe.

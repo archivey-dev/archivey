@@ -5,7 +5,7 @@ from __future__ import annotations
 import struct
 import zlib
 
-from archivey.internal.backends.rar_parser import load_vint
+from archivey.internal.backends.rar.rar5 import load_vint
 
 
 def flag_size_unknown(

@@ -430,12 +430,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         walk_handoff,
     )
     from archivey.internal.backends import (
-        rar_copy_sources,
-        rar_forward,
-        rar_forward_reader,
-        rar_reader,
-        sevenzip_pipeline,
-        sevenzip_reader,
         tar_parser,
         tar_reader,
         zip_aes,
@@ -443,6 +437,16 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         zip_local_walk,
         zip_reader,
         zipcrypto,
+    )
+    from archivey.internal.backends.rar import (
+        copy_sources as rar_copy_sources,
+        forward as rar_forward,
+        forward_reader as rar_forward_reader,
+        reader as rar_reader,
+    )
+    from archivey.internal.backends.sevenzip import (
+        pipeline as sevenzip_pipeline,
+        reader as sevenzip_reader,
     )
     from archivey.internal.external import cli, unar
     from archivey.internal.streams import (
@@ -487,7 +491,11 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         sevenzip_reader._FolderChecks,  # the folder decode's offsets
         sevenzip_reader._FolderEndCheck,  # the member slice's offsets
         tar_reader._DecodeThroughSkips,  # the codec stream's offsets
+        # Each segment's own points, moved to the segment's origin.
+        codecs.segmented.SegmentedStream,
         rar_reader._ClosesSyntheticFile,  # the member stream's offsets
+        zip_aes.WinZipAesCodecEnd,  # the codec stream's offsets
+        zip_reader._ClosesPayload,  # the codec stream's offsets
         slice_mod.SlicingStream,  # translates remapped offset space; clamp at 0
         verify.VerifyingStream,
     }
@@ -715,13 +723,15 @@ def test_delegating_stream_close_inventory() -> None:
     _import_all_archivey_modules()
 
     from archivey.internal import bomb_tracker, password_confirm, walk_handoff
-    from archivey.internal.backends import (
-        rar_copy_sources,
-        rar_forward_reader,
-        rar_reader,
-        sevenzip_pipeline,
-        sevenzip_reader,
-        zip_reader,
+    from archivey.internal.backends import zip_aes, zip_reader
+    from archivey.internal.backends.rar import (
+        copy_sources as rar_copy_sources,
+        forward_reader as rar_forward_reader,
+        reader as rar_reader,
+    )
+    from archivey.internal.backends.sevenzip import (
+        pipeline as sevenzip_pipeline,
+        reader as sevenzip_reader,
     )
     from archivey.internal.external import cli, unar
     from archivey.internal.streams import codecs, counting
@@ -753,6 +763,8 @@ def test_delegating_stream_close_inventory() -> None:
         password_confirm.UnverifiedPasswordReadWatch,
         rar_copy_sources._TeeBlock,
         rar_reader._ClosesSyntheticFile,
+        zip_aes.WinZipAesCodecEnd,
+        zip_reader._ClosesPayload,
         rar_forward_reader._ForwardMemberStream,
         sparse.SparseStream,
         readahead.ReadAheadStream,

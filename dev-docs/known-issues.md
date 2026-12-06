@@ -19,7 +19,7 @@ exits 0 with empty output. RAR4 is unaffected.
 
 **What archivey does.** `unar` is the second RAR data program (used when no RARLAB program
 is found, under `auto` for a member `unrar` cannot name whose read needs no password, or
-with `RarOptions(decompressor="unar")`). `internal/backends/rar_unar.py` refuses,
+with `RarOptions(decompressor="unar")`). `internal/backends/rar/unar.py` refuses,
 from the native listing, every RAR5 solid member with data that follows an empty file, a
 directory or a junction (other links are measured harmless), and names only the readable
 members to `unar`, so it never reaches the crash. The same module handles the six other
@@ -300,7 +300,7 @@ call:
 | Crash site (examples) | What it means |
 |-----------------------|---------------|
 | `Garbage-collecting` → `hypothesis/internal/charmap.py` during `test_property_safety.py::test_normalize_total_and_idempotent` | Hypothesis touches the allocator after earlier native work poisoned the heap |
-| `Garbage-collecting` → `subprocess._close_pipe_fds` / `Popen` in `rar_unrar.open_unrar_p` (e.g. `test_multi_volume_stream_materialization`) | GC plus a new subprocess while the heap is bad |
+| `Garbage-collecting` → `subprocess._close_pipe_fds` / `Popen` in `rar.unrar.open_unrar_p` (e.g. `test_multi_volume_stream_materialization`) | GC plus a new subprocess while the heap is bad |
 
 Fatal logs list `backports.zstd`, `lz4`, `_brotli`, `pyppmd.c._ppmd`, `rapidgzip` and
 `_cffi_backend` among the loaded extension modules. `[core-only]` legs and the macOS and

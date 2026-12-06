@@ -526,7 +526,7 @@ Only the rulings that shape behavior. Naming and wording are not listed.
   `raise_member_level`, `note_frame_unchecked`, `SpanningCheckError`),
   `internal/streams/archive_stream.py` (`_level_now`, `_ceiling_now`, `_frame_verdict`),
   `reader.py` (`ArchiveStream.verify`), `internal/base_reader.py` (`verify_all`),
-  `internal/backends/sevenzip_reader.py` (folder CRC and key proof),
+  `internal/backends/sevenzip/reader.py` (folder CRC and key proof),
   `internal/backends/tar_reader.py` and `internal/format_adapter.py` (compressed
   container checksums), `internal/backends/zip_forward_reader.py` (streaming pass),
   `internal/password_confirm.py` (the password watch).

@@ -24,28 +24,27 @@ from archivey.exceptions import (
     EncryptionError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends import sevenzip_aes
-from archivey.internal.backends.rar_parser import (
-    RarEncryptionInfo,
-    RarMemberInfo,
-    _check_rar5_password,
+from archivey.internal.backends.rar.crypto import (
     convert_blake2sp_to_mac,
     convert_crc_to_mac,
-    parse_rar_archive,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar_reader import _crc_is_tweaked, _member_hashes
-from archivey.internal.backends.rar_unrar import (
+from archivey.internal.backends.rar.headers import RarEncryptionInfo, RarMemberInfo
+from archivey.internal.backends.rar.parser import parse_rar_archive
+from archivey.internal.backends.rar.rar5 import _check_rar5_password
+from archivey.internal.backends.rar.reader import _crc_is_tweaked, _member_hashes
+from archivey.internal.backends.rar.unrar import (
     _password_arg,
     open_unrar_p,
 )
-from archivey.internal.backends.sevenzip_parser import (
+from archivey.internal.backends.sevenzip import aes as sevenzip_aes
+from archivey.internal.backends.sevenzip.parser import (
     SevenZipArchive,
     SevenZipCoder,
     SevenZipFileRecord,
     SevenZipFolder,
 )
-from archivey.internal.backends.sevenzip_reader import SevenZipReader
+from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.external.cli import terminate_process
 from archivey.internal.hashing import crc32_digest
@@ -447,7 +446,7 @@ def test_f4_password_passed_via_stdin_not_argv(monkeypatch: pytest.MonkeyPatch) 
     """Spy on Popen: argv gets bare ``-p``, password bytes go to stdin (race-free)."""
     import subprocess
 
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
 
     captured: dict[str, object] = {}
     real_popen = subprocess.Popen
@@ -502,7 +501,7 @@ def test_f4_stdin_password_wrong_still_fails() -> None:
 def test_f4_unencrypted_still_uses_p_dash(monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 
-    from archivey.internal.backends import rar_unrar
+    from archivey.internal.backends.rar import unrar as rar_unrar
 
     captured: dict[str, object] = {}
     real_popen = subprocess.Popen
@@ -536,7 +535,7 @@ def test_f5_check_rar5_password_accepts_and_rejects() -> None:
     salt = bytes(range(16))
     kdf_shift = 15
     # PswCheck material at (1<<kdf)+32, XOR-folded to 8 bytes (same as parser).
-    from archivey.internal.backends.rar_parser import _rar5_s2k
+    from archivey.internal.backends.rar.crypto import _rar5_s2k
 
     pwd_hash = _rar5_s2k(password, salt, (1 << kdf_shift) + 32)
     pwd_check = bytearray(8)

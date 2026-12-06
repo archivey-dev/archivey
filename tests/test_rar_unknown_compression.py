@@ -25,12 +25,10 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar_parser import (
-    RarArchive,
-    load_vint,
-    parse_rar_archive,
-)
-from archivey.internal.backends.rar_unar import (
+from archivey.internal.backends.rar.headers import RarArchive
+from archivey.internal.backends.rar.parser import parse_rar_archive
+from archivey.internal.backends.rar.rar5 import load_vint
+from archivey.internal.backends.rar.unar import (
     UnarRarPolicy,
     solid_after_unknown_compression,
 )

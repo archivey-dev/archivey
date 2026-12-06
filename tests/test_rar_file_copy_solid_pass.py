@@ -4,7 +4,7 @@
 its own). ``unrar p`` and ``unar`` emit nothing for one, so a solid pass used to serve
 each copy from a named open of its source, which decodes the solid stream again from
 the start up to the source: the cost was copies x solid prefix. The pass now keeps the
-source's bytes as its pipe passes them (``rar_copy_sources.FileCopySources``).
+source's bytes as its pipe passes them (``rar.copy_sources.FileCopySources``).
 
 The tests count decompressor spawns rather than time anything: one spawn for the whole
 pass means the source was decoded once.
@@ -28,7 +28,10 @@ from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
 )
-from archivey.internal.backends import rar_copy_sources, rar_reader
+from archivey.internal.backends.rar import (
+    copy_sources as rar_copy_sources,
+    reader as rar_reader,
+)
 from archivey.types import ExtractionProgress
 from tests.conftest import binary_refusal
 from tests.extract_util import open_and_extract

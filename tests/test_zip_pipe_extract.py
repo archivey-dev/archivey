@@ -1430,3 +1430,175 @@ def test_an_unmatched_entry_under_raise_places_nothing(tmp_path: Path) -> None:
             tmp_path, members=["a.txt", "typo.txt"], on_problem="continue"
         )
     assert list(tmp_path.iterdir()) == []
+
+
+def _bad_empty_first(
+    entries: list[tuple[zipfile.ZipInfo, bytes]], written: str = "sized"
+) -> bytearray:
+    """``entries`` zipped, with CRC 1 for the first member, which is empty: no empty
+    data has that CRC. ``written="streamed"`` gives each member bit 3 and a data
+    descriptor, so the local header has no size and the descriptor has the CRC."""
+    if written == "sized":
+        data = bytearray(_zip(entries))
+        struct.pack_into("<I", data, 14, 1)  # The first local header's CRC
+    else:
+        data = bytearray(_streamed(_zip(entries)))
+        descriptor = data.index(b"PK\x07\x08")  # The first member's
+        struct.pack_into("<I", data, descriptor + 4, 1)
+    central = data.index(b"PK\x01\x02")
+    struct.pack_into("<I", data, central + 16, 1)  # Its central entry's CRC
+    return data
+
+
+@pytest.mark.parametrize("written", ["sized", "streamed"])
+def test_an_empty_member_whose_local_name_is_refused_is_verified(
+    tmp_path: Path, written: str
+) -> None:
+    # The local header names it `../e`, which is refused, so the walk does not
+    # stage it; the directory names it `okay`, which placement takes. Its data must
+    # still be read and its CRC checked, as a read from a file does.
+    data = _bad_empty_first(
+        [(_entry("okay"), b""), (_entry("after"), b"data")], written
+    )
+    local_name = 30
+    assert data[local_name : local_name + 4] == b"okay"
+    data[local_name : local_name + 4] = b"../e"
+    results, _ = _both(bytes(data), tmp_path)
+    assert [r[:2] for r in results] == [
+        ("okay", ExtractionStatus.FAILED),
+        ("after", ExtractionStatus.EXTRACTED),
+    ]
+
+
+@pytest.mark.parametrize("written", ["sized", "streamed"])
+def test_an_empty_member_selected_only_by_the_directory_is_verified(
+    tmp_path: Path, written: str
+) -> None:
+    # The selection asks for the mode, which only the directory gives: the walk
+    # does not stage the member, and placement selects it. (A member with data
+    # selected this way fails from a pipe, as its data was not kept; `n` is left
+    # out.)
+    data = _bad_empty_first(
+        [(_entry("m", mode=0o100600), b""), (_entry("n", mode=0o100644), b"data")],
+        written,
+    )
+
+    def wanted(member: ArchiveMember) -> bool:
+        return member.mode is not None and member.mode & 0o777 == 0o600
+
+    results, _ = _both(bytes(data), tmp_path, members=wanted)
+    assert [r[:2] for r in results] == [("m", ExtractionStatus.FAILED)]
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_an_empty_member_is_verified_from_a_pipe_as_from_a_file(
+    tmp_path: Path, method: int
+) -> None:
+    # An empty member still has a stored CRC (and, deflated, a decoder): both
+    # headers here record CRC 1, which no empty data has.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=method) as zf:
+        zf.writestr(_entry("empty"), b"")
+        zf.writestr(_entry("after"), b"data")
+    data = bytearray(buf.getvalue())
+    central = data.index(b"PK\x01\x02")
+    struct.pack_into("<I", data, 14, 1)  # The first local header's CRC
+    struct.pack_into("<I", data, central + 16, 1)  # Its central entry's CRC
+    results, _ = _both(bytes(data), tmp_path)
+    assert [r[:2] for r in results] == [
+        ("empty", ExtractionStatus.FAILED),
+        ("after", ExtractionStatus.EXTRACTED),
+    ]
+    assert not (tmp_path / "pipe" / "empty").exists()
+
+
+def test_an_unstaged_streamed_member_with_data_is_not_decoded_to_its_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A streamed member's local header has no size. One the walk does not stage
+    # (here a selection on a field only the directory gives, the mode, leaves it
+    # out until the directory is read) is read only far enough to tell whether it
+    # is empty: decoding it to its end would decompress, outside every limit, data
+    # a read from a file never touches.
+    from typing import BinaryIO, cast
+
+    from archivey.internal.extraction import _CHUNK, ExtractionCoordinator, _Staging
+
+    read: list[int] = []
+    verify = ExtractionCoordinator._verify_unstaged
+
+    class _Counting:
+        def __init__(self, stream: BinaryIO) -> None:
+            self._stream = stream
+
+        def read(self, size: int = -1) -> bytes:
+            data = self._stream.read(size)
+            read.append(len(data))
+            return data
+
+    def counting(
+        self: ExtractionCoordinator, entry: _Staging, stream: BinaryIO | None
+    ) -> None:
+        spy = None if stream is None else cast("BinaryIO", _Counting(stream))
+        verify(self, entry, spy)
+
+    monkeypatch.setattr(ExtractionCoordinator, "_verify_unstaged", counting)
+    data = _streamed(
+        _zip(
+            [
+                (_entry("big", mode=0o100600), b"\0" * (4 * _CHUNK)),
+                (_entry("n", mode=0o100644), b""),
+            ]
+        )
+    )
+
+    def wanted(member: ArchiveMember) -> bool:
+        return member.mode is not None and member.mode & 0o777 == 0o644
+
+    results, _ = _both(data, tmp_path, members=wanted)
+    assert [r[:2] for r in results] == [("n", ExtractionStatus.EXTRACTED)]
+    assert 0 < sum(read) <= _CHUNK
+
+
+def _drop_a(member: ArchiveMember) -> ArchiveMember | None:
+    return None if member.name in ("a.txt", "e") else member
+
+
+def test_an_empty_member_the_filter_drops_does_not_count_toward_max_entries(
+    tmp_path: Path,
+) -> None:
+    # A file never counts a member the filter drops; a pipe must not count it in the
+    # walk either, even when it is empty and its data is checked there. (A streamed
+    # member has no size in its local header, so the walk stages and counts it as
+    # any file with data; this holds for members the local header says are empty.)
+    data = _zip([(_entry("a.txt"), b""), (_entry("b.txt"), b"")])
+    results, tree = _both(
+        data, tmp_path, filter=_drop_a, limits=ExtractionLimits(max_entries=1)
+    )
+    assert [r[:2] for r in results] == [("b.txt", ExtractionStatus.EXTRACTED)]
+    assert sorted(tree) == ["b.txt"]
+
+
+def test_superseded_empty_copies_do_not_count_toward_max_entries(
+    tmp_path: Path,
+) -> None:
+    with pytest.warns(UserWarning):
+        data = _zip([(_entry("a.txt"), b"") for _ in range(3)])
+    results, tree = _both(data, tmp_path, limits=ExtractionLimits(max_entries=1))
+    assert [r[1] for r in results] == [
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert sorted(tree) == ["a.txt"]
+
+
+def test_a_bad_empty_member_the_filter_drops_does_not_stop_the_run(
+    tmp_path: Path,
+) -> None:
+    # A file never reads a member the filter drops, so its bad CRC does not stop an
+    # ``on_problem="stop"`` run; a pipe that checks it in the walk must not either.
+    data = _bad_empty_first([(_entry("e"), b""), (_entry("a"), b"data")])
+    results, tree = _both(bytes(data), tmp_path, filter=_drop_a, on_problem="stop")
+    assert [r[:2] for r in results] == [("a", ExtractionStatus.EXTRACTED)]
+    assert sorted(tree) == ["a"]

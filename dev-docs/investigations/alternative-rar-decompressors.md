@@ -23,7 +23,7 @@ Re-run: `python3 scripts/investigations/exploration/rar_decompressor_matrix.py`
 
 Related policy: ADR
 [`0002-native-rar-metadata-unrar-data`](../decisions/0002-native-rar-metadata-unrar-data.md),
-threat-model **C1**, `src/archivey/internal/backends/rar_unrar.py`.
+threat-model **C1**, `src/archivey/internal/backends/rar/unrar.py`.
 
 ---
 
@@ -51,7 +51,7 @@ early-fail gate plus an upstream XADMaster report — not as a silent fallback.
 
 ## What archivey needs
 
-From `rar_unrar.py` / `rar_reader.py` / `format-rar`:
+From `rar/unrar.py` / `rar/reader.py` / `format-rar`:
 
 ```
   native parser ──► list / sizes / solid flag
@@ -480,7 +480,7 @@ the later members reuse (their blocks have the table-present bit clear), and `un
 fails on the synthetic chain just as on the original.
 
 **Six more `unar` behaviours found on the committed fixtures**, all handled in
-`internal/backends/rar_unar.py`:
+`internal/backends/rar/unar.py`:
 
 - **RAR 1.5 compression** (`rar15-comment.rar`, `FILE1.TXT`, method 3 at version 15):
   `unar` writes nothing for the member and exits 0. Refused when a member's extract

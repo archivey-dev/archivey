@@ -283,7 +283,7 @@ def _rar3_ext_time_end(hdata: bytes, pos: int) -> int | None:
 
 
 def _rar3_file_crc_pos(hdata: bytes, flags: int, *, is_service: bool) -> int | None:
-    """Mirror ``rar_parser._parse_rar3_file_header`` CRC coverage end, or ``None``."""
+    """Mirror ``rar.rar3._parse_rar3_file_header`` CRC coverage end, or ``None``."""
     pos = _S_RAR3_BLK.size
     if flags & _RAR3_LONG_BLOCK:
         if pos + 4 > len(hdata):
@@ -424,7 +424,7 @@ def fixup_rar_header_crcs(data: bytes, *, broken: bool | None = None) -> bytes:
 
     RAR5: CRC32 over the header bytes after the CRC field (exact).
     RAR3: CRC16 over ``hdata[2:crc_pos]`` using the same ``crc_pos`` rules as
-    ``rar_parser`` (MAIN fields / FILE field walk / full ENDARC). Encrypted-header
+    ``rar.rar3`` (MAIN fields / FILE field walk / full ENDARC). Encrypted-header
     archives stop before the ciphertext so we do not invent plaintext CRCs.
     """
     located = _find_rar_magic(data)

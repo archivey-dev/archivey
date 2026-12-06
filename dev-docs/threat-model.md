@@ -492,7 +492,7 @@ data its pass keeps for link targets beside it.
   KB per entry, released when the pass completes and held by the reader when it raises
   (the residual below).
 - 7z checks `max_members` while parsing, at `open_archive`
-  (`internal/backends/sevenzip_parser.py`, the `max_members` checks on folders, unpack
+  (`internal/backends/sevenzip/parser.py`, the `max_members` checks on folders, unpack
   streams, their sum and `num_files`). Member-scaled counts are also checked against the
   header buffer size (`CorruptionError`), because some counts (`NumUnpackStreams` with
   no sizes or CRCs) read no bytes per entry, and a count of 2^40 would otherwise allocate
@@ -504,7 +504,7 @@ data its pass keeps for link targets beside it.
   keep the same 64. A larger cap let a small header drive the planner and the nested
   decode streams into a raw `RecursionError`.
 - 7z decodes one encoded-header layer and raises `CorruptionError` if the result is
-  another encoded header (`internal/backends/sevenzip_parser.py`
+  another encoded header (`internal/backends/sevenzip/parser.py`
   `parse_decoded_header`); a COPY header that decodes to itself would otherwise loop.
   An encoded header must have exactly one folder, as in 7-Zip, and its unpack size is
   capped at `MAX_NEXT_HEADER_SIZE` (64 MiB) before any buffer is allocated.
@@ -513,7 +513,7 @@ data its pass keeps for link targets beside it.
   one `unrar` spawn each) and its packed bytes (held until the decode), and checks the
   sum against `max_metadata_bytes` before decoding any. RAR5 quick-open records that
   are not FILE never become members; their bound is `_RAR5_QO_PAYLOAD_MAX` (16 MiB,
-  `internal/backends/rar_parser.py`) and their parse is linear.
+  `internal/backends/rar/rar5.py`) and their parse is linear.
 - ISO checks both caps while its parsers build the trees, inside `open_archive`
   (`internal/backends/iso9660.py`, `udf.py`). Every directory tree of the image is
   parsed there, several times its stored size in Python objects per record, so the
@@ -770,7 +770,7 @@ built, on `open()` and `read()` as well as extraction. A 7z folder can hold seve
 decoders live at once: a BCJ2 folder runs all its branch decoders (three as 7-Zip writes
 it, four if a crafted folder codes `rc`), and the stages of a linear chain are stacked
 streams (`LZMA2 → Copy → LZMA2` keeps two dictionaries live). So for every folder with
-more than one such decoder, `internal/backends/sevenzip_pipeline.py`
+more than one such decoder, `internal/backends/sevenzip/pipeline.py`
 `open_folder_pipeline` checks their summed LZMA dictionaries, PPMd sizes and zstd windows
 against the same cap before building any. A zstd window is in the frame header, not the
 coder properties, so only the first frame's counts, and only when the zstd coder reads a
@@ -780,7 +780,7 @@ at most one byte from each branch.
 
 RAR data is decoded by `unrar` or `unar` in another process, and the dictionary its
 headers declare is checked the same way, before that process starts
-(`internal/backends/rar_reader.py` `RarReader._check_dictionary_memory`). The count is
+(`internal/backends/rar/reader.py` `RarReader._check_dictionary_memory`). The count is
 what the program that will run allocates, measured per program (rar.md §7): `unar`
 touches the whole declared dictionary; `unrar` touches at most the unpacked bytes the
 read decodes, including the earlier members a shared name mask makes it decode.
@@ -837,7 +837,7 @@ no password matches, which costs 4.4 s per member per candidate (0.013 s at the 
 2026-10-07; `2**27` from 2026-09-23) bounds summed declared rounds per open archive. `internal/config.py`
 `KeyDerivationBudget.spend` charges a cache miss before the derivation runs, since the
 derivation runs in `hashlib` and cannot be interrupted. The caches
-(`internal/backends/sevenzip_aes.py` `SevenZipKeyCache`, `rar_parser.py` `RarKdfCache`)
+(`internal/backends/sevenzip/aes.py` `SevenZipKeyCache`, `rar/crypto.py` `RarKdfCache`)
 make an honest archive cost one or two derivations. RAR3 is charged its fixed `2**18`;
 makeself openssl's fixed 10 000 PBKDF2 rounds are charged per payload, salt and
 candidate, cached on the reader (`makeself_reader.py` `_derive`), because a crafted
@@ -895,12 +895,12 @@ memory, and is an [open gap](#7z-password-confirmation-on-a-late-crc).
 **Mechanism.** RAR member data goes through a program that reads only files, so a RAR
 opened from a stream is spooled (`internal/spool.py`), capped by `SpoolLimits.max_bytes`
 (1 GiB) and checked before anything is written. A copy `unrar` 7.00 or later is fed as
-rolling volumes (`rar_rolling.py`) charges one volume (16 MiB, or half the cap) before
+rolling volumes (`rar/rolling.py`) charges one volume (16 MiB, or half the cap) before
 the first write and keeps one volume file on disk; a RAR read from a pipe
-(`rar_forward_reader.py`) is always fed that way, so it holds one volume, never the
+(`rar/forward_reader.py`) is always fed that way, so it holds one volume, never the
 archive. A path source is read in place, except the prefixed and unlinkable cases the
 `SpoolLimits` docstring lists, which are capped the same way. The same cap holds the
-file a solid RAR pass keeps file-copy sources in (`rar_copy_sources.py`); that keep is
+file a solid RAR pass keeps file-copy sources in (`rar/copy_sources.py`); that keep is
 charged from its first written byte until the pass has reached the last copy it counts
 for every source in the file, and at the latest to the end of the pass. A `members=`
 collection counts only the copies it selects, so one that selects none of a source's
@@ -985,7 +985,7 @@ much before the ratio refuses it, where it wrote about 5 MiB before that floor e
 **Mechanism.** `unrar` gets a synthetic archive holding the member under a placeholder
 name (`m0`, and `m<k>` for the k-th member of a solid chain), so no stored name selects
 anything. The original archive is read through a mask only for a plain name, one that
-selects the member alone (`_plain_unrar_masks` in `internal/backends/rar_reader.py`):
+selects the member alone (`_plain_unrar_masks` in `internal/backends/rar/reader.py`):
 every name decodes cleanly, and the target has no `*`, `?` or trailing `.`, is ASCII unless
 `unrar` reads a UTF-8 mask back (Windows, or a UTF-8 locale), and no other name equals it or
 lies below it, ignoring case. Anything else reads through a
@@ -1026,8 +1026,8 @@ never reported as success. Public:
   Before those two checks, about 1 in 256 wrong keys decoded to a leading `END` or
   `HEADER`+`END` that parsed as empty (measured about 0.3% of py7zr salts); that figure
   is now an upper bound and has not been re-measured. Legitimate writers never encrypt an
-  empty header, so `sevenzip_reader._decode_encoded_header_block` rejects a decoded header
-  with zero file records as `EncryptionError`.
+  empty header, so `sevenzip.reader._decode_encoded_header_block` rejects a decoded
+  header with zero file records as `EncryptionError`.
 - A password only a weak check accepted, or none tested (RAR3/4 encrypted data has no
   check), is confirmed by the member's own CRC at EOF. Closing such a stream early emits
   `ENCRYPTED_MEMBER_UNVERIFIED`.
@@ -1292,20 +1292,21 @@ stored member) are invisible to the caller. A non-RARLAB `unrar` raises
 stat-keyed cache. `RarOptions(unrar_path=, unar_path=)` pins the program to one
 absolute path: that file is the only one tried, under the same banner and version checks,
 and `PATH` is not searched; a pinned program that fails them is refused naming the
-setting, never replaced by one from `PATH`. `internal/backends/rar_unrar.py` passes a member name only inside a
-`-n./<name>` include-mask switch, so a leading `-` cannot become an option. The name is a
-placeholder or a plain name with no `*` or `?`, so `unrar`'s matcher, which
-backtracks exponentially on a hostile mask, never sees a glob (`unrar_member_refusal`
-refuses anything else before spawning). The password goes to stdin. `unrar` reads only
-the files archivey parsed: it expands `*` and `?` anywhere in the archive argument, `--`
-or not, and 6.x cuts a long one. On POSIX `_unrar_archive_argument` always starts
-`unrar` in the archive's directory with the name alone, so no part of a directory, the
-staging directory included, reaches argv, and `_choose_unrar_volume_paths` stages only a
-file whose name `unrar` would misread (`unrar_needs_staged_name`). The program is
-always an absolute path, so the working directory never chooses it. On Windows `unrar`
-gets the whole path: a path holding a wildcard or too long anywhere is staged, and the
-staged path goes over whole while 6.x keeps it and is refused past that before any
-process starts ([`formats/rar.md`](formats/rar.md)). `internal/external/unar.py` ends
+setting, never replaced by one from `PATH`. `internal/backends/rar/unrar.py` passes a
+member name only inside a `-n./<name>` include-mask switch, so a leading `-` cannot
+become an option. The name is a placeholder or a plain name with no `*` or `?`, so
+`unrar`'s matcher, which backtracks exponentially on a hostile mask, never sees a glob
+(`unrar_member_refusal` refuses anything else before spawning). The password goes to
+stdin. `unrar` reads only the files archivey parsed: it expands `*` and `?` anywhere in
+the archive argument, `--` or not, and 6.x cuts a long one. On POSIX
+`_unrar_archive_argument` always starts `unrar` in the archive's directory with the name
+alone, so no part of a directory, the staging directory included, reaches argv, and
+`_choose_unrar_volume_paths` stages only a file whose name `unrar` would misread
+(`unrar_needs_staged_name`). The program is always an absolute path, so the working
+directory never chooses it. On Windows `unrar` gets the whole path: a path holding a
+wildcard or too long anywhere is staged, and the staged path goes over whole while 6.x
+keeps it and is refused past that before any process starts
+([`formats/rar.md`](formats/rar.md)). `internal/external/unar.py` ends
 argv with `--` and the absolute archive path, names members by entry index, and puts the
 password as its own item after `-p`. ADR
 [0002](decisions/0002-native-rar-metadata-unrar-data.md),
@@ -1414,6 +1415,15 @@ still bounds the amount, only the rate is lower. Detection of an unrecognised fi
 no known extension scans up to 2 MiB for an archive behind leading bytes, and 2 MiB of
 back-to-back ZIP local-header signatures costs about 2.4 s to reject, one validation each
 ([prefixed archives §3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
+In salvage mode, the search for a TAR header in a later segment of a damaged `.tar.bz2`
+runs at every byte offset (`tar_unaligned_header_search`) and checks the header at each
+`ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of them in
+512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s on
+random bytes or in the search at the walk's phase. bzip2 compresses such bytes to almost
+nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before the
+default `max_ratio` refuses it, about 93 µs an input byte. The search counts one byte
+for each offset it examines against `max_search_bytes`, not one block for each header
+it checks.
 Extraction resolves each member's parent from the destination root before it writes
 the member, because an earlier member can have changed the tree, and a dry run also
 walks each member's path from the scratch root to copy in what dest holds there

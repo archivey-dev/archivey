@@ -7669,20 +7669,30 @@ _THROUGH_RUN_LINK_SHAPES = {
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX")
+@pytest.mark.parametrize("spelling", ["out", "."])
 @pytest.mark.parametrize("mode", ["random", "streaming", "dry-run"])
 @pytest.mark.parametrize("shape", list(_THROUGH_RUN_LINK_SHAPES))
 def test_no_member_is_written_through_a_symlink_the_run_created(
-    tmp_path: Path, shape: str, mode: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    mode: str,
+    spelling: str,
 ) -> None:
+    # `.` as the destination too: the walk up from a member's parent once stopped
+    # on the length of the destination's spelling, which `.` made one character.
     specs, kwargs, callers, expected = _THROUGH_RUN_LINK_SHAPES[shape]
     dest = tmp_path / "out"
+    dest.mkdir()
     if callers is not None:
         _callers_symlink(dest, *callers)
+    if spelling == ".":
+        monkeypatch.chdir(dest)
     with open_archive(
         io.BytesIO(_tar_bytes(specs)), streaming=mode == "streaming"
     ) as reader:
         report = reader.extract_all(
-            dest,
+            dest if spelling == "out" else ".",
             on_problem="continue",
             dry_run=mode == "dry-run",
             **kwargs,
@@ -7695,6 +7705,23 @@ def test_no_member_is_written_through_a_symlink_the_run_created(
         assert reason in str(result.error)
     if blocked and mode != "dry-run":
         assert not any(p.is_file() for p in (tmp_path / "out").rglob("*"))
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX")
+@pytest.mark.parametrize("dest", [".", "./"])
+@pytest.mark.parametrize("name", ["s/x", "s/sub/x"])
+def test_a_run_link_is_refused_when_dest_is_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dest: str, name: str
+) -> None:
+    # A destination spelled `.` is one character long, as is the run's link `s`:
+    # the walk up from `s/x` must still reach `s`.
+    archive = _tar_bytes([("dir", "e", None), ("sym", "s", "e"), ("file", name, b"x")])
+    monkeypatch.chdir(tmp_path)
+    with open_archive(io.BytesIO(archive)) as reader:
+        report = reader.extract_all(dest, on_problem="continue")
+    assert report.results[-1].status is ExtractionStatus.BLOCKED
+    assert "this extraction created" in str(report.results[-1].error)
+    assert not any(p.is_file() for p in (tmp_path / "e").rglob("*"))
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX")
