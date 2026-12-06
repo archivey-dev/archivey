@@ -52,6 +52,7 @@ class ForwardSource(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         return self._pos
 
     def _pull(self, n: int) -> bytes:
@@ -76,6 +77,7 @@ class ForwardSource(ReadOnlyIOStream):
 
     @override
     def read(self, size: int = -1, /) -> bytes:
+        self._checkClosed()
         if size < 0:
             parts = []
             while chunk := self.read(_SKIP_CHUNK):
@@ -98,6 +100,7 @@ class ForwardSource(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         if whence == io.SEEK_CUR:
             offset += self._pos
         elif whence == io.SEEK_END:

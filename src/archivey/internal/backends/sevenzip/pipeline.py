@@ -856,6 +856,7 @@ class _DecodedPastSizeCheck(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         if n == 0:
             return b""
         data = read_blocking(self._inner, n)
@@ -864,6 +865,7 @@ class _DecodedPastSizeCheck(DelegatingStream):
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
+        self._checkClosed()
         n = try_readinto(self._inner, b)
         if n is None:
             return readinto_via_read(self, b)  # read() counts
@@ -895,6 +897,7 @@ class _DecodedPastSizeCheck(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         self._position = self._inner.seek(offset, whence)
         self._checked = False
         return self._position

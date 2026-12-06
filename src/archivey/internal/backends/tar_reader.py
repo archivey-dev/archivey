@@ -657,10 +657,12 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         return read_blocking(self._inner, n)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         inner = self._inner
         if whence != io.SEEK_SET:
             return inner.seek(offset, whence)
@@ -706,6 +708,7 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         return self._inner.tell()
 
     @override

@@ -200,6 +200,7 @@ class ReadAheadStream(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         offset, whence = check_seek_args(offset, whence)
         if not self.seekable():
             # Follows seekable(), even for a target the buffer still holds: what a
@@ -227,6 +228,7 @@ class ReadAheadStream(DelegatingStream):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
         return self._inner.tell() - (len(self._buffer) - self._offset)
 
     def nearest_resume_offset(self, target: int) -> int | None:

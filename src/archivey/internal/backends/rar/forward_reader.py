@@ -289,6 +289,7 @@ class _ForwardMemberStream(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         data = super().read(n)
         if n != 0:
             # _PaddedSpan marks the cut before returning any padding, so this

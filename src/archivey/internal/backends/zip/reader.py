@@ -746,6 +746,7 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         need = self._to_confirm()
         if not need or 0 <= n <= need:
             return self._read_part(n)
@@ -773,6 +774,7 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         # Overridden too, so the zero-copy passthrough stays on and still translates.
+        self._checkClosed()
         need = self._to_confirm()
         view = memoryview(b).cast("B")
         try:
@@ -796,6 +798,7 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
         # overrides above classify. The seek still raises for a ``SEEK_END`` (finding
         # the size decodes to the end), a seek of a stored member (decryption), and a
         # report the collector escalates.
+        self._checkClosed()
         try:
             self._pos = super().seek(offset, whence)
         except Exception as exc:  # noqa: BLE001 - classified, then re-raised

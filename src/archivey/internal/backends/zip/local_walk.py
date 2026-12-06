@@ -1649,6 +1649,7 @@ class _HeldBytes(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         out = bytearray()
         while self._parts and (n < 0 or len(out) < n):
             part = self._parts[0]

@@ -927,6 +927,7 @@ class _FolderEndCheck(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         data = self._inner.read(n)
         if not data and n != 0:
             checks = _folder_checks_under(self._inner)

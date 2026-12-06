@@ -2232,6 +2232,7 @@ class DecompressorStream(ReadOnlyIOStream):
     @override
     def readall(self) -> bytes:
         # A kept stop raises before ``_settle``, as in ``_read``.
+        self._checkClosed()
         if self._spent is not None and self._spent.source_callback:
             self._raise_spent()
         self._settle()
@@ -2283,6 +2284,7 @@ class DecompressorStream(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         if n == 0:
             return b""
         if n is None or n < 0:
@@ -2638,6 +2640,7 @@ class DecompressorStream(ReadOnlyIOStream):
         ``SEEK_END`` needs the size, so finding it may decode the rest of the stream
         here, in the seek itself.
         """
+        self._checkClosed()
         if not self._inner.seekable():
             raise io.UnsupportedOperation("seek")
         with self._deferring_raises() as pending:
@@ -2823,6 +2826,7 @@ class DecompressorStream(ReadOnlyIOStream):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
         target = self._seek_target
         return self._pos if target is None else target
 

@@ -24,6 +24,7 @@ class FullCountStream(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         if n is None or n < 0:
             return read_blocking(self._inner)
         return read_exact(self._inner, n)
