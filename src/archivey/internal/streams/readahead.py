@@ -57,8 +57,8 @@ class ReadAheadStream(DelegatingStream):
     a target the buffer still holds only moves within the buffer. When ``inner``
     cannot seek, ``seekable()`` returns False and every seek is refused, also one
     the buffer could serve: what a seek may do follows ``seekable()``, not how far
-    the buffer happens to reach. A :meth:`read_arrived` fill is not kept, so a seek
-    back past it is refused.
+    the buffer happens to reach. A :meth:`read_arrived` fill is not kept in the
+    buffer, so a seek back past it seeks ``inner``.
 
     ``rewind_oversize`` is for an inner whose seek is a pointer move. A read larger
     than the buffer then rewinds any prefetched tail and returns that one inner read.
