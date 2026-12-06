@@ -1282,3 +1282,27 @@ def test_stream_diagnostics_count_its_unverifiable_digest(lazy: bool) -> None:
     with stream:
         assert stream.diagnostics.counts == {DiagnosticCode.DIGEST_UNVERIFIABLE: 1}
         assert stream.read() == b"data"
+
+
+def test_occurrence_ids_are_unique_across_threads_and_collectors() -> None:
+    import threading
+
+    from archivey.internal.diagnostics_collector import new_occurrence_id
+
+    ids: list[str] = []
+    lock = threading.Lock()
+
+    def make() -> None:
+        made = [new_occurrence_id() for _ in range(2000)]
+        with lock:
+            ids.extend(made)
+
+    threads = [threading.Thread(target=make) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    first = _emit_norm(DiagnosticCollector())
+    second = _emit_norm(DiagnosticCollector())
+    ids += [first.occurrence_id, second.occurrence_id]
+    assert len(set(ids)) == len(ids) == 16002
