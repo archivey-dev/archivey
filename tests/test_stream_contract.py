@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import io
 import threading
-from collections.abc import Callable
-from typing import BinaryIO
+from collections.abc import Callable, Mapping, Set as AbstractSet
+from typing import BinaryIO, cast
 
 import pytest
+from _pytest.mark import ParameterSet
 
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.rar.forward import ForwardSource
@@ -55,6 +56,7 @@ from archivey.internal.streams.counting import (
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.locked import LockedStream
+from archivey.internal.streams.streamtools.readahead import ReadAheadStream
 from archivey.internal.streams.streamtools.slice import SharedView, SlicingStream
 from archivey.internal.streams.streamtools.sparse import SparseStream
 from archivey.internal.streams.verify import VerifyingStream
@@ -64,13 +66,6 @@ from tests.test_stream_bases import (
     _import_all_archivey_modules,
     _readonly_stream_subclasses,
 )
-
-try:  # moved out of streamtools by the import-boundary change
-    from archivey.internal.streams.readahead import ReadAheadStream
-except ImportError:  # pragma: no cover - before that change
-    from archivey.internal.streams.streamtools.readahead import (  # type: ignore[no-redef]
-        ReadAheadStream,
-    )
 
 DATA = bytes(range(256)) * 4
 
@@ -204,9 +199,20 @@ class _CloseRaises(io.BytesIO):
         super().close()
 
 
-def _params(*, skip: set[type] = frozenset()) -> list[object]:  # type: ignore[assignment]
+def _params(
+    *,
+    skip: AbstractSet[type] = frozenset(),
+    xfail: Mapping[type, str] = {},
+) -> list[ParameterSet]:
     return [
-        pytest.param(cls, factory, id=cls.__qualname__)
+        pytest.param(
+            cls,
+            factory,
+            id=cls.__qualname__,
+            marks=[pytest.mark.xfail(strict=True, reason=xfail[cls])]
+            if cls in xfail
+            else [],
+        )
         for cls, factory in sorted(
             _FACTORIES.items(), key=lambda kv: kv[0].__qualname__
         )
@@ -271,32 +277,25 @@ def test_close_finishes_even_when_the_inner_close_raises(
     stream.close()
 
 
-def _seek_params() -> list[object]:
-    params = []
-    for param in _params(skip=_NO_INNER):
-        cls = param.values[0]  # type: ignore[attr-defined]
-        if cls is ReadAheadStream:
-            param = pytest.param(
-                *param.values,  # type: ignore[attr-defined]
-                id=param.id,  # type: ignore[attr-defined]
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    reason="seeks inside its buffer over an inner that cannot seek; "
-                    "the maintainer ruled it must refuse, fixed in its own change",
-                ),
-            )
-        params.append(param)
-    return params
+# Breaks the seek rule today; each entry is fixed in its own change.
+_SEEK_RULE_XFAIL: dict[type, str] = {
+    ReadAheadStream: (
+        "seeks inside its buffer over an inner that cannot seek; the maintainer "
+        "ruled it must refuse, fixed in its own change"
+    ),
+}
 
 
-@pytest.mark.parametrize(("cls", "factory"), _seek_params())
+@pytest.mark.parametrize(
+    ("cls", "factory"), _params(skip=_NO_INNER, xfail=_SEEK_RULE_XFAIL)
+)
 def test_a_stream_that_says_it_cannot_seek_refuses_seek(
     cls: type, factory: Factory
 ) -> None:
     if cls in _SEEKS_ANYWAY:
         pytest.skip(_SEEKS_ANYWAY[cls])
     try:
-        stream = factory(NonSeekableBytesIO(DATA))
+        stream = factory(cast("BinaryIO", NonSeekableBytesIO(DATA)))
     except ValueError:
         pytest.skip("refuses a non-seekable inner when built")
     try:
