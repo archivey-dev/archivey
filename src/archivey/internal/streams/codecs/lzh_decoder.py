@@ -52,7 +52,9 @@ else:
 # Two-level decoding tables for canonical Huffman codes read most significant bit
 # first. CAB's LZX decoder builds its tables the same way
 # (``archivey.internal.streams.codecs.huffman_table``); LZH keeps its own copy, since
-# LHA and ARJ leave core in another package than CAB.
+# LHA and ARJ leave core in another package than CAB. The copy is kept identical to
+# that module, so it has two paths LZH never takes: a length over ``MAX_CODE`` (LZH
+# refuses one before it builds a table) and ``may_be_empty=False``.
 #
 # A code assigns its codes in order of length, then of symbol, starting from all zeros,
 # so the shortest codes come first. Every code is at most 16 bits. Each table is a root
