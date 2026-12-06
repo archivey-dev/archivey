@@ -790,3 +790,39 @@ def test_a_slice_is_closed_even_when_its_owned_inner_s_close_raises() -> None:
     assert view.closed
     view.close()
     assert inner.close_calls == 1
+
+
+class _AdvancesThenFails(io.BytesIO):
+    """Moves one byte on its first read, then raises, as a source failing mid-read."""
+
+    fail_once = True
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self.fail_once:
+            self.fail_once = False
+            super().read(1)
+            raise OSError("read interrupted after moving the cursor")
+        return super().read(n)
+
+
+@pytest.mark.parametrize("kind", ["slice", "sparse"])
+def test_a_retry_after_a_failed_inner_read_reads_from_the_view_position(
+    kind: str,
+) -> None:
+    """S79-C5: a failed inner read may have moved the inner; the view does not trust
+    its remembered cursor after it, and a retry reads from its own position."""
+    from archivey.internal.streams.streamtools.sparse import SparseStream
+
+    inner = _AdvancesThenFails(b"abc")
+    if kind == "slice":
+        view: SlicingStream | SparseStream = SlicingStream(inner, 0, 3)
+        start = 0
+    else:
+        view = SparseStream(inner, (2,), (3,), 5)
+        start = 2
+        assert view.read(2) == b"\0\0"
+    with view:
+        with pytest.raises(OSError, match="read interrupted"):
+            view.read(3)
+        assert view.tell() == start
+        assert view.read(3) == b"abc"

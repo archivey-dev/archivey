@@ -288,10 +288,18 @@ class SlicingStream(ReadOnlyIOStream):
                 if self._unpositioned or not _already_at(self._stream, target):
                     self._stream.seek(target)
                 self._unpositioned = False
-            if drain and self._declared_length is not None:
-                data = read_exact(self._stream, n)
-            else:
-                data = self._stream.read(n)
+            try:
+                if drain and self._declared_length is not None:
+                    data = read_exact(self._stream, n)
+                else:
+                    data = self._stream.read(n)
+            except BaseException:
+                # A read that raised may have moved the handle all the same: the next
+                # read seeks back to this view's position rather than trust it. A
+                # view that cannot seek has no position to go back to.
+                if self._start is not None:
+                    self._unpositioned = True
+                raise
             self._pos += len(data)
             return data
 

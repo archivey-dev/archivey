@@ -46,6 +46,10 @@ from archivey.internal.streams.streamtools.binaryio import (
 )
 from archivey.internal.streams.streamtools.solid import skip_forward
 
+# ``_inner_pos`` after a read that raised on a seekable inner: matches no stored
+# offset, so the next stored read seeks.
+_POSITION_UNKNOWN = -1
+
 
 class SparseStream(DelegatingStream):
     """The logical bytes of a sparse file of ``size`` bytes.
@@ -234,7 +238,15 @@ class SparseStream(DelegatingStream):
         # A full-count inner (ADR 0014): a short read is its end, and the caller gets
         # the bytes before it. An inner that returns nothing at its end, rather than
         # raising its own error, gets this one.
-        data = inner.read(count)
+        try:
+            data = inner.read(count)
+        except BaseException:
+            # A read that raised may have moved the inner all the same: on a seekable
+            # inner the next stored read seeks rather than trust the position. A
+            # forward-only inner has nowhere to go back to.
+            if self._seekable:
+                self._inner_pos = _POSITION_UNKNOWN
+            raise
         self._inner_pos += len(data)
         if not data:
             raise EOFError(

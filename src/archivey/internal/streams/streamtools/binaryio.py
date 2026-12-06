@@ -1095,6 +1095,14 @@ class _NonClosingBufferedReader(io.BufferedReader):
     def closed(self) -> bool:
         return getattr(self, "_detached", False) or self.raw is None or super().closed
 
+    @override
+    def flush(self) -> None:
+        # A read buffer has nothing to write, and the raw is the caller's: ``detach``
+        # flushes first, and a raw whose own flush raised would leave this buffer
+        # attached and answering reads after ``close``.
+        if self.closed:
+            raise ValueError("flush of closed file")
+
 
 def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
     """Return ``obj`` as a buffered reader; with ``owns``, one whose close closes it.
