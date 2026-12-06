@@ -86,8 +86,9 @@ class DiagnosticScope:
     scope counts only the emits made on a thread while the scope is entered there
     (:meth:`DiagnosticCollector.scoped`, :meth:`DiagnosticCollector.inside`). A
     member stream enters its scope on every call, from whichever thread makes it;
-    ``extract_all()`` enters one for the whole call. Scopes nest: an emit counts in
-    every scope entered on its thread.
+    ``extract_all()`` enters one for the whole call. Scopes nest: an emit counts once
+    in every scope entered on its thread, however many times that scope is entered
+    (a scoped stream call inside another).
     """
 
     __slots__ = ("_collector", "_counts", "_total")
@@ -397,6 +398,11 @@ class DiagnosticCollector:
         from the recorded one means the work is not repeating itself: the log is cut
         there, and that emit and the ones after it are recorded in its place, so the log
         always describes the latest run.
+
+        Blocks nest on a thread (a nested reader's walk inside an outer reader's step):
+        an inner block replaces the outer one while it runs and gives it back on exit,
+        with the outer cursor where it was, so the outer work's later emits are still
+        recorded.
 
         The block is a small class rather than a ``@contextmanager`` generator: a
         random-access member walk enters one per member, so on a large listing the
