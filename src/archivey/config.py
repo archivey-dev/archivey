@@ -1251,10 +1251,12 @@ class ArchiveyConfig:
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
     ``streaming=True`` or ``pipe=True``, also when it comes from the config a
-    ``parent=`` reader passes on. A format with no salvage search reads as usual and
-    records ``SALVAGE_UNAVAILABLE``. Only :func:`~archivey.open_archive`, and what opens
-    through it such as ``ArchiveyFileSystem``, reads this field:
-    :func:`~archivey.open_stream` ignores it and records nothing.
+    ``parent=`` reader passes on; open that child with
+    ``dataclasses.replace(config, salvage=None)`` to keep the other settings. A format
+    with no salvage search reads as usual and records ``SALVAGE_UNAVAILABLE``. Only
+    :func:`~archivey.open_archive`, and what opens through it such as
+    ``ArchiveyFileSystem``, reads this field: :func:`~archivey.open_stream` ignores it
+    and records nothing.
     """
 
     format_options: Sequence[object] = ()

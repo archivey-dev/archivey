@@ -662,16 +662,13 @@ def open_archive(
     # refused when its config turns salvage on, its own or, with no ``config=``, the
     # one it inherits from ``parent=``. Archivey's own nested readers
     # (``ReaderContext.open_nested``) are not caller opens and are not refused.
-    salvage_config = (
-        config
-        if config is not None or parent is None
-        else cast("BaseArchiveReader", parent)._config
-    )
-    if (
-        (streaming or pipe)
-        and salvage_config is not None
-        and salvage_config.salvage is not None
-    ):
+    if config is not None:
+        effective_config = config
+    elif parent is not None:
+        effective_config = cast("BaseArchiveReader", parent)._config
+    else:
+        effective_config = _DEFAULT_CONFIG
+    if (streaming or pipe) and effective_config.salvage is not None:
         mode = "pipe=True" if pipe else "streaming=True"
         source_of_it = (
             "a config that turns salvage on"
@@ -683,7 +680,8 @@ def open_archive(
             "(ArchiveyConfig(salvage=...)): salvage needs random access to a "
             "seekable file. Save the stream to a file first, then open that file"
             + (
-                "; or pass a config with salvage=None to read it without salvage."
+                "; or pass your config with salvage off, "
+                "dataclasses.replace(config, salvage=None), to read it without salvage."
                 if config is None
                 else "."
             )
@@ -703,12 +701,6 @@ def open_archive(
 
     passwords = _PasswordCandidates.from_input(password)
 
-    if config is not None:
-        effective_config = config
-    elif parent is not None:
-        effective_config = cast("BaseArchiveReader", parent)._config
-    else:
-        effective_config = _DEFAULT_CONFIG
     # A ``parent=`` reader given a config of its own still reports to its parent's
     # ``on_diagnostic`` unless this call names one; without one it uses the parent's
     # config, which already carries it.
