@@ -1144,6 +1144,9 @@ class VerifyingStream(ReadOnlyIOStream):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
+        # The verifier answers some reads without the inner (``read(0)``, past the
+        # end), so the closed check is here, not left to the inner.
+        self._checkClosed()
         try:
             return self._verifier.read(self._inner, n)
         except CorruptionError:
@@ -1156,6 +1159,7 @@ class VerifyingStream(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = 0, /) -> int:
+        self._checkClosed()
         try:
             return self._verifier.seek(self._inner, offset, whence)
         except Exception:
@@ -1163,6 +1167,7 @@ class VerifyingStream(ReadOnlyIOStream):
             raise
 
     def decode_to(self, target: int) -> int:
+        self._checkClosed()
         try:
             return self._verifier.decode_to(self._inner, target)
         except Exception:
@@ -1177,6 +1182,7 @@ class VerifyingStream(ReadOnlyIOStream):
 
     @override
     def tell(self) -> int:
+        self._checkClosed()
         return self._verifier.tell(self._inner)
 
     def nearest_resume_offset(self, target: int) -> int | None:

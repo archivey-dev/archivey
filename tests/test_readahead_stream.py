@@ -231,3 +231,54 @@ def test_rewind_oversize_reads_the_request_once() -> None:
     assert stream.read() == data[103:]
     plain = ReadAheadStream(io.BytesIO(data), 8)
     assert plain.read(3) + plain.read(100) + plain.read() == data
+
+
+def test_a_stop_raised_during_read_arrived_holds_for_later_reads() -> None:
+    from archivey.internal.streams.callers_source import mark_source_callback
+
+    class _StopsOnFirstReadAhead(io.BytesIO):
+        def __init__(self) -> None:
+            super().__init__(b"abcdefgh")
+            self.calls = 0
+
+        def read_ahead(self, need: int, n: int, /) -> bytes:
+            self.calls += 1
+            if self.calls == 1:
+                stop = RuntimeError("user stop")
+                mark_source_callback(stop)
+                raise stop
+            return self.read(n)
+
+    stream = ReadAheadStream(_StopsOnFirstReadAhead(), 16, fill_arrived=True)
+    try:
+        with pytest.raises(RuntimeError, match="user stop"):
+            stream.read_arrived(4)
+        with pytest.raises(RuntimeError, match="user stop"):
+            stream.read(4)
+    finally:
+        stream.close()
+
+
+def test_a_seek_after_read_arrived_never_lands_in_an_older_fill() -> None:
+    """S79 review K1: a fully read buffer must not survive a read_arrived fill."""
+
+    class _Pipe(io.BytesIO):
+        def seekable(self) -> bool:
+            return False
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            raise io.UnsupportedOperation("seek")
+
+        def read_ahead(self, need: int, n: int, /) -> bytes:
+            return self.read(n)
+
+    stream = ReadAheadStream(_Pipe(b"a" * 100 + b"b" * 1000), 100, fill_arrived=True)
+    try:
+        assert stream.read(10) + stream.read(90) == b"a" * 100
+        assert stream.read_arrived(100) == b"b" * 100
+        assert stream.tell() == 200
+        # The bytes at 150 left the buffer; the seek must refuse, not return "a"s.
+        with pytest.raises(io.UnsupportedOperation):
+            stream.seek(150)
+    finally:
+        stream.close()
