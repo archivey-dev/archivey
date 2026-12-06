@@ -4386,15 +4386,16 @@ class ExtractionCoordinator:
         if (
             owner is not None
             and owner.path != path
-            and self._physical_path(owner.path) == self._physical_path(path)
+            and self._overwrite is not OverwritePolicy.RENAME
         ):
-            # The entry this member took over was claimed under another spelling
-            # (through a caller's directory symlink, as ``alias/f`` is ``real/f``):
-            # the records of that spelling name the same entry, so they go too. Only
-            # while that spelling still leads to this entry: under RENAME ``owner``
-            # is the claim the member avoided, which a landing on a free name leaves
-            # alone. The claim names one directory entry, so other hard-link names
-            # of the file stay recorded.
+            # The entry this member took over was claimed under another spelling:
+            # through a caller's directory symlink (``alias/f`` is ``real/f``), or a
+            # name the filesystem folds to it (a case variant, an 8.3 short name),
+            # which ``Placements.owner`` finds by file identity. The records of that
+            # spelling name the same entry, so they go too. Not under RENAME:
+            # ``owner`` is then the claim the member avoided, and a landing on a free
+            # name leaves it alone. The claim names one directory entry, so other
+            # hard-link names of the file stay recorded.
             self._forget_source_path(owner.path)
 
     def _forget_source_path(self, path: Path) -> bool:

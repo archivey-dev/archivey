@@ -468,3 +468,62 @@ def test_a_rename_landing_without_hard_links_keeps_the_avoided_placeholder(
     assert by_name["f"].status is ExtractionStatus.EXTRACTED
     assert by_name["f"].path is not None
     assert by_name["f"].path.read_bytes() == b"bbb"
+
+
+def _case_insensitive(directory: Path) -> bool:
+    probe = directory / "case-probe"
+    probe.write_bytes(b"")
+    try:
+        return (directory / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+@pytest.mark.parametrize("fail_source", [False, True])
+def test_a_case_variant_takeover_under_trusted_ends_the_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_source: bool
+) -> None:
+    """On a case-insensitive filesystem under TRUSTED, a held link ``f`` that
+    replaces held link ``F``'s placeholder takes it over: the second pass fills the
+    entry with ``f``'s metadata, and a failing source fails ``f`` alone. TRUSTED
+    reports no collision, so ``f`` lands under its own spelling, and the claim it
+    replaced names the entry as ``F``."""
+    if not _case_insensitive(tmp_path):
+        pytest.skip("needs a case-insensitive filesystem")
+    archive = tmp_path / "links.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "s", b"data")
+        for name, mtime in (("F", 1_000_000), ("f", 2_000_000)):
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.LNKTYPE
+            info.linkname = "s"
+            info.mtime = mtime
+            tar.addfile(info)
+    if fail_source:
+        write = ExtractionCoordinator._write_file_atomic
+
+        def failing(self, stream, path, member, **kwargs):
+            copy_begins = kwargs.get("copy_begins")
+            if copy_begins is None:
+                return write(self, stream, path, member, **kwargs)
+            copy_begins()
+            raise OSError(errno.EIO, "injected source read failure")
+
+        monkeypatch.setattr(ExtractionCoordinator, "_write_file_atomic", failing)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        archive,
+        dest,
+        members=["F", "f"],
+        policy="trusted",
+        overwrite="replace",
+        on_problem="continue",
+    )
+    earlier, later = report.results
+    if fail_source:
+        assert earlier.status is not ExtractionStatus.FAILED
+        assert later.status is ExtractionStatus.FAILED
+        assert later.failure_group_size == 1
+    else:
+        assert later.status is ExtractionStatus.EXTRACTED
+        assert (dest / "f").stat().st_mtime == 2_000_000
