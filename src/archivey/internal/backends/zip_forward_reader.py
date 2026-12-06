@@ -476,6 +476,11 @@ class _PassData:
         #: Any WinZip AES decrypt stage this member's read opened (not a confirm's
         #: trial): ``_finish`` asks it whether its code matched.
         self._aes_stage: BinaryIO | None = None
+        #: The decrypt stage this member's read opened (not a confirm's trial). The
+        #: codec's decoder borrows it, so this closes it after the decoder
+        #: (``_close_decoded``), and after the code check a bit-3 AES member's stage
+        #: makes at the end (``_finish``).
+        self._owned_stage: BinaryIO | None = None
         #: Which weaker check the password was taken on, for the report when the
         #: caller's stream closes before the end; ``None`` once a confirm settled it.
         self._check: Literal["weak_open_check", "confirm_budget_exhausted"] | None = (
@@ -830,7 +835,7 @@ class _PassData:
                 )
                 note_crypto_use(reader._usage)
                 if not probe:
-                    self._aes_stage = stage
+                    self._aes_stage = self._owned_stage = stage
                 return stage
             forward = open_winzip_aes_forward(
                 raw,
@@ -841,7 +846,7 @@ class _PassData:
             )
             note_crypto_use(reader._usage)
             if not probe:
-                self._aes_stage = forward
+                self._aes_stage = self._owned_stage = forward
                 if not ends_with_data:
                     self._aes_pass = forward
             return forward
@@ -883,7 +888,10 @@ class _PassData:
             raise wrong_password_error(ZIP_WRONG_PASSWORD_MSG)
         # The length bounds seeks only, and nothing seeks a pass.
         length = max(0, header.compressed_size - ZIPCRYPTO_HEADER_LEN)
-        return ZipCryptoDecryptStream(raw, keys, length=length)
+        decrypted = ZipCryptoDecryptStream(raw, keys, length=length)
+        if not probe:
+            self._owned_stage = decrypted
+        return decrypted
 
     def _confirm_password(
         self,
@@ -1018,12 +1026,12 @@ class _PassData:
                 raise
             raise failures.failed(exc) from exc
         finally:
+            # The trial's decoder, then the stage it borrows.
             if decoded is not None:
                 decoded.close()
             if probe is not None:
                 probe.close()
-            else:
-                body.close()
+            body.close()
         if verdict is PasswordConfirmVerdict.REJECTED:
             raise failures.failed(ended_early)
         return verdict
@@ -1279,7 +1287,17 @@ class _PassData:
         """
         self.done = True
         self._checked = True
-        self._close_decoded()
+        self._close_decoder()
+        try:
+            return self._check_end(raise_mismatch=raise_mismatch)
+        finally:
+            # Only after ``_check_end``: a bit-3 WinZip AES member's stage checks
+            # its code there (``authenticate_end``), so it must still be open.
+            self._close_stage()
+
+    def _check_end(self, *, raise_mismatch: bool) -> CorruptionError | None:
+        """``_finish``'s settling and checks, between closing the decoder and its
+        decrypt stage."""
         header = self.entry.header
         data = self._data
         member = self.member
@@ -1391,9 +1409,19 @@ class _PassData:
         return aes is not None and aes.is_ae2
 
     def _close_decoded(self) -> None:
+        """Close the decoder, then the decrypt stage it borrows."""
+        self._close_decoder()
+        self._close_stage()
+
+    def _close_decoder(self) -> None:
         decoded, self._decoded = self._decoded, None
         if decoded is not None and decoded is not self._data:
             decoded.close()
+
+    def _close_stage(self) -> None:
+        stage, self._owned_stage = self._owned_stage, None
+        if stage is not None:
+            stage.close()
 
     def drain(self) -> None:
         """Read past what is left of the data, so the walk can go on.
@@ -1717,19 +1745,20 @@ class _KeptCiphertext:
     def __len__(self) -> int:
         return len(self.data)
 
-    def decode(self, reader: ZipForwardReader, member: ArchiveMember) -> bytes:
-        """The plaintext, up to one byte past the target cap, read as the caller's
-        stream reads it: the same password attempt, codec and checks, so a failure is
-        the one a read raises."""
+    @contextmanager
+    def open(
+        self, reader: ZipForwardReader, member: ArchiveMember
+    ) -> Generator[BinaryIO, None, None]:
+        """The plaintext, read as the caller's stream reads it: the same password
+        attempt, codec and checks, so a failure is the one a read raises. The link
+        target's read (``_read_bounded_link_data``) reads as far as it would from a
+        file, a reparse buffer's declared payload included. Leaving releases the
+        decoder, whether the read reached the end, stopped short of it or failed."""
         decoder = _PassData(reader, self.entry, member, _KeptData(self))
-        out = bytearray()
-        # One byte past the cap, as ``_read_link_target_data`` reads: a target that
-        # long is refused there, and a shorter one reaches its end and its checks.
-        while (left := MAX_LINK_TARGET_BYTES + 1 - len(out)) > 0 and (
-            chunk := decoder.read(left)
-        ):
-            out += chunk
-        return bytes(out)
+        try:
+            yield _PassStream(decoder)
+        finally:
+            decoder.abandon()
 
 
 class _KeptData(MemberData):
@@ -2958,9 +2987,11 @@ class ZipForwardReader(ZipReader):
             if captured is not None:
                 yield io.BytesIO(captured)
             elif isinstance(why, _KeptCiphertext):
-                with self._translated_errors(member.name):
-                    plain = why.decode(self, member)
-                yield io.BytesIO(plain)
+                with (
+                    self._translated_errors(member.name),
+                    why.open(self, member) as plain,
+                ):
+                    yield plain
             else:
                 raise missing()
 
