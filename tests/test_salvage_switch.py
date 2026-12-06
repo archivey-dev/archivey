@@ -1,7 +1,7 @@
 """``ArchiveyConfig(salvage=SalvageLimits())``: the switch.
 
 Salvage needs a seekable file, so ``streaming=True`` is refused before the source is
-read, unless the reader is opened inside another one (``parent=``). A format without a
+read, also when the salvage comes from a ``parent=`` reader's config. A format without a
 salvage search (ZIP here) reads exactly as the default and records
 ``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, CPIO, ar, deb,
 RAR) records none on an intact archive. ``salvage=False`` records none of the salvage
@@ -30,7 +30,7 @@ from archivey.diagnostics import (
     SalvageUnavailableContext,
     validate_code_context,
 )
-from archivey.exceptions import ArchiveyUsageError, CorruptionError
+from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState, emit_salvage_unavailable
@@ -226,65 +226,34 @@ def test_a_reader_opened_with_parent_salvages_as_its_config_says(
         assert inner._salvage_mode.requested
 
 
-def test_a_forward_reader_opened_with_parent_salvages_as_nested_readers_do(
-    tmp_path: Path,
+@pytest.mark.parametrize("mode", ["streaming", "pipe"])
+def test_a_forward_parent_reader_is_refused_under_inherited_salvage(
+    tmp_path: Path, mode: str
 ) -> None:
-    """A ``parent=`` reader over a member's stream is the caller's nested reader: it
-    is not refused, and searches forward past damage as archivey's own nested
-    readers do."""
-    from tests.test_tar_salvage import _build, _zeroed
-
-    tar = _build(12)
-    damaged = _zeroed(tar.data, tar.offsets[4])
-    with (
-        open_archive(_tar(tmp_path / "outer.tar"), config=SALVAGE) as outer,
-        open_archive(
-            io.BytesIO(damaged), streaming=True, parent=outer, format="tar"
-        ) as inner,
-    ):
-        assert isinstance(inner, BaseArchiveReader)
-        assert inner._salvage_mode.enabled
-        names = []
-        with pytest.raises(CorruptionError):
-            for member, _ in inner.stream_members():
-                names.append(member.name)
-    assert names[:4] == tar.names[:4]
-    assert names[4:] == tar.names[-len(names) + 4 :]
-    assert len(names) > 4
-
-
-def test_a_forward_parent_reader_without_a_forward_search_says_so(
-    tmp_path: Path,
-) -> None:
-    """A CPIO's search cannot run on a forward-only reader: a caller's ``parent=``
-    reader over a stream reads it as the default and records one
-    ``SALVAGE_UNAVAILABLE`` with ``reason="forward_only_reader"``, as archivey's own
-    nested CPIO readers do. Fails if the reader claims a search it cannot run (the
-    request taken as supported) or goes quiet about it."""
-    with (
-        open_archive(_tar(tmp_path / "outer.tar"), config=SALVAGE) as outer,
-        open_archive(
-            io.BytesIO(_cpio(tmp_path / "inner.cpio").read_bytes()),
-            streaming=True,
+    """Salvage needs a seekable source (salvage design Q9), so a forward-only open
+    is refused when the config it inherits from ``parent=`` turns salvage on, before
+    the source is read. A config of its own with ``salvage=None`` opens it."""
+    with open_archive(_tar(tmp_path / "outer.tar"), config=SALVAGE) as outer:
+        with pytest.raises(ArchiveyUsageError, match="parent= reader") as caught:
+            open_archive(_Unread(), parent=outer, **{mode: True})  # type: ignore[call-overload]
+        assert "salvage=None" in str(caught.value)
+        with open_archive(
+            io.BytesIO(_tar(tmp_path / "inner.tar").read_bytes()),
             parent=outer,
-            format="cpio",
-        ) as inner,
+            config=ArchiveyConfig(),
+            **{mode: True},  # type: ignore[arg-type]
+        ) as inner:
+            assert [m.name for m, _ in inner.stream_members()] == ["a.txt", "b.txt"]
+
+
+def test_a_forward_parent_reader_with_its_own_salvage_config_is_refused(
+    tmp_path: Path,
+) -> None:
+    with (
+        open_archive(_tar(tmp_path / "outer.tar")) as outer,
+        pytest.raises(ArchiveyUsageError, match="seekable file"),
     ):
-        names = [member.name for member, _ in inner.stream_members()]
-        assert isinstance(inner, BaseArchiveReader)
-        assert inner._salvage_mode.requested
-        assert not inner._salvage_mode.enabled
-        records = [
-            d.context
-            for d in inner.diagnostics.retained
-            if d.code is DiagnosticCode.SALVAGE_UNAVAILABLE
-        ]
-    assert names
-    assert records == [
-        SalvageUnavailableContext(
-            archive_name=None, format="CPIO", reason="forward_only_reader"
-        )
-    ]
+        open_archive(_Unread(), streaming=True, parent=outer, config=SALVAGE)  # type: ignore[arg-type]
 
 
 def test_the_reader_reads_its_salvage_limits_from_the_config(tmp_path: Path) -> None:

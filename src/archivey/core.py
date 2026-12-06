@@ -7,7 +7,7 @@ package).
 
 1. Check the arguments: a wrong-typed or ``UNKNOWN`` ``format=``, a bad config or
    encoding, ``streaming=True`` or ``pipe=True`` with ``concurrent_operations=True``
-   or, outside a ``parent=`` nest, with a config that turns salvage on.
+   or with a config that turns salvage on (the caller's, or the ``parent=`` reader's).
 2. Resolve the source (``resolve_source``): a path, a
    stream, or a list of volumes becomes one ``ArchiveSource``. Under ``pipe=True`` a
    source that can seek is then read as a pipe (``ArchiveSource.read_as_pipe``), and a
@@ -578,7 +578,7 @@ def open_archive(
 
     ``ArchiveyConfig(salvage=SalvageLimits())`` reads past damage that ends the
     default listing (salvage mode, see ``ArchiveyConfig.salvage``). It needs a
-    seekable source, except in a reader opened with ``parent=``.
+    seekable source.
 
     Reader calls made after the open raise the same ``ReadError`` subclasses for damage,
     a wrong password or a missing link target that shows only when a member is read.
@@ -607,9 +607,9 @@ def open_archive(
             in the config raises on, recorded while the archive is detected or opened.
         ArchiveyUsageError: One argument has a type or value the call cannot use (then
             also a ``TypeError`` or ``ValueError``), ``streaming=True`` or
-            ``pipe=True`` is combined with ``concurrent_operations=True``, or,
-            without ``parent=``, with a config that turns salvage on, or
-            ``pipe=True`` names a directory.
+            ``pipe=True`` is combined with ``concurrent_operations=True`` or with
+            a config that turns salvage on (the ``parent=`` reader's when no
+            ``config=`` is given), or ``pipe=True`` names a directory.
         FileNotFoundError: The path does not exist. Other ``OSError`` from reading the
             source is not wrapped either.
     """
@@ -658,20 +658,35 @@ def open_archive(
             "concurrent_operations=True: a forward-only pass has one progressive decoder "
             "and cannot fan out concurrent member streams."
         )
-    # A ``parent=`` reader is the caller's nested reader: it searches forward as
-    # archivey's own nested readers do (``ReaderContext.open_nested``), and a format
-    # that cannot records SALVAGE_UNAVAILABLE.
+    # Salvage needs a seekable source (salvage design Q9): a forward-only open is
+    # refused when its config turns salvage on, its own or, with no ``config=``, the
+    # one it inherits from ``parent=``. Archivey's own nested readers
+    # (``ReaderContext.open_nested``) are not caller opens and are not refused.
+    salvage_config = (
+        config
+        if config is not None or parent is None
+        else cast("BaseArchiveReader", parent)._config
+    )
     if (
         (streaming or pipe)
-        and parent is None
-        and config is not None
-        and config.salvage is not None
+        and salvage_config is not None
+        and salvage_config.salvage is not None
     ):
         mode = "pipe=True" if pipe else "streaming=True"
+        source_of_it = (
+            "a config that turns salvage on"
+            if config is not None
+            else "a parent= reader whose config turns salvage on"
+        )
         raise _UsageValueError(
-            f"open_archive({mode}) cannot be combined with a config that turns "
-            "salvage on (ArchiveyConfig(salvage=...)): salvage needs random access "
-            "to a seekable file. Save the stream to a file first, then open that file."
+            f"open_archive({mode}) cannot be combined with {source_of_it} "
+            "(ArchiveyConfig(salvage=...)): salvage needs random access to a "
+            "seekable file. Save the stream to a file first, then open that file"
+            + (
+                "; or pass a config with salvage=None to read it without salvage."
+                if config is None
+                else "."
+            )
         )
     # Pipe mode is a single forward pass: the streaming access mode over a source
     # read as a pipe.
