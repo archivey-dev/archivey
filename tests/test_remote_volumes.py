@@ -280,6 +280,36 @@ def test_a_listed_remote_set_with_a_gap_is_refused_as_a_local_one_is(
         )
 
 
+def test_a_listed_set_of_signed_urls_with_a_gap_is_refused(
+    fs: CountingMemoryFS,
+) -> None:
+    """The query of a signed HTTP(S) URL is not part of the volume name, so a gap
+    in such a list is found as it is in a list of plain paths."""
+    parts, _ = _zip_parts(3)
+    urls = [
+        f"https://example.com/d/x.zip.{index:03d}?X-Amz-Signature=SIG{index}"
+        for index in (1, 3)
+    ]
+    for url, part in zip(urls, (parts[0], parts[2]), strict=True):
+        fs.pipe(url, part)
+    with pytest.raises(TruncatedError, match="missing part 2"):
+        open_archive([OpenFile(fs, url, mode="rb") for url in urls])
+
+
+def test_a_volume_set_error_leaves_out_a_url_s_credentials(
+    fs: CountingMemoryFS,
+) -> None:
+    """When the credentials are in the part that names the volume, the error
+    message still leaves them out."""
+    parts, _ = _zip_parts(3)
+    urls = [f"https://user:TOPSECRET@x.zip.{index:03d}" for index in (1, 3)]
+    for url, part in zip(urls, (parts[0], parts[2]), strict=True):
+        fs.pipe(url, part)
+    with pytest.raises(TruncatedError, match="missing part 2") as caught:
+        open_archive([OpenFile(fs, url, mode="rb") for url in urls])
+    assert "TOPSECRET" not in str(caught.value)
+
+
 @pytest.mark.parametrize(
     "named", ["basic_nonsolid__.rar", "single.part1.rar", "single.exe"]
 )
