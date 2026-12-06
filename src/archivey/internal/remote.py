@@ -999,7 +999,8 @@ class RangeSource(io.RawIOBase):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
-        # As every other source seeks: a relative seek before the start clamps to 0.
+        # As io.BytesIO and the other resolve_seek callers do: a relative seek
+        # before the start clamps to 0.
         self._pos = resolve_seek(offset, whence, pos=self._pos, end=lambda: self.size)
         return self._pos
 

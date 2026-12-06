@@ -1736,3 +1736,22 @@ def test_a_range_source_seeks_as_bytesio_does(offset: int, whence: int) -> None:
         expected.seek(2)
         assert src.seek(offset, whence) == expected.seek(offset, whence)
         assert src.read() == expected.read()
+
+
+@pytest.mark.parametrize(
+    ("offset", "whence", "error"),
+    [(-1, io.SEEK_SET, ValueError), (0, 7, ValueError), (1.5, io.SEEK_SET, TypeError)],
+)
+def test_a_range_source_refuses_a_seek_as_bytesio_does(
+    offset: Any, whence: int, error: type[Exception]
+) -> None:
+    """A refused seek raises what io.BytesIO raises and leaves the position alone."""
+    data = b"0123456789"
+    src, _ = _source(data)
+    with src:
+        src.seek(2)
+        with pytest.raises(error):
+            io.BytesIO(data).seek(offset, whence)
+        with pytest.raises(error):
+            src.seek(offset, whence)
+        assert src.tell() == 2
