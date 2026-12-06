@@ -1,0 +1,315 @@
+"""Salvage step 6, PR 2b: CPIO and ar walks over the segments of a damaged
+compressed stream (``openspec/changes/salvage-stream-segments``, task 2.5).
+
+Where a damaged bzip2 or xz block ends the decoded stream, the format API's walk
+goes on in the next block that passes, as the TAR walk does: a later segment whose
+decoded offset is not known is searched at every byte (a CPIO or ar header found
+there realigns the walk for its chain); one whose offset the xz index gives counts in
+decoded offsets at the archive's own step, and the walk goes on at the header it
+expected when that header lies past the lost bytes.
+"""
+
+from __future__ import annotations
+
+import bz2
+import io
+import random
+
+from archivey import ArchiveFormat, open_archive
+from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
+from archivey.exceptions import CorruptionError
+from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
+from archivey.types import ContainerFormat, StreamFormat
+from tests.salvage_util import salvage_kwargs
+from tests.test_salvage_cpio_ar import _ar_header, _newc
+
+CPIO_BZ2 = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.BZIP2)
+CPIO_XZ = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.XZ)
+AR_BZ2 = ArchiveFormat(ContainerFormat.AR, StreamFormat.BZIP2)
+
+
+def _text(size: int, seed: int) -> bytes:
+    rng = random.Random(seed)
+    words = [bytes(rng.choice(b"abcdefghij") for _ in range(6)) for _ in range(500)]
+    out = bytearray()
+    while len(out) < size:
+        out += rng.choice(words) + b" "
+    return bytes(out[:size])
+
+
+def _files(count: int = 150) -> list[tuple[str, bytes]]:
+    return [(f"dir/f{i:03d}.txt", _text(3000 + 7 * i, i)) for i in range(count)]
+
+
+def _cpio(files: list[tuple[str, bytes]]) -> tuple[bytes, dict[str, int]]:
+    out = bytearray()
+    offsets = {}
+    for ino, (name, data) in enumerate(files, 1):
+        offsets[name] = len(out)
+        out += _newc(name, data, ino)
+    out += _newc("TRAILER!!!", b"", 0)
+    return bytes(out), offsets
+
+
+def _ar(files: list[tuple[str, bytes]]) -> tuple[bytes, dict[str, int]]:
+    out = bytearray(b"!<arch>\n")
+    offsets = {}
+    for name, data in files:
+        short = name.rsplit("/", 1)[-1].encode() + b"/"
+        offsets[short.decode()[:-1]] = len(out)
+        out += _ar_header(short, len(data)) + data + b"\n" * (len(data) % 2)
+    return bytes(out), offsets
+
+
+def _bz2_damaged(raw: bytes, *blocks: int) -> bytes:
+    """``raw`` in 100 kB bzip2 blocks, 64 bytes zeroed in the middle of each block
+    named."""
+    blob = bytearray(bz2.compress(raw, 1))
+    starts = [
+        bit // 8
+        for bit, magic, _crc in find_markers(bytes(blob), 0, 8 * len(blob))
+        if magic == BLOCK_MAGIC
+    ]
+    assert len(starts) > max(blocks) + 1
+    for block in blocks:
+        middle = (starts[block] + starts[block + 1]) // 2
+        blob[middle : middle + 64] = bytes(64)
+    return bytes(blob)
+
+
+def _xz_damaged(raw: bytes, *blocks: int, block: int) -> tuple[bytes, list[int]]:
+    from tests.test_salvage_segments_xz import _stream
+
+    blob, starts = _stream(raw, block=block)
+    out = bytearray(blob)
+    for index in blocks:
+        middle = (starts[index][0] + starts[index + 1][0]) // 2
+        out[middle : middle + 16] = bytes(16)
+    return bytes(out), [decoded for _, decoded in starts]
+
+
+def _listing(
+    data: bytes, fmt: ArchiveFormat, **kwargs: object
+) -> tuple[list[str], list[object], BaseException | None, dict[str, bytes]]:
+    """Names, diagnostics' contexts, the listing's error, and each file's data."""
+    salvage_kwargs(kwargs)
+    with open_archive(io.BytesIO(data), format=fmt, **kwargs) as reader:  # type: ignore[call-overload]
+        report = reader.members_report()
+        names = [m.name for m in report.members]
+        contents: dict[str, bytes] = {}
+        for member in report.members:
+            if not member.is_file:
+                continue
+            try:
+                contents[member.name] = reader.read(member)
+            except CorruptionError:
+                # Its data runs into the lost bytes.
+                pass
+        contexts = [d.context for d in reader.diagnostics.retained]
+        return names, contexts, report.error, contents
+
+
+def _found(contexts: list[object]) -> dict[str, SalvageScanContext]:
+    return {c.member_name: c for c in contexts if isinstance(c, SalvageScanContext)}
+
+
+def _regions(contexts: list[object]) -> list[RegionSkippedContext]:
+    return [c for c in contexts if isinstance(c, RegionSkippedContext)]
+
+
+def test_a_cpio_bz2_walk_goes_on_past_a_damaged_block() -> None:
+    files = _files()
+    raw, _ = _cpio(files)
+    data = _bz2_damaged(raw, 1)
+    names, _, error, _ = _listing(data, CPIO_BZ2)
+    s_names, contexts, s_error, contents = _listing(data, CPIO_BZ2, salvage=True)
+    assert isinstance(error, CorruptionError) and isinstance(s_error, CorruptionError)
+    # Add-only: the default listing is a prefix of the salvage listing.
+    assert s_names[: len(names)] == names
+    later = s_names[len(names) :]
+    assert later and later[-1] == files[-1][0]
+    found = _found(contexts)
+    by_name = dict(files)
+    for name in later:
+        assert found[name].segment == 2
+        assert found[name].decoded_offset_known is False
+        assert contents[name] == by_name[name]
+
+
+def test_an_ar_bz2_walk_goes_on_past_a_damaged_block() -> None:
+    files = _files()
+    raw, _ = _ar(files)
+    data = _bz2_damaged(raw, 1)
+    names, _, _, _ = _listing(data, AR_BZ2)
+    s_names, contexts, s_error, contents = _listing(data, AR_BZ2, salvage=True)
+    assert isinstance(s_error, CorruptionError)
+    assert s_names[: len(names)] == names
+    later = s_names[len(names) :]
+    assert later and later[-1] == "f149.txt"
+    found = _found(contexts)
+    by_name = {n.rsplit("/", 1)[-1]: d for n, d in files}
+    for name in later:
+        assert found[name].segment == 2
+        assert contents[name] == by_name[name]
+
+
+def test_a_cpio_xz_walk_past_a_damaged_block_keeps_decoded_offsets() -> None:
+    files = _files()
+    raw, offsets = _cpio(files)
+    data, starts = _xz_damaged(raw, 2, block=100_000)
+    names, contexts, error, _ = _listing(data, CPIO_XZ, salvage=True)
+    assert isinstance(error, CorruptionError)
+    later = [n for n in names if offsets[n] > starts[3]]
+    assert later and later[-1] == files[-1][0]
+    found = _found(contexts)
+    for name in later:
+        assert found[name].segment == 2
+        assert found[name].decoded_offset_known is True
+        assert found[name].offset == offsets[name]
+    for region in _regions(contexts):
+        if region.segment == 2:
+            assert region.decoded_offset_known is True
+
+
+def test_a_cpio_xz_walk_goes_on_at_the_expected_header() -> None:
+    # One big member covers the damaged block: the header after it lies past the
+    # lost bytes, and the walk reads it there without a search.
+    rng = random.Random(3)
+    files = [("head.bin", rng.randbytes(30_000)), ("big.bin", rng.randbytes(250_000))]
+    files += [(f"tail{i:02d}.bin", rng.randbytes(2_000 + i)) for i in range(20)]
+    raw, offsets = _cpio(files)
+    data, starts = _xz_damaged(raw, 2, block=80_000)
+    assert offsets["big.bin"] < starts[2] and offsets["tail00.bin"] > starts[3]
+    names, contexts, _, contents = _listing(data, CPIO_XZ, salvage=True)
+    assert names[-1] == "tail19.bin"
+    found = _found(contexts)
+    first = found["tail00.bin"]
+    assert first.method == "stream_segment"
+    assert first.unchecked == ()
+    assert first.decoded_offset_known is True
+    assert first.offset == offsets["tail00.bin"]
+    assert contents["tail05.bin"] == dict(files)["tail05.bin"]
+    assert not [r for r in _regions(contexts) if r.segment == 2]
+
+
+def test_an_intact_cpio_bz2_lists_the_same_in_salvage_mode() -> None:
+    raw, _ = _cpio(_files(40))
+    data = bz2.compress(raw, 1)
+    names, _, error, _ = _listing(data, CPIO_BZ2)
+    s_names, contexts, s_error, _ = _listing(data, CPIO_BZ2, salvage=True)
+    assert error is None and s_error is None
+    assert s_names == names
+    assert not _found(contexts)
+
+
+def test_a_cpio_walk_started_over_lists_what_the_first_walk_listed() -> None:
+    # A callback raises at the first found member and discards the walk: the walk
+    # started over unmounts the later segments and finds them again.
+    from archivey import DiagnosticCode
+    from archivey.diagnostics import Diagnostic
+
+    files = _files()
+    raw, _ = _cpio(files)
+    data = _bz2_damaged(raw, 1)
+    first, _, first_error, _ = _listing(data, CPIO_BZ2, salvage=True)
+    with open_archive(
+        io.BytesIO(data), format=CPIO_BZ2, **salvage_kwargs({"salvage": True})
+    ) as fresh:  # type: ignore[call-overload]
+        fresh.members_report()
+        fresh_spent = fresh._salvage_mode.searched_bytes
+    raised: list[Diagnostic] = []
+
+    def stop_once(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_FOUND_BY_SCAN and not raised:
+            raised.append(diagnostic)
+            raise RuntimeError("stop once")
+
+    kwargs = salvage_kwargs({"salvage": True, "on_diagnostic": stop_once})
+    with open_archive(io.BytesIO(data), format=CPIO_BZ2, **kwargs) as reader:  # type: ignore[call-overload]
+        try:
+            reader.members_report()
+        except RuntimeError:
+            pass
+        report = reader.members_report()
+        segments = reader._salvage_segments
+        assert segments is not None
+        # One later segment's stream charged, not one per walk.
+        assert segments._kept == 1
+        searched = segments.stream.count
+        spent = reader._salvage_mode.searched_bytes
+        regions = [
+            (r.reason, r.offset, r.segment)
+            for r in _regions([d.context for d in reader.diagnostics.retained])
+        ]
+    assert raised
+    assert [m.name for m in report.members] == first
+    assert type(report.error) is type(first_error)
+    assert searched == 2
+    assert any(r[0] == "undecodable" for r in regions)
+    # The walk started over searched for segment 2 again and paid for it: its
+    # search budget spent what a fresh walk's does.
+    assert spent == fresh_spent
+
+
+def test_closing_a_cpio_reader_closes_every_segment_stream() -> None:
+    raw, _ = _cpio(_files())
+    data = _bz2_damaged(raw, 1)
+    kwargs = salvage_kwargs({"salvage": True})
+    reader = open_archive(io.BytesIO(data), format=CPIO_BZ2, **kwargs)  # type: ignore[call-overload]
+    with reader:
+        reader.members_report()
+        segments = reader._salvage_segments.stream
+        assert segments.count >= 2
+        later = list(segments._streams[1:])
+    assert segments.closed
+    assert all(stream.closed for stream in later)
+
+
+def test_without_salvage_a_cpio_bz2_reads_as_before() -> None:
+    raw, _ = _cpio(_files())
+    data = _bz2_damaged(raw, 1)
+    with open_archive(io.BytesIO(data), format=CPIO_BZ2) as reader:
+        assert reader._salvage_segments is None
+
+
+def test_later_segment_cpio_members_are_not_verify_failures_for_the_stream_check() -> (
+    None
+):
+    # A later segment cannot reach bzip2's combined CRC (design §9): its members are
+    # failures of verify_all() only when their own read fails.
+    files = _files()
+    raw, _ = _cpio(files)
+    data = _bz2_damaged(raw, 1)
+    names, _, _, _ = _listing(data, CPIO_BZ2)
+    s_names, _, _, s_contents = _listing(data, CPIO_BZ2, salvage=True)
+    later = {n for n in s_names[len(names) :] if n in s_contents}
+    assert later
+    kwargs = salvage_kwargs({"salvage": True})
+    with open_archive(io.BytesIO(data), format=CPIO_BZ2, **kwargs) as reader:  # type: ignore[call-overload]
+        report = reader.verify_all()
+    failed = {member.name for member, _error in report.failures}
+    assert not failed & later
+
+
+def test_every_cpio_member_past_any_damaged_xz_block_is_listed() -> None:
+    # The sweep: one damaged block at each position. Every member whose header and
+    # data the damage left whole is listed, at its own decoded offset, and reads
+    # back whole.
+    files = _files()
+    raw, offsets = _cpio(files)
+    by_name = dict(files)
+    _, starts = _xz_damaged(raw, block=100_000)
+    for index in range(len(starts) - 1):
+        data, _ = _xz_damaged(raw, index, block=100_000)
+        lo, hi = starts[index], starts[index + 1]
+        whole = {
+            n
+            for n, d in files
+            if offsets[n] + 110 + len(n) + 1 + len(d) + 8 <= lo or offsets[n] >= hi
+        }
+        names, contexts, _, contents = _listing(data, CPIO_XZ, salvage=True)
+        assert whole <= set(names), index
+        for name in whole:
+            assert contents[name] == by_name[name], (index, name)
+        for context in _found(contexts).values():
+            assert context.offset == offsets[context.member_name], (index, context)

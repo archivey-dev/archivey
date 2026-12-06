@@ -124,6 +124,7 @@ from archivey.internal.salvage import (
     emit_salvage_unavailable,
     requesting_salvage,
 )
+from archivey.internal.salvage_segments import SalvageSegments
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
@@ -2580,6 +2581,10 @@ class SequentialReaderAdapter(_PluginAdapter):
         # data read, as TAR's (``_open_outer_codec_stream``). The walk sees decoded
         # bytes only.
         self._codec_stream: BinaryIO | None = None
+        # Salvage over a damaged outer codec stream's segments (design §5 of
+        # ``openspec/changes/salvage-stream-segments``): the walk's layer reads the
+        # decoded stream through them (``internal.salvage_segments``).
+        self._salvage_segments: SalvageSegments | None = None
         self._compressed = self._format.stream is not StreamFormat.UNCOMPRESSED
         # A streaming walk over a source that can seek and is not compressed: where
         # the walk's first byte is on the source (``_decompress_layer``).
@@ -2669,7 +2674,13 @@ class SequentialReaderAdapter(_PluginAdapter):
                 # Each walk buffers its own view (_new_walk), and member data is a
                 # view too: a read that is not where the decoder is seeks it, which
                 # decodes again from the start when it goes back (a solid archive).
-                self._shared = SharedSource(codec)
+                # In salvage mode, over the segments a damaged stream splits into.
+                segments = self._salvage_segments = SalvageSegments.open(
+                    self, source, codec, member_streams
+                )
+                self._shared = SharedSource(
+                    codec if segments is None else segments.stream
+                )
             return
         if self._streaming:
             # On a pipe, the buffer fills from what has arrived, so a short archive
@@ -2697,8 +2708,11 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._listing_walk.close()
             if self._listing_walk.layer is not None:
                 # A listing walk started over searches again from the start; the
-                # first one starts from a fresh state.
+                # first one starts from a fresh state, and finds the later stream
+                # segments again.
                 self._salvage_mode.restart()
+                if self._salvage_segments is not None:
+                    self._salvage_segments.forget()
             walk = self._listing_walk = _Walk()
         if self._streaming:
             stream = self._owned_stream
@@ -2832,12 +2846,21 @@ class SequentialReaderAdapter(_PluginAdapter):
             position=lambda: forward.offset,
             report_found=report_found if listing else None,
             format_name=self._format.display_name,
+            # Only the outer codec's layer has segments; a layer the walk starts
+            # with ``ForwardStream.decompress`` reads as without them.
+            segments=self._salvage_segments if shared is self._shared else None,
         )
 
     def _layer_forward(self, walk: _Walk, layer: _Layer, *, seekable: bool) -> _Layer:
         """Give ``layer`` the walk's ``ForwardStream`` over its stream."""
         stream = layer.stream
         size = layer.shared.size if layer.shared is not None else None
+        # The outer codec's layer over a damaged stream's segments, in salvage mode.
+        segments = (
+            self._salvage_segments
+            if layer.shared is not None and layer.shared is self._shared
+            else None
+        )
 
         def skip(offset: int, n: int) -> None:
             end = offset + n
@@ -2855,7 +2878,17 @@ class SequentialReaderAdapter(_PluginAdapter):
                 stream.seek(offset)
             left = n
             while left:
-                chunk = read_blocking(stream, min(left, _SKIP_BY_READING))
+                try:
+                    chunk = read_blocking(stream, min(left, _SKIP_BY_READING))
+                except CorruptionError as exc:
+                    if segments is None or segments.failed(exc) is None:
+                        raise
+                    # Codec damage that ends a stream segment: the skip moves past
+                    # it, and the walk's next read there meets the damage again,
+                    # where the salvage search goes on in the next segment
+                    # (``WalkSalvage.search``). A skip is not a read of the bytes.
+                    stream.seek(end)
+                    return
                 if not chunk:
                     raise TruncatedError(
                         f"the archive ends at offset {end - left}, inside the {n} "
@@ -3174,15 +3207,20 @@ class SequentialReaderAdapter(_PluginAdapter):
 
     def _codec_covers(self, member: ArchiveMember) -> bool:
         """Whether ``member``'s data is a slice of the outer codec's decoded bytes,
-        which that codec's whole-stream checksum covers."""
+        which that codec's whole-stream checksum covers: not in a later segment of a
+        damaged stream."""
         record = member._raw
         outer = self._owned_stream if self._streaming else self._shared
+        segments = self._salvage_segments
         return (
             member.is_file
             and self._member_data_is_stream_bytes(member)
             and isinstance(record, _Span)
             and (record.layer.stream if self._streaming else record.layer.shared)
             is outer
+            # A later segment of a damaged stream cannot reach the stream's
+            # whole-stream check (design §9 of the stream segments change).
+            and (segments is None or segments.stream.segment_at(record.offset) == 1)
         )
 
     def _take_span(self, span: object, layer: _Layer, index: int) -> ArchiveMember:
@@ -3892,9 +3930,15 @@ class SequentialReaderAdapter(_PluginAdapter):
                     if first is not None:
                         raise first
                 finally:
-                    if self._codec_stream is not None:
-                        codec, self._codec_stream = self._codec_stream, None
-                        codec.close()
+                    try:
+                        if self._salvage_segments is not None:
+                            # The later segments' streams; the codec stream is
+                            # segment 1, closed below.
+                            self._salvage_segments.stream.close()
+                    finally:
+                        if self._codec_stream is not None:
+                            codec, self._codec_stream = self._codec_stream, None
+                            codec.close()
 
     @override
     def _close_archive(self) -> None:

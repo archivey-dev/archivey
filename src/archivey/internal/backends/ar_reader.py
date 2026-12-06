@@ -159,7 +159,12 @@ def _search_at(step: int) -> HeaderSearch:
                 return candidate
             at = end + 1
 
-    return HeaderSearch(find_header, step, HEADER_SIZE)
+    return HeaderSearch(
+        find_header,
+        step,
+        HEADER_SIZE,
+        unaligned=_search_at(1) if step > 1 else None,
+    )
 
 
 # Headers start on 2 bytes, counted from the archive's start; after a lost start
@@ -244,7 +249,15 @@ class ArReader(SequentialReader):
                 base = offset % 2
             else:
                 offset = stream.offset
-                raw = stream.read(HEADER_SIZE)
+                try:
+                    # Codec damage that ends a stream segment raises here.
+                    raw = stream.read(HEADER_SIZE)
+                except CorruptionError as err:
+                    if salvage is None or not salvage.ends_segment(err):
+                        raise
+                    damage = damage or err
+                    search_from = offset
+                    continue
                 if not raw:
                     if salvage is not None:
                         if damage is not None:
@@ -316,7 +329,16 @@ class ArReader(SequentialReader):
                 # The pad byte; a writer that leaves it off the last member is
                 # harmless. After a member the walk cannot confirm, it moves back
                 # into the data to search on instead.
-                stream.read(entry.size & 1)
+                pad_at = stream.offset
+                try:
+                    stream.read(entry.size & 1)
+                except CorruptionError as err:
+                    # Codec damage in a compressed layer, at the pad: the walk
+                    # searches on from there.
+                    if salvage is None or not salvage.ends_segment(err):
+                        raise
+                    damage = damage or err
+                    search_from = pad_at
 
     def _settle(self, entry: _Entry) -> None:
         """What ``entry``, a header the walk counts, shows about the archive."""

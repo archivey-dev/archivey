@@ -23,13 +23,13 @@ line. How to write the entry: see
 - `ArchiveyConfig(salvage=SalvageLimits())` opts into salvage mode, capped by the
   `SalvageLimits` given. TAR, CPIO, ar (a `.deb` package's outer layer
   too) and RAR search past damage for the next header and list what they find, flagged
-  (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. A `.tar.bz2` or
-  `.tar.xz` walk goes on past a damaged block, from the next block that passes its
-  check; in a `.tar.xz` whose index gives where that block's data starts, at the
-  members' own offsets. 7z repairs a damaged start or end header, reads a cut archive's header from
-  the copy in its packed area, or else lists its packed streams under `__salvaged__/`
-  (`MEMBER_NAME_UNKNOWN`), each member flagged. Other formats read as before and record
-  `SALVAGE_UNAVAILABLE`.
+  (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. A TAR, CPIO or ar
+  walk inside bzip2 or xz goes on past a damaged block, from the next block that passes
+  its check, and at the members' own offsets in an `.xz` whose index gives where that
+  block's data starts. 7z repairs a damaged start or end header, reads a cut archive's
+  header from the copy in its packed area, or else lists its packed streams under
+  `__salvaged__/` (`MEMBER_NAME_UNKNOWN`), each member flagged. Other formats read as
+  before and record `SALVAGE_UNAVAILABLE`.
 - `ArchiveyConfig(format_options=[...])` holds the settings of single formats, one
   object per format: `archivey.config.RarOptions` for RAR, and a plugin's format can
   have its own. A reader asks for its own with `ReaderContext.options(cls)`.

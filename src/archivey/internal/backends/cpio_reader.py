@@ -176,7 +176,12 @@ def _header_search(magics: frozenset[bytes], step: int) -> HeaderSearch:
                 return i
             at = i + 1
 
-    return HeaderSearch(find_header, step, _AFIO_HEADER_SIZE + MAX_NAME_BYTES)
+    return HeaderSearch(
+        find_header,
+        step,
+        _AFIO_HEADER_SIZE + MAX_NAME_BYTES,
+        unaligned=_header_search(magics, 1) if step > 1 else None,
+    )
 
 
 class Variant(Enum):

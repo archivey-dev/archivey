@@ -1423,18 +1423,20 @@ random bytes or in the search at the walk's phase. bzip2 compresses such bytes t
 nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before the
 default `max_ratio` refuses it, about 93 µs an input byte. The search counts one byte
 for each offset it examines against `max_search_bytes`, not one block for each header
-it checks.
-Extraction resolves each member's parent from the destination root before it writes
-the member, because an earlier member can have changed the tree, and a dry run also
-walks each member's path from the scratch root to copy in what dest holds there
-(`DryRun.bring_in`). Each is one `lstat` per level, so a tree costs its members times its
-depth, and `PATH_MAX` is the only bound on the depth. A tar listing `a`, `a/a`, … 1000
-levels deep (14 KB gzipped at 800 levels) extracts in about 6 s and dry-runs in about
-19 s (CPython 3.11). The directories a run creates under one member are resolved from
-their parent's answer instead, so a single member that deep costs about 0.2 s.
-Callers who need a time bound run
-archivey in a worker they can kill. Public:
-[where the guarantees stop](../docs/security.md#where-the-guarantees-stop).
+it checks. A CPIO or ar walk over such a segment searches at every byte too
+(`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
+file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
+search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
+them once in each header. Extraction resolves each member's parent from the destination
+root before it writes the member, because an earlier member can have changed the tree,
+and a dry run also walks each member's path from the scratch root to copy in what dest
+holds there (`DryRun.bring_in`). Each is one `lstat` per level, so a tree costs its
+members times its depth, and `PATH_MAX` is the only bound on the depth. A tar listing
+`a`, `a/a`, … 1000 levels deep (14 KB gzipped at 800 levels) extracts in about 6 s and
+dry-runs in about 19 s (CPython 3.11). The directories a run creates under one member
+are resolved from their parent's answer instead, so a single member that deep costs
+about 0.2 s. Callers who need a time bound run archivey in a worker they can kill.
+Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-stop).
 
 ### A native decoder crash or MemoryError
 
