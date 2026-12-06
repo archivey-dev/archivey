@@ -1245,9 +1245,10 @@ class ArchiveyConfig:
     turns it on, under those caps: where damage ends the default listing, the reader
     searches forward for the next header that passes the format's checks and adds the
     members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
-    default lists. The listing still ends in the default's error. Nothing proves a
-    found member belongs to the archive, so never use salvage to decide what an
-    archive holds or whether it is safe.
+    default lists. Content found with no usable header, such as a 7z packed stream, is
+    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``. The listing
+    still ends in the default's error. Nothing proves a found member belongs to the
+    archive, so never use salvage to decide what an archive holds or whether it is safe.
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
     ``streaming=True`` or ``pipe=True``, also when it comes from the config a
