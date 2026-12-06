@@ -358,6 +358,11 @@ class MemberVerifier:
         # seek-skipped gap first started: kept while an error from the inner leaves
         # that conclusion owed, so the retry restores the same position.
         self._conclude_resume: int | None = None
+        # Bytes a read took through the hashers and then withheld, because an error
+        # that says nothing about them (the caller's source failing once) stopped it.
+        # The caller never got them: the retry returns them first. The caller's
+        # position is ``len(_held)`` behind the inner's.
+        self._held = b""
         # What the checks have proved, kept across a rewind (``_rearm``): the member's
         # bytes do not change, so a check that passed once stays passed. Read by the
         # stream's verification level (``proofs``).
@@ -391,6 +396,7 @@ class MemberVerifier:
         self._furthest_read_pos = 0
         self._hashed_to = 0
         self._conclude_resume = None
+        self._held = b""
         self._end_seen = None
         self._read_through_due = None
         self._deferred = None
@@ -510,10 +516,14 @@ class MemberVerifier:
         return self._pos
 
     def tell(self, inner: BinaryIO) -> int:
-        """The caller's position: the seek target while a read-through is due."""
+        """The caller's position: the seek target while a read-through is due, the
+        caller's position while a conclusion owes its restore seek, and behind the
+        inner by the bytes held for a retry."""
         if self._read_through_due is not None:
             return self._pos
-        return inner.tell()
+        if self._conclude_resume is not None:
+            return self._conclude_resume
+        return inner.tell() - len(self._held)
 
     def _verify_digests(self) -> None:
         """Check every computable digest; raise on the first mismatch."""
@@ -710,9 +720,10 @@ class MemberVerifier:
         if resume is not None:
             # Last, after every verdict: a restore that fails leaves only the inner's
             # position off, past the declared size, where bounded reads return b""
-            # without asking the inner. A verdict that fails skips it (we are raising).
-            self._conclude_resume = None
+            # without asking the inner, and ``tell()`` reports ``_conclude_resume``
+            # until a seek replaces it. A verdict that fails skips it (we are raising).
             inner.seek(resume)
+            self._conclude_resume = None
 
     def _after_conclusion(self, data: bytes, *, at_eof: bool) -> bytes:
         """Record a read made after the length verdict; it may complete the hash.
@@ -758,6 +769,51 @@ class MemberVerifier:
         self._deferred = exc.with_traceback(None)
         return True
 
+    def _hold_unless_verdict(self, exc: BaseException, data: bytes) -> None:
+        """Keep ``data``, recorded and now withheld by ``exc``, for the retry to return
+        first, unless ``exc`` is a verdict on the member's bytes."""
+        if data and not raised_from_corruption(exc):
+            self._held += data
+
+    def _serve_held(self, inner: BinaryIO, n: int) -> bytes:
+        """Return the held bytes first, then read on for the rest of ``n``.
+
+        Bytes held from a read that reached the declared size wait for the owed
+        conclusion, as that read withheld them for it: a verdict withholds them for
+        good, and any other error keeps them held.
+        """
+        if (
+            not self._concluded
+            and self._expected_size is not None
+            and self._pos >= self._expected_size
+        ):
+            try:
+                self._conclude(inner)
+            except BaseException as exc:
+                if raised_from_corruption(exc):
+                    held = self._held
+                    self._held = b""
+                    if self._defer(exc, held):
+                        if 0 < n < len(held):
+                            self._held = held[n:]
+                            return held[:n]
+                        return held
+                    del held  # withheld: the kept traceback must not pin it
+                raise
+        held = self._held
+        self._held = b""
+        if 0 < n <= len(held):
+            self._held = held[n:]
+            return held[:n]
+        try:
+            rest = self.read(inner, -1 if n < 0 else n - len(held))
+        except BaseException as exc:
+            if not raised_from_corruption(exc):
+                # Before what the failed read held: the caller gets them in order.
+                self._held = held + self._held
+            raise
+        return held + rest
+
     def _read_sized_all(self, inner: BinaryIO) -> bytes:
         """Drain to genuine EOF in bounded steps, capped by the declared size.
 
@@ -790,10 +846,12 @@ class MemberVerifier:
             # EOF verdict in this complete-stream call — raise withholds the body.
             if not self._concluded:
                 self._conclude(inner)
-        except BaseException:
-            # The raise withholds these bytes, and its traceback keeps this frame
-            # alive for as long as the caller keeps the error: let the body go —
-            # the list and the last piece read, which can be the whole member.
+        except BaseException as exc:
+            # The raise withholds these bytes. A verdict on them withholds them for
+            # good; any other error keeps them for the retry (``_held``). Either way
+            # its traceback keeps this frame alive for as long as the caller keeps the
+            # error: let the list and the last piece go.
+            self._hold_unless_verdict(exc, b"".join(chunks))
             chunks.clear()
             piece = b""
             raise
@@ -819,6 +877,8 @@ class MemberVerifier:
             raise deferred
         if self._failed is not None:
             self._failed.raise_again()
+        if self._held:
+            return self._serve_held(inner, n)
         if self._read_through_due is not None:
             self._settle_read_through(inner)
         if n < 0:
@@ -833,7 +893,8 @@ class MemberVerifier:
             if not self._concluded:
                 try:
                     self._conclude(inner)
-                except BaseException:
+                except BaseException as exc:
+                    self._hold_unless_verdict(exc, data)
                     del data  # withheld: the kept traceback must not pin it
                     raise
             return data
@@ -879,6 +940,7 @@ class MemberVerifier:
                 except BaseException as exc:
                     if self._defer(exc, data):
                         return data
+                    self._hold_unless_verdict(exc, data)
                     del data  # withheld: the kept traceback must not pin it
                     raise
             return data
@@ -910,6 +972,12 @@ class MemberVerifier:
         pauses the checksum once a read skips the gap (``_record_read``): a seek back
         to the frontier or behind it, then a read on to the end, completes it.
         """
+        if self._held:
+            # The inner is ahead of the caller by the held bytes: a relative seek is
+            # the caller's, and any seek lets them go.
+            if whence == 1:
+                offset, whence = self.tell(inner) + offset, 0
+            self._held = b""
         target = self._seek_target(offset, whence)
         due = self._read_through_due
         end = self._end()
@@ -1005,7 +1073,9 @@ class MemberVerifier:
         except BaseException:
             # Still due: a retry reads the rest of the gap through the hashers, from
             # where this one stopped, then lands on the caller's target.
+            # ``tell()`` reports the target while a read-through is due.
             self._read_through_due = (target, self._pos)
+            self._pos = target
             raise
         self._pos = inner.seek(target)
 
@@ -1025,8 +1095,10 @@ class MemberVerifier:
         truncation (short) or over-run (long) (ADR 0014).
         """
         self._read_through_due = None
-        # The caller's new position replaces a failed conclusion's restore target.
+        # The caller's new position replaces a failed conclusion's restore target,
+        # and the bytes held for a retry.
         self._conclude_resume = None
+        self._held = b""
         if result == 0:
             self._rearm()
             return
