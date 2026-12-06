@@ -110,6 +110,7 @@ from archivey.config import (
     DecoderLimits,
     ExtractionLimits,
     PartialDataRecovery,
+    SalvageLimits,
 )
 from archivey.cost import CostReceipt
 from archivey.detection import FormatInfo
@@ -790,9 +791,9 @@ class ReadBackend(ABC):
     # assertion about this archive). ZIP sets this True; the native 7z/RAR readers too.
     SUPPORTS_PASSWORD: bool = False
     # Whether this backend's reader has a salvage search
-    # (``open_archive(salvage=True)``, ``archivey.internal.salvage``). A reader asked to
-    # salvage by a backend without one records SALVAGE_UNAVAILABLE at open and reads as
-    # it does without salvage.
+    # (``ArchiveyConfig(salvage=...)``, ``archivey.internal.salvage``). A reader asked
+    # to salvage by a backend without one records SALVAGE_UNAVAILABLE at open and reads
+    # as it does without salvage.
     SUPPORTS_SALVAGE: bool = False
     # Whether this backend applies the caller's fallback encoding when decoding member
     # names. False for backends that decode names some other way — 7z stores UTF-16LE,
@@ -1122,11 +1123,20 @@ class BaseArchiveReader(ArchiveReader):
         # caps. A repeat reader (an inner archive built again to reach member data)
         # salvages as the first one did and records nothing: the first one did.
         salvage_request = take_salvage_request()
+        # The two openers (``open_archive`` and ``ReaderContext.open_nested``) ask
+        # for salvage only under a config whose ``salvage`` holds the limits: a
+        # nested reader's config is its parent's.
+        limits = self._config.salvage
+        if salvage_request.requested and limits is None:
+            raise AssertionError(
+                "a reader was asked to salvage under a config with salvage=None"
+            )
         state_cls = QuietSalvageState if salvage_request.repeat else SalvageState
         self._salvage_mode = state_cls(
             requested=salvage_request.requested,
             enabled=salvage_request.requested and salvage_request.supported,
-            limits=self._config.salvage_limits,
+            # Salvage off: the state never searches, so its limits are never read.
+            limits=SalvageLimits() if limits is None else limits,
             collector=self._diagnostics_collector,
             archive_name=archive_name,
             format_name=format.display_name,

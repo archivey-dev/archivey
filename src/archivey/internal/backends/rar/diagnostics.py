@@ -440,7 +440,7 @@ def emit_rar_salvage_unavailable(
     effect = "has no effect" if whole else "has only part of its effect"
     collector.emit(
         code=DiagnosticCode.SALVAGE_UNAVAILABLE,
-        message=f"salvage=True {effect} on this RAR archive: {why}.",
+        message=f"Salvage mode {effect} on this RAR archive: {why}.",
         context=SalvageUnavailableContext(
             archive_name=archive_name,
             format=ArchiveFormat.RAR.display_name,

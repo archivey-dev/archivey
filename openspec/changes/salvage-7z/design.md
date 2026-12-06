@@ -1,5 +1,9 @@
 # Design — salvage, step 5: 7z
 
+> **2026-11-28:** the `salvage=` keyword this design names folded into
+> `ArchiveyConfig(salvage=SalvageLimits())` (`None` is off); see the salvage-mode
+> design, "The switch moved into the config". The delta specs use the config field.
+
 The salvage design is
 [`dev-docs/investigations/salvage-design.md`](../../../dev-docs/investigations/salvage-design.md).
 Its §0 holds the maintainer's rulings of 2026-11-20 (Q1–Q18), which override its other

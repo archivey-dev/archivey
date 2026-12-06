@@ -565,13 +565,13 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
                 lambda b=bad: _with_config(archive, out(), spool_limits=b),
             )
         )
-    for bad in ("x", 0, SalvageLimits, None):
+    for bad in ("x", 0, SalvageLimits, True):
         rows.append(
             _case(
                 "ArchiveyConfig",
-                "salvage_limits",
+                "salvage",
                 bad,
-                lambda b=bad: _with_config(archive, out(), salvage_limits=b),
+                lambda b=bad: _with_config(archive, out(), salvage=b),
             )
         )
     for bad in ("x", 0, DiagnosticPolicy, None):
@@ -689,7 +689,6 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
             "pipe",
             "seekable_members",
             "concurrent_operations",
-            "salvage",
         ):
             rows.append(
                 _case(
@@ -1275,13 +1274,17 @@ _BUILTIN_CASES: list[tuple[str, Callable[[Path, Path], Any], type[Exception]]] =
         ValueError,
     ),
     (
-        "open_archive(streaming=True, salvage=True)",
-        lambda a, t: open_archive(a, streaming=True, salvage=True),
+        "open_archive(streaming=True, config=ArchiveyConfig(salvage=...))",
+        lambda a, t: open_archive(
+            a, streaming=True, config=ArchiveyConfig(salvage=SalvageLimits())
+        ),
         ValueError,
     ),
     (
-        "open_archive(pipe=True, salvage=True)",
-        lambda a, t: open_archive(a, pipe=True, salvage=True),
+        "open_archive(pipe=True, config=ArchiveyConfig(salvage=...))",
+        lambda a, t: open_archive(
+            a, pipe=True, config=ArchiveyConfig(salvage=SalvageLimits())
+        ),
         ValueError,
     ),
     (

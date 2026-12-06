@@ -1,4 +1,4 @@
-"""Salvage mode (``open_archive(salvage=True)``): the per-reader state and the
+"""Salvage mode (``ArchiveyConfig(salvage=...)``): the per-reader state and the
 forward header search every salvaging format shares.
 
 Where damage stops a format's member walk, a reader in salvage mode searches forward
@@ -98,12 +98,13 @@ def requesting_salvage(
 ) -> Generator[None]:
     """Let the next reader built on this thread take this salvage request.
 
-    ``open_archive`` wraps the backend's ``open_read`` in it with the caller's
-    ``salvage=``, and ``ReaderContext.open_nested`` wraps the inner reader's build
-    with the outer reader's request, so an archive archivey opens inside another
-    salvages when the outer one was asked to. The first reader built in the block
-    takes the request (:func:`take_salvage_request`); one a password provider or a
-    diagnostic callback opens later in the same open does not. ``lost_start`` is
+    ``open_archive`` wraps the backend's ``open_read`` in it with whether the effective
+    config turns salvage on (``ArchiveyConfig.salvage``), and
+    ``ReaderContext.open_nested`` wraps the inner reader's build with the outer reader's
+    request, so an archive archivey opens inside another salvages when the outer one was
+    asked to. The first reader built in the block takes the request
+    (:func:`take_salvage_request`); one a password provider or a diagnostic callback
+    opens later in the same open does not. ``lost_start`` is
     :attr:`SalvageRequest.lost_start`; it counts only with ``requested``. ``repeat``
     marks a reader that reads again what an earlier one reported
     (:class:`SalvageRequest`).
@@ -211,7 +212,7 @@ class SalvageState:
     """One reader's salvage mode: whether it salvages, its limits, the search budget,
     each layer's search position and the ``ARCHIVE_REGION_SKIPPED`` records.
 
-    ``requested`` is whether the reader was opened with ``salvage=True``; ``enabled``
+    ``requested`` is whether the reader was asked to salvage; ``enabled``
     is whether it salvages, which also needs its backend to have a salvage search.
     A reader asks ``enabled`` before it searches, and reads ``limits`` for the caps.
     ``lost_start`` says the format came from ``format=`` or the name's extension, so
@@ -579,7 +580,7 @@ def emit_salvage_unavailable(
     collector.emit(
         code=DiagnosticCode.SALVAGE_UNAVAILABLE,
         message=(
-            f"salvage=True has no effect on {format_name}: "
+            f"Salvage mode has no effect on {format_name}: "
             f"{_UNAVAILABLE_CAUSES[reason]}, so the archive is read as it is "
             "without it."
         ),

@@ -20,8 +20,8 @@ line. How to write the entry: see
   `block_starts()`, `BlockStart` and `CodecCall.restart`, in `archivey.formats`.
   `CodecHandler.holds_back_errors` says the decoder returns its good bytes before it
   raises. See [Adding a format](docs/adding-a-format.md#seeking-to-a-block).
-- `open_archive(salvage=True)` opts into salvage mode, capped by the new `SalvageLimits`
-  (`ArchiveyConfig.salvage_limits`). TAR, CPIO, ar (a `.deb` package's outer layer
+- `ArchiveyConfig(salvage=SalvageLimits())` opts into salvage mode, capped by the
+  `SalvageLimits` given. TAR, CPIO, ar (a `.deb` package's outer layer
   too) and RAR search past damage for the next header and list what they find, flagged
   (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. A `.tar.bz2`'s walk
   goes on past a damaged bzip2 block, from the next block that passes its check. 7z

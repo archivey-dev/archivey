@@ -1601,7 +1601,7 @@ class TarWalker:
         # (offset, why its checksum failed, whether it is an extended header), in
         # walk order. The reader ends the pass in CorruptionError when there is one.
         self.followed: list[tuple[int, str, bool]] = []
-        # Salvage mode only (``open_archive(salvage=True)``): where the chain the last
+        # Salvage mode only (``ArchiveyConfig(salvage=...)``): where the chain the last
         # search found starts, and whether the member header there has a full
         # 100-byte name field (no NUL in it).
         self._found_at = -1
@@ -1815,7 +1815,7 @@ class TarWalker:
         self._seek(self.end.offset + BLOCKSIZE)
         return self._stream
 
-    # Salvage (open_archive(salvage=True)) --------------------------------------
+    # Salvage (ArchiveyConfig(salvage=...)) --------------------------------------
 
     def space(self, offset: int) -> SearchSpace:
         """The search space ``offset`` is in (:class:`SearchSpace`)."""
