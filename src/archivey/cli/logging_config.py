@@ -62,7 +62,7 @@ class _RedactingFormatter(logging.Formatter):
 
 @contextmanager
 def cli_logging(*, verbose: bool, err: TextIO) -> Generator[None, None, None]:
-    """Route the ``archivey`` logger tree to ``err`` for one CLI invocation (D4).
+    """Route the ``archivey`` logger tree to ``err`` for one CLI invocation.
 
     Default level is WARNING so normalization / diagnostic warnings are visible
     with a real formatter instead of Python's last-resort handler; ``-v`` lowers

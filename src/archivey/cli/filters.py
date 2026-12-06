@@ -172,7 +172,7 @@ def _warn_unmatched_includes(
     err: TextIO,
     dest_hint: bool = False,
 ) -> None:
-    """Print stderr warnings for unmatched include patterns (cli-product P2 / Q3).
+    """Print stderr warnings for unmatched include patterns.
 
     When ``dest_hint`` is true and there is exactly one unmatched pattern that
     names an existing directory or ends with ``/``, append a ``-d`` suggestion
