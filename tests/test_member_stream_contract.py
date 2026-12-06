@@ -38,7 +38,12 @@ from archivey.types import (
     StreamFormat,
     Verification,
 )
-from tests.conftest import assert_raised_again, requires, unrar_reads_from_pipes
+from tests.conftest import (
+    assert_raised_again,
+    requires,
+    requires_zstd,
+    unrar_reads_from_pipes,
+)
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.sample_archives import (
     CORPUS,
@@ -1507,6 +1512,7 @@ def test_a_lazy_open_publishing_after_close_read_the_inner_is_closed() -> None:
     assert opened[0].closed
 
 
+@requires_zstd()
 @pytest.mark.parametrize("query_after_read", [True, False])
 def test_size_follows_a_decode_that_corrects_a_lying_seek_table(
     query_after_read: bool,
@@ -1534,6 +1540,7 @@ def test_size_follows_a_decode_that_corrects_a_lying_seek_table(
     assert stream.size == len(data)
 
 
+@requires_zstd()
 def test_a_closed_stream_does_not_report_a_size_its_inner_withdrew() -> None:
     """Review K4 round 4 (1953): a decode that contradicts the seek table partway
     through withdraws the table's size; after ``close()`` it stays withdrawn."""
