@@ -811,7 +811,7 @@ def test_a_read_ahead_buffer_keeps_only_a_callback_stop_across_a_seek() -> None:
         mark_callers_source,
         mark_source_callback,
     )
-    from archivey.internal.streams.streamtools.readahead import ReadAheadStream
+    from archivey.internal.streams.readahead import ReadAheadStream
 
     class Failing(io.BytesIO):
         fail_with: BaseException | None = None
@@ -1409,6 +1409,7 @@ def test_a_ratio_guard_raises_a_stop_on_the_read_that_met_it() -> None:
 def test_a_sparse_stream_raises_a_stop_on_the_read_that_met_it() -> None:
     # A read across chunks gathers each chunk's bytes. A stop on a later chunk raises
     # from that read; it is not held behind the bytes already gathered, as a cut is.
+    from archivey.internal.streams.callers_source import from_callers_source
     from archivey.internal.streams.streamtools.sparse import SparseStream
 
     sparse = SparseStream(
@@ -1416,6 +1417,7 @@ def test_a_sparse_stream_raises_a_stop_on_the_read_that_met_it() -> None:
         [0, 2 << 20],
         [1 << 20, 1 << 20],
         4 << 20,
+        raise_now=from_callers_source,
     )
     with pytest.raises(_StopValue):
         sparse.read(4 << 20)

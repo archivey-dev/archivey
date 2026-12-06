@@ -4,10 +4,10 @@ This subpackage is the codec- and format-agnostic core of the stream layer: it k
 nothing about archivey's error hierarchy or any codec, only about stdlib binary streams.
 That independence is deliberate — it could be lifted out as a standalone library — so
 nothing here may import from the rest of ``archivey``, except the ``override`` decorator
-shim (``archivey.internal.overrides``), which stands in for ``typing.override``. The
-import rule is the half tooling enforces; concept leaks count too. Do not put archivey
-types, the error hierarchy, or codec internals in the *API* of this package (call-site
-examples in "when to use" comments can stay).
+shim (``archivey.internal.overrides``), which stands in for ``typing.override``.
+``tests/test_streamtools_boundary.py`` enforces the import rule; concept leaks count
+too. Do not put archivey types, the error hierarchy, or codec internals in the *API*
+of this package (call-site examples in "when to use" comments can stay).
 
 Named exception: ``SlicingStream.nearest_resume_offset`` translates a
 contiguous window into the inner's offset space, and ``ask_resume_offset`` in
@@ -28,7 +28,6 @@ Module map:
 - :mod:`.shared` — ``SharedSource`` (concurrent independent views over one handle)
 - :mod:`.fullcount` — ``FullCountStream`` (full-count reads with no buffer)
 - :mod:`.locked` — ``LockedStream`` (whole-op lock wrapper)
-- :mod:`.readahead` — ``ReadAheadStream`` (a read buffer over a full-count stream)
 - :mod:`.solid` — ``SolidBlockReader`` (forward-only solid demux)
 - :mod:`.sparse` — ``SparseStream`` (a sparse file's logical bytes, holes as zeros)
 
@@ -79,7 +78,6 @@ from archivey.internal.streams.streamtools.binaryio import (
 )
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.locked import HandleLock, LockedStream
-from archivey.internal.streams.streamtools.readahead import ReadAheadStream
 from archivey.internal.streams.streamtools.shared import SharedSource
 from archivey.internal.streams.streamtools.slice import (
     SharedView,
@@ -100,7 +98,6 @@ __all__ = [
     "HandleLock",
     "LockedStream",
     "OneReadEachStream",
-    "ReadAheadStream",
     "ReadOnlyIOStream",
     "ReadableStream",
     "SharedSource",

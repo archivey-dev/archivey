@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from archivey.internal.listing_limits import StageDraws
     from archivey.internal.measurement import ByteCounter, SeekCounter
     from archivey.internal.nesting import NestDraws
-    from archivey.internal.streams.streamtools.readahead import _ReadsAhead
+    from archivey.internal.streams.readahead import _ReadsAhead
 
 
 class CountingReader(DelegatingStream):

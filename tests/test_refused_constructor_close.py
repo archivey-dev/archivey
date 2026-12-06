@@ -271,7 +271,7 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.streams.streamtools.fullcount.FullCountStream": (
         "no __init__ of its own: DelegatingStream's"
     ),
-    "archivey.internal.streams.streamtools.readahead.ReadAheadStream": (
+    "archivey.internal.streams.readahead.ReadAheadStream": (
         "assigns every field close() reads before DelegatingStream.__init__"
     ),
     "archivey.internal.backends.sevenzip.reader._FolderChecks": (

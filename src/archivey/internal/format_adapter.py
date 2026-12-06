@@ -142,13 +142,13 @@ from archivey.internal.streams.codecs.registry import save_codec_state
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
+from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
     FullCountStream,
     HandleLock,
     LockedStream,
     OneReadEachStream,
-    ReadAheadStream,
     ReadOnlyIOStream,
     SharedSource,
     SlicingStream,
