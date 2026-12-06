@@ -354,8 +354,10 @@ class MemberVerifier:
         # jumped over bytes without decoding them; it then stays put, and a read that
         # starts at or behind it moves it on again (ADR 0014).
         self._hashed_to = 0
-        # An error inside the conclusion (``_abandon``): skip end-of-stream checks on later reads.
-        self._abandoned = False
+        # Where the caller's inner position was when a conclusion that reads a
+        # seek-skipped gap first started: kept while an error from the inner leaves
+        # that conclusion owed, so the retry restores the same position.
+        self._conclude_resume: int | None = None
         # What the checks have proved, kept across a rewind (``_rearm``): the member's
         # bytes do not change, so a check that passed once stays passed. Read by the
         # stream's verification level (``proofs``).
@@ -377,8 +379,8 @@ class MemberVerifier:
         """Put every check back to its state before the first read.
 
         Runs on a seek to position 0 (``note_seek``): the hashers start again, both
-        frontiers go back to 0, and the concluded, digest-checked and abandoned state
-        is cleared, so a read from the start to the end after a rewind is verified as
+        frontiers go back to 0, and the concluded and digest-checked state is
+        cleared, so a read from the start to the end after a rewind is verified as
         a first one is.
         """
         for key, factory in self._hasher_factories.items():
@@ -388,7 +390,7 @@ class MemberVerifier:
         self._pos = 0
         self._furthest_read_pos = 0
         self._hashed_to = 0
-        self._abandoned = False
+        self._conclude_resume = None
         self._end_seen = None
         self._read_through_due = None
         self._deferred = None
@@ -419,11 +421,6 @@ class MemberVerifier:
         member._size_unread = False
 
     @property
-    def enabled(self) -> bool:
-        """True when end-of-stream checks may still run (not abandoned by a decode error)."""
-        return not self._abandoned
-
-    @property
     def expected_algorithms(self) -> frozenset[str]:
         """The digests this verifier will actually check.
 
@@ -437,8 +434,8 @@ class MemberVerifier:
 
     @property
     def _digest_pending(self) -> bool:
-        """True while a digest is still to be checked (none has run, none abandoned)."""
-        return bool(self._expected) and not self._digest_checked and not self._abandoned
+        """True while a digest is still to be checked (none has run yet)."""
+        return bool(self._expected) and not self._digest_checked
 
     @property
     def _frontier_pending(self) -> bool:
@@ -453,7 +450,6 @@ class MemberVerifier:
             # A member with a digest is filled by the digest verdict alone.
             and not self._expected
             and member.size is None
-            and not self._abandoned
         )
 
     def _end(self) -> int | None:
@@ -475,8 +471,6 @@ class MemberVerifier:
         """
         if not self._expected:
             return None
-        if self._abandoned:
-            return False
         if (
             self._digest_checked
             or self._pos <= self._hashed_to
@@ -604,13 +598,16 @@ class MemberVerifier:
 
     @contextmanager
     def _kept_verdict(self) -> Generator[None]:
-        """Keep a length or digest verdict raised inside, for every later read to raise
-        again (``_failed``). An error from the inner is not kept here: the conclusion
-        abandons on it, and later reads ask the inner again."""
+        """Keep a verdict on the member's bytes raised inside, for every later read to
+        raise again (``_failed``): a length or digest verdict, also one that
+        ``digest_error`` raised from the mismatch (``raised_from_corruption``). An
+        error that says nothing about the bytes, such as an ``OSError`` from the
+        caller's source, is not kept: the conclusion stays owed (``_conclude_now``),
+        and the retry runs it again."""
         try:
             yield
-        except (CorruptionError, TruncatedError) as exc:
-            if not self._abandoned and self._failed is None:
+        except Exception as exc:
+            if self._failed is None and raised_from_corruption(exc):
                 self._failed = KeptError.of(exc)
             raise
 
@@ -655,9 +652,12 @@ class MemberVerifier:
             expected_size is not None
             and self._furthest_read_pos < expected_size <= self._pos
         ):
-            resume = inner.tell()
-            inner.seek(self._furthest_read_pos)
+            resume = self._conclude_resume
+            if resume is None:
+                resume = inner.tell()
+                self._conclude_resume = resume
             try:
+                inner.seek(self._furthest_read_pos)
                 while self._furthest_read_pos < expected_size:
                     want = min(
                         _SIZED_DRAIN_CHUNK, expected_size - self._furthest_read_pos
@@ -668,10 +668,12 @@ class MemberVerifier:
                     self._hash_span(self._furthest_read_pos, piece)
                     self._furthest_read_pos += len(piece)
             except BaseException:
-                # A decoder truncation/corruption error propagating from the gap read is
-                # the member's own honest verdict; the stream is faulted — abandon and let
-                # it surface (skip the pointless best-effort position restore).
-                self._abandon()
+                # The length and digest checks are still owed: an error from the inner
+                # may be the caller's source failing once. The retry runs this
+                # conclusion again from the read frontier, which the loop advanced one
+                # hashed piece at a time, and restores the first attempt's position.
+                # A decoder's verdict raises again on the retry (``_kept_verdict``).
+                self._concluded = False
                 raise
         delivered = self._furthest_read_pos
         probe_found_end = False
@@ -682,10 +684,10 @@ class MemberVerifier:
             # authenticators (e.g. WinZip AES HMAC).
             try:
                 past = None if self._bounded else _probe_past_declared(inner)
-            except Exception:
-                # The probe's error is the verdict, as a decoder error on a read is:
-                # later reads ask the inner again, and raise it again.
-                self._abandon()
+            except BaseException:
+                # As for the gap read: the over-run check stays owed, so the retry
+                # probes again. A decoder's verdict raises again on every later read.
+                self._concluded = False
                 raise
             probe_found_end = past == b""
             if past:
@@ -703,6 +705,7 @@ class MemberVerifier:
             )
         if resume is not None:
             inner.seek(resume)
+            self._conclude_resume = None
         self._check_digests_if_complete()
         # Committed with the clean end: a digest that fails leaves the flag unset.
         self._probe_found_end = probe_found_end
@@ -752,19 +755,6 @@ class MemberVerifier:
         self._deferred = exc.with_traceback(None)
         return True
 
-    def _abandon(self) -> None:
-        """Stop every end-of-stream check: an error inside the conclusion (the gap read
-        or the over-run probe) is the member's verdict, and every later read asks the
-        inner again.
-
-        Not for an error from a plain read: it may be the caller's source failing once
-        (an ``OSError``), which says nothing about the member's bytes. The checks stay
-        armed, so a retry still owes the length and digest verdicts. A decoder that is
-        broken raises again on the retry; one that skipped bytes fails the digest or
-        the length.
-        """
-        self._abandoned = True
-
     def _read_sized_all(self, inner: BinaryIO) -> bytes:
         """Drain to genuine EOF in bounded steps, capped by the declared size.
 
@@ -788,14 +778,14 @@ class MemberVerifier:
                 # this verifier classifies it, as on the bounded path in read().
                 # Relabelling every raw error as TruncatedError here would make a
                 # corrupt deflate body read as truncated through read() and as
-                # corrupt through read(n). The checks stay armed (``_abandon``).
+                # corrupt through read(n). The checks stay armed for a retry.
                 piece = inner.read(want)
                 if not piece:
                     break
                 self._record_read(piece)
                 chunks.append(piece)
             # EOF verdict in this complete-stream call — raise withholds the body.
-            if not self._abandoned and not self._concluded:
+            if not self._concluded:
                 self._conclude(inner)
         except BaseException:
             # The raise withholds these bytes, and its traceback keeps this frame
@@ -830,18 +820,14 @@ class MemberVerifier:
             self._settle_read_through(inner)
         if n < 0:
             # Complete-stream read: include the EOF verdict in this call.
-            if (
-                not self._abandoned
-                and self._expected_size is not None
-                and not self._concluded
-            ):
+            if self._expected_size is not None and not self._concluded:
                 return self._read_sized_all(inner)
             data = inner.read(-1)
             if self._concluded and self._frontier_pending:
                 return self._after_conclusion(data, at_eof=True)
             if data:
                 self._record_read(data)
-            if not self._abandoned and not self._concluded:
+            if not self._concluded:
                 try:
                     self._conclude(inner)
                 except BaseException:
@@ -850,13 +836,8 @@ class MemberVerifier:
             return data
 
         # Bounded full-count read.
-        if self._abandoned or self._concluded:
-            if (
-                self._concluded
-                and not self._abandoned
-                and self._expected_size is not None
-                and self._pos >= self._expected_size
-            ):
+        if self._concluded:
+            if self._expected_size is not None and self._pos >= self._expected_size:
                 # At or past the declared size after the length verdict: the end, as
                 # read(-1) would find it. Reading the inner again would hand over the
                 # bytes of a broken ``bounded`` promise, or ask once more for an end
@@ -992,9 +973,10 @@ class MemberVerifier:
         """Read and hash from the frontier up to a deferred seek's target.
 
         The target is short of the declared size (``seek`` sends the rest to
-        ``_conclude``), so this read never concludes. A decoder error abandons the
-        checks and propagates from the read that settles, as it would had the inner's
-        own lazy seek decoded the same bytes there. With no declared size, reaching the
+        ``_conclude``), so this read never concludes. An error from the inner
+        propagates from the read that settles, as it would had the inner's own lazy
+        seek decoded the same bytes there, and the read-through stays due: a retry
+        reads the rest of the gap through the hashers. With no declared size, reaching the
         end first is recorded, so the position past it skips no byte. The inner ends
         with a seek to the target. The bytes between the hashing frontier and the read
         frontier may have been read once already, by a read that skipped bytes before

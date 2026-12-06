@@ -2296,7 +2296,7 @@ def test_verify_paused_checksum_completes_through_a_deferred_read_through(
     stream.seek(10)
     assert stream._digest_intact() is True
     assert stream.seek(near) == near
-    assert stream._verifier._read_through_due is not None  # deferred, not jumped
+    assert stream._verifier._digest_pending  # deferred, not jumped
     assert stream.tell() == near
     if crc == "bad":
         with pytest.raises(CorruptionError):
@@ -2454,7 +2454,7 @@ def test_verify_decode_error_in_a_deferred_gap_raises_from_the_read() -> None:
     assert stream.seek(500) == 500
     with pytest.raises(OSError, match="bad block"):
         stream.read(1)
-    assert stream._verifier.enabled
+    assert stream._verifier._digest_pending
     stream.close()
 
 

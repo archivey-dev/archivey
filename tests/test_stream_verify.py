@@ -23,7 +23,12 @@ from archivey import (
     open_archive,
     open_stream,
 )
-from archivey.exceptions import ArchiveyUsageError, CorruptionError, EncryptionError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    CorruptionError,
+    EncryptionError,
+    TruncatedError,
+)
 from archivey.types import Verification
 
 _DATA = b"verify me\n" * 20000
@@ -387,3 +392,81 @@ def test_raised_from_corruption_follows_the_cause_chain() -> None:
     looped.__cause__ = other
     other.__cause__ = looped
     assert not raised_from_corruption(looped)
+
+
+class _NthReadFails(io.BytesIO):
+    """A source whose ``fail_at``-th read (counted from 1) raises once, before moving."""
+
+    def __init__(self, data: bytes, fail_at: int) -> None:
+        super().__init__(data)
+        self.fail_at = fail_at
+        self.reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == self.fail_at:
+            raise OSError("transient source failure")
+        return super().read(size)
+
+
+def _crc(data: bytes) -> bytes:
+    import zlib
+
+    return zlib.crc32(data).to_bytes(4, "big")
+
+
+@pytest.mark.parametrize("sized", [False, True])
+def test_a_retry_after_a_source_error_in_the_overrun_probe_still_refuses_the_extra_byte(
+    sized: bool,
+) -> None:
+    """S79-C7 (review K1): an I/O error in the conclusion's over-run probe leaves the
+    check owed, so the retry probes again and refuses the byte past the declared size."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    # Read 1 takes the body, read 2 is the probe.
+    src = _NthReadFails(b"abcX", fail_at=2)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abc")}, expected_size=3
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(3) if sized else stream.read()
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read(1) if sized else stream.read()
+
+
+def test_a_retry_after_a_source_error_in_the_gap_read_still_finds_the_short_body() -> (
+    None
+):
+    """S79-C7 (review K1): an I/O error while the conclusion reads the gap a seek to the
+    declared size skipped leaves the length check owed: the retry still raises
+    TruncatedError instead of handing over byte 0 at position 6."""
+    from archivey.internal.streams.verify import VerifyingStream
+
+    src = _NthReadFails(b"abc", fail_at=1)
+    with VerifyingStream(src, {}, expected_size=6) as stream:
+        assert stream.seek(6) == 6
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        with pytest.raises(TruncatedError, match="3 of 6"):
+            stream.read(1)
+
+
+@pytest.mark.parametrize("sized", [False, True])
+def test_a_digest_error_built_by_the_caller_is_raised_again(sized: bool) -> None:
+    """S79-C8 (review K2): a digest verdict that ``digest_error`` turns into an
+    EncryptionError (raised from the mismatch) is kept like any other digest verdict."""
+    from archivey.internal.streams.verify import MemberVerifier
+    from archivey.types import HashAlgorithm
+
+    verifier = MemberVerifier(
+        {HashAlgorithm.CRC32: b"\0" * 4},
+        expected_size=3,
+        digest_error=lambda mismatch: EncryptionError("wrong password or damage"),
+    )
+    inner = io.BytesIO(b"abc")
+    with pytest.raises(EncryptionError) as first:
+        verifier.read(inner, 3 if sized else -1)
+    with pytest.raises(EncryptionError) as second:
+        verifier.read(inner, 1 if sized else -1)
+    assert second.value is not first.value
