@@ -33,6 +33,7 @@ from typing import BinaryIO, cast
 import pytest
 from _pytest.mark import ParameterSet
 
+from archivey.config import DecoderLimits
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.rar.forward import ForwardSource
 from archivey.internal.backends.rar.forward_reader import _ForwardMemberStream
@@ -46,6 +47,7 @@ from archivey.internal.backends.zip.reader import (
     _UnconfirmedZipCryptoStream,
 )
 from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
+from archivey.internal.bomb_tracker import DecodeRatioGuard
 from archivey.internal.format_adapter import _ForwardInput
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
@@ -97,6 +99,9 @@ _FACTORIES: dict[type, Factory] = {
     ),
     BlockStream: _blocks,
     CountingReader: CountingReader,
+    DecodeRatioGuard: lambda inner: DecodeRatioGuard(
+        inner, limits=DecoderLimits(), static_size=None, consumed=None
+    ),
     DecompressorStream: lambda inner: DecompressorStream(
         inner,
         make_decoder=lambda _point, _inner: _ScalingDecoder(1, honour_max_length=True),
@@ -175,7 +180,6 @@ _NOT_BUILT: dict[str, str] = {
     "_CodecData": "a ZIP local-header walk",
     "_ScannedData": "a ZIP local-header walk",
     "_SizedData": "a ZIP local-header walk",
-    "DecodeRatioGuard": "decoder limits and a ratio tally",
     "_BoundedPeekReader": "a detection candidate view",
     "ProcessOutputStream": "abstract: a running external process",
     "UnarOutputStream": "a running unar process",
@@ -416,22 +420,39 @@ def test_the_closed_first_guard_reads_the_first_statement_exactly(
     assert _checks_closed_first(method) is passes
 
 
+def _method_ast(function: object) -> ast.FunctionDef:
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]  # type: ignore[arg-type]
+    assert isinstance(tree, ast.FunctionDef)
+    return tree
+
+
 def test_a_stream_not_built_here_checks_closed_first() -> None:
     """The closed rule for the classes the matrix cannot build, read from source: each
-    ``read``, ``readinto``, ``readall``, ``seek`` and ``tell`` such a class defines
-    refuses a closed stream before anything else, as the built ones are shown to."""
+    ``read``, ``readinto``, ``readall``, ``seek`` and ``tell`` such a class has, its own
+    or inherited (from a mixin too), refuses a closed stream before anything else, as
+    the built ones are shown to. The shared bases' own methods are left to the matrix,
+    which builds them."""
     _import_all_archivey_modules()
-    missing = []
+    from archivey.internal.streams.streamtools.base import (
+        DelegatingStream,
+        ReadOnlyIOStream,
+    )
+
+    shared_bases = {ReadOnlyIOStream, DelegatingStream}
+    missing = set()
     for cls in _readonly_stream_subclasses():
         if cls.__qualname__ not in _NOT_BUILT:
             continue
-        tree = ast.parse(textwrap.dedent(inspect.getsource(cls))).body[0]
-        assert isinstance(tree, ast.ClassDef)
-        missing.extend(
-            f"{cls.__qualname__}.{node.name}"
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in _IO_METHODS
-            and not _checks_closed_first(node)
-        )
+        for name in _IO_METHODS:
+            owner = next((base for base in cls.__mro__ if name in vars(base)), None)
+            if (
+                owner is None
+                or owner in shared_bases
+                or owner.__module__ in {"io", "_io"}
+            ):
+                continue
+            if owner is object or not owner.__module__.startswith("archivey"):
+                continue
+            if not _checks_closed_first(_method_ast(vars(owner)[name])):
+                missing.add(f"{owner.__qualname__}.{name}")
     assert not missing, f"start each with self._checkClosed(): {sorted(missing)}"

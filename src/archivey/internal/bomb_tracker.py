@@ -634,6 +634,23 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
         self._key = key
         self._nest = nest
 
+    # ``_RatioCheck`` is not a stream and knows nothing of ``closed``: the stream
+    # refuses a closed call here, before the checks run.
+    @override
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._checkClosed()
+        return super().read(-1 if n is None else n)
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
+        return super().seek(offset, whence)
+
+    @override
+    def tell(self, /) -> int:
+        self._checkClosed()
+        return super().tell()
+
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
 
