@@ -353,7 +353,7 @@ jobs:
           attestations: true
 
   # After an upload: what users get. The jobs above test the wheels this run built; these
-  # install archivey-speedups by name from the index it went to, the way `pip install`
+  # install archivey-speedups by name from the index it went to, the way an installer
   # does, and test what the installer picked. They catch a file that is missing or did
   # not upload, and a wheel whose tags make the installer skip it (it would then build
   # the sdist, which --only-binary refuses here).
@@ -361,7 +361,7 @@ jobs:
     name: files on the index
     needs: [pypi, testpypi]
     if: >-
-      always() && (needs.pypi.result == 'success' || needs.testpypi.result == 'success')
+      !cancelled() && (needs.pypi.result == 'success' || needs.testpypi.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -395,7 +395,7 @@ jobs:
     name: install from the index / ${{ matrix.name }}
     needs: [pypi, testpypi]
     if: >-
-      always() && (needs.pypi.result == 'success' || needs.testpypi.result == 'success')
+      !cancelled() && (needs.pypi.result == 'success' || needs.testpypi.result == 'success')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -412,7 +412,8 @@ jobs:
           - { name: Windows arm64, os: windows-11-arm }
     env:
       # The simple index the upload went to. Only archivey-speedups comes from it
-      # (--no-deps): it has no dependencies, and archivey and pytest come from PyPI.
+      # (--no-deps): it has no dependencies. archivey comes from this checkout, and
+      # its dependencies and pytest from PyPI.
       INDEX: ${{ needs.pypi.result == 'success' && 'https://pypi.org/simple' || 'https://test.pypi.org/simple' }}
     defaults:
       run:
