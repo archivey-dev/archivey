@@ -33,12 +33,7 @@ from typing import (
 )
 
 import archivey
-from archivey import (
-    ArchiveyConfig,
-    ExtractionPolicy,
-    FormatDetectionError,
-    SalvageLimits,
-)
+from archivey import ArchiveyConfig, ExtractionPolicy, FormatDetectionError
 from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
@@ -62,6 +57,7 @@ from archivey.cli.logging_config import cli_logging
 from archivey.cli.sources import redact
 from archivey.cli.test_cmd import run_test
 from archivey.cli.version_report import print_version_report
+from archivey.config import SalvageLimits
 from archivey.exceptions import ArchiveyError
 from archivey.terminal import display_path, quoted
 from archivey.types import AbortOn, OverwritePolicy
@@ -731,6 +727,7 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         build_parser().print_help(err)
         return EXIT_USAGE
 
+    # A reserved verb refuses as reserved, before any salvage check.
     salvage = bool(args.salvage) and run is not _refuse_reserved
     if salvage:
         refuse_salvage_without_seek(args.archive)

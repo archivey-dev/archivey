@@ -189,9 +189,10 @@ archivey extract damaged.tar --salvage -d recovered
 
 `list` marks each member found this way with `(found by salvage)`, and `list --details` adds a
 `found:` line that says how it was found. `extract` keeps the bytes of a member whose data fails
-part-way, rather than removing the file. The damage still ends the command with the exit code it
-gives without `--salvage`. TAR (compressed or not), CPIO, ar, `.deb`, RAR and 7z can search; other
-formats read as usual.
+part-way, rather than removing the file. With `--overwrite replace`, that partial file replaces a
+file already at its name, so extract into an empty folder. The damage still ends the command with
+the exit code it gives without `--salvage`. TAR (compressed or not), CPIO, ar, `.deb`, RAR and 7z
+can search; other formats read as usual.
 
 A found member may not belong to the archive: a header inside a member's data, or one planted
 there, passes the same checks. Use `--salvage` to recover files from an archive you trust, never

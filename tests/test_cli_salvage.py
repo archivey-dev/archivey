@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import os
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -116,35 +117,35 @@ def test_extract_salvage_writes_found_members(
     assert Path(names[-1]).name in salvaged
 
 
-def test_extract_salvage_keeps_partial_output() -> None:
-    err = io.StringIO()
-    assert _problem_handling(False, None, err=err, keep_partial=True)[0] == (
-        "keep_partial"
-    )
-    # --stop-on-error still stops at the first problem.
-    assert _problem_handling(True, None, err=err, keep_partial=True)[0] == "stop"
-    assert _problem_handling(False, None, err=err)[0] == "continue"
-
-
-def test_extract_salvage_passes_keep_partial(
-    damaged: tuple[Path, list[str], int],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "abort_on", [[], ["--abort-on", "name-collision"]], ids=["default", "abort-on"]
+)
+def test_extract_salvage_keeps_a_partial_file(
+    abort_on: list[str], tmp_path: Path
 ) -> None:
-    from archivey.internal.base_reader import BaseArchiveReader
+    """A TAR cut 100 bytes into its last member's data: ``extract --salvage`` keeps
+    those 100 bytes on disk; without the flag the file is removed. The deprecated
+    ``--abort-on name-*`` path keeps it too (``OnError.KEEP_PARTIAL``)."""
+    tar = _build(12)
+    name = tar.names[-1]
+    path = tmp_path / "cut.tar"
+    path.write_bytes(tar.data[: tar.offsets[-1] + 512 + 100])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        salvaged_code, _, _ = _run(
+            ["extract", str(path), "--salvage", *abort_on, "-d", str(tmp_path / "a")]
+        )
+        plain_code, _, _ = _run(
+            ["extract", str(path), *abort_on, "-d", str(tmp_path / "b")]
+        )
+    assert salvaged_code == plain_code != EXIT_OK
+    assert (tmp_path / "a" / name).read_bytes() == tar.contents[name][:100]
+    assert not (tmp_path / "b" / name).exists()
 
-    seen: list[object] = []
-    original = BaseArchiveReader.extract_all
 
-    def spy(self, *args, **kwargs):  # type: ignore[no-untyped-def]
-        seen.append(kwargs.get("on_problem"))
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(BaseArchiveReader, "extract_all", spy)
-    path, _, _ = damaged
-    _run(["extract", str(path), "--salvage", "-d", str(tmp_path / "a")])
-    _run(["extract", str(path), "-d", str(tmp_path / "b")])
-    assert seen == ["keep_partial", "continue"]
+def test_stop_on_error_still_stops_under_salvage() -> None:
+    err = io.StringIO()
+    assert _problem_handling(True, None, err=err, keep_partial=True)[0] == "stop"
 
 
 def test_test_salvage_tests_found_members(
