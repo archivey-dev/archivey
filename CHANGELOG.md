@@ -52,6 +52,9 @@ line. How to write the entry: see
 - A format or codec plugin can use archivey-speedups' fast decoders:
   `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
   can't run. Their interfaces are in the new `archivey.speedups` module.
+- A format plugin can check the limits of work it does outside its walk and member
+  streams: `ReaderContext.check_decoder_memory()`, `metadata_limit_error()`,
+  `skip_decoded()` and `mark_checked()`.
 
 ### Experimental
 

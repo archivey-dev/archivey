@@ -1425,6 +1425,7 @@ class archivey.formats.ReaderContext()
 property archivey.formats.ReaderContext.archive_name: str | None
 method archivey.formats.ReaderContext.charge_key_derivation(self, rounds: int) -> None
 method archivey.formats.ReaderContext.charge_metadata(self, nbytes: int, *, what: str) -> None
+method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, *, what: str) -> None
 property archivey.formats.ReaderContext.config: ArchiveyConfig
 method archivey.formats.ReaderContext.decode_name(self, raw: bytes) -> str
 method archivey.formats.ReaderContext.decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]
@@ -1432,6 +1433,8 @@ method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: C
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None
+method archivey.formats.ReaderContext.mark_checked(self, member: ArchiveMember) -> None
+method archivey.formats.ReaderContext.metadata_limit_error(self, detail: str) -> ResourceLimitError
 method archivey.formats.ReaderContext.normalize_name(self, name: str, member_type: MemberType) -> str
 method archivey.formats.ReaderContext.open_nested(self, data: BinaryIO | io.RawIOBase, format: ArchiveFormat, *, under: str | None = None, keep_out: Iterable[str] = ()) -> Iterator[MemberSpan]
 method archivey.formats.ReaderContext.options(self, cls: type[OptionsT]) -> OptionsT
@@ -1439,6 +1442,7 @@ method archivey.formats.ReaderContext.read_nested(self, span: MemberSpan) -> tup
 method archivey.formats.ReaderContext.report(self, code: DiagnosticCode, message: str, details: DiagnosticContext, *, member: ArchiveMember | None = None) -> None
 method archivey.formats.ReaderContext.set_dos_time(self, member: ArchiveMember, field: TimeField, stamp: int, *, source: str) -> None
 method archivey.formats.ReaderContext.set_unix_time(self, member: ArchiveMember, field: TimeField, seconds: int, *, nanoseconds: int = 0, source: str) -> None
+method archivey.formats.ReaderContext.skip_decoded(self, read: Callable[[int], bytes], n: int) -> int
 method archivey.formats.ReaderContext.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.ReaderSource()
 property archivey.formats.ReaderSource.path: Path | None

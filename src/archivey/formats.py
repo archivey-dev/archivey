@@ -76,7 +76,12 @@ from archivey.diagnostics import (
     DiagnosticContext,
     MemberTimestampContext,
 )
-from archivey.exceptions import ArchiveyError, ArchiveyUsageError, TruncatedError
+from archivey.exceptions import (
+    ArchiveyError,
+    ArchiveyUsageError,
+    ResourceLimitError,
+    TruncatedError,
+)
 from archivey.internal.arg_checks import check_bool
 from archivey.internal.filters import collision_key, extracted_segments
 from archivey.internal.listing_limits import str_retained_bytes
@@ -1263,6 +1268,85 @@ class ReaderContext:
         """Give back the decoder children of the kernel objects :meth:`speedup` handed
         out. The adapter calls it when the reader closes."""
         self._kernel_lease.release()
+
+    def check_decoder_memory(self, declared: int, *, what: str) -> None:
+        """Refuse a decoder allocation the archive declares (an LZX window, a
+        dictionary size) above ``DecoderLimits.max_decoder_memory``, with
+        ``ResourceLimitError``.
+
+        Call it with the number of bytes the header asks for, before the decoder that
+        allocates them is made. ``what`` names the field for the message ("folder 2's
+        LZX window"). The declaration is noted for ``ArchiveReader.resource_usage``
+        before the comparison, so a refused one is noted at its full size.
+        """
+        from archivey.internal.config import check_decoder_memory
+
+        check_decoder_memory(
+            declared,
+            limits=self._config.decoder_limits,
+            what=what,
+            usage=self._usage,
+        )
+
+    def metadata_limit_error(self, detail: str) -> ResourceLimitError:
+        """The error to raise when bytes the reader keeps for as long as it is open
+        (block tables it reads on first use and keeps) pass
+        ``ListingLimits.max_metadata_bytes``.
+
+        :meth:`charge_metadata` counts only during a walk. A reader that keeps a table
+        past it compares its own total with ``config.listing_limits`` and raises this
+        once the total passes; ``detail`` says what the reader keeps and where it
+        stopped. The error is archivey's own listing-limit refusal, so a caller treats
+        it as when a listing passes the limit. A call when ``max_metadata_bytes`` is
+        ``None`` raises ``ArchiveyUsageError``.
+        """
+        from archivey.internal.listing_limits import metadata_limit_error
+
+        max_meta = self._config.listing_limits.max_metadata_bytes
+        if max_meta is None:
+            raise ArchiveyUsageError(
+                "metadata_limit_error() with no max_metadata_bytes limit set"
+            )
+        nest = self._nest
+        return metadata_limit_error(
+            max_meta, detail, owner=None if nest is None else nest.refusal_stamp
+        )
+
+    def skip_decoded(self, read: Callable[[int], bytes], n: int) -> int:
+        """Decode and drop ``n`` bytes through ``read``, drawing them from the decoded
+        bytes the nested archives may produce (``max_nest_decoded_bytes``). Returns
+        the bytes skipped: ``n``, or fewer when ``read`` returns ``b""`` first.
+
+        For bytes the reader decodes outside a member stream: the start of a solid
+        folder, decoded to reach a member that begins inside it. A member stream's
+        bytes are drawn already. ``read(k)`` returns up to ``k`` decoded bytes. When
+        the bytes left under the cap are fewer than ``n``, a read asks for one byte
+        past them, and the draw of that read raises ``ResourceLimitError``.
+        """
+        nest = self._nest
+        skipped = 0
+        while skipped < n:
+            want = n - skipped
+            if nest is not None:
+                want = nest._read_cap(want)
+            got = len(read(want))
+            if not got:
+                break
+            if nest is not None:
+                nest._draw_bytes(got)
+            skipped += got
+        return skipped
+
+    def mark_checked(self, member: ArchiveMember) -> None:
+        """Say, while listing, that a read of ``member`` to its end checks every byte,
+        though ``member.hashes`` holds no checksum: the reader checks a checksum per
+        block itself, or returns a stream with :attr:`MemberData.checked`. Its
+        ``verifiable`` is then ``CHECKSUM`` from the listing on.
+
+        Call it before yielding the member. A member with a checksum in ``hashes``
+        needs no call.
+        """
+        member._listing_checksum = True
 
     def normalize_name(self, name: str, member_type: MemberType) -> str:
         """The name archivey gives a member: ``./a//b`` becomes ``a/b``, and a

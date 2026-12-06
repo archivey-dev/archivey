@@ -45,7 +45,11 @@
   check of its own XAR members
 - [ ] 0.8a Public calls for each private attribute listed in design.md §5 (spanning
   checks, decoded-byte and decoder-use accounting, listing budgets, source origin,
-  range hints and progress), each with the reader that needs it
+  range hints and progress), each with the reader that needs it. CAB's are done,
+  its module on the list of 0.1: `ReaderContext.check_decoder_memory`,
+  `metadata_limit_error` (its kept block tables), `skip_decoded` (its folder skip) and
+  `mark_checked` (its block checksums); its LZX decoder, Python twin and Huffman
+  tables are in its package
 - [ ] 0.9 `ReaderSource` source helpers (ISO, DMG)
 - [ ] 0.9a The test kit as a helper in the repository (R19): the first port that
   needs a check adds it there, and every later port runs the whole kit on its reader
