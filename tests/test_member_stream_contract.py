@@ -36,6 +36,7 @@ from archivey.types import (
     ContainerFormat,
     MemberType,
     StreamFormat,
+    Verification,
 )
 from tests.conftest import assert_raised_again, requires, unrar_reads_from_pipes
 from tests.corruption_util import raises_corruption_not_truncation
@@ -1308,3 +1309,82 @@ def test_a_stream_built_open_over_an_archive_stream_collapses_it() -> None:
     assert not isinstance(outer._inner, ArchiveStreamImpl)
     assert nested.closed
     assert outer.read() == b"abc"
+
+
+# --- S79 sweep: size, a raced lazy open, and the end of an exact-size read ---------------
+
+
+def test_size_reports_its_scan_s_diagnostic_on_the_stream() -> None:
+    """``size`` may scan an index; what that scan emits belongs to this stream."""
+    import lzma
+
+    from archivey import DiagnosticCode, open_stream
+
+    damaged = bytearray(lzma.compress(b"hello world"))
+    damaged[-1] ^= 0xFF  # the footer: the backward index scan gives up
+    with open_stream(io.BytesIO(bytes(damaged)), seekable=True) as stream:
+        assert stream.size is None
+        assert DiagnosticCode.SEEK_INDEX_DEGRADED in stream.diagnostics.counts
+
+
+def test_size_after_the_caller_closed_the_source_raises_the_usage_error() -> None:
+    import lzma
+
+    from archivey import open_stream
+
+    source = io.BytesIO(lzma.compress(b"hello world"))
+    stream = open_stream(source, seekable=True)
+    try:
+        source.close()
+        with pytest.raises(ArchiveyUsageError):
+            _ = stream.size
+    finally:
+        stream.close()
+
+
+def test_a_lazy_open_overtaken_by_close_closes_the_new_inner_outside_the_lock() -> None:
+    """The stream-state lock is released before an inner's close, which may take a
+    backend lock or emit a diagnostic (``reader-concurrency``)."""
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+
+    lock_held_during_close: list[bool] = []
+    holder: list[ArchiveStreamImpl] = []
+
+    class _Probe(io.BytesIO):
+        def close(self) -> None:
+            lock_held_during_close.append(holder[0]._open_lock.locked())
+            super().close()
+
+    def open_fn() -> io.BytesIO:
+        holder[0].close()
+        return _Probe(b"data")
+
+    stream = ArchiveStreamImpl(open_fn, translate=lambda _e: None, lazy=True)
+    holder.append(stream)
+    with pytest.raises(ValueError, match="closed"):
+        stream.read(1)
+    assert lock_held_during_close == [False]
+
+
+def test_an_exact_size_read_over_a_checking_codec_proves_its_checksum() -> None:
+    """The verifier's probe past the expected size ends the codec stream and runs its
+    checksum, so ``verified`` rises without one more empty read."""
+    import bz2
+
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl, _Opened
+    from archivey.internal.streams.codecs.base import Codec
+    from archivey.internal.streams.codecs.registry import open_codec_stream
+
+    data = b"hello world" * 10
+    codec = open_codec_stream(
+        Codec.BZIP2, io.BytesIO(bz2.compress(data)), seekable=False
+    )
+    with ArchiveStreamImpl(
+        _Opened(codec),
+        translate=lambda _e: None,
+        seekable=False,
+        expected_size=len(data),
+        size=len(data),
+    ) as stream:
+        assert stream.read(len(data)) == data
+        assert stream.verified is Verification.CHECKSUM

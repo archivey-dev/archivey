@@ -613,16 +613,48 @@ class ArchiveStreamImpl(ArchiveStream):
         """
         if self._size is not None:
             return self._size
+        if self._inner is None or self._inner_closed():
+            return None
+        # ``try_get_size`` may read the source (an index scan), so this is a call on
+        # the stream like ``read``: counted on a reader, inside this stream's
+        # diagnostics scope, and its errors translated. On a closed reader it
+        # answers ``None`` and leaves the inner alone.
+        calls = self._calls
+        if calls is None:
+            return self._size_scoped()
+        entry = calls.enter_stream_call()
+        if entry is REFUSED:
+            return None
+        try:
+            return self._size_scoped()
+        finally:
+            calls.exit_stream_call(entry)
+
+    def _size_scoped(self) -> int | None:
+        scope = self._diagnostics_scope
+        if scope is None:
+            return self._inner_size()
+        stack = scope._collector.scope_stack()
+        stack.append(scope)
+        try:
+            return self._inner_size()
+        finally:
+            leave_scope(stack, scope)
+
+    def _inner_size(self) -> int | None:
         inner = self._inner
         if inner is None:
             return None
-        try_get_size = getattr(inner, "try_get_size", None)
-        if callable(try_get_size):
-            result = try_get_size()
-            return result if isinstance(result, int) else None
-        inner_size = getattr(inner, "size", None)
-        if isinstance(inner_size, int) and not isinstance(inner_size, bool):
-            return inner_size
+        try:
+            try_get_size = getattr(inner, "try_get_size", None)
+            if callable(try_get_size):
+                result = try_get_size()
+            else:
+                result = getattr(inner, "size", None)
+        except Exception as e:  # noqa: BLE001 - re-raised via the translator
+            self._fail_unless_closed(e)
+        if isinstance(result, int) and not isinstance(result, bool):
+            return result
         return None
 
     def _ensure_open(self) -> BinaryIO:
@@ -683,18 +715,23 @@ class ArchiveStreamImpl(ArchiveStream):
             with self._open_lock:
                 self._open_interrupted_by = type(e)
             raise
+        inner: BinaryIO | None = None
         with self._open_lock:
-            if self._inner_closed():
-                try:
-                    opened.close()
-                except Exception:  # noqa: BLE001, S110 - best-effort; stream already closing
-                    pass
-                raise ValueError("I/O operation on closed file.")
-            wrap = self._inner_wrap
-            inner = self._inner = opened if wrap is None else wrap(opened)
-            ratio = self._ratio
-            if ratio is not None:
-                ratio.attach(inner)
+            if not self._inner_closed():
+                wrap = self._inner_wrap
+                inner = self._inner = opened if wrap is None else wrap(opened)
+                ratio = self._ratio
+                if ratio is not None:
+                    ratio.attach(inner)
+        if inner is None:
+            # Closed while ``open_fn`` ran: close what it opened outside the lock,
+            # which may take a backend lock or emit a diagnostic (claim, call,
+            # publish, as ``reader-concurrency`` asks).
+            try:
+                opened.close()
+            except Exception:  # noqa: BLE001, S110 - best-effort; stream already closing
+                pass
+            raise ValueError("I/O operation on closed file.")
         # An open can prove the password (a reliable check value): tell the member.
         # Outside ``_open_lock``: the level lock is a leaf.
         self._sync_member_level()
@@ -1049,11 +1086,18 @@ class ArchiveStreamImpl(ArchiveStream):
             self._fail_unless_closed(e)
         if (
             verdict is None
-            and (n < 0 or (n != 0 and not data))
+            and (
+                n < 0
+                or (n != 0 and not data)
+                # An exact-size read: the verifier's probe past the declared size
+                # found the inner's end, where a checking codec ran its checksum.
+                or (verifier is not None and verifier.inner_ended)
+            )
             and self._uninterrupted
             and (verifier is None or verifier.deferred is None)
         ):
-            # A read to the end, or one that found it, from the start with no seek
+            # A read to the end, or one that found it (itself or through the
+            # verifier's probe), from the start with no seek
             # between: every length and end-of-data check below it ran on all of it.
             # Not when a check failed and its error waits for the next read
             # (``return_failed_chunks``).

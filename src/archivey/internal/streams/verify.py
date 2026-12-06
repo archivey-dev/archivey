@@ -477,6 +477,13 @@ class MemberVerifier:
             and self._hashed_to == self._furthest_read_pos
         )
 
+    @property
+    def inner_ended(self) -> bool:
+        """Whether the inner was read to its own end: the verifier concluded clean,
+        and either nothing bounded the inner or the over-run probe found ``b""``
+        there. A decoder that checks its content ran that check at that end."""
+        return self._ended_clean and not self._bounded
+
     def proofs(self) -> VerificationProofs:
         """What this verifier has proved, for the stream's verification level."""
         return _VERIFIER_PROOFS[self._ended_clean][self._digest_matched][
