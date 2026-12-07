@@ -46,8 +46,8 @@ from archivey.internal.streams.streamtools.binaryio import (
 )
 from archivey.internal.streams.streamtools.solid import skip_forward
 
-# ``_inner_pos`` after a read that raised on a seekable inner: matches no stored
-# offset, so the next stored read seeks.
+# ``_inner_pos`` after an inner read that raised: matches no stored offset. On a
+# seekable inner the next stored read seeks; on a forward-only one it refuses.
 _POSITION_UNKNOWN = -1
 
 
