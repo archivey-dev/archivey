@@ -1051,6 +1051,12 @@ def post_job(reviewer: Reviewer, model: str | None, no_post: bool) -> int:
     return 0
 
 
+def _say_skipped(pr: dict, reason: str) -> None:
+    """Quiet (`--next`) still says why a pull request that carries the ready label is
+    skipped: otherwise the run only prints "nothing to review"."""
+    print(f"#{pr['number']}: {reason} · {pr['title'][:70]}", file=sys.stderr)
+
+
 def auto_select(model: str, *, quiet: bool = False) -> list[int]:
     pulls = gh_pages(f"repos/{REPO}/pulls?state=open")
     picked = []
@@ -1061,11 +1067,15 @@ def auto_select(model: str, *, quiet: bool = False) -> list[int]:
             reason = "draft" if pr.get("draft") else f"no {ready_label(model)} label"
             if not quiet:
                 print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
+            elif ready_label(model) in labels:
+                _say_skipped(pr, reason)
             continue
         reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{pr['number']}/reviews"))
         reason = select_reason(pr, reviews, model, *recheck_times(pr["number"], model))
         if not quiet:
             print(f"#{pr['number']}: {reason or 'to review'} · {pr['title'][:70]}")
+        elif reason is not None:
+            _say_skipped(pr, reason)
         if reason is None:
             picked.append(pr["number"])
     return picked
