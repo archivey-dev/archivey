@@ -1130,13 +1130,19 @@ class WalkSalvage:
             nonlocal damage
             if damage is not None:
                 return b""
+            data = b""
             try:
-                return read(offset + shift, n)
+                data = read(offset + shift, n)
+                if len(data) < n:
+                    # Fewer bytes than asked: the segment ends there, on its damage
+                    # or at the stream's end. One byte more tells which; the
+                    # search still looks at the bytes before it.
+                    read(offset + shift + len(data), 1)
             except CorruptionError as exc:
                 if not self.is_damage(exc) or segments.failed(exc) is None:
                     raise
                 damage = exc
-                return b""
+            return data
 
         try:
             result = search_forward(

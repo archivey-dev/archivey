@@ -32,7 +32,6 @@ nearest seek point.
 from __future__ import annotations
 
 import bisect
-import copy
 import io
 from typing import BinaryIO
 
@@ -42,6 +41,7 @@ from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
 from archivey.internal.streams.codecs.segments import StreamSegment
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
@@ -169,7 +169,7 @@ class SegmentedStream(ReadOnlyIOStream):
         # Each failed segment's error, and the offset, in its own offsets, of the
         # read that raised it: a read from there on raises it again without moving
         # the segment's stream (:meth:`read`).
-        self._failed_at: dict[int, tuple[int, BaseException]] = {}
+        self._failed_at: dict[int, tuple[int, KeptError]] = {}
         _keep_failed_units(first)
         # Present only when segment 1 keeps checked spans; each later segment adds
         # its own.
@@ -302,11 +302,13 @@ class SegmentedStream(ReadOnlyIOStream):
             # the read raises it again. Seeking the segment's stream there would
             # decode nothing and count every byte it passes against the
             # archive-wide ratio, as a skip past a size the damage hides asks.
-            # A copy each time: callers add context to the error they catch, and
-            # each raise stands for its own read.
-            again = copy.copy(kept[1])
-            self._failure = (number, again)
-            raise again
+            # A fresh copy each time, caused by where it was first raised: callers
+            # add context to the error they catch (``kept_errors``).
+            try:
+                kept[1].raise_again()
+            except CorruptionError as again:
+                self._failure = (number, again)
+                raise
         if stream.tell() != offset:
             stream.seek(offset)
         try:
@@ -316,7 +318,7 @@ class SegmentedStream(ReadOnlyIOStream):
             if not from_source_callback(exc):
                 self._failure = (number, exc)
                 if number not in self._failed_at or offset < self._failed_at[number][0]:
-                    self._failed_at[number] = (offset, copy.copy(exc))
+                    self._failed_at[number] = (offset, KeptError.of(exc))
                 # A later read can raise the kept error again, from a decoder
                 # already given back: the bit is the first raise's.
                 if number not in self._failed_bits:

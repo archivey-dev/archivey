@@ -412,3 +412,21 @@ def test_a_size_past_the_damage_ends_in_a_report_not_a_ratio_refusal(
     assert isinstance(error, CorruptionError)
     assert isinstance(s_error, CorruptionError), s_error
     assert s_names[: len(names)] == names
+    # The damage error raised again still says where it was first raised.
+    assert s_error.__cause__ is not None
+
+
+def test_headers_before_the_damage_in_a_short_search_window_are_found() -> None:
+    # Segment 2 starts inside ``big1.bin``; the search's window there runs into the
+    # next damage after the ``s`` members' headers. The search sees the bytes before
+    # the damage and finds them, and still meets the damage and goes on past it.
+    rng = random.Random(8)
+    files = [("head.bin", rng.randbytes(3_000)), ("big1.bin", rng.randbytes(292_000))]
+    files += [(f"s{i:02d}.bin", _text(1_500, i)) for i in range(8)]
+    files += [(f"t{i:03d}.bin", _text(3_000, 100 + i)) for i in range(80)]
+    raw, _ = _cpio(files)
+    data = _bz2_damaged(raw, 1, 3)
+    names, _, error, _ = _listing(data, CPIO_BZ2, salvage=True)
+    assert isinstance(error, CorruptionError)
+    assert "s00.bin" in names
+    assert names[-1] == "t079.bin"

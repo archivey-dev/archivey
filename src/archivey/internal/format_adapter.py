@@ -2810,17 +2810,20 @@ class SequentialReaderAdapter(_PluginAdapter):
         segments = self._salvage_segments if shared is self._shared else None
 
         def read_full(view: BinaryIO, n: int) -> bytes:
-            # On a layer split into stream segments, fewer than ``n`` bytes only where
-            # the layer ends (``read_at``'s contract): a segment's decoder may return
-            # the bytes before its damage as a short read and raise on the next, and
-            # the search must meet that raise to go on in the next segment. Other
-            # damage behind a short read reads as the layer's end, as before.
+            # On a layer split into stream segments, every byte up to ``n`` that
+            # decodes: a segment's decoder may return the bytes before its damage as
+            # a short read and raise on the next. A raise after some bytes gives
+            # those bytes; the search's reader then meets the damage itself
+            # (``WalkSalvage._search_segment``). Other layers read as before.
             data = read_blocking(view, n)
             if segments is None or not data or len(data) == n:
                 return data
             out = bytearray(data)
             while len(out) < n:
-                chunk = read_blocking(view, n - len(out))
+                try:
+                    chunk = read_blocking(view, n - len(out))
+                except CorruptionError:
+                    break
                 if not chunk:
                     break
                 out += chunk
