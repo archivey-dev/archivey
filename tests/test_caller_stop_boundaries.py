@@ -233,3 +233,52 @@ def test_a_public_call_a_callback_makes_unwraps_for_the_callback() -> None:
         reader.members()
     assert seen
     assert seen[0] is inner_stop.stop
+
+
+def test_a_public_call_a_log_handler_makes_unwraps_for_the_handler() -> None:
+    """Antigravity A4: a log handler on the ``archivey`` logger is caller code like
+    ``on_diagnostic``; a public call it makes raises its own stop as itself."""
+    import logging
+
+    seen: list[BaseException] = []
+    inner_stop = _ArmedStop()
+    inner_stop.armed = True
+
+    class Handler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if getattr(record, "diagnostic_code", None) is not (
+                DiagnosticCode.MEMBER_NAME_DUPLICATE
+            ):
+                return
+            try:
+                open_archive(io.BytesIO(_zip()), on_source_read=inner_stop)
+            except BaseException as exc:  # noqa: BLE001 - recorded for the assert
+                seen.append(exc)
+
+    logger = logging.getLogger("archivey")
+    handler = Handler()
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)  # a duplicate name is logged at INFO
+    try:
+        with open_archive(io.BytesIO(_tar(duplicate=True))) as reader:
+            reader.members()
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    assert seen
+    assert seen[0] is inner_stop.stop
+
+
+def test_a_second_stop_in_a_cleanup_loop_is_noted_as_itself() -> None:
+    """Antigravity A5: when several cleanup steps stop, the note for the second
+    names the caller's exception, not the carrier."""
+    from archivey.internal.caller_stop import raise_collected
+
+    first, second = _CallerStop("first"), _CallerStop("second")
+    with pytest.raises(CallerStop) as caught:
+        raise_collected([CallerStop(first), CallerStop(second)], "closing failed")
+    assert caught.value.error is first
+    notes = "\n".join(first.__notes__)
+    assert "_CallerStop: second" in notes
+    assert "CallerStop:" not in notes.replace("_CallerStop:", "")

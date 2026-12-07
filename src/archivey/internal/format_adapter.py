@@ -3900,7 +3900,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                             if err is not first:
                                 as_raised_to_caller(first).add_note(
                                     "closing another layer failed: "
-                                    + exception_detail(err, with_type=True)
+                                    + exception_detail(
+                                        as_raised_to_caller(err), with_type=True
+                                    )
                                 )
                         raise first
                 finally:

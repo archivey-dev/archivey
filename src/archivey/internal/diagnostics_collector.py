@@ -861,18 +861,21 @@ class DiagnosticCollector:
         code = diagnostic.code
         level = logging.INFO if code in _INFO_LOG_CODES else logging.WARNING
         try:
-            log.log(
-                level,
-                "%s",
-                diagnostic.message,
-                extra={
-                    "diagnostic_code": code,
-                    "diagnostic_occurrence_id": diagnostic.occurrence_id,
-                },
-                # The record names ``emit``, the collector's entry point, not this
-                # helper.
-                stacklevel=2,
-            )
+            # A log handler is the caller's code too: a public call it makes raises
+            # its own stops as themselves (``caller_stop``).
+            with user_callback():
+                log.log(
+                    level,
+                    "%s",
+                    diagnostic.message,
+                    extra={
+                        "diagnostic_code": code,
+                        "diagnostic_occurrence_id": diagnostic.occurrence_id,
+                    },
+                    # The record names ``emit``, the collector's entry point, not
+                    # this helper (``user_callback.__enter__`` adds no frame here).
+                    stacklevel=2,
+                )
             if self._on_diagnostic is not None:
                 with user_callback():
                     self._on_diagnostic(diagnostic)

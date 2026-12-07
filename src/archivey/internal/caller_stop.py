@@ -82,7 +82,8 @@ def raise_collected(failures: list[BaseException], message: str) -> None:
     if stop is not None:
         for other in failures:
             if other is not stop:
-                stop.error.add_note(f"{message}; also: {type(other).__name__}: {other}")
+                shown = as_raised_to_caller(other)
+                stop.error.add_note(f"{message}; also: {type(shown).__name__}: {shown}")
         raise stop
     if len(failures) == 1:
         raise failures[0]
