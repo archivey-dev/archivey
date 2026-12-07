@@ -305,6 +305,11 @@ argument, compress-utils in place of python-lzo, and fixes from a sweep of the n
 
 ### Fixed
 
+- `archivey extract` without `-d`: a symlink whose target holds `\` no longer leaves
+  the working directory when the single root is moved up on POSIX, a top-level name
+  with `%` no longer lands beside its `%25` spelling, and an archive `foo.tar` whose
+  root `foo/` holds a `foo/` of its own extracts instead of stopping half-moved.
+
 - A few other bugs, among them a hard link that, on a case-insensitive file system, got
   the bytes of a file that replaced its source under another spelling, and data from a
   source of unknown size taken for Brotli without a check of its framing.

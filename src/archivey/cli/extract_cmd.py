@@ -279,6 +279,10 @@ def resolve_smart_dest(
     tops = _top_level_names(members)
     if target == Path(".") and (
         any(_may_land_on_existing(top) for top in tops)
+        # The policy escapes every ``%`` of a name once any other character of it
+        # needs escaping: ``100%/ok.txt`` stays ``100%`` but ``100%/a?b`` becomes
+        # ``100%25/a%3Fb``, so one top-level name can land as two.
+        or any("%" in top for top in tops)
         or any(_is_rooted_name(m.name) for m in members)
         # A hard link to a symlink member is written as that symlink, so it counts.
         or (len(members) > 1 and any(m.is_link for m in members))
@@ -312,8 +316,9 @@ def _is_rooted_name(name: str) -> bool:
 
 # Characters the library's name policy does not write as stored: it escapes them as
 # ``%XX``, writes ``\`` as ``/``, or refuses the member (``:`` always; a ``\``, a
-# control character or a non-UTF-8 byte under STRICT).
-_REWRITTEN_CHARS = frozenset('<>:"|?*\\')
+# control character or a non-UTF-8 byte under STRICT). A ``%`` is escaped as ``%25``
+# when another character of the same member name is escaped.
+_REWRITTEN_CHARS = frozenset('<>:"|?*\\%')
 
 
 def _written_as_stored(name: str) -> bool:
@@ -551,7 +556,7 @@ def _rename(src: Path, dest: Path) -> None:
     The directory keeps its mode."""
     mode = _open_up(src)
     try:
-        os.rename(src, dest)
+        src.rename(dest)
     except BaseException:
         _put_back(src, mode)
         raise
@@ -717,9 +722,24 @@ _MAX_LINK_HOPS = 40  # the Linux ``MAXSYMLINKS``
 
 
 def _is_absolute_target(target: str) -> bool:
-    """Whether a symlink target is absolute, on either separator (a drive letter
-    counts)."""
+    """Whether a symlink target may be absolute, on either separator (a drive letter
+    counts). Loose on purpose: inside :func:`_walk_stays_inside` a false match only
+    blocks the hoist."""
     return target[:1] in ("/", "\\") or target[1:2] == ":"
+
+
+# The separators the operating system reads in a symlink target. On POSIX ``\`` is
+# an ordinary name character: ``a\b/..`` climbs one level, not none.
+_LINK_SEPARATORS = ("/", "\\") if os.sep == "\\" else ("/",)
+
+
+def _names_the_same_path_anywhere(target: str) -> bool:
+    """Whether the symlink target names one path wherever the link is: absolute on
+    this system, so moving the link does not change what it names. On POSIX only a
+    leading ``/``; ``\\a`` is a relative name there."""
+    if os.sep == "\\":
+        return _is_absolute_target(target)
+    return target.startswith("/")
 
 
 def _readlink_on_disk(path: PurePath) -> str | None:
@@ -742,7 +762,9 @@ def _walk_stays_inside(
     if _is_absolute_target(target):
         return None
     current = start
-    for part in target.replace("\\", "/").split("/"):
+    if "\\" in _LINK_SEPARATORS:
+        target = target.replace("\\", "/")
+    for part in target.split("/"):
         if part in ("", "."):
             continue
         if part == "..":
@@ -810,7 +832,7 @@ def _links_stay_inside(
     """
     try:
         return all(
-            _is_absolute_target(target)
+            _names_the_same_path_anywhere(target)
             or _walk_stays_inside(path.parent, target, root, [_MAX_LINK_HOPS], readlink)
             is not None
             for path, target in links
@@ -969,30 +991,28 @@ def maybe_hoist_single_root(
     left_in = wrapper
     try:
         if in_place:
-            if child.is_dir() and not child.is_symlink():
-                _flatten_into_wrapper(wrapper, child, moved)
-            else:
-                # Sole non-dir entry named like the wrapper: step the wrapper
-                # aside so the entry can take its place.
-                side = _free_name(wrapper, is_dir=True)
-                wrapper.rename(side)
+            # Sole entry named like the wrapper: step the wrapper aside so the entry
+            # can take its place. One rename moves a directory whole, with its mode
+            # and times, and a child of its own name inside it cannot collide.
+            side = _free_name(wrapper, is_dir=True)
+            wrapper.rename(side)
+            try:
+                _rename(side / child.name, dest)
                 try:
-                    (side / child.name).rename(dest)
-                    try:
-                        side.rmdir()
-                    except BaseException:
-                        # The entry holds the wrapper's name now; it goes back inside
-                        # ``side`` first, so ``side`` can take that name again below.
-                        try:
-                            dest.rename(side / child.name)
-                        except OSError:
-                            # It stays at its final name: report it there.
-                            moved[child.name] = dest
-                        raise
+                    side.rmdir()
                 except BaseException:
-                    # Leave the entry where the messages say it is: in the wrapper.
-                    left_in = _step_back(side, wrapper)
+                    # The entry holds the wrapper's name now; it goes back inside
+                    # ``side`` first, so ``side`` can take that name again below.
+                    try:
+                        _rename(dest, side / child.name)
+                    except OSError:
+                        # It stays at its final name: report it there.
+                        moved[child.name] = dest
                     raise
+            except BaseException:
+                # Leave the entry where the messages say it is: in the wrapper.
+                left_in = _step_back(side, wrapper)
+                raise
         else:
             # The wrapper took the first free name for the archive's stem, which can
             # be the free name a rename of the root would take (``foo`` exists, so
@@ -1043,32 +1063,6 @@ def maybe_hoist_single_root(
     else:
         print(f"moved to {label}", file=err)
     return result
-
-
-def _flatten_into_wrapper(wrapper: Path, child: Path, moved: dict[str, Path]) -> None:
-    """Move the contents of ``child``, the wrapper's only entry and a directory of the
-    same name, up into the wrapper, then remove ``child``: ``wrapper/src/*`` becomes
-    ``wrapper/*``.
-
-    The wrapper held only this child, so the moves cannot collide. The wrapper takes
-    the child's place, so it takes the child's mode and times too. Each entry moved is
-    recorded in ``moved``, so that after a failure part-way an entry already moved is
-    reported where it is.
-    """
-    st = os.stat(child)
-    mode = _open_up(child)
-    try:
-        for entry in sorted(child.iterdir()):
-            up = wrapper / entry.name
-            _rename(entry, up)
-            moved[f"{child.name}/{entry.name}"] = up
-        child.rmdir()
-    except BaseException:
-        _put_back(child, mode)
-        raise
-    with contextlib.suppress(OSError):  # best-effort, as in extraction
-        os.chmod(wrapper, stat.S_IMODE(st.st_mode))
-        os.utime(wrapper, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
 def _stopped_hoist(
@@ -1209,9 +1203,10 @@ def _summary_dest_label(
 def _dry_run_top_level(report: ExtractionReport) -> tuple[tuple[str, bool], ...]:
     """A dry run's top-level entries, from the report's private field.
 
-    The one place the CLI reads a private library name; the ``cli`` spec's public-API
-    requirement records it as an exception. A dry run writes nothing, so nothing else
-    can say what a real run would leave at the top of ``dest``."""
+    One of the private ``ExtractionReport`` fields the CLI reads for ``--dry-run``;
+    the ``cli`` spec's public-API requirement lists them as exceptions. A dry run
+    writes nothing, so nothing else can say what a real run would leave at the top of
+    ``dest``."""
     return report._dry_run_top_level or ()
 
 
