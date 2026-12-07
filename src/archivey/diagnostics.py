@@ -1434,7 +1434,8 @@ class UnknownMemberTypeContext(_JsonSafeContext):
 @dataclass(frozen=True)
 class NameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member, and the two are not both
-    directories. ``earlier_member_id`` is the latest earlier member of that name, and
+    directories. ``earlier_member_id`` is the latest member of that name listed
+    before it (listing order, whatever order the archive's own index keeps), and
     ``earlier_type`` and ``member_type`` are the two members' ``MemberType`` values
     (``"file"``, ``"symlink"`` ...). A repeated directory is not reported: every reader
     makes the same tree of it. Members a backend lists as superseded versions (a RAR

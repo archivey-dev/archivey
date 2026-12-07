@@ -209,8 +209,11 @@ no longer decides the listing. It still decides which of two members with one na
 current: the one it lists last, as `unzip` writes it and as the pipe decides once the
 directory arrives. The members are marked before the first is listed, so a streaming
 pass or extraction never writes the copy the directory supersedes, and a lookup by name
-returns the current copy. `MEMBER_NAME_DUPLICATE` follows the directory's order too, and
-so is reported once the last member is listed. Two entries over one local header keep
+returns the current copy. `MEMBER_NAME_DUPLICATE` follows the listing's order, as for
+every format: it is reported on the copy listed later, naming the copy listed before it,
+as each member is listed (only the pipe, whose names change once the directory arrives,
+reports at the end). Which copy is current and which is reported are separate questions:
+the directory answers the first. Two entries over one local header keep
 the directory's order, and the members past a damaged directory (below) take their
 place among the others by offset. CAB sorts into data order too, when table order would
 decode a block twice.
@@ -1077,6 +1080,18 @@ recognised" rather than "this is data"; the idea is in [`IDEAS.md`](../IDEAS.md)
 §Detection. For ZIP the cheap tests are nearly free, because the first entry's name and
 its `compress_type` are both already in the central directory.
 
+**Replacing a member leaves one copy, or a newer copy last in both orders.** Info-ZIP
+`zip` (with or without `-g`), 7-Zip `u` and `jar uf` rewrite the archive with one copy;
+Python's `ZipFile(mode="a")` appends the new copy after the old data and after the old
+directory entry, so "last wins" picks the newest copy in data order and in directory
+order alike. No writer tested leaves two copies of a name whose data order and directory
+order disagree: that shape is crafted. There unzip, 7-Zip, Java and Python's `zipfile`
+take the copy the directory lists last, bsdtar (which reads local headers) the one last
+in the data; archivey follows the directory. Updating such a file loses the update with
+Info-ZIP (it replaces the first directory match and keeps the other copy last) and is
+refused by 7-Zip and jar. Method and tables:
+[`investigations/zip-member-replacement-2026-12.md`](../investigations/zip-member-replacement-2026-12.md).
+
 **Prefixed ZIPs are an idiom, not an abuse** — `zipapp`, pex, shiv, Spring Boot executable
 JARs, self-extracting installers, appended-ZIP polyglots. Two write conventions exist and
 store different numbers:
@@ -1515,8 +1530,13 @@ fixture would skip on every machine that matters and prove nothing about the ref
 - Code: `internal/backends/zip/reader.py` · `internal/backends/zip/forward_reader.py`
   and `internal/backends/zip/local_walk.py` (the forward pass) ·
   `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·
-  `internal/backends/zip/aes.py` · `internal/volumes.py` (numbered-part
-  discovery and joining, shared with 7z)
+  `internal/backends/zip/aes.py` · `internal/backends/zip/local_headers.py` (overlap
+  guard bounds, local-header confirmation, members listed from local headers) ·
+  `internal/backends/zip/extras.py` (extra fields: times, owner, Unicode fields) ·
+  `internal/backends/zip/methods.py` (method tables, flag bits) ·
+  `internal/backends/zip/passwords.py` (which members are encrypted, the password
+  ladder's plans) · `internal/volumes.py` (numbered-part discovery and joining, shared
+  with 7z)
 - Investigations: [`archive-format-detection-algorithm.md`](../investigations/archive-format-detection-algorithm.md)
   (tail-tier design, corpus counts) ·
   [`rar-corpus-sweep-diagnosis.md`](../investigations/rar-corpus-sweep-diagnosis.md)

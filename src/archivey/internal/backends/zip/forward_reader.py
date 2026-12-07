@@ -54,6 +54,13 @@ from archivey.internal.backends.zip.aes import (
     open_winzip_aes_member,
     parse_winzip_aes_extra,
 )
+from archivey.internal.backends.zip.local_headers import (
+    _bound_offset,
+    _DataBounds,
+    _local_crc_stands_in,
+    _local_header_confirms,
+    _shifted_bound,
+)
 from archivey.internal.backends.zip.local_walk import (
     _CODEC_RETAIN,
     DataDescriptor,
@@ -62,6 +69,12 @@ from archivey.internal.backends.zip.local_walk import (
     LocalHeaderWalk,
     MemberData,
     descriptor_by_crc,
+)
+from archivey.internal.backends.zip.methods import (
+    _WINZIP_AES_METHOD,
+    _ZIP_MASK_COMPRESSED_PATCHED_DATA,
+    _ZIP_MASK_LZMA_EOS_MARKER,
+    _ZIP_MASK_USE_DATA_DESCRIPTOR,
 )
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
@@ -72,29 +85,22 @@ from archivey.internal.backends.zip.parser import (
     EndRecord,
     written_by_archive_utility,
 )
-from archivey.internal.backends.zip.reader import (
+from archivey.internal.backends.zip.passwords import (
     _STRONG_ENCRYPTION_MSG,
     _UNCONFIRMED_PASSWORD_FAILURE,
-    _WINZIP_AES_METHOD,
     _ZIP_KEYED_SETTINGS_METHODS,
-    _ZIP_MASK_COMPRESSED_PATCHED_DATA,
-    _ZIP_MASK_LZMA_EOS_MARKER,
-    _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_REJECTING_METHODS,
-    ZipReader,
-    _bound_offset,
     _CandidateFailures,
-    _DataBounds,
     _is_candidate_integrity_failure,
     _is_encrypted_entry,
-    _local_crc_stands_in,
-    _local_header_confirms,
-    _max_members_error,
-    _shifted_bound,
     _unconfirmed_resource_limit,
     _zipcrypto_check_byte,
-    _ZipLocator,
     encryption_differences,
+)
+from archivey.internal.backends.zip.reader import (
+    ZipReader,
+    _max_members_error,
+    _ZipLocator,
 )
 from archivey.internal.backends.zip.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
@@ -2420,8 +2426,12 @@ class ZipForwardReader(ZipReader):
         self._failed_at_end = [(member, error) for _, member, error in failed]
         self._keep_link_data_only(updates)
         self._report_unlisted(unlisted)
-        # The names are the directory's now, and the unlisted members are gone.
-        self._emit_name_duplicates(order)
+        # The names are the directory's now, and the unlisted members are gone. The
+        # duplicates pair in listing order, as from a file: the directory decides
+        # only which copy is current.
+        self._emit_name_duplicates(
+            sorted(order, key=lambda member: member._member_id or 0)
+        )
         for finding in () if damage is not None else walk.findings:
             self._emit_walk_finding(finding)
         # Scanned from the end of the end record and its declared comment, which

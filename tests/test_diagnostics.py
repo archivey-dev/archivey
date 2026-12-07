@@ -1740,6 +1740,49 @@ def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
         logger.setLevel(level)
 
 
+def test_member_ids_from_shifts_every_member_id_a_context_carries() -> None:
+    """S79-C16: inside ``member_ids_from`` a report names the outer listing's
+    members in every field that names one, ``earlier_member_id`` too, so a report
+    never mixes the inner and the outer numbering."""
+    from archivey.diagnostics import NameDuplicateContext
+
+    collector = DiagnosticCollector()
+    with collector.member_ids_from(10):
+        diagnostic = collector.emit(
+            code=DiagnosticCode.MEMBER_NAME_DUPLICATE,
+            message="duplicate",
+            context=NameDuplicateContext(
+                archive_name="outer",
+                member_name="a",
+                member_id=1,
+                earlier_member_id=0,
+                earlier_type="file",
+                member_type="file",
+            ),
+        )
+    context = diagnostic.context
+    assert isinstance(context, NameDuplicateContext)
+    assert context.member_id == 11
+    assert context.earlier_member_id == 10
+
+
+def test_every_member_id_field_of_a_context_is_shifted() -> None:
+    """S79-C16: a new context field that names a member by id is shifted inside
+    ``member_ids_from`` too (``_MEMBER_ID_FIELDS``)."""
+    import archivey.diagnostics as diagnostics_module
+    from archivey.internal.diagnostics_collector import _MEMBER_ID_FIELDS
+
+    found = {
+        field.name
+        for value in vars(diagnostics_module).values()
+        if isinstance(value, type) and dataclasses.is_dataclass(value)
+        for field in dataclasses.fields(value)
+        if not field.name.startswith("_")
+        and (field.name == "member_id" or field.name.endswith("_member_id"))
+    }
+    assert found == set(_MEMBER_ID_FIELDS)
+
+
 def test_a_summary_derives_how_many_occurrences_it_does_not_retain() -> None:
     """S79-C12: a summary built without ``dropped_count`` counts the occurrences
     ``retained`` does not hold, and refuses a count that disagrees."""

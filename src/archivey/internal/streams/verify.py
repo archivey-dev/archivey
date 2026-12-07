@@ -1381,6 +1381,13 @@ class VerifyingStream(ReadOnlyIOStream):
             raise
 
     @override
+    def readall(self) -> bytes:
+        # One whole-stream read, as ``ArchiveStreamImpl.readall``: the inherited loop
+        # of bounded reads drops the chunks it took when a later one raises, so a
+        # retry would start past bytes nobody returned.
+        return self.read(-1)
+
+    @override
     def seekable(self) -> bool:
         return is_seekable(self._inner)
 

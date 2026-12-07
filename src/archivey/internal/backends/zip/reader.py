@@ -29,13 +29,20 @@ Who does what:
 
 - ``zip.parser`` — the end record, the central directory walk and the local header, as
   plain data. This module builds members from it and owns the handle and its lock.
+- ``zip.extras`` — the extra-field walk and what the fields say about a member: times,
+  owner, the Info-ZIP Unicode name and comment.
+- ``zip.methods`` — the compression method tables and the general-purpose flag bits.
+- ``zip.local_headers`` — the overlap guard's bounds, the checks a local header must
+  pass against its directory entry, and what a walk over the local headers salvaged.
 - Member **data** — slice the local payload, decrypt it if encrypted, and decode via the
   shared codec layer (never ``ZipExtFile``), so accelerators / rewind warnings / CRC
   verification stay uniform.
 - Decrypt stages: ZipCrypto (``internal.backends.zip.zipcrypto``, weak 1-byte check) and
   WinZip AES (method 99, ``internal.backends.zip.aes``, real method from extra field
   ``0x9901``). One password ladder for both: a confirm per candidate when
-  several are possible (a shared CRC pass for STORED ZipCrypto).
+  several are possible (a shared CRC pass for STORED ZipCrypto). The plans and verdicts
+  the ladder shares with the pipe reader are in ``zip.passwords``; the stages and the
+  candidate loops are here.
 - PKWARE Strong Encryption — refused (``UnsupportedFeatureError``).
 
 Multi-volume sets:
@@ -62,11 +69,8 @@ import struct
 import threading
 import zlib
 from array import array
-from bisect import bisect_right
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
-from functools import lru_cache
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -110,19 +114,14 @@ from archivey.exceptions import (
     exception_detail,
     raw_message_of,
 )
-from archivey.internal import kernels
 from archivey.internal.backends.zip.aes import (
     ZIP_WRONG_PASSWORD_MSG,
-    ExtraField,
     WinZipAesCodecEnd,
     WinZipAesDecryptStream,
     WinZipAesInfo,
-    aes_record_differences,
-    iter_extra_fields,
     local_first,
     open_winzip_aes_member,
     parse_winzip_aes_extra,
-    split_extra_fields,
 )
 from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
@@ -130,13 +129,54 @@ from archivey.internal.backends.zip.detect import (
     is_zip_split_segment_name,
     validate_zip_local_header,
 )
+from archivey.internal.backends.zip.extras import (
+    _NO_UNICODE_PATH,
+    _ZIP_EXTRA_UNICODE_COMMENT,
+    _ZIP_EXTRA_UNICODE_PATH,
+    _ZIP_EXTRA_ZIP64,
+    ExtraField,
+    _unicode_comment_text,
+    _unicode_path_name,
+    _UnicodePath,
+    _unparsed_extra_fields,
+    _zip_created,
+    _zip_owner,
+    _zip_timestamp_field,
+    _zip_timestamps,
+    _ZipOwner,
+    split_extra_fields,
+)
+from archivey.internal.backends.zip.local_headers import (
+    _bound_offset,
+    _central_from_local,
+    _DataBounds,
+    _local_crc_stands_in,
+    _local_header_confirms,
+    _PastDamage,
+    _shifted_bound,
+    _WalkedMembers,
+)
 from archivey.internal.backends.zip.local_walk import (
-    _METHOD_STORED,
-    DataDescriptor,
     LocalEntry,
     LocalHeaderWalk,
     local_entry_at,
     missing_end_record_error,
+)
+from archivey.internal.backends.zip.methods import (
+    _METHOD_DEFLATE,
+    _METHOD_STORED,
+    _UNKNOWN_COMPRESSION,
+    _WINZIP_AES_METHOD,
+    _ZIP_COMPRESSION_ALGOS,
+    _ZIP_COMPRESSION_TUPLES,
+    _ZIP_EMPTY_BODY_SIZES,
+    _ZIP_MASK_COMPRESSED_PATCHED_DATA,
+    _ZIP_MASK_ENCRYPTED,
+    _ZIP_MASK_IMPLODE_3_TREES,
+    _ZIP_MASK_IMPLODE_8K_WINDOW,
+    _ZIP_MASK_LZMA_EOS_MARKER,
+    _ZIP_MASK_UTF8,
+    _ZIP_METHOD_CODECS,
 )
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
@@ -160,6 +200,23 @@ from archivey.internal.backends.zip.parser import (
     spanned_parts_missing,
     unused_zip64_values,
     written_by_archive_utility,
+)
+from archivey.internal.backends.zip.passwords import (
+    _CANDIDATE_FAILED_MSG,
+    _STRONG_ENCRYPTION_MSG,
+    _UNCONFIRMED_PASSWORD_FAILURE,
+    _ZIP_REJECTING_METHODS,
+    _CandidateFailures,
+    _is_candidate_integrity_failure,
+    _is_encrypted_entry,
+    _member_crc_anchor,
+    _password_confirm_plans,
+    _unconfirmed_resource_limit,
+    _UnconfirmedZipCryptoStream,
+    _uses_strong_encryption,
+    _ZipCipher,
+    _zipcrypto_check_byte,
+    encryption_differences,
 )
 from archivey.internal.backends.zip.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
@@ -196,12 +253,10 @@ from archivey.internal.password import (
 from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_MIN_VERIFIED_BYTES,
     PASSWORD_CONFIRM_PREFIX_BYTES,
-    REJECTING_CODECS,
     PasswordConfirmPlan,
     PasswordConfirmVerdict,
     attempt_with_confirm,
     first_crc_match,
-    plan_password_confirm,
     run_password_confirm_plan,
 )
 from archivey.internal.pe_resources import ProgramResources
@@ -236,12 +291,7 @@ from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
     decode_to,
 )
-from archivey.internal.streams.verify import VerifyingStream, ask_digest_intact
-from archivey.internal.timestamps import (
-    TimestampIssue,
-    filetime_to_datetime,
-    unix32_to_datetime,
-)
+from archivey.internal.streams.verify import VerifyingStream
 from archivey.internal.trailing_scan import first_nonzero_offset
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.windows_reparse import FILE_ATTRIBUTE_REPARSE_POINT
@@ -263,14 +313,13 @@ from archivey.types import (
     MemberExtra,
     MemberStreams,
     MemberType,
+    SpecialFileType,
 )
 
 _new_tuple = tuple.__new__
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
-
-    from _typeshed import WriteableBuffer
 
     from archivey.internal.streams.streamtools import ReadableStream
 
@@ -284,115 +333,6 @@ _ZIP_ENCODINGS = ("utf-8", "cp437")
 # The end record (22 bytes) and the longest comment it can carry: where the end-record
 # search looks, so the open hints that span to a remote source.
 _TAIL_HINT = 22 + 0xFFFF
-
-# ZIP general-purpose bit 3: data descriptor follows the member; verification byte is
-# then the high byte of the DOS time rather than of the CRC-32.
-_ZIP_MASK_USE_DATA_DESCRIPTOR = 0x8
-# ZIP general-purpose bit 11: the name and comment are UTF-8.
-_ZIP_MASK_UTF8 = 0x800
-
-# ZIP general-purpose bit 0: the member is encrypted.
-_ZIP_MASK_ENCRYPTED = 0x1
-# ZIP general-purpose bit 1 on an LZMA (method 14) member: the stream ends with an
-# end-of-stream marker. When it is clear there is no marker, and APPNOTE 4.4.4 says the
-# decoder stops at the declared uncompressed size.
-_ZIP_MASK_LZMA_EOS_MARKER = 0x2
-# ZIP general-purpose bits 1 and 2 on an Implode (method 6) member: an 8 KiB window
-# (else 4 KiB), and three Shannon-Fano trees (else two, with literals stored as bytes).
-_ZIP_MASK_IMPLODE_8K_WINDOW = 0x2
-_ZIP_MASK_IMPLODE_3_TREES = 0x4
-# ZIP general-purpose bit 5: the body is PKWARE "compressed patched data", a patch
-# against some other file rather than the file itself. Nothing implements it; stdlib
-# zipfile refuses it too.
-_ZIP_MASK_COMPRESSED_PATCHED_DATA = 0x20
-# PKWARE Strong Encryption (APPNOTE §7): general-purpose bit 6 on an encrypted member
-# (bit 0 is set with it), with the algorithm in extra field 0x0017. Either marks the
-# member; archivey does not implement the algorithm.
-_ZIP_MASK_STRONG_ENCRYPTION = 0x40
-_ZIP_EXTRA_STRONG_ENCRYPTION = 0x0017
-# Info-ZIP Unicode Path extra field: the name as UTF-8, tied to the header's name bytes
-# by their CRC-32 (`_unicode_path_name`).
-_ZIP_EXTRA_UNICODE_PATH = 0x7075
-# Info-ZIP Unicode Comment extra field: a member comment as UTF-8, tied to the
-# header's comment bytes by their CRC-32 (`_unicode_comment_text`).
-_ZIP_EXTRA_UNICODE_COMMENT = 0x6375
-# ZIP64 extended information: the 64-bit sizes and offset, which the parser applies.
-_ZIP_EXTRA_ZIP64 = 0x0001
-# NTFS extra field: modification, access and creation FILETIMEs (`_zip_timestamps`).
-_ZIP_EXTRA_NTFS = 0x000A
-# Info-ZIP Extended Timestamp: Unix times, flagged present (`_zip_timestamps`).
-_ZIP_EXTRA_EXTENDED_TIMESTAMP = 0x5455
-# WinZip AES: the encryption strength and the real compression method.
-_ZIP_EXTRA_WINZIP_AES = 0x9901
-_STRONG_ENCRYPTION_MSG = (
-    "PKWARE Strong Encryption is not supported (only ZipCrypto and WinZip AES are)"
-)
-
-# ZIP compression-method id -> our codec algorithm. Unknown ids map to UNKNOWN rather than
-# raising, matching the open-ended CompressionAlgorithm contract.
-_ZIP_COMPRESSION_ALGOS: dict[int, CompressionAlgorithm] = {
-    0: CompressionAlgorithm.STORED,
-    1: CompressionAlgorithm.SHRINK,
-    2: CompressionAlgorithm.REDUCE,
-    3: CompressionAlgorithm.REDUCE,
-    4: CompressionAlgorithm.REDUCE,
-    5: CompressionAlgorithm.REDUCE,
-    6: CompressionAlgorithm.IMPLODE,
-    8: CompressionAlgorithm.DEFLATE,
-    9: CompressionAlgorithm.DEFLATE64,
-    10: CompressionAlgorithm.DCL_IMPLODE,
-    12: CompressionAlgorithm.BZIP2,
-    14: CompressionAlgorithm.LZMA,
-    # 20: Zstandard's id in APPNOTE 6.3.7, deprecated for 93 in 6.3.8; same data.
-    20: CompressionAlgorithm.ZSTD,
-    93: CompressionAlgorithm.ZSTD,
-    95: CompressionAlgorithm.XZ,
-    98: CompressionAlgorithm.PPMD,
-}
-
-# Shared compression tuples for the common ZIP methods — avoid per-member
-# CompressionMethod construction on the open+list hot path.
-_ZIP_COMPRESSION_TUPLES: dict[int, tuple[CompressionMethod, ...]] = {
-    method_id: (CompressionMethod(algo=algo),)
-    for method_id, algo in _ZIP_COMPRESSION_ALGOS.items()
-}
-# A method id archivey does not know.
-_UNKNOWN_COMPRESSION = (CompressionMethod(algo=CompressionAlgorithm.UNKNOWN),)
-
-# ZIP method id -> shared codec-layer Codec for member decode, after any decrypt stage.
-_ZIP_METHOD_CODECS: dict[int, Codec] = {
-    0: Codec.STORED,
-    1: Codec.SHRINK,
-    2: Codec.REDUCE,  # methods 2 to 5 are compression factors 1 to 4
-    3: Codec.REDUCE,
-    4: Codec.REDUCE,
-    5: Codec.REDUCE,
-    6: Codec.IMPLODE,  # settings from general-purpose bits 1 and 2
-    8: Codec.DEFLATE,
-    9: Codec.DEFLATE64,
-    10: Codec.DCL_IMPLODE,
-    12: Codec.BZIP2,
-    14: Codec.LZMA,  # after peeling the ZIP LZMA header (see _open_codec_member)
-    20: Codec.ZSTD,  # APPNOTE 6.3.7's id, deprecated for 93
-    93: Codec.ZSTD,
-    95: Codec.XZ,
-    98: Codec.PPMD,  # after peeling the ZIP PPMd8 header
-}
-
-# Compressed size of an *empty* body per method, as ``zipfile`` writes one for a
-# directory ``ZipInfo`` given no data (the Java ``jar`` tool deflates every directory's
-# empty body: 2 bytes). ``tests/test_zip.py`` checks the table against ``zipfile``.
-# The sizes are those of a known, unencrypted method: an encrypted entry's body also
-# carries the cipher's framing (12 bytes for ZipCrypto, salt plus verifier plus auth
-# code for WinZip AES, under method 99), and DEFLATE64, zstd and PPMd have no 0-byte
-# empty frame, so a directory entry in either shape errs toward being reported. No
-# writer measured (zip, 7-Zip, zipfile) encrypts or compresses a directory's body.
-_ZIP_EMPTY_BODY_SIZES: dict[int, int] = {
-    0: 0,  # STORED
-    8: 2,  # DEFLATE
-    12: 14,  # bzip2
-    14: 19,  # LZMA
-}
 
 
 def _zip_directory_stores_data(entry: CentralEntry) -> bool:
@@ -428,18 +368,6 @@ _DOS_ATTRIBUTE_SYSTEMS: frozenset[CreateSystem] = frozenset(
         CreateSystem.VFAT,
     }
 )
-# Hosts whose stored creation time is a birth time. The same four as
-# _DOS_ATTRIBUTE_SYSTEMS today, kept apart on purpose: a host added there for its
-# attribute or separator rules is not a birth-time host until someone says so, since
-# its creation time would otherwise flow into ``created``.
-_ZIP_BIRTH_TIME_HOSTS: frozenset[CreateSystem] = frozenset(
-    {
-        CreateSystem.FAT,
-        CreateSystem.OS2_HPFS,
-        CreateSystem.WINDOWS_NTFS,
-        CreateSystem.VFAT,
-    }
-)
 _CREATE_SYSTEM_BY_VALUE: dict[int, CreateSystem] = {
     member.value: member for member in CreateSystem
 }
@@ -452,55 +380,6 @@ _BACKSLASH_SEPARATOR_HOSTS: frozenset[int] = frozenset(
 
 # Raised when a member read finds the reader's handle gone.
 _CLOSED_ARCHIVE_MESSAGE = "Attempt to use ZIP archive that was already closed"
-
-
-# A password candidate that passed the header check but then failed the member's own
-# checks; shared by the compressed and the STORED confirmation paths.
-_CANDIDATE_FAILED_MSG = (
-    "Password candidate failed integrity validation for this ZIP member"
-)
-
-
-class _CandidateFailures:
-    """What the candidates of one confirm run failed with, for the error raised when
-    none wins (``ZipReader._finish_password_attempt``).
-
-    ``ambiguous`` holds the one failure to report, ``limits`` the first decoder limit a
-    ZipCrypto candidate's decrypted codec settings tripped.
-    """
-
-    def __init__(self) -> None:
-        self.ambiguous: list[EncryptionError] = []
-        self.limits: list[ResourceLimitError] = []
-
-    def failed(self, cause: Exception | None) -> EncryptionError:
-        """The error that rejects one candidate whose data failed its checks."""
-        failure = EncryptionError(_CANDIDATE_FAILED_MSG)
-        if cause is not None:
-            failure.__cause__ = cause
-        if not self.ambiguous:
-            self.ambiguous.append(failure)
-        elif isinstance(cause, TruncatedError) and not isinstance(
-            self.ambiguous[0].__cause__, TruncatedError
-        ):
-            # Prefer a truncation any candidate met over the first failure, so the
-            # verdict does not follow key order. For a STORED member the length is
-            # the ciphertext's and settles it; for a compressed one the decoded
-            # length depends on the key, so this is a heuristic there.
-            self.ambiguous[0] = failure
-        return failure
-
-    def limit_failed(self, exc: ResourceLimitError) -> EncryptionError:
-        """The error that rejects a ZipCrypto candidate whose decrypted codec settings
-        are over a decoder limit: it may be a wrong key that passed the check byte."""
-        if not self.limits:
-            self.limits.append(exc)
-        failure = EncryptionError(
-            "Password candidate decrypted codec settings over a decoder limit for "
-            "this ZIP member"
-        )
-        failure.__cause__ = exc
-        return failure
 
 
 def _closed_archive_error() -> ArchiveyUsageError:
@@ -532,9 +411,6 @@ _LOCAL_HEADER_ERRORS: tuple[type[Exception], ...] = (
 # reads whole at open. Bounds the memory one open member stream holds, and what a
 # member that falls back to the general path reads twice.
 _SPECULATIVE_MAX = 64 * 1024
-#: WinZip AES: the real method sits in the 0x9901 extra field.
-_WINZIP_AES_METHOD = 99
-_METHOD_DEFLATE = 8
 #: The code each ``LocalHeaderContext.field`` reports under.
 _LOCAL_HEADER_CODES: dict[str, DiagnosticCode] = {
     "name": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
@@ -555,278 +431,9 @@ def _decode_with_fallback(data: bytes) -> str:
 
 _T = TypeVar("_T")
 
-# Methods whose decoder rejects random input (the confirm ladder's codec rung, for
-# ZipCrypto and WinZip AES alike): a wrong key dies inside the plaintext prefix, so
-# confirmation stops there rather than walk a large member to its CRC or HMAC. Derived
-# from REJECTING_CODECS, which the tests re-measure; STORED and PPMd are not in it and
-# walk to the CRC or HMAC. The compressed-input half of the budget needs no cap of its
-# own here: DEFLATE, Deflate64, LZMA and Zstandard are stream codecs, and bzip2
-# produces output after one block, whose compressed size its format bounds.
-_ZIP_REJECTING_METHODS = frozenset(
-    method for method, codec in _ZIP_METHOD_CODECS.items() if codec in REJECTING_CODECS
-)
-
-
-def _is_candidate_integrity_failure(
-    exc: BaseException, *, payload_complete: Callable[[], bool]
-) -> bool:
-    """Whether ``exc`` can be caused by a wrong key that passed the cheap check.
-
-    A wrong key decrypts to garbage, which the codec rejects or the CRC check at EOF
-    catches (``CorruptionError``). A decoder that runs out of garbage before the
-    declared size says ``TruncatedError`` too, so that counts when the member's whole
-    payload is in the file (``payload_complete()``, asked only then: it costs a seek);
-    otherwise the file really is short.
-    The local header is not encrypted, so a damaged one is never the key's doing: it
-    raises before decryption starts. Nor is a panic in archivey-speedups' ZipCrypto
-    kernel: every byte string is valid input to the cipher, so the panic is a kernel
-    bug, and it stays a ``CorruptionError`` that names the kernel.
-    """
-    if kernels.caused_by_panic(exc):
-        return False
-    # TruncatedError is a CorruptionError subclass, so it must be tested first.
-    if isinstance(exc, TruncatedError):
-        return payload_complete()
-    return isinstance(exc, CorruptionError)
-
-
-#: A lone ZipCrypto password passed the one-byte check, and the data then failed its
-#: integrity check. Either the password is wrong (one in 256 wrong ones pass that byte)
-#: or the member is damaged; nothing in the archive can tell the two apart.
-_UNCONFIRMED_PASSWORD_FAILURE = (
-    "The data failed its integrity check with this password; the password may be "
-    "wrong (ZipCrypto checks only one byte of it before decrypting), or the encrypted "
-    "member may be corrupt"
-)
-
-
-#: ZIP methods whose codec settings sit inside the member's data: the LZMA properties
-#: (method 14) and the PPMd order and memory (method 98). Under ZipCrypto they are
-#: encrypted, so a wrong password that passes the one-byte check decrypts them to
-#: garbage, and a garbage dictionary or memory size trips ``max_decoder_memory``.
-_ZIP_KEYED_SETTINGS_METHODS = frozenset({14, 98})
-
 # PPMd8 restore method 2 (freeze): 7-Zip says "Unsupported Method". 0 and 1 decode;
 # anything above 2 is a "Data Error".
 _ZIP_PPMD_RESTORE_UNSUPPORTED = 2
-
-_UNCONFIRMED_RESOURCE_LIMIT_NOTE = (
-    "Under ZipCrypto the password may be wrong: it checks only one byte of the "
-    "password before decrypting, and these codec settings are part of the encrypted "
-    "data, so a wrong password decrypts them to an arbitrary size."
-)
-
-
-def _unconfirmed_resource_limit(error: ResourceLimitError) -> ResourceLimitError:
-    """``error``, from codec settings an unconfirmed ZipCrypto key decrypted, with a note.
-
-    Still a ``ResourceLimitError``: when the size is real (the password was right), a
-    caller who raises ``DecoderLimits.max_decoder_memory`` gets a working read.
-    """
-    return ResourceLimitError(
-        f"{raw_message_of(error)} {_UNCONFIRMED_RESOURCE_LIMIT_NOTE}"
-    )
-
-
-@dataclass(frozen=True)
-class _ZipCipher:
-    """An encrypted member's scheme, and the method and codec its plaintext uses.
-
-    ZipCrypto (``is_aes`` False): a one-byte key check, no MAC, and a stage that seeks
-    only by decrypting again from the start. WinZip AES: a two-byte key check and an
-    HMAC over the whole ciphertext, which survives seeks.
-    """
-
-    stage: Callable[[bytes], BinaryIO]
-    method: int
-    codec: Codec
-    #: The CRC-32 a candidate's plaintext must match: the member's CRC-32 digest
-    #: (:func:`_member_crc_anchor`). ``None`` when the member has none, as for AE-2
-    #: (the HMAC is its check) and a directory whose CRC field is 0.
-    crc_anchor: int | None
-    is_aes: bool
-
-    @property
-    def keyed_settings(self) -> bool:
-        """Whether a wrong key can decrypt the codec settings to an arbitrary size."""
-        return not self.is_aes and self.method in _ZIP_KEYED_SETTINGS_METHODS
-
-
-def _password_confirm_plans(
-    cipher: _ZipCipher, size: int
-) -> tuple[PasswordConfirmPlan, bool, PasswordConfirmPlan | None]:
-    """How ``ZipReader._open_encrypted_confirmed`` tests each password candidate.
-
-    Returns ``(per_candidate, reads_to_hmac, full)`` for a member of plaintext
-    ``size``:
-
-    - ``per_candidate`` runs for every candidate. It reads at most the prefix budget
-      when the member fits in it (the CRC-32 decides) or its codec rejects garbage
-      (the codec decides). Otherwise it walks to the member's end, to the CRC-32 or,
-      for WinZip AES, to the HMAC, and ``full`` is then ``None``.
-    - ``reads_to_hmac`` says that a WinZip AES ``per_candidate`` plan reads to the
-      end of the data, where the HMAC is checked.
-    - ``full`` is the walk to the member's end: its CRC, or for WinZip AES the HMAC.
-      It runs for each candidate that passed ``per_candidate`` when several did,
-      since only the end can tell them apart. ``None`` when ``per_candidate``
-      already confirms, or the end has nothing to check.
-    """
-    crc_anchor = cipher.crc_anchor
-    codec_rejects = cipher.method in _ZIP_REJECTING_METHODS
-    # One substream, the member itself: its CRC is the anchor when the member fits
-    # the prefix, and codec rejection decides a larger one.
-    plan = plan_password_confirm(
-        [(size, crc_anchor)],
-        None,
-        budget=PASSWORD_CONFIRM_PREFIX_BYTES,
-        codec_rejects=codec_rejects,
-    )
-    # WinZip AES authenticates the whole ciphertext, so reading a member to its end
-    # confirms the password (an 80-bit HMAC) whether or not it has a CRC. Take that
-    # walk wherever a CRC walk would be taken: the member fits the budget, or its
-    # codec cannot reject a wrong key on its own.
-    reads_to_hmac = (
-        cipher.is_aes
-        and not plan.confirms
-        and (size <= PASSWORD_CONFIRM_PREFIX_BYTES or not codec_rejects)
-    )
-    if reads_to_hmac:
-        plan = PasswordConfirmPlan(
-            ((size, crc_anchor),),
-            None,
-            confirms=True,
-            bounded=size <= PASSWORD_CONFIRM_PREFIX_BYTES,
-        )
-    full_plan: PasswordConfirmPlan | None = None
-    if (
-        not plan.confirms
-        and size > PASSWORD_CONFIRM_PREFIX_BYTES
-        and (crc_anchor is not None or cipher.is_aes)
-    ):
-        full_plan = PasswordConfirmPlan(
-            ((size, crc_anchor),), None, confirms=True, bounded=False
-        )
-    return plan, reads_to_hmac, full_plan
-
-
-class _UnconfirmedZipCryptoStream(DelegatingStream):
-    """A ZipCrypto member opened with one password that only its check byte vouched for.
-
-    A wrong password shows up here as a CRC mismatch at the end of the member, or a
-    decoder error part way into a compressed one. Both would otherwise read as a
-    damaged archive, so they are reported the way the multi-password path reports the
-    same ambiguity: as an ``EncryptionError`` that names both causes. The inner stream
-    is the decoded member with its CRC verifier, so both arrive as ``ArchiveyError``
-    (see :func:`_is_candidate_integrity_failure`).
-
-    ``confirmed_after`` is where the multi-password path's confirm would have stopped
-    and accepted the password: :data:`PASSWORD_CONFIRM_PREFIX_BYTES` for a member
-    over that size whose codec rejects a wrong key, else ``None`` (only the CRC can
-    tell). Once reads from the start have decoded that far without an error, the
-    password is as confirmed as that path's, and a later failure raises as it is:
-    damage, as for an unencrypted member.
-    """
-
-    # Translates errors and changes no byte: the verification level looks through.
-    forwards_verification = True
-
-    def __init__(
-        self,
-        inner: BinaryIO,
-        *,
-        payload_complete: Callable[[], bool],
-        confirmed_after: int | None,
-    ) -> None:
-        self._payload_complete = payload_complete
-        self._confirmed_after = confirmed_after
-        self._pos = 0
-        # How far reads from the start have decoded with no gap: a seek forward may
-        # skip decoding (a seek index), so only bytes a read returned count.
-        self._decoded_from_start = 0
-        super().__init__(inner)
-
-    @override
-    def read(self, n: int = -1, /) -> bytes:
-        self._checkClosed()
-        need = self._to_confirm()
-        if not need or 0 <= n <= need:
-            return self._read_part(n)
-        # Decode up to the confirm point on its own, so a failure further on, in the
-        # same call, is known to come after it.
-        parts: list[bytes] = []
-        while need:
-            part = self._read_part(need)
-            if not part:
-                return b"".join(parts)
-            parts.append(part)
-            need = self._to_confirm()
-        taken = sum(len(part) for part in parts)
-        parts.append(self._read_part(n - taken if n >= 0 else -1))
-        return b"".join(parts)
-
-    def _read_part(self, n: int) -> bytes:
-        try:
-            data = super().read(n)
-        except Exception as exc:  # noqa: BLE001 - classified, then re-raised
-            self._reraise(exc)
-        self._advance(len(data))
-        return data
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        # Overridden too, so the zero-copy passthrough stays on and still translates.
-        self._checkClosed()
-        need = self._to_confirm()
-        view = memoryview(b).cast("B")
-        try:
-            # A short read up to the confirm point, for the reason ``read`` gives.
-            got = super().readinto(view[:need] if 0 < need < len(view) else view)
-        except Exception as exc:  # noqa: BLE001 - classified, then re-raised
-            self._reraise(exc)
-        self._advance(got)
-        return got
-
-    def _to_confirm(self) -> int:
-        """How many more bytes a read from here decodes before the confirm point; 0
-        when there is none, it is passed, or the read would not count."""
-        if self._confirmed_after is None or self._pos != self._decoded_from_start:
-            return 0
-        return max(0, self._confirmed_after - self._decoded_from_start)
-
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        # A seek of a compressed member decodes nothing until the next read, which the
-        # overrides above classify. The seek still raises for a ``SEEK_END`` (finding
-        # the size decodes to the end), a seek of a stored member (decryption), and a
-        # report the collector escalates.
-        self._checkClosed()
-        try:
-            self._pos = super().seek(offset, whence)
-        except Exception as exc:  # noqa: BLE001 - classified, then re-raised
-            self._reraise(exc)
-        return self._pos
-
-    def _advance(self, got: int) -> None:
-        if self._pos <= self._decoded_from_start:
-            self._decoded_from_start = max(self._decoded_from_start, self._pos + got)
-        self._pos += got
-
-    def _password_confirmed(self) -> bool:
-        return (
-            self._confirmed_after is not None
-            and self._decoded_from_start >= self._confirmed_after
-        )
-
-    def _digest_intact(self) -> bool | None:
-        # The password watch above asks after a seek whether the CRC can still run.
-        return ask_digest_intact(self._inner)
-
-    def _reraise(self, exc: Exception) -> NoReturn:
-        if not self._password_confirmed() and _is_candidate_integrity_failure(
-            exc, payload_complete=self._payload_complete
-        ):
-            raise unverified_data_error(_UNCONFIRMED_PASSWORD_FAILURE) from exc
-        raise exc
 
 
 class _ClosesPayload(DelegatingStream):
@@ -871,379 +478,6 @@ class _ClosesPayload(DelegatingStream):
             payload = getattr(self, "_payload", None)
             if payload is not None:
                 payload.close()
-
-
-def _zip_timestamps(
-    entry: CentralEntry, member_name: str, fields: Sequence[ExtraField]
-) -> tuple[
-    datetime | None,
-    datetime | None,
-    datetime | None,
-    datetime | None,
-    list[TimestampIssue],
-    tuple[int, ...],
-]:
-    """Return ``(modified, accessed, ntfs_ctime, ut_ctime, issues, used_tags)`` for a
-    member, ``used_tags`` being the extra fields a time the member keeps came from:
-    a field whose every time a higher layer replaced is not among them.
-
-    Sources, lowest to highest precedence (each layer overrides only the times it
-    actually carries):
-
-    1. The DOS ``date_time``: a 2-second-granularity local wall-clock modification time
-       (naive ``datetime``; ``None`` for the "no timestamp" sentinel year 1980).
-    2. An NTFS extra field (0x000A): three 64-bit FILETIMEs (modification, access,
-       creation) in 100 ns UTC ticks since 1601; zero means "not set". Written by
-       Windows tools (e.g. 7-Zip).
-    3. A PKWARE Unix (0x000D) or Info-ZIP old Unix (0x5855) extra field: access then
-       modification time, each a 32-bit Unix time in UTC, then (local header only)
-       the owner ids. macOS ditto and Archive Utility write only 0x5855. As unzip 6.00
-       reads it (measured, dev-docs/formats/zip.md §6 Decisions), it is ignored in a blob that
-       holds an Extended Timestamp, or after an Info-ZIP Unix type 2 or new Unix field
-       (0x7855, 0x7875), the rule ``_zip_owner`` applies to its ids; of several, the
-       last one long enough for both times counts.
-    4. An Extended Timestamp extra field (0x5455): real Unix timestamps, its flags byte
-       signaling which of modification/access/"creation" follow (in that order), each a
-       signed 32-bit Unix time interpreted as UTC. The central directory typically
-       carries only the modification time even when the flags advertise more.
-
-    The two "creation" times come back raw, apart from each other: ``ntfs_ctime``
-    from the NTFS field and ``ut_ctime`` from the Extended Timestamp's third time.
-    Whether either is a birth time depends on the writer, not the field, so the caller
-    decides (``_zip_created``).
-
-    ``member_name`` names the member in the issue messages; ``fields`` is
-    ``entry.extra`` split (``split_extra_fields``).
-    """
-    issues: list[TimestampIssue] = []
-    date_time = entry.date_time
-    if date_time == (1980, 0, 0, 0, 0, 0):
-        modified: datetime | None = None
-    else:
-        try:
-            modified = datetime(*date_time)
-        except ValueError:
-            issues.append(
-                TimestampIssue(
-                    field="mtime",
-                    source="dos",
-                    value_repr=repr(date_time),
-                    message=(
-                        f"Invalid ZIP date_time for {quoted(member_name)}: "
-                        f"{date_time!r}"
-                    ),
-                )
-            )
-            modified = None
-    accessed: datetime | None = None
-    ntfs_ctime: datetime | None = None
-    ut_ctime: datetime | None = None
-
-    # One scan collecting the timestamp extra fields, applied afterwards in precedence
-    # order (NTFS, then Unix, then Extended Timestamp) regardless of their order in the
-    # blob. Empty extra is the common case (zipfile.writestr / many tools) — skip it.
-    ntfs_field: bytes | None = None
-    ut_field: bytes | None = None
-    unix_field: ExtraField | None = None
-    newer_unix = False
-    # The extra field each time came from, None for the DOS stamp or no time.
-    modified_from: int | None = None
-    accessed_from: int | None = None
-    if not fields:
-        return modified, accessed, ntfs_ctime, ut_ctime, issues, ()
-    # A cut-short field is read for what it carries: the NTFS and UT walks below
-    # check every read against the field's actual length.
-    for field in fields:
-        tag = field.tag
-        if tag == _ZIP_EXTRA_NTFS and ntfs_field is None:
-            ntfs_field = field.data
-        elif tag == _ZIP_EXTRA_EXTENDED_TIMESTAMP and field.data and ut_field is None:
-            ut_field = field.data
-        elif tag in (_OWNER_TAG_INFOZIP_NEW_UNIX, _OWNER_TAG_INFOZIP_UNIX2):
-            newer_unix = True
-        elif (
-            tag in (_OWNER_TAG_PKWARE_UNIX, _OWNER_TAG_INFOZIP_OLD_UNIX)
-            and len(field.data) >= _UNIX_TIMES_LEN
-            and not newer_unix
-        ):
-            unix_field = field
-
-    if ntfs_field is not None:
-        # Layout: 4 reserved bytes, then (tag, size) attributes; tag 1 carries the three
-        # FILETIMEs. Malformed/short fields are skipped rather than failing the listing.
-        cursor = 4
-        while cursor + 4 <= len(ntfs_field):
-            attr_tag, attr_size = struct.unpack_from("<HH", ntfs_field, cursor)
-            cursor += 4
-            if (
-                attr_tag == 0x0001
-                and attr_size >= 24
-                and cursor + 24 <= len(ntfs_field)
-            ):
-                mtime, atime, ctime = struct.unpack_from("<QQQ", ntfs_field, cursor)
-                for value, field_name in (
-                    (mtime, "mtime"),
-                    (atime, "atime"),
-                    (ctime, "ctime"),
-                ):
-                    dt, issue = filetime_to_datetime(
-                        value, member_name, field=field_name
-                    )
-                    if issue is not None:
-                        issues.append(issue)
-                    if dt is None:
-                        continue
-                    if field_name == "mtime":
-                        modified, modified_from = dt, _ZIP_EXTRA_NTFS
-                    elif field_name == "atime":
-                        accessed, accessed_from = dt, _ZIP_EXTRA_NTFS
-                    else:
-                        ntfs_ctime = dt
-                break
-            cursor += attr_size
-
-    if unix_field is not None and ut_field is None:
-        # Signed, as the Extended Timestamp's times are read below.
-        atime, mtime = struct.unpack_from("<ii", unix_field.data)
-        accessed = unix32_to_datetime(atime)
-        modified = unix32_to_datetime(mtime)
-        accessed_from = modified_from = unix_field.tag
-
-    if ut_field is not None:
-        flags = ut_field[0]
-        cursor = 1
-        for bit in (0x01, 0x02, 0x04):
-            if flags & bit and cursor + 4 <= len(ut_field):
-                ts = int.from_bytes(
-                    ut_field[cursor : cursor + 4], "little", signed=True
-                )
-                cursor += 4
-                # A signed 32-bit field: a pre-1970 date is legitimate, and every
-                # value it can hold is a valid datetime on every platform.
-                when = unix32_to_datetime(ts)
-                if bit == 0x01:
-                    modified, modified_from = when, _ZIP_EXTRA_EXTENDED_TIMESTAMP
-                elif bit == 0x02:
-                    accessed, accessed_from = when, _ZIP_EXTRA_EXTENDED_TIMESTAMP
-                else:
-                    ut_ctime = when
-
-    # A field counts as read only for a time it still gives once every layer has run;
-    # the creation slot takes the Extended Timestamp's time over the NTFS one
-    # (``_zip_created``).
-    creation_from = (
-        _ZIP_EXTRA_EXTENDED_TIMESTAMP
-        if ut_ctime is not None
-        else _ZIP_EXTRA_NTFS
-        if ntfs_ctime is not None
-        else None
-    )
-    used: tuple[int, ...] = ()
-    for tag in (modified_from, accessed_from, creation_from):
-        if tag is not None and tag not in used:
-            used += (tag,)
-    return modified, accessed, ntfs_ctime, ut_ctime, issues, used
-
-
-# Extra fields that record a Unix owner: Info-ZIP's "new Unix" field (variable-width
-# ids), its "Unix type 2" (16-bit ids), PKWARE's Unix field and Info-ZIP's old "Unix"
-# field (both 16-bit ids after two times, the same layout). ``_zip_owner`` reads them
-# as unzip 6.00 does.
-_OWNER_TAG_INFOZIP_NEW_UNIX = 0x7875
-_OWNER_TAG_INFOZIP_UNIX2 = 0x7855
-_OWNER_TAG_PKWARE_UNIX = 0x000D
-_OWNER_TAG_INFOZIP_OLD_UNIX = 0x5855
-# The id widths unzip reads from the new Unix field; Info-ZIP writes 4 bytes.
-_NEW_UNIX_ID_SIZES = frozenset((2, 4, 8))
-# The two times every PKWARE or old Info-ZIP Unix field starts with; the ids follow.
-_UNIX_TIMES_LEN = 8
-
-
-class _ZipOwner(NamedTuple):
-    """What a member's owner extra fields give.
-
-    ``ids`` is ``(uid, gid)``, or ``None``; ``tag`` is the field they came from.
-    ``fault`` is ``(tag, reason)`` when there are no ids because a field was damaged;
-    the reader drops it and reports that.
-    """
-
-    ids: tuple[int, int] | None
-    fault: tuple[int, str] | None = None
-    tag: int | None = None
-
-
-_NO_OWNER = _ZipOwner(None)
-
-
-def _zip_owner(fields: Sequence[ExtraField]) -> _ZipOwner:
-    """The owner ids an extra field's ``fields`` record, read as unzip 6.00 reads them.
-
-    The fields are read in blob order (measured with ``unzip -X`` as root, see
-    dev-docs/formats/zip.md §6):
-
-    - A ``0x7875`` or ``0x7855`` decides the owner afresh, readable or not: the ids are
-      its own, or none. A ``0x7855`` after a ``0x7875`` is ignored.
-    - A PKWARE or old Info-ZIP field is ignored after either of them. Otherwise one
-      that holds ids replaces the earlier ids, and one that does not changes nothing.
-
-    Not damage, so not reported: a field holding only what its central directory copy
-    holds (an empty ``0x7855``, a PKWARE or old Info-ZIP field with its two times only;
-    those hold their ids in local headers only, which listing does not read), and a
-    ``0x7875`` of a version other than 1. Either still decides as above. No ZIP field
-    records the owner's names.
-    """
-    if not fields:
-        return _NO_OWNER
-    ids: tuple[int, int] | None = None
-    ids_tag: int | None = None
-    fault: tuple[int, str] | None = None
-    # 0: no newer field seen; 1: a 0x7855; 2: a 0x7875.
-    newer = 0
-    # Once a 0x7875 is seen the last one decides, so its owner is the answer as is.
-    newest: _ZipOwner | None = None
-    for field in fields:
-        tag = field.tag
-        data = field.data
-        if tag == _OWNER_TAG_INFOZIP_NEW_UNIX:
-            newer = 2
-            newest = (
-                _cached_new_unix_owner(data, field.complete)
-                if len(data) <= _NEW_UNIX_CACHED_LEN
-                else _new_unix_owner(data, field.complete)
-            )
-        elif tag == _OWNER_TAG_INFOZIP_UNIX2:
-            if newer == 2:
-                continue
-            newer = 1
-            ids = None
-            if not field.complete:
-                fault = (tag, "cut_short")
-            elif len(data) == 4:
-                ids, fault, ids_tag = struct.unpack_from("<HH", data), None, tag
-            else:
-                fault = (tag, "wrong_size") if data else None
-        elif tag in (_OWNER_TAG_PKWARE_UNIX, _OWNER_TAG_INFOZIP_OLD_UNIX):
-            if newer:
-                continue
-            if field.complete and len(data) >= _UNIX_TIMES_LEN + 4:
-                ids, fault = struct.unpack_from("<HH", data, _UNIX_TIMES_LEN), None
-                ids_tag = tag
-            elif ids is None and (not field.complete or len(data) != _UNIX_TIMES_LEN):
-                fault = (tag, "cut_short" if not field.complete else "too_short")
-    if newest is not None:
-        return newest
-    if ids is not None:
-        return _ZipOwner((ids[0], ids[1]), tag=ids_tag)
-    return _NO_OWNER if fault is None else _ZipOwner(None, fault)
-
-
-def _new_unix_owner(data: bytes, complete: bool) -> _ZipOwner:
-    """The ids in an Info-ZIP new Unix field (``0x7875``) holding ``data``.
-
-    Layout: version (1), uid size, uid, gid size, gid, each id little-endian.
-    """
-    tag = _OWNER_TAG_INFOZIP_NEW_UNIX
-    if not complete:
-        return _ZipOwner(None, (tag, "cut_short"))
-    if not data:
-        return _ZipOwner(None, (tag, "too_short"))
-    if data[0] != 1:
-        return _NO_OWNER
-    if len(data) < 3:
-        return _ZipOwner(None, (tag, "too_short"))
-    uid_size = data[1]
-    gid_at = 2 + uid_size
-    if gid_at >= len(data):
-        return _ZipOwner(None, (tag, "too_short"))
-    gid_size = data[gid_at]
-    end = gid_at + 1 + gid_size
-    if end > len(data):
-        return _ZipOwner(None, (tag, "too_short"))
-    if uid_size not in _NEW_UNIX_ID_SIZES or gid_size not in _NEW_UNIX_ID_SIZES:
-        return _ZipOwner(None, (tag, "id_size"))
-    uid = int.from_bytes(data[2:gid_at], "little")
-    gid = int.from_bytes(data[gid_at + 1 : end], "little")
-    return _ZipOwner((uid, gid), tag=tag)
-
-
-# The members of one archive mostly share an owner, so mostly share the field's bytes.
-# Only fields a writer could produce are cached (19 bytes at most: version, two sizes,
-# two 8-byte ids): hashing a long hostile field costs more than parsing it, and the
-# cache would keep its bytes for the life of the process.
-_NEW_UNIX_CACHED_LEN = 19
-_cached_new_unix_owner = lru_cache(maxsize=64)(_new_unix_owner)
-
-
-# Fields that are part of the ZIP structure rather than a record about the member: the
-# ZIP64 sizes (applied by the parser), WinZip AES and PKWARE Strong Encryption. They
-# never appear among the unparsed fields.
-_STRUCTURAL_EXTRA_TAGS = frozenset(
-    (_ZIP_EXTRA_ZIP64, _ZIP_EXTRA_WINZIP_AES, _ZIP_EXTRA_STRONG_ENCRYPTION)
-)
-
-
-def _unparsed_extra_fields(
-    fields: Sequence[ExtraField], used_tags: Collection[int]
-) -> dict[int, bytes] | None:
-    """The central extra fields archivey took nothing from, by tag, or ``None``.
-
-    ``used_tags`` names the fields a value was taken from. A field archivey knows
-    but took nothing from (malformed, or a Unicode Path field about another name) is
-    unparsed too, so a caller can see what was ignored. Of several fields with one
-    tag, the first is kept; a tag any copy of which was used is left out.
-    """
-    unparsed: dict[int, bytes] | None = None
-    for field in fields:
-        tag = field.tag
-        if tag in _STRUCTURAL_EXTRA_TAGS or tag in used_tags:
-            continue
-        if unparsed is None:
-            unparsed = {tag: field.data}
-        else:
-            unparsed.setdefault(tag, field.data)
-    return unparsed
-
-
-def _zip_created(
-    create_system: CreateSystem,
-    ntfs_ctime: datetime | None,
-    ut_ctime: datetime | None,
-) -> tuple[datetime | None, datetime | None]:
-    """Split a member's stored creation time into ``(created, ctime)``.
-
-    The writer's host decides what the time means, not the field that carries it: on
-    Linux and macOS, 7-Zip and p7zip fill the NTFS creation FILETIME from st_ctime and
-    libarchive fills the Extended Timestamp's third time from it; on Windows the same
-    writers store the birth time. A FAT, OS/2, NTFS or VFAT host stores a birth time.
-    Any other host, unknown included, has its time reported as ``ctime``
-    and ``created`` left None, as RAR does for an unknown ``host_os``. Measured per writer
-    and OS in dev-docs/investigations/writer-timestamp-slots.md.
-
-    One measured writer loses a birth time this way: libarchive on Windows stamps host
-    3 but stores the birth time. It lands in ``ctime``, so ``created`` can
-    miss a birth time but never holds st_ctime.
-
-    The Extended Timestamp wins when both are present, the same precedence
-    ``_zip_timestamps`` gives it for the other times.
-    """
-    stored = ut_ctime if ut_ctime is not None else ntfs_ctime
-    if stored is None:
-        return None, None
-    if create_system in _ZIP_BIRTH_TIME_HOSTS:
-        return stored, None
-    return None, stored
-
-
-def _zip_timestamp_field(create_system: CreateSystem, slot: str) -> str:
-    """The ``ArchiveMember`` field a stored time slot would have filled.
-
-    The creation slot is ``created`` or ``ctime`` by host, as in :func:`_zip_created`.
-    That field may still hold a value from a lower-precedence layer, such as the DOS
-    stamp under a bad NTFS modification time.
-    """
-    if slot == "ctime":
-        return "created" if create_system in _ZIP_BIRTH_TIME_HOSTS else "ctime"
-    return {"mtime": "modified", "atime": "accessed"}[slot]
 
 
 @dataclass(slots=True)
@@ -1345,147 +579,10 @@ def _wrapped_size(entry: CentralEntry) -> tuple[int | None, _UnknownSize | None]
     return stored, None
 
 
-def _local_crc_stands_in(
-    central: CentralEntry, local_flags: int, local_crc: int
-) -> bool:
-    """Whether a local header's CRC-32 replaces its directory entry's 0.
-
-    The directory stores 0 over some data and the local header a non-zero value that
-    no data descriptor defers (bit 3 clear). 0 is the CRC-32 of no data, so an empty
-    member's 0 needs nothing, and a listing reads no local header for one. unzip checks
-    the data against the local value and archivey does too, reporting
-    ``MEMBER_LOCAL_CRC_USED``. Adobe AIR's packager writes ``META-INF/AIR/hash``
-    this way: it fills the local header after the directory entry was made.
-    """
-    return (
-        central.crc == 0
-        and central.file_size > 0
-        and local_crc != 0
-        and not local_flags & _ZIP_MASK_USE_DATA_DESCRIPTOR
-    )
-
-
 def _stored_text(name: bytes) -> str:
     """Stored name bytes as message text: UTF-8, with any other byte kept as a lone
     surrogate for the message's own escaping to show."""
     return name.decode("utf-8", "surrogateescape")
-
-
-def _local_header_confirms(
-    header: LocalHeader | _ZipLocator, loc: _ZipLocator | CentralEntry
-) -> bool:
-    """Whether the local ``header`` holds ``loc``'s name, method, CRC-32 and sizes, as
-    stored: a header with bit 3 on either side may store zeros for the last three, and a
-    ZIP64 one ``0xFFFFFFFF`` for a size (:meth:`ZipReader._shifted_local_header`; a
-    read from a pipe checks the local header it walked against the directory entry the
-    same way)."""
-    if header.name != loc.name or header.method != loc.method:
-        return False
-    deferred = bool((header.flags | loc.flags) & _ZIP_MASK_USE_DATA_DESCRIPTOR)
-    if header.crc != loc.crc and not (deferred and header.crc == 0):
-        return False
-    for local_size, central_size in (
-        (header.compressed_size, loc.compressed_size),
-        (header.file_size, loc.file_size),
-    ):
-        if local_size not in (central_size & 0xFFFFFFFF, 0xFFFFFFFF) and not (
-            deferred and local_size == 0
-        ):
-            return False
-    return True
-
-
-def _shifted_bound(bounds: _DataBounds, listed: int, index: int, end: EndRecord) -> int:
-    """Where the data of the entry at directory position ``index`` must end when it is
-    read from its stored offset, ``listed`` less ``end.base``: before the next stored
-    offset above it, or the directory (``ZipReader._shifted_local_header``)."""
-    return min(bounds.end_after(listed, index) - end.base, end.cd_start)
-
-
-def _bound_offset(offset: int) -> int:
-    """``offset`` clamped into a signed 64-bit range that keeps its order.
-
-    A local-header offset past ``MAX_DATA_OFFSET`` or below 0 is refused when its
-    member opens; as a bound for its neighbours only its order matters, and
-    ``MAX_DATA_OFFSET`` is the largest value the array holds. A negative offset keeps
-    its value: a member the directory puts before the file's start may still sit at
-    its stored offset (``ZipReader._shifted_local_header``), whose bound is the next
-    offset above this one, less ``EndRecord.base``.
-    """
-    return min(max(offset, -MAX_DATA_OFFSET), MAX_DATA_OFFSET)
-
-
-@dataclass(frozen=True, slots=True)
-class _PastDamage:
-    """The members a walk over the local headers found past a damaged directory
-    (``ZipReader._past_damage``)."""
-
-    walked: _WalkedMembers
-    #: The directory's offsets, then those of the members past the damage.
-    offsets: array[int]
-    #: The overlap guard's offsets, one per member as ``offsets`` is: -1, which bounds
-    #: nothing, for a directory entry that points at no local header.
-    bounds: array[int]
-    #: Each member past the damage's position in ``walked``.
-    positions: list[int]
-    #: The id of the member whose data the walk could not get past, if listed.
-    cut: int | None
-
-
-class _DataBounds:
-    """Where each member's data must end, for the overlap guard.
-
-    The next local header above the member's own, or the central directory for the
-    last one. stdlib sets the same bound as ``ZipInfo._end_offset``. Two entries over
-    one local header: the first in directory order reads and each later one is an
-    overlap, because many directory entries over one local header is the
-    overlapping-entry amplification shape (DR-9a). stdlib warns and reads both from
-    3.12.10, 3.13.3 and 3.14.
-
-    A walk that stops early at ``max_members`` gives the offsets of the entries before
-    the stop. Every walk stops at the same entry, so those are every member ever handed
-    out; no member past the stop opens. The bound only loosens for a listed member
-    whose next header is past the stop: its data may then run over entries that never
-    open, so no byte still reads as two members' data. A walk that stops at damage
-    gives those offsets and then the ones the local headers hold past it
-    (``ZipReader._past_damage``), one per member that listing hands out, but -1 for a
-    directory entry that points at no local header: it reads nothing, and bounds
-    nothing. The index pass stops at the entry the listing stops at, so the two
-    give the same bounds.
-    """
-
-    __slots__ = ("_cd_start", "_first_at", "_sorted")
-
-    def __init__(self, offsets: array[int], *, cd_start: int) -> None:
-        self._sorted = array("q", sorted(offsets))
-        self._cd_start = cd_start
-        ordered = self._sorted
-        shared = {
-            ordered[i] for i in range(1, len(ordered)) if ordered[i] == ordered[i - 1]
-        }
-        # For each shared offset, the first entry over it: the one that reads.
-        self._first_at: dict[int, int] = {}
-        if shared:
-            for index, offset in enumerate(offsets):
-                if offset in shared:
-                    self._first_at.setdefault(offset, index)
-
-    def end_for(self, loc: _ZipLocator) -> int:
-        """The offset ``loc``'s data must not run past: the next local header above
-        its own, or the directory. A later entry over an earlier entry's header gets
-        that header's own offset, so any data it has overlaps."""
-        return self.end_after(loc.header_offset, loc.index)
-
-    def end_after(self, header_offset: int, index: int) -> int:
-        """:meth:`end_for` for the entry at directory position ``index`` whose local
-        header the directory puts at ``header_offset``."""
-        offset = _bound_offset(header_offset)
-        first = self._first_at.get(offset)
-        if first is not None and first != index:
-            return offset
-        ordered = self._sorted
-        above = bisect_right(ordered, offset)
-        return ordered[above] if above < len(ordered) else self._cd_start
 
 
 def _max_members_error(
@@ -1614,82 +711,81 @@ def _reparse_fallback_type(
     return MemberType.DIRECTORY if stored_as_directory else MemberType.FILE
 
 
-class _WalkedMembers:
-    """What the walk over the local headers found (``ZipReader._walk_past_members``).
+def _member_typing(
+    external_attr: int,
+    full_mode: int,
+    is_unix: bool,
+    create_system: CreateSystem,
+    name: str,
+    file_size: int,
+) -> tuple[MemberType, bool, MemberType | None, SpecialFileType | None, bool]:
+    """The type of a member whose entry stores ``external_attr`` (``full_mode`` its
+    high word) and the decoded ``name``, from a host ``create_system``
+    (``ZipReader._to_member`` step 1).
 
-    For a ZIP with no end record, the members it found are listed from their local
-    headers and then ``error`` is raised, as a read from a pipe lists and raises
-    (``ZipReader._iter_walked``). Kept in arrays, a few bytes a member, since the
-    walk may meet up to ``max_members`` of them.
+    Returns ``(type, stored_as_directory, reparse_fallback, special,
+    directory_by_attribute)``:
+
+    - ``stored_as_directory``: the name ends in a separator
+      (:func:`_stored_as_directory`).
+    - ``reparse_fallback``: for a Windows reparse point, the type it falls back to
+      when its data holds no link buffer; ``None`` for any other member.
+    - ``special``: the device, FIFO or socket type a Unix mode stored, if any.
+    - ``directory_by_attribute``: a directory by its attributes whose name lacks the
+      final "/".
+
+    A plain tuple, called positionally: this runs once per member on the listing hot
+    path.
     """
+    stored_as_directory = _stored_as_directory(name, create_system)
 
-    __slots__ = (
-        "after",
-        "compressed_sizes",
-        "crcs",
-        "cut",
-        "error",
-        "file_sizes",
-        "members_end",
-        "offsets",
+    # A Windows reparse point (symlink or junction) is marked by a DOS attribute
+    # bit in the low word, and 7-Zip's `-snl` is the only common writer that sets
+    # it. Checked before the directory marker: a directory reparse point carries
+    # both and is a link, not a directory — its trailing "/" is then dropped by
+    # normalize_member_name, which is how 7z already presents the same member.
+    # The type is provisional: the data decides, in `_apply_reparse_data`, whether
+    # the entry really holds a link buffer, and a member that does not goes back to
+    # `reparse_fallback`.
+    reparse_fallback = (
+        _reparse_fallback_type(
+            external_attr, create_system, stored_as_directory=stored_as_directory
+        )
+        if external_attr & FILE_ATTRIBUTE_REPARSE_POINT
+        else None
     )
+    is_reparse_point = reparse_fallback is not None
 
-    def __init__(self) -> None:
-        #: Each member's local header offset, in file order.
-        self.offsets: array[int] = array("q")
-        #: A bit-3 member's CRC and sizes, from its data descriptor; 0 for any other.
-        self.crcs: array[int] = array("L")
-        #: Unsigned, both: an 8-byte descriptor's sizes are whatever it states, up to
-        #: 2**64 - 1, and a read checks the data against them.
-        self.compressed_sizes: array[int] = array("Q")
-        self.file_sizes: array[int] = array("Q")
-        #: Where the last member the walk passed whole ends.
-        self.members_end = 0
-        #: Where that is, for a message: "after member #n".
-        self.after = ""
-        #: The member whose data or descriptor the walk could not get past: listed
-        #: last, and its read raises ``error``.
-        self.cut: int | None = None
-        #: Why the walk stopped short of the directory; ``None`` when it reached
-        #: bytes that are no local header.
-        self.error: ArchiveyError | None = None
-
-    def add(self, offset: int, descriptor: DataDescriptor | None) -> None:
-        self.offsets.append(_bound_offset(offset))
-        if descriptor is None:
-            self.crcs.append(0)
-            self.compressed_sizes.append(0)
-            self.file_sizes.append(0)
-        else:
-            self.crcs.append(descriptor.crc)
-            self.compressed_sizes.append(descriptor.compressed_size)
-            self.file_sizes.append(descriptor.file_size)
-
-
-def _central_from_local(entry: LocalEntry) -> CentralEntry:
-    """A central-entry view of what ``entry``'s local header says.
-
-    The fields only the directory holds are zero: no host, no attributes, no comment.
-    It feeds the name and time decoders, which read the same fields from either."""
-    header = entry.header
-    return CentralEntry(
-        index=entry.index,
-        version_made_by=0,
-        version_needed=header.version_needed,
-        flags=header.flags,
-        method=header.method,
-        dos_time=header.dos_time,
-        dos_date=header.dos_date,
-        crc=header.crc,
-        compressed_size=header.compressed_size,
-        file_size=header.file_size,
-        header_offset=entry.offset,
-        disk_start=0,
-        internal_attr=0,
-        external_attr=0,
-        name=header.name,
-        extra=header.extra,
-        comment=b"",
+    special = special_file_type(full_mode) if is_unix else None
+    if is_reparse_point:
+        member_type = MemberType.SYMLINK
+    elif stored_as_directory:
+        member_type = MemberType.DIRECTORY
+    elif is_unix and stat.S_ISLNK(full_mode):
+        member_type = MemberType.SYMLINK
+    elif special is not None and file_size == 0:
+        # A device, FIFO or socket with no data. unzip writes these as empty regular
+        # files, but every format types them OTHER, so extraction refuses them
+        # everywhere. With data the entry is a FILE: ``zip -FI`` stores a named
+        # pipe's content under the pipe's FIFO mode, and every extractor writes the
+        # bytes (DR-25). ``extra["special_file_type"]`` keeps the stored type.
+        member_type = MemberType.OTHER
+    else:
+        member_type = MemberType.FILE
+    # A directory by its attributes whose name lacks the final "/": a directory,
+    # as 7-Zip and libarchive extract it, even over data (APPNOTE 4.3.8 gives a
+    # directory none; the listing reports the bytes, as for a "d/" entry's).
+    directory_by_attribute = member_type is MemberType.FILE and _marked_directory(
+        external_attr, full_mode, create_system
+    )
+    if directory_by_attribute:
+        member_type = MemberType.DIRECTORY
+    return (
+        member_type,
+        stored_as_directory,
+        reparse_fallback,
+        special,
+        directory_by_attribute,
     )
 
 
@@ -2308,9 +1404,8 @@ class ZipReader(BaseArchiveReader):
     ) -> Iterator[ArchiveMember]:
         """The members of a directory in another order than the data, in data order:
         ``order`` holds each one's directory slot, and ``build(member_id, slot)``
-        builds it. Each is marked current or not before it is listed, and the names
-        an earlier member has are reported once all are listed, both in the
-        directory's order.
+        builds it. Each is marked current or not, in the directory's order, before it
+        is listed.
 
         Of two members with one name, the one the directory lists last is current,
         as unzip writes it and as a read from a pipe decides once the directory
@@ -2318,8 +1413,9 @@ class ZipReader(BaseArchiveReader):
         order (``_past_damage``). Marked before any is listed, so a streaming pass,
         and extraction, never take a copy the directory supersedes for the current
         one; a lookup by name returns the current copy. ``MEMBER_NAME_DUPLICATE``
-        names the copy the directory lists later, so it waits for the whole listing
-        (``_emit_name_duplicates``), as from a pipe.
+        pairs the copies in listing order, as every listing does
+        (``_earlier_same_name``): the directory decides only which copy is
+        current.
 
         The names come from a first, muted build of every member, which reports
         nothing and keeps nothing but the names; each member is then built again
@@ -2343,7 +1439,6 @@ class ZipReader(BaseArchiveReader):
         last: dict[str, int] = {}
         for member_id in sorted(range(len(names)), key=order.__getitem__):
             last[names[member_id]] = member_id
-        self._NAMES_FINAL_AT_REGISTRATION = False
         members: list[ArchiveMember] = []
         for member_id, slot in enumerate(order):
             try:
@@ -2355,6 +1450,7 @@ class ZipReader(BaseArchiveReader):
                 raise
             if member_id < len(names) and last[names[member_id]] != member_id:
                 member.is_current = False
+                member._superseded_by_name = True
             members.append(member)
             try:
                 yield member
@@ -2363,7 +1459,6 @@ class ZipReader(BaseArchiveReader):
                 # member was listed: it and the members after it are not kept.
                 self._keep_current_in(members[:member_id], names, last)
                 raise
-        self._emit_name_duplicates(sorted(self._listed, key=_directory_position))
 
     @staticmethod
     def _keep_current_in(
@@ -2379,11 +1474,13 @@ class ZipReader(BaseArchiveReader):
             if name is None or last[name] < len(kept):
                 continue
             member.is_current = False
+            member._superseded_by_name = True
             held = orphans.get(name)
             if held is None or _directory_position(member) > _directory_position(held):
                 orphans[name] = member
         for member in orphans.values():
             member.is_current = True
+            member._superseded_by_name = False
 
     def _charge_held_directory(self, held: int) -> None:
         """Stop holding directory entries: their text passed ``max_metadata_bytes``.
@@ -2983,49 +2080,21 @@ class ZipReader(BaseArchiveReader):
         decoded_name = self._decode_member_name(entry, fields)
         name_source = decoded_name.text
         raw_name = decoded_name.raw_name
-        stored_as_directory = _stored_as_directory(name_source, create_system)
-
-        # A Windows reparse point (symlink or junction) is marked by a DOS attribute
-        # bit in the low word, and 7-Zip's `-snl` is the only common writer that sets
-        # it. Checked before the directory marker: a directory reparse point carries
-        # both and is a link, not a directory — its trailing "/" is then dropped by
-        # normalize_member_name, which is how 7z already presents the same member.
-        # The type is provisional: the data decides, in `_apply_reparse_data`, whether
-        # the entry really holds a link buffer, and a member that does not goes back to
-        # `reparse_fallback`.
-        reparse_fallback = (
-            _reparse_fallback_type(
-                external_attr, create_system, stored_as_directory=stored_as_directory
-            )
-            if external_attr & FILE_ATTRIBUTE_REPARSE_POINT
-            else None
+        (
+            member_type,
+            stored_as_directory,
+            reparse_fallback,
+            special,
+            directory_by_attribute,
+        ) = _member_typing(
+            external_attr,
+            full_mode,
+            is_unix,
+            create_system,
+            name_source,
+            entry.file_size,
         )
         is_reparse_point = reparse_fallback is not None
-
-        special = special_file_type(full_mode) if is_unix else None
-        if is_reparse_point:
-            member_type = MemberType.SYMLINK
-        elif stored_as_directory:
-            member_type = MemberType.DIRECTORY
-        elif is_unix and stat.S_ISLNK(full_mode):
-            member_type = MemberType.SYMLINK
-        elif special is not None and entry.file_size == 0:
-            # A device, FIFO or socket with no data. unzip writes these as empty regular
-            # files, but every format types them OTHER, so extraction refuses them
-            # everywhere. With data the entry is a FILE: ``zip -FI`` stores a named
-            # pipe's content under the pipe's FIFO mode, and every extractor writes the
-            # bytes (DR-25). ``extra["special_file_type"]`` keeps the stored type.
-            member_type = MemberType.OTHER
-        else:
-            member_type = MemberType.FILE
-        # A directory by its attributes whose name lacks the final "/": a directory,
-        # as 7-Zip and libarchive extract it, even over data (APPNOTE 4.3.8 gives a
-        # directory none; the bytes are reported below, as for a "d/" entry's).
-        directory_by_attribute = member_type is MemberType.FILE and _marked_directory(
-            external_attr, full_mode, create_system
-        )
-        if directory_by_attribute:
-            member_type = MemberType.DIRECTORY
         # Convert "\\" to "/" only for DOS/Windows-origin entries (where it is a separator);
         # a Unix (or other) entry keeps a backslash as a literal filename character.
         backslash_is_separator = host in _BACKSLASH_SEPARATOR_HOSTS
@@ -3199,51 +2268,16 @@ class ZipReader(BaseArchiveReader):
         # listing, because registration has not stamped `_member_id` yet and stamps
         # that same position.
         if decoded_name.fallback_encoding is not None:
-            self._emit_name_fallback_encoding(
-                member,
-                index,
-                codec=decoded_name.fallback_encoding,
-                format_label="ZIP",
-                why=(
-                    "has its UTF-8 flag set, but its bytes are not UTF-8"
-                    if decoded_name.declared_encoding == "utf-8"
-                    else "is not valid UTF-8 and has no UTF-8 flag"
-                ),
-            )
-            if decoded_name.declared_encoding == "utf-8":
-                self._emit_name_encoding_mismatch(
-                    member, index, codec=decoded_name.fallback_encoding
-                )
-        if decoded_name.unicode_extra_fault is not None:
-            self._emit_extra_field_dropped(
-                member,
-                index,
-                field="The Unicode Path extra field (0x7075)",
-                record="unicode_path",
-                tag=_ZIP_EXTRA_UNICODE_PATH,
-                fault=decoded_name.unicode_extra_fault,
-                outcome="the name was decoded from the header.",
-            )
-        if unicode_comment.fault is not None:
-            self._emit_extra_field_dropped(
-                member,
-                index,
-                field="The Unicode Comment extra field (0x6375)",
-                record="unicode_comment",
-                tag=_ZIP_EXTRA_UNICODE_COMMENT,
-                fault=unicode_comment.fault,
-                outcome="the comment was decoded from the header.",
-            )
-        if owner.fault is not None:
-            owner_tag, owner_fault = owner.fault
-            self._emit_extra_field_dropped(
-                member,
-                index,
-                field=f"The Unix owner extra field (0x{owner_tag:04x})",
-                record="unix_owner",
-                tag=owner_tag,
-                fault=owner_fault,
-                outcome="the member has no owner ids.",
+            self._report_name_fallback(member, index, decoded_name)
+        # Skips the call for the common clean entry: one test per report in
+        # `_report_dropped_extra_fields`; a report added there is added here.
+        if (
+            decoded_name.unicode_extra_fault is not None
+            or unicode_comment.fault is not None
+            or owner.fault is not None
+        ):
+            self._report_dropped_extra_fields(
+                member, index, decoded_name, unicode_comment, owner
             )
         # member.name is still ``name``: this is the callee's own early return, kept
         # here to skip the call for the common unchanged name.
@@ -3306,6 +2340,70 @@ class ZipReader(BaseArchiveReader):
                 ),
             )
         return member
+
+    def _report_name_fallback(
+        self, member: ArchiveMember, index: int, decoded_name: _DecodedName
+    ) -> None:
+        """Report a name decoded with a fallback encoding, and a set UTF-8 flag its
+        bytes refute (``_to_member`` step 7)."""
+        codec = decoded_name.fallback_encoding
+        assert codec is not None
+        flagged = decoded_name.declared_encoding == "utf-8"
+        self._emit_name_fallback_encoding(
+            member,
+            index,
+            codec=codec,
+            format_label="ZIP",
+            why=(
+                "has its UTF-8 flag set, but its bytes are not UTF-8"
+                if flagged
+                else "is not valid UTF-8 and has no UTF-8 flag"
+            ),
+        )
+        if flagged:
+            self._emit_name_encoding_mismatch(member, index, codec=codec)
+
+    def _report_dropped_extra_fields(
+        self,
+        member: ArchiveMember,
+        index: int,
+        decoded_name: _DecodedName,
+        unicode_comment: _UnicodePath,
+        owner: _ZipOwner,
+    ) -> None:
+        """Report each malformed extra field the listing dropped: the Unicode Path,
+        the Unicode Comment, the Unix owner (``_to_member`` step 7)."""
+        if decoded_name.unicode_extra_fault is not None:
+            self._emit_extra_field_dropped(
+                member,
+                index,
+                field="The Unicode Path extra field (0x7075)",
+                record="unicode_path",
+                tag=_ZIP_EXTRA_UNICODE_PATH,
+                fault=decoded_name.unicode_extra_fault,
+                outcome="the name was decoded from the header.",
+            )
+        if unicode_comment.fault is not None:
+            self._emit_extra_field_dropped(
+                member,
+                index,
+                field="The Unicode Comment extra field (0x6375)",
+                record="unicode_comment",
+                tag=_ZIP_EXTRA_UNICODE_COMMENT,
+                fault=unicode_comment.fault,
+                outcome="the comment was decoded from the header.",
+            )
+        if owner.fault is not None:
+            owner_tag, owner_fault = owner.fault
+            self._emit_extra_field_dropped(
+                member,
+                index,
+                field=f"The Unix owner extra field (0x{owner_tag:04x})",
+                record="unix_owner",
+                tag=owner_tag,
+                fault=owner_fault,
+                outcome="the member has no owner ids.",
+            )
 
     def _member_comment(
         self, entry: CentralEntry, fields: Sequence[ExtraField], name: _DecodedName
@@ -5210,140 +4308,6 @@ class ZipReader(BaseArchiveReader):
             fp.close()
 
 
-class _UnicodePath(NamedTuple):
-    """What the first Info-ZIP Unicode extra field of a name or comment says: the
-    Unicode Path field (0x7075) or the Unicode Comment field (0x6375).
-
-    ``name`` is the UTF-8 text when the field gives it. ``fault`` says why a field that
-    should have given it could not, when it is malformed rather than merely not about
-    these bytes; the reader drops it and reports that.
-    """
-
-    name: bytes | None = None
-    fault: str | None = None
-
-
-_NO_UNICODE_PATH = _UnicodePath()
-
-
-def _unicode_path_name(
-    fields: Sequence[ExtraField], stored_name: bytes
-) -> _UnicodePath:
-    """Read the Info-ZIP Unicode Path extra field (0x7075) of a name, if any."""
-    return _info_zip_unicode_field(
-        fields, _ZIP_EXTRA_UNICODE_PATH, stored_name, what="name"
-    )
-
-
-def _unicode_comment_text(
-    fields: Sequence[ExtraField], stored_comment: bytes
-) -> _UnicodePath:
-    """Read the Info-ZIP Unicode Comment extra field (0x6375) of a member comment."""
-    return _info_zip_unicode_field(
-        fields, _ZIP_EXTRA_UNICODE_COMMENT, stored_comment, what="comment"
-    )
-
-
-def _info_zip_unicode_field(
-    fields: Sequence[ExtraField], tag: int, stored: bytes, *, what: str
-) -> _UnicodePath:
-    """Read the first Info-ZIP Unicode extra field ``tag`` about ``stored``.
-
-    Both fields (0x7075 for a name, 0x6375 for a member comment) are version 1, a
-    CRC-32 of the header's bytes, then the text as UTF-8. The CRC ties the field to
-    ``stored``, so a tool that changed the name or comment without updating the field
-    leaves a stale field that does not match. Only the first such field counts, as in
-    7-Zip. A stale field and an unknown version are not about these bytes and are
-    ignored like any unknown record. A field too short for its version and CRC, one
-    the extra field's end cuts short, or one whose CRC matches but whose text is empty
-    or not UTF-8, is malformed: it gives nothing, and the caller reports it as a
-    dropped record. ``what`` names the text in the fault (``name`` or ``comment``).
-    """
-    for extra_field in fields:
-        if extra_field.tag != tag:
-            continue
-        field = extra_field.data
-        if len(field) < 5:
-            return _UnicodePath(
-                fault=f"{len(field)} bytes, shorter than its version and {what} CRC"
-            )
-        if field[0] != 1 or struct.unpack_from("<I", field, 1)[0] != zlib.crc32(stored):
-            return _NO_UNICODE_PATH
-        if not extra_field.complete:
-            return _UnicodePath(
-                fault="its CRC matches but the extra field ends inside it"
-            )
-        text = field[5:]
-        if not text:
-            return _UnicodePath(fault=f"its CRC matches but it holds no {what}")
-        try:
-            text.decode("utf-8")
-        except UnicodeDecodeError:
-            return _UnicodePath(
-                fault=f"its CRC matches but its {what} is not valid UTF-8"
-            )
-        return _UnicodePath(name=text)
-    return _NO_UNICODE_PATH
-
-
-def _is_encrypted_entry(flags: int, method: int) -> bool:
-    """True when the entry's data is encrypted: bit 0, or method 99 (WinZip AES).
-
-    Writers set bit 0 on WinZip AES members too, but method 99 alone means the data
-    is encrypted, so listing and opening both ask this one predicate.
-    """
-    return bool(flags & _ZIP_MASK_ENCRYPTED) or method == _WINZIP_AES_METHOD
-
-
-def encryption_differences(
-    local_flags: int,
-    local_method: int,
-    local_aes: WinZipAesInfo | None,
-    central_flags: int,
-    central_method: int,
-    central_aes: WinZipAesInfo | None,
-) -> list[str]:
-    """How a member's local header and central directory entry disagree on its
-    encryption: empty when they agree, else one item per difference.
-
-    A file read decrypts by the directory's fields and a read from a pipe by the local
-    header's, so any difference means the two would read different data. A file read
-    refuses the member (``ZipReader._with_local_method``), and the pass refuses it when
-    it gets that far (``_header_disagreements``). The differences: WinZip AES
-    (method 99) on one side only, two AES records that differ
-    (:func:`aes_record_differences`), and data encrypted on one side only
-    (:func:`_is_encrypted_entry`, bit 0 or method 99).
-    """
-    differ: list[str] = []
-    if local_method != central_method and _WINZIP_AES_METHOD in (
-        local_method,
-        central_method,
-    ):
-        differ.append(f"compression method {local_method} against {central_method}")
-    elif local_method == central_method == _WINZIP_AES_METHOD:
-        differ.extend(aes_record_differences(local_aes, central_aes))
-    encrypted = _is_encrypted_entry(local_flags, local_method)
-    if encrypted != _is_encrypted_entry(central_flags, central_method):
-        differ.append(
-            "encrypted in the local header, not in the directory"
-            if encrypted
-            else "encrypted in the directory, not in the local header"
-        )
-    return differ
-
-
-def _uses_strong_encryption(flags: int, extra: bytes) -> bool:
-    """True for a PKWARE Strong Encryption member (APPNOTE §7)."""
-    # The listing tests this bit before calling, to skip the call.
-    if not flags & _ZIP_MASK_ENCRYPTED:
-        return False
-    if flags & _ZIP_MASK_STRONG_ENCRYPTION:
-        return True
-    return any(
-        field.tag == _ZIP_EXTRA_STRONG_ENCRYPTION for field in iter_extra_fields(extra)
-    )
-
-
 def _directory_position(member: ArchiveMember) -> int:
     """Where ``member``'s entry is in the directory (``ZipReader._reordered_members``)."""
     return cast("_ZipLocator", member._raw).index
@@ -5371,30 +4335,6 @@ def _crc_is_digest(
     if member_type is MemberType.DIRECTORY:
         return file_size > 0 and crc != 0
     return member_type in (MemberType.FILE, MemberType.SYMLINK)
-
-
-def _member_crc_anchor(member: ArchiveMember) -> int | None:
-    """The CRC-32 that tells a right password from a wrong one, or ``None``.
-
-    The member's CRC-32 digest, the one its read is checked against, and not the
-    header's CRC field: that field is no digest for an AE-2 member, which stores 0
-    by design, nor for a directory whose field is 0 over declared data
-    (:func:`_crc_is_digest`). Anchoring on it would reject the right password
-    with several candidates where one password reads the member (DR-5).
-    """
-    digest = member.hashes.get(HashAlgorithm.CRC32)
-    return None if digest is None else int.from_bytes(digest, "big")
-
-
-def _zipcrypto_check_byte(loc: _ZipLocator) -> int:
-    """The byte a ZipCrypto header's last plaintext byte must equal.
-
-    The CRC's high byte, or under bit 3 (a data descriptor follows, so the CRC was not
-    known when the header was written) the DOS time's.
-    """
-    if loc.flags & _ZIP_MASK_USE_DATA_DESCRIPTOR:
-        return (loc.dos_time >> 8) & 0xFF
-    return (loc.crc >> 24) & 0xFF
 
 
 def _sequential_accelerator(mode: AcceleratorMode) -> AcceleratorMode:

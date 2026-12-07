@@ -328,7 +328,7 @@ _CLOSE_STATE_FIRST = {
         "assigns _views, then ConcatenatedFile.__init__, which sets its close state "
         "first; its views come from SharedSource.view, which has already checked them"
     ),
-    "archivey.internal.backends.zip.reader._UnconfirmedZipCryptoStream": (
+    "archivey.internal.backends.zip.passwords._UnconfirmedZipCryptoStream": (
         "assigns _payload_complete, then DelegatingStream.__init__"
     ),
     "archivey.internal.backends.zip.zipcrypto.ZipCryptoDecryptStream": (
