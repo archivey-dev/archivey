@@ -23,12 +23,7 @@ SIGNED = "http://user:pw@10.255.255.1/d.zip?X-Amz-Signature=s3cr3t&a=b"
 def remote_run(request: pytest.FixtureRequest) -> Iterator[str]:
     """A run whose remote source is ``request.param``, without any network."""
     url: str = request.param
-
-    class _Stub:
-        path = url
-
     sources.begin_remote(url)
-    sources._run.resolved[url] = _Stub()
     try:
         yield url
     finally:
@@ -37,7 +32,8 @@ def remote_run(request: pytest.FixtureRequest) -> Iterator[str]:
 
 @pytest.mark.parametrize("remote_run", [PLAIN], indirect=True)
 def test_an_os_error_naming_a_plain_url_keeps_its_slashes(remote_run: str) -> None:
-    """A URL with nothing to redact is still a URL: ``//`` is not folded to ``/``."""
+    """A URL with nothing to redact is still a URL: ``//`` is not folded to ``/``.
+    The remote run mirrors the real case; the fix reads only the text."""
     exc = FileNotFoundError(errno.ENOENT, "No such file", remote_run)
     assert remote_run in _format_os_error(exc)
 

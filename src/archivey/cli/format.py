@@ -78,7 +78,10 @@ def format_error_detail(exc: BaseException) -> str:
     A URL the CLI resolved is replaced by its sanitized label first, so a signed URL's
     query or a password in its authority is not printed
     (:func:`~archivey.cli.sources.redact`). An aiohttp error gets a message the CLI
-    builds itself (:func:`~archivey.cli.sources.http_error_text`).
+    builds itself (:func:`~archivey.cli.sources.http_error_text`). A filename-less
+    ``OSError`` that the run's remote source raised (fsspec's
+    ``FileNotFoundError(url)``) is reported by its cause
+    (:func:`~archivey.cli.sources.remote_error_text`).
     """
     if isinstance(exc, (ArchiveyError, ArchiveyUsageError)):
         return redact(str(exc))
