@@ -34,6 +34,7 @@ from archivey.internal.backends.rar.crypto import RarKdfCache
 from archivey.internal.backends.rar.headers import RarArchive, RarMemberInfo
 from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.backends.rar.reader import RarReader
+from archivey.internal.backends.rar.spool import RarSpool
 from archivey.internal.backends.rar.unrar import open_unrar_p
 from archivey.internal.streams.streamtools.solid import SolidBlockReader
 from tests.conftest import requires, requires_binary, requires_unrar_cli
@@ -639,10 +640,10 @@ def test_a_solid_stream_grows_and_is_copied_once(
 def test_a_solid_stream_source_is_not_copied_whole(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def refuse(self: RarReader) -> Path:
+    def refuse(self: RarSpool) -> Path:
         raise AssertionError("the whole archive was copied")
 
-    monkeypatch.setattr(RarReader, "_ensure_archive_path", refuse)
+    monkeypatch.setattr(RarSpool, "ensure_archive_path", refuse)
     expected = _expected("basic_solid__.rar")
     raw = (_FIXTURES / "basic_solid__.rar").read_bytes()
     with open_archive(BytesIO(raw)) as reader:
@@ -678,7 +679,7 @@ def test_a_read_further_in_while_the_stream_is_held_starts_a_new_generation(
             assert held.read() == expected["file1.txt"][1:]
         assert not old.exists()
         assert reader._retired_streams == set()
-        budget = reader._spool_budget(None)
+        budget = reader._spool.budget(None)
         assert budget._written == reader._solid_streams[0].charge
         # Already in the new file: nothing is copied.
         assert reader.read(last) == expected[last]
@@ -797,10 +798,10 @@ _ONE_STREAM_PER_RUN = 2 * rr._SYNTHETIC_IN_PLACE_THRESHOLD - 1
 
 
 def _refuse_whole_copy(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(self: RarReader) -> Path:
+    def refuse(self: RarSpool) -> Path:
         raise AssertionError("the whole archive was copied")
 
-    monkeypatch.setattr(RarReader, "_ensure_archive_path", refuse)
+    monkeypatch.setattr(RarSpool, "ensure_archive_path", refuse)
 
 
 def _three_streams(tmp_path: Path) -> Path:
@@ -825,8 +826,7 @@ def _stream_charges(data: bytes, names: list[str]) -> list[int]:
         with open_archive(BytesIO(data)) as reader:
             assert isinstance(reader, RarReader)
             reader.read(name)
-            assert reader._spool is not None
-            charges.append(reader._spool._written)
+            charges.append(reader._spool.budget(None)._written)
     return charges
 
 
@@ -917,7 +917,7 @@ def test_a_refused_budget_removes_no_idle_stream(tmp_path: Path) -> None:
     with open_archive(BytesIO(data), config=_limited(10**6)) as reader:
         assert isinstance(reader, RarReader)
         reader.read("f1.txt")
-        budget = reader._spool_budget("a test copy")
+        budget = reader._spool.budget("a test copy")
         with pytest.raises(ResourceLimitError):
             budget.check_total(10**7)
         with pytest.raises(ResourceLimitError):
@@ -976,9 +976,8 @@ class _FailingFirstFile(rs.SyntheticArchive):
 
 def _charged_beyond_streams(reader: RarReader) -> int:
     """Spool bytes charged to anything but the kept solid stream files."""
-    assert reader._spool is not None
     kept = sum(stream.charge for stream in reader._solid_streams.values())
-    return reader._spool._written - kept
+    return reader._spool.budget(None)._written - kept
 
 
 @requires_unrar_cli()
