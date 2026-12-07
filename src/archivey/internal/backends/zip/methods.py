@@ -12,36 +12,24 @@ from archivey.types import CompressionAlgorithm, CompressionMethod
 # ZIP general-purpose bit 3: data descriptor follows the member; verification byte is
 # then the high byte of the DOS time rather than of the CRC-32.
 _ZIP_MASK_USE_DATA_DESCRIPTOR = 0x8
-
-
 # ZIP general-purpose bit 11: the name and comment are UTF-8.
 _ZIP_MASK_UTF8 = 0x800
 
 
 # ZIP general-purpose bit 0: the member is encrypted.
 _ZIP_MASK_ENCRYPTED = 0x1
-
-
 # ZIP general-purpose bit 1 on an LZMA (method 14) member: the stream ends with an
 # end-of-stream marker. When it is clear there is no marker, and APPNOTE 4.4.4 says the
 # decoder stops at the declared uncompressed size.
 _ZIP_MASK_LZMA_EOS_MARKER = 0x2
-
-
 # ZIP general-purpose bits 1 and 2 on an Implode (method 6) member: an 8 KiB window
 # (else 4 KiB), and three Shannon-Fano trees (else two, with literals stored as bytes).
 _ZIP_MASK_IMPLODE_8K_WINDOW = 0x2
-
-
 _ZIP_MASK_IMPLODE_3_TREES = 0x4
-
-
 # ZIP general-purpose bit 5: the body is PKWARE "compressed patched data", a patch
 # against some other file rather than the file itself. Nothing implements it; stdlib
 # zipfile refuses it too.
 _ZIP_MASK_COMPRESSED_PATCHED_DATA = 0x20
-
-
 # PKWARE Strong Encryption (APPNOTE §7): general-purpose bit 6 on an encrypted member
 # (bit 0 is set with it), with the algorithm in extra field 0x0017. Either marks the
 # member; archivey does not implement the algorithm.
@@ -77,8 +65,6 @@ _ZIP_COMPRESSION_TUPLES: dict[int, tuple[CompressionMethod, ...]] = {
     method_id: (CompressionMethod(algo=algo),)
     for method_id, algo in _ZIP_COMPRESSION_ALGOS.items()
 }
-
-
 # A method id archivey does not know.
 _UNKNOWN_COMPRESSION = (CompressionMethod(algo=CompressionAlgorithm.UNKNOWN),)
 
@@ -122,6 +108,4 @@ _ZIP_EMPTY_BODY_SIZES: dict[int, int] = {
 
 #: WinZip AES: the real method sits in the 0x9901 extra field.
 _WINZIP_AES_METHOD = 99
-
-
 _METHOD_DEFLATE = 8

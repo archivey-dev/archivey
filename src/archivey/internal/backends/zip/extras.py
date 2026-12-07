@@ -1,7 +1,8 @@
 """ZIP extra fields and the member metadata they carry.
 
-A leaf module: it imports nothing from the rest of the ZIP backend, so the parser,
-the local-header walk, the AES stage and the reader can all import it.
+A leaf module at run time: apart from a type-only import of ``CentralEntry``, it
+imports nothing from the rest of the ZIP backend, so the parser, the local-header walk,
+the AES stage and the reader can all import it.
 
 - The extra-field walk: :class:`ExtraField`, :func:`split_extra_fields` and its lazy
   twin :func:`iter_extra_fields`.
@@ -31,10 +32,8 @@ from archivey.types import CreateSystem
 if TYPE_CHECKING:
     from archivey.internal.backends.zip.parser import CentralEntry
 
-_new_tuple = tuple.__new__
-
-
 _FIELD_HEADER = struct.Struct("<HH")
+_new_tuple = tuple.__new__
 
 
 class ExtraField(NamedTuple):
@@ -303,21 +302,11 @@ def _zip_timestamps(
 # field (both 16-bit ids after two times, the same layout). ``_zip_owner`` reads them
 # as unzip 6.00 does.
 _OWNER_TAG_INFOZIP_NEW_UNIX = 0x7875
-
-
 _OWNER_TAG_INFOZIP_UNIX2 = 0x7855
-
-
 _OWNER_TAG_PKWARE_UNIX = 0x000D
-
-
 _OWNER_TAG_INFOZIP_OLD_UNIX = 0x5855
-
-
 # The id widths unzip reads from the new Unix field; Info-ZIP writes 4 bytes.
 _NEW_UNIX_ID_SIZES = frozenset((2, 4, 8))
-
-
 # The two times every PKWARE or old Info-ZIP Unix field starts with; the ids follow.
 _UNIX_TIMES_LEN = 8
 
@@ -434,8 +423,6 @@ def _new_unix_owner(data: bytes, complete: bool) -> _ZipOwner:
 # two 8-byte ids): hashing a long hostile field costs more than parsing it, and the
 # cache would keep its bytes for the life of the process.
 _NEW_UNIX_CACHED_LEN = 19
-
-
 _cached_new_unix_owner = lru_cache(maxsize=64)(_new_unix_owner)
 
 

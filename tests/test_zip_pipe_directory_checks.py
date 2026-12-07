@@ -20,7 +20,10 @@ import pytest
 import archivey
 from archivey.exceptions import CorruptionError, EncryptionError, TruncatedError
 from archivey.internal import password_confirm
-from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.backends.zip import (
+    passwords as zip_passwords,
+    reader as zip_reader,
+)
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip
@@ -194,6 +197,7 @@ def test_damage_past_the_prefix_under_a_lone_surviving_password_is_the_codecs(
     blob[30 + name_len + extra_len + compressed_size - 8] ^= 0xFF
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     passwords = [right, b"also-wrong"]
     with (
         archivey.open_archive(io.BytesIO(bytes(blob)), password=passwords) as archive,
