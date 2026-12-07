@@ -23,6 +23,7 @@ Design: openspec change ``rust-codecs-package``, D4 and D5.
 from __future__ import annotations
 
 import functools
+import threading
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -372,6 +373,10 @@ def _apple_lz(
 # ── The plugin helper ─────────────────────────────────────────────────────────────────
 
 
+# Held only while a lease makes its set at its first object; see KernelLease.
+_FIRST_OBJECT_LOCK = threading.Lock()
+
+
 class KernelLease:
     """The kernel objects one plugin call site was handed (``ReaderContext.speedup``,
     ``CodecCall.speedup``), so that :meth:`release` gives back their decoder children
@@ -380,7 +385,9 @@ class KernelLease:
     It keeps weak references: an object the plugin drops is freed, and its child given
     back, as before. Every object made is kept, wherever it runs: :meth:`release` closes
     it, which gives back a decoder child and does nothing to an object in this process.
-    The set is made at the first object, so a call site that makes none costs nothing.
+    The set is made at the first object, so a call site that makes none costs nothing;
+    a lock shared by every lease makes it once when two threads make their first
+    objects at once, so neither one's object is lost.
     """
 
     __slots__ = ("__weakref__", "_made")
@@ -394,9 +401,13 @@ class KernelLease:
         @functools.wraps(factory)
         def make(*args: Any, **kwargs: Any) -> Any:
             made = factory(*args, **kwargs)
-            if self._made is None:
-                self._made = weakref.WeakSet()
-            self._made.add(made)
+            tracked = self._made
+            if tracked is None:
+                with _FIRST_OBJECT_LOCK:
+                    if self._made is None:
+                        self._made = weakref.WeakSet()
+                    tracked = self._made
+            tracked.add(made)
             return made
 
         return make
