@@ -566,7 +566,7 @@ def test_a_reordered_nested_zip_reports_by_the_names_the_listing_lists(
     assert all(None not in pair for pair in pairs)
 
 
-_SELF_ORDERED_THEN_TAR = _boxes(
+_REORDERED_ZIP_THEN_TAR = _boxes(
     (b"T", _tar([("f", b"f")])),
     (b"Z", _zip_directory_reversed(2)),
     (b"T", _tar([("z", b"z")])),
@@ -583,7 +583,7 @@ def test_a_reordered_nested_duplicate_refuses_again_on_every_listing() -> None:
         )
     )
     with open_archive(
-        io.BytesIO(_SELF_ORDERED_THEN_TAR), format=BoxesHandler.format, config=config
+        io.BytesIO(_REORDERED_ZIP_THEN_TAR), format=BoxesHandler.format, config=config
     ) as reader:
         for _ in range(2):
             with pytest.raises(DiagnosticRaisedError):
@@ -597,7 +597,7 @@ def test_a_reordered_nested_duplicate_is_paired_alike_after_a_restarted_walk(
     """S79-C16 (proof P6): a listing walk started over after a failure while the
     ZIP's second copy is listed reports the pair the uninterrupted walk reports."""
     with open_archive(
-        io.BytesIO(_SELF_ORDERED_THEN_TAR), format=BoxesHandler.format
+        io.BytesIO(_REORDERED_ZIP_THEN_TAR), format=BoxesHandler.format
     ) as reader:
         reader.members()
         expected = _duplicate_pairs_of(reader)
@@ -612,7 +612,7 @@ def test_a_reordered_nested_duplicate_is_paired_alike_after_a_restarted_walk(
 
     monkeypatch.setattr(BoxesReader, "rename", staticmethod(rename))
     with open_archive(
-        io.BytesIO(_SELF_ORDERED_THEN_TAR), format=BoxesHandler.format
+        io.BytesIO(_REORDERED_ZIP_THEN_TAR), format=BoxesHandler.format
     ) as reader:
         with pytest.raises(OSError, match="transient"):
             reader.members()
