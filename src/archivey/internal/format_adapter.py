@@ -2588,14 +2588,11 @@ class SequentialReaderAdapter(_PluginAdapter):
         self._salvage_segments: SalvageSegments | None = None
         # The files whose data is in a later segment of a damaged stream, by data
         # offset: their disjoint ranges, members, and whether that segment's block
-        # checks raised them (``_refresh_member_levels``). A file whose range
-        # overlaps one tracked already waits in ``_segment_overlaps`` for the
-        # walk's end (``_raise_overlapping_members``).
+        # checks raised them (``_refresh_member_levels``).
         self._segment_starts: list[int] = []
         self._segment_ends: list[int] = []
         self._segment_members: list[ArchiveMember] = []
         self._segment_done: list[bool] = []
-        self._segment_overlaps: list[ArchiveMember] = []
         self._segment_levels_lock = threading.Lock()
         self._compressed = self._format.stream is not StreamFormat.UNCOMPRESSED
         # A streaming walk over a source that can seek and is not compressed: where
@@ -3134,7 +3131,6 @@ class SequentialReaderAdapter(_PluginAdapter):
             # The walk decoded later segments' blocks: their checks may raise the
             # members in them, wherever the walk ended.
             self._refresh_member_levels()
-            self._raise_overlapping_members()
 
     def _walk_spans(
         self,
@@ -3301,14 +3297,14 @@ class SequentialReaderAdapter(_PluginAdapter):
             self._segment_ends = []
             self._segment_members = []
             self._segment_done = []
-            self._segment_overlaps = []
 
     def _track_segment_level(self, member: ArchiveMember) -> None:
         """Keep ``member``'s data range, so its segment's block checks can raise it.
 
-        The ranges are kept in offset order. A retry from a segment's first byte
-        (``WalkSalvage.rejected``) can list a file below one listed already, so a
-        range goes in at its place, not at the end.
+        The walk lists a segment's files in data order, and a later segment's after
+        an earlier one's (a retry from a segment's first byte, ``WalkSalvage.rejected``,
+        comes before any file of that segment is listed), so each range goes at the
+        end, as the TAR reader's do.
         """
         segments = self._salvage_segments
         assert segments is not None
@@ -3318,36 +3314,19 @@ class SequentialReaderAdapter(_PluginAdapter):
         start, end = record.offset, record.offset + record.length
         with self._segment_levels_lock:
             starts, ends = self._segment_starts, self._segment_ends
-            i = bisect.bisect_right(starts, start)
-            if (i > 0 and ends[i - 1] > start) or (i < len(starts) and starts[i] < end):
-                # Not disjoint from a tracked range: ``ends`` would leave offset
-                # order, which the lookup in ``_refresh_member_levels`` needs.
-                self._segment_overlaps.append(member)
+            if ends and start < ends[-1]:
+                # Not in offset order, which the lookup in ``_refresh_member_levels``
+                # needs: the file keeps its level, as in the TAR reader.
                 return
             # A check that passed before the file was listed (the walk decodes
             # ahead of the headers it parses) was taken already: test it here.
             done = spans is not None and spans.covers(start, end)
-            starts.insert(i, start)
-            ends.insert(i, end)
-            self._segment_members.insert(i, member)
-            self._segment_done.insert(i, done)
+            starts.append(start)
+            ends.append(end)
+            self._segment_members.append(member)
+            self._segment_done.append(done)
         if done:
             raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
-
-    def _raise_overlapping_members(self) -> None:
-        """At a walk's end, raise the files ``_track_segment_level`` could not keep
-        in offset order, each tested once against the checked spans."""
-        segments = self._salvage_segments
-        if segments is None or segments.stream.checked_spans is None:
-            return
-        spans = segments.stream.checked_spans
-        with self._segment_levels_lock:
-            waiting, self._segment_overlaps = self._segment_overlaps, []
-        for member in waiting:
-            record = member._raw
-            assert isinstance(record, _Span)
-            if spans.covers(record.offset, record.offset + record.length):
-                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
 
     def _in_later_segment(self, member: ArchiveMember) -> bool:
         """Whether ``member`` is a file whose data is a slice of a later segment of
