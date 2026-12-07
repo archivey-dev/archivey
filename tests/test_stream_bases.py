@@ -444,6 +444,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         aes as zip_aes,
         forward_reader as zip_forward_reader,
         local_walk as zip_local_walk,
+        passwords as zip_passwords,
         reader as zip_reader,
         zipcrypto,
     )
@@ -546,7 +547,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # Translates errors between the reader's unverified-read watch and the
         # member's verifier; like the watch, nothing above it asks it for a resume
         # offset.
-        zip_reader._UnconfirmedZipCryptoStream,
+        zip_passwords._UnconfirmedZipCryptoStream,
         # Wraps an encrypted member's decoded stream to watch for an abandoned read;
         # nothing above it asks it for a resume offset.
         password_confirm.UnverifiedPasswordReadWatch,
@@ -731,7 +732,11 @@ def test_delegating_stream_close_inventory() -> None:
         pipeline as sevenzip_pipeline,
         reader as sevenzip_reader,
     )
-    from archivey.internal.backends.zip import aes as zip_aes, reader as zip_reader
+    from archivey.internal.backends.zip import (
+        aes as zip_aes,
+        passwords as zip_passwords,
+        reader as zip_reader,
+    )
     from archivey.internal.external import cli, unar
     from archivey.internal.streams import codecs, counting, readahead
     from archivey.internal.streams.streamtools import (
@@ -757,7 +762,7 @@ def test_delegating_stream_close_inventory() -> None:
         sevenzip_pipeline._DecodedPastSizeCheck,
         sevenzip_reader._FolderChecks,
         sevenzip_reader._FolderEndCheck,
-        zip_reader._UnconfirmedZipCryptoStream,
+        zip_passwords._UnconfirmedZipCryptoStream,
         password_confirm.UnverifiedPasswordReadWatch,
         rar_copy_sources._TeeBlock,
         rar_reader._ClosesSyntheticFile,
