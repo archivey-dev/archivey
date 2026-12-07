@@ -38,7 +38,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.diagnostics import DiagnosticCode
+from archivey.diagnostics import DiagnosticCode, NameDuplicateContext
 from archivey.formats import (
     ForwardStream,
     IndexedFormatHandler,
@@ -85,6 +85,10 @@ class BoxesContainer(PluginContainer):
 
 
 class BoxesReader(SequentialReader):
+    # Whether each box's members list under a ``<box>/`` folder; without it, every
+    # box lists into one namespace.
+    prefix = True
+
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
 
@@ -99,6 +103,9 @@ class BoxesReader(SequentialReader):
             kind = _KINDS[stream.read_exact(1)]
             for span in self._context.open_nested(stream.take(size), kind):
                 member = span.member
+                if not self.prefix:
+                    yield span
+                    continue
                 member.name = f"{box}/{member.name}"
                 if member.type is MemberType.HARDLINK and member.link_target:
                     # As the inner archive stores it: archivey normalizes it.
@@ -306,11 +313,12 @@ def test_a_nested_duplicate_is_reported_by_the_names_the_listing_lists(
     source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
     with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
         names = [member.name for member, _ in reader.stream_members()]
-        duplicates = [
-            (item.context.member_name, item.context.member_id)  # type: ignore[attr-defined]
-            for item in reader.diagnostics.retained
-            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
-        ]
+        duplicates = []
+        for item in reader.diagnostics.retained:
+            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+                context = item.context
+                assert isinstance(context, NameDuplicateContext)
+                duplicates.append((context.member_name, context.member_id))
     collide = names[1] == names[2]
     assert duplicates == ([(names[2], 2)] if collide else [])
 
@@ -347,11 +355,15 @@ def _duplicate_pairs(source: Any, **kwargs: Any) -> list[tuple[int, int]]:
         for _, stream in reader.stream_members():
             if stream is not None:
                 stream.read()
-        return [
-            (item.context.earlier_member_id, item.context.member_id)  # type: ignore[attr-defined]
-            for item in reader.diagnostics.retained
-            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
-        ]
+        pairs: list[tuple[int, int]] = []
+        for item in reader.diagnostics.retained:
+            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+                context = item.context
+                assert isinstance(context, NameDuplicateContext)
+                assert context.earlier_member_id is not None
+                assert context.member_id is not None
+                pairs.append((context.earlier_member_id, context.member_id))
+        return pairs
 
 
 @pytest.mark.usefixtures("boxes")
@@ -370,6 +382,29 @@ def test_a_nested_zip_out_of_data_order_reports_the_pairs_it_reports_alone(
     data = _boxes((b"T", _tar([("first.txt", b"f")])), (b"Z", inner))
     nested = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
     assert nested == [(earlier + 1, member + 1) for earlier, member in alone]
+
+
+@pytest.mark.usefixtures("boxes")
+def test_a_nested_zip_out_of_data_order_is_compared_with_the_other_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S79-C16 (review K4): the members of a nested ZIP that pairs its own duplicates
+    (its directory out of data order) are still compared by name with the members
+    listed from elsewhere in one namespace: only the pairs inside that ZIP are its
+    reader's. A TAR's ``a.txt``, then the ZIP's two ``a.txt``: the ZIP's current
+    copy (listed first) collides with the TAR's."""
+    monkeypatch.setattr(BoxesReader, "prefix", False)
+    data = _boxes((b"T", _tar([("a.txt", b"t")])), (b"Z", _zip_directory_reversed(2)))
+    pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
+    assert sorted(pairs) == [(0, 1), (2, 1)]
+
+    # Two such ZIPs: each pairs its own, and the second's first copy collides with
+    # the first's last.
+    data = _boxes(
+        (b"Z", _zip_directory_reversed(2)), (b"Z", _zip_directory_reversed(2))
+    )
+    pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
+    assert sorted(pairs) == [(1, 0), (1, 2), (3, 2)]
 
 
 @pytest.mark.usefixtures("boxes")

@@ -1256,7 +1256,7 @@ class _PluginAdapter(BaseArchiveReader):
             pairs = iter(reader.stream_members())
             place = 0
             # The copies of the members whose duplicate names the inner reader pairs
-            # (``_name_order_inside``), by the inner object.
+            # (``_name_pairs_from``), by the inner object.
             copies: dict[int, ArchiveMember] = {}
             while True:
                 with collector.member_ids_from(first), quiet():
@@ -1267,7 +1267,7 @@ class _PluginAdapter(BaseArchiveReader):
                     return
                 member, stream = pair
                 outer = _outer_copy(member)
-                if member._name_order_inside:
+                if member._name_pairs_from is not None:
                     copies[id(member)] = outer
                 if nest is not None:
                     self._nest_spans[id(outer)] = (outer, nest, place)
@@ -1884,7 +1884,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     copy._link_target_resolved = member._link_target_resolved
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
-    copy._name_order_inside = member._name_order_inside
+    copy._name_pairs_from = member._name_pairs_from
     return copy
 
 

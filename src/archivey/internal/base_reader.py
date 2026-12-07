@@ -1039,10 +1039,11 @@ class BaseArchiveReader(ArchiveReader):
     # ended (``ExtractionCoordinator._stage_then_place``).
     _REVISES_YIELDED_MEMBERS: bool = False
     # How deep inside other archives this reader reads (``ReaderContext.open_nested``):
-    # 0 for the archive the caller opened. Above 0, the outer listing checks the names.
+    # 0 for the archive the caller opened. Above 0, the outer listing checks the names,
+    # except the pairs a reader decides itself (``_nested_name_duplicates``).
     _nested_depth: int = 0
     # A nested reader whose duplicate-name pairs follow another order than its
-    # listing (``ArchiveMember._name_order_inside``) records them here, (member,
+    # listing (``ArchiveMember._name_pairs_from``) records them here, (member,
     # earlier) in report order, for the outer listing to report by its own copies.
     _nested_name_duplicates: tuple[tuple[ArchiveMember, ArchiveMember], ...] = ()
 
@@ -3320,10 +3321,15 @@ class BaseArchiveReader(ArchiveReader):
         by a later same-name member does (``_superseded_by_name``): the inner reader
         leaves its names to this listing, and that copy is a duplicate, not a
         version.
+
+        A nested ZIP whose directory is out of data order pairs its own duplicates
+        (``_name_pairs_from``, ``_nested_name_duplicates``), and the outer listing
+        reports them by its copies: two of its members are not compared here. Its
+        members are listed together, so when the latest earlier member is one of
+        them, the first of them listed under the name has already been compared with
+        the members from elsewhere.
         """
-        if member._name_order_inside or not (
-            member.is_current or member._superseded_by_name
-        ):
+        if not (member.is_current or member._superseded_by_name):
             return None
         index = self._listed_by_name
         name = member.name
@@ -3346,6 +3352,11 @@ class BaseArchiveReader(ArchiveReader):
             found.type is MemberType.DIRECTORY and member.type is MemberType.DIRECTORY
         ):
             return None
+        if (
+            member._name_pairs_from is not None
+            and found._name_pairs_from == member._name_pairs_from
+        ):
+            return None
         return found
 
     def _emit_name_duplicates(self, members: Sequence[ArchiveMember]) -> None:
@@ -3358,7 +3369,9 @@ class BaseArchiveReader(ArchiveReader):
         compared: such a backend lists no superseded versions of its own.
 
         A nested reader reports nothing here: the outer listing checks the names,
-        once, as it lists them (``_register_member``, ``_superseded_by_name``).
+        once, as it lists them (``_register_member``, ``_superseded_by_name``). A
+        nested ZIP whose directory is out of data order records its pairs instead
+        (``_nested_name_duplicates``), for the outer listing to report by its copies.
         """
         if self._nested_depth:
             return

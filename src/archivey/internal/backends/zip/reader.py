@@ -56,6 +56,7 @@ Multi-volume sets:
 from __future__ import annotations
 
 import io
+import itertools
 import lzma
 import stat
 import struct
@@ -2346,6 +2347,7 @@ class ZipReader(BaseArchiveReader):
         for member_id in sorted(range(len(names)), key=order.__getitem__):
             last[names[member_id]] = member_id
         self._NAMES_FINAL_AT_REGISTRATION = False
+        pairs_from = next(_NAME_PAIR_SOURCES) if self._nested_depth else None
         members: list[ArchiveMember] = []
         for member_id, slot in enumerate(order):
             try:
@@ -2360,7 +2362,7 @@ class ZipReader(BaseArchiveReader):
                 member._superseded_by_name = True
             # Nested, the outer listing lists these in data order and cannot redo
             # the directory's: this reader decides the pairs (below).
-            member._name_order_inside = bool(self._nested_depth)
+            member._name_pairs_from = pairs_from
             members.append(member)
             try:
                 yield member
@@ -5358,6 +5360,11 @@ def _uses_strong_encryption(flags: int, extra: bytes) -> bool:
     return any(
         field.tag == _ZIP_EXTRA_STRONG_ENCRYPTION for field in iter_extra_fields(extra)
     )
+
+
+# Numbers a nested reordered listing's members by the listing that pairs their
+# duplicates (``ArchiveMember._name_pairs_from``): never reused, unlike an id().
+_NAME_PAIR_SOURCES = itertools.count(1)
 
 
 def _directory_position(member: ArchiveMember) -> int:
