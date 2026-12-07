@@ -559,10 +559,10 @@ class CpioReader(SequentialReader):
             except CorruptionError as exc:
                 if not salvage.is_damage(exc):
                     raise
-                start = at
+                start = salvage.rejected(at)
                 continue
             if not salvage.holds(stream.offset + header.file_size):
-                start = at
+                start = salvage.rejected(at)
                 continue
             return header, raw
 

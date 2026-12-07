@@ -430,3 +430,70 @@ def test_headers_before_the_damage_in_a_short_search_window_are_found() -> None:
     assert isinstance(error, CorruptionError)
     assert "s00.bin" in names
     assert names[-1] == "t079.bin"
+
+
+@pytest.mark.parametrize("container", ["cpio", "ar"])
+def test_a_damaged_first_block_still_lists_the_later_blocks_members(
+    container: str,
+) -> None:
+    # The first bzip2 block holds the archive's start (ar's magic): its damage
+    # raises before any header is read, and the walk still searches the later
+    # blocks.
+    files = _files()
+    raw, _ = (_cpio if container == "cpio" else _ar)(files)
+    data = _bz2_damaged(raw, 0)
+    fmt = CPIO_BZ2 if container == "cpio" else AR_BZ2
+    names, _, error, _ = _listing(data, fmt, salvage=True)
+    assert isinstance(error, CorruptionError)
+    assert names and names[-1].rsplit("/", 1)[-1] == "f149.txt", names[-3:]
+
+
+def test_an_expected_header_the_parser_rejects_sends_the_search_to_the_segment_start() -> (
+    None
+):
+    # ``big.bin``'s size points at ``tail05.bin``'s header past the lost bytes. That
+    # header passes the search's light check but names a 999 999-byte BSD name, so
+    # the walk's parse rejects it: the search then runs from the segment's first
+    # byte, and the intact members before it are listed.
+    rng = random.Random(3)
+    files = [("head.bin", rng.randbytes(30_000)), ("big.bin", rng.randbytes(250_000))]
+    files += [(f"tail{i:02d}.bin", rng.randbytes(2_000 + 2 * i)) for i in range(20)]
+    raw, offsets = _ar(files)
+    out = bytearray(raw)
+    big, target = offsets["big.bin"], offsets["tail05.bin"]
+    out[big + 48 : big + 58] = b"%-10d" % (target - big - 60)
+    out[target : target + 16] = b"#1/999999".ljust(16)
+    data, starts = _xz_damaged(bytes(out), 2, block=80_000)
+    assert big < starts[2] and offsets["tail00.bin"] > starts[3]
+    names, _, error, _ = _listing(data, AR_XZ, salvage=True)
+    assert isinstance(error, CorruptionError)
+    expected = [f"tail{i:02d}.bin" for i in range(20) if i != 5]
+    assert [n for n in names if n.startswith("tail")] == expected
+
+
+@pytest.mark.parametrize("container", ["cpio", "ar"])
+def test_a_later_segments_block_checks_raise_its_members_to_checksum(
+    container: str,
+) -> None:
+    # A later segment cannot reach the stream's whole-stream check, but its own
+    # blocks' checks cover its members' data: those members are CHECKSUM, as a
+    # TAR walk's are.
+    from archivey.types import Verification
+
+    files = _files()
+    raw, offsets = (_cpio if container == "cpio" else _ar)(files)
+    data, starts = _xz_damaged(raw, 2, block=100_000)
+    fmt = CPIO_XZ if container == "cpio" else AR_XZ
+    kwargs = salvage_kwargs({"salvage": True})
+    with open_archive(io.BytesIO(data), format=fmt, **kwargs) as reader:  # type: ignore[call-overload]
+        members = reader.members_report().members
+        later = [
+            m
+            for m in members
+            if m.is_file
+            and offsets[m.name.rsplit("/", 1)[-1] if container == "ar" else m.name]
+            > starts[3]
+        ]
+        assert later
+        for member in later:
+            assert member.verifiable is Verification.CHECKSUM, member.name

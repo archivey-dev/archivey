@@ -1403,6 +1403,21 @@ class WalkSalvage:
             + f"; {how}.",
         )
 
+    def rejected(self, at: int) -> int:
+        """Where the search goes on after the walk rejected the header it found at
+        ``at`` (its parse failed, or its data runs past the layer): ``at``, or the
+        first byte of ``at``'s segment when ``at`` is the header the walk went on
+        at past a segment's lost bytes. That header passed only the search's light
+        check, so the bytes between the segment's start and it are still to search
+        (design §5). The search from there does not go on at ``at`` again: only a
+        search that meets a segment's damage goes on."""
+        segments = self._segments
+        if segments is None or at != self._went_on_at:
+            return at
+        self._went_on_at = None
+        stream = segments.stream
+        return stream.origin(stream.segment_at(at))
+
     def ends_segment(self, error: BaseException) -> bool:
         """Whether ``error`` is codec damage that ends a segment of the damaged
         compressed stream this layer reads, wherever the walk's read met it: the

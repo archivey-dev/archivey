@@ -2585,6 +2585,10 @@ class SequentialReaderAdapter(_PluginAdapter):
         # ``openspec/changes/salvage-stream-segments``): the walk's layer reads the
         # decoded stream through them (``internal.salvage_segments``).
         self._salvage_segments: SalvageSegments | None = None
+        # The files whose data is in a later segment of a damaged stream, not yet
+        # raised by that segment's block checks (``_refresh_member_levels``).
+        self._segment_levels: list[ArchiveMember] = []
+        self._segment_levels_lock = threading.Lock()
         self._compressed = self._format.stream is not StreamFormat.UNCOMPRESSED
         # A streaming walk over a source that can seek and is not compressed: where
         # the walk's first byte is on the source (``_decompress_layer``).
@@ -2713,6 +2717,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._salvage_mode.restart()
                 if self._salvage_segments is not None:
                     self._salvage_segments.forget()
+                    with self._segment_levels_lock:
+                        self._segment_levels = []
             walk = self._listing_walk = _Walk()
         if self._streaming:
             stream = self._owned_stream
@@ -3114,6 +3120,10 @@ class SequentialReaderAdapter(_PluginAdapter):
         except BaseException:
             self._close_steps(walk, guard)
             raise
+        finally:
+            # The walk decoded later segments' blocks: their checks may raise the
+            # members in them, wherever the walk ended.
+            self._refresh_member_levels()
 
     def _walk_spans(
         self,
@@ -3265,7 +3275,51 @@ class SequentialReaderAdapter(_PluginAdapter):
             # A walk to the end runs the codec's checksum over this member's bytes
             # (``_raise_members_the_codec_checked``).
             mark_spanning_checksum(member)
+        elif self._in_later_segment(member):
+            # A later segment cannot reach the stream's whole-stream check (design
+            # §9): only its own units' checks can raise the member.
+            with self._segment_levels_lock:
+                self._segment_levels.append(member)
+            self._refresh_member_levels()
         return member
+
+    def _in_later_segment(self, member: ArchiveMember) -> bool:
+        """Whether ``member`` is a file whose data is a slice of a later segment of
+        the damaged outer codec stream."""
+        segments = self._salvage_segments
+        record = member._raw
+        return (
+            segments is not None
+            and member.is_file
+            and self._member_data_is_stream_bytes(member)
+            and isinstance(record, _Span)
+            and record.layer.shared is self._shared
+            and segments.stream.segment_at(record.offset) > 1
+        )
+
+    @override
+    def _refresh_member_levels(self) -> None:
+        """Raise to ``CHECKSUM`` each file in a later segment of a damaged stream
+        whose data that segment's block checks now cover (``checked_spans``), as the
+        TAR walk does."""
+        segments = self._salvage_segments
+        if segments is None or not self._segment_levels:
+            return
+        spans = segments.stream.checked_spans
+        if spans is None:
+            return
+        with self._segment_levels_lock:
+            waiting = []
+            for member in self._segment_levels:
+                record = member._raw
+                assert isinstance(record, _Span)
+                if spans.covers(record.offset, record.offset + record.length):
+                    raise_member_level(
+                        member, Verification.CHECKSUM, Verification.CHECKSUM
+                    )
+                else:
+                    waiting.append(member)
+            self._segment_levels = waiting
 
     def _take_span_checked(
         self, span: object, layer: _Layer, index: int

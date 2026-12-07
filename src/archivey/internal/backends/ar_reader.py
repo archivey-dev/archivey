@@ -214,7 +214,17 @@ class ArReader(SequentialReader):
         damage: CorruptionError | None = None
         search_from: int | None = None
         base: int | None = 0
-        magic = stream.read(len(MAGIC))
+        try:
+            magic = stream.read(len(MAGIC))
+        except CorruptionError as err:
+            # Codec damage that ends the first stream segment before the magic: the
+            # walk searches the later segments, at no assumed alignment.
+            if salvage is None or not salvage.ends_segment(err):
+                raise
+            damage = err
+            search_from = 0
+            base = None
+            magic = MAGIC
         if magic == THIN_MAGIC:
             raise UnsupportedFeatureError(
                 "thin ar archive: its members are files stored outside the archive"
@@ -479,10 +489,10 @@ class ArReader(SequentialReader):
             except CorruptionError as exc:
                 if not salvage.is_damage(exc):
                     raise
-                start = at
+                start = salvage.rejected(at)
                 continue
             if entry is None:
-                start = at
+                start = salvage.rejected(at)
                 continue
             return at, entry
 
