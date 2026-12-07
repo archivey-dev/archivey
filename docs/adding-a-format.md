@@ -1185,8 +1185,9 @@ archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decode
 xz stream. It refuses a dictionary over `limits.max_decoder_memory` before allocating
 it, runs in a decoder child when the caller's process isolation asks for one, and raises
 archivey's own exceptions, so `translate_exception` need not know liblzma. Bytes fed
-after the end of its stream are in its `unused_data`. archivey gives back its decoder
-child when the stream closes. No other stream format is served yet.
+after the end of its stream are in its `unused_data`. It gives back its decoder child
+when its xz stream ends, and archivey gives back one it still holds when the stream
+closes. No other stream format is served yet.
 
 ```python
 import lzham  # a stand-in for the library that decodes the format

@@ -1966,11 +1966,7 @@ class CodecCall:
         one gives back only its own."""
         from archivey.internal import kernels
 
-        # A call built by hand, as a plugin's own tests do, asks with the defaults.
-        state = self.__dict__.get("_speedups")  # set by ``__post_init__``
-        if not isinstance(state, kernels.CallSpeedups):
-            state = kernels.CallSpeedups(frozenset(), isolated=False)
-            object.__setattr__(self, "_speedups", state)
+        state = kernels.speedups_of(self)
         return kernels.for_plugin(
             name, state.excluded, isolated=state.isolated, lease=state.lease
         )
@@ -1987,9 +1983,9 @@ class CodecCall:
         counted in the caller's resource usage, as for a ``.xz`` file. It raises
         archivey's own exceptions (``CorruptionError``, ``ResourceLimitError``,
         ``UnsupportedFeatureError``), so :meth:`CodecHandler.translate_exception`
-        need not know the library behind it. archivey gives back a decoder child it
-        holds when the stream closes, or when ``decompressor()`` raises, as for
-        :meth:`speedup`.
+        need not know the library behind it. It gives back its decoder child when
+        its xz stream ends, and archivey gives back one it still holds when the
+        stream closes, or when ``decompressor()`` raises, as for :meth:`speedup`.
 
         Raises ``ArchiveyUsageError`` for any other ``stream_format``."""
         from archivey.internal.codec_adapter import core_decompressor

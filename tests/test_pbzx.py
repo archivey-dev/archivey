@@ -289,3 +289,29 @@ def test_a_chunk_decoder_child_is_given_back_with_the_stream(
         assert any(child._lease.process is not None for child in made)
     assert made
     assert all(child._lease.process is None for child in made)
+
+
+def test_a_finished_chunk_gives_its_child_back_before_the_next_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chunk's xz decoder gives its child back when the chunk ends, not when the
+    collector frees it: each child is kept referenced here, as PyPy keeps a dropped
+    one until a collection, so at most the chunk decoding now holds one."""
+    made: list[decoder_child.DecoderChild] = []
+    init = decoder_child.DecoderChild.__init__
+
+    def keep(self: decoder_child.DecoderChild, *args: object, **kwargs: object) -> None:
+        made.append(self)
+        init(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(decoder_child.DecoderChild, "__init__", keep)
+    data = _sample(5 * _CHUNK)
+    blob = make_pbzx(data, chunk=_CHUNK, store=False)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with open_stream(io.BytesIO(blob), config=config) as stream:
+        out = b""
+        while piece := stream.read(_CHUNK // 2):
+            out += piece
+            assert sum(c._lease.process is not None for c in made) <= 1
+        assert out == data
+    assert len(made) >= 2

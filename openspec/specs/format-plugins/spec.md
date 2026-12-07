@@ -604,8 +604,9 @@ stream: bytes after its end in `unused_data`, a dictionary over the call's
 `max_decoder_memory` refused with `ResourceLimitError` before liblzma allocates it, the
 dictionary the first block declares noted to the caller's resource usage, the decoder
 run in a decoder child under `ProcessIsolation.NATIVE_DECODERS`, and liblzma's errors
-raised as `ArchiveyError` subclasses. archivey SHALL give back its decoder child when the
-member stream closes, as for `CodecCall.speedup`. Any other stream format SHALL raise
+raised as `ArchiveyError` subclasses. It SHALL give back its decoder child when its xz
+stream ends, and archivey SHALL give back one it still holds when the member stream
+closes, as for `CodecCall.speedup`. Any other stream format SHALL raise
 `ArchiveyUsageError`. A call built by hand SHALL decode with default isolation and no
 usage record.
 
@@ -618,6 +619,7 @@ usage record.
 | `max_decoder_memory=8 MiB`, a 64 MiB dictionary | `ResourceLimitError` naming the cap |
 | `StreamFormat.GZIP` | `ArchiveyUsageError` |
 | a pbzx stream under `NATIVE_DECODERS`, closed part-way | each chunk's child is given back at close |
+| a pbzx stream of five xz chunks under `NATIVE_DECODERS`, each decoder kept referenced | at most one child leased at a time |
 
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 

@@ -27,7 +27,7 @@ from archivey.internal.format_args import (
     add_plugin_spellings,
     plugin_spelling_clash,
 )
-from archivey.internal.kernels import CallSpeedups, KernelLease
+from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.overrides import override
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
@@ -224,11 +224,7 @@ def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompres
             f"CodecCall.core_decompressor() serves StreamFormat.XZ only, not "
             f"{stream_format!r}"
         )
-    # A call built by hand, as a plugin's own tests do, decodes with the defaults.
-    speedups = call.__dict__.get("_speedups")  # set by ``CodecCall.__post_init__``
-    if not isinstance(speedups, CallSpeedups):
-        speedups = CallSpeedups(frozenset(), isolated=False)
-        object.__setattr__(call, "_speedups", speedups)
+    speedups = speedups_of(call)
     natives = ISOLATED if speedups.isolated else IN_PROCESS
     return speedups.lease.track(XzStreamDecompressor)(
         call.limits, natives, speedups.usage

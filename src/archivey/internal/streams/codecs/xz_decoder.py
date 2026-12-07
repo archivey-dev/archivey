@@ -693,9 +693,15 @@ class XzStreamDecompressor:
     :meth:`archivey.formats.CodecCall.core_decompressor` gives it: liblzma under
     ``max_decoder_memory`` (:func:`new_capped_decompressor`), noting the dictionary
     the first block declares, with liblzma's errors raised as archivey's own.
-    :meth:`close` gives back a decoder child it holds."""
 
-    __slots__ = ("__weakref__", "_inner", "_limits")
+    Its decoder child goes back when the stream ends, as plain xz gives back each
+    stream's (``release_decoder`` at a stream's end): a codec that drops this object
+    then holds no child until the collector frees it, which PyPy does only at a later
+    collection. :meth:`close` gives it back before that; the call's lease runs it when
+    the member stream closes. ``__slots__`` hides the child from
+    ``release_decoder_children``, so those two are the only ways back."""
+
+    __slots__ = ("__weakref__", "_ended", "_inner", "_limits", "_unused")
 
     def __init__(
         self,
@@ -704,36 +710,57 @@ class XzStreamDecompressor:
         usage: ResourceUsageRecorder | None,
     ) -> None:
         self._limits = limits
-        self._inner = noting(
+        # ``None`` once the decoder went back: at the stream's end (``_ended``), or
+        # at ``close()``.
+        self._inner: Decompressor | None = noting(
             new_capped_decompressor(limits, natives=natives),
             usage,
             header_size=STREAM_HEADER_SIZE + BLOCK_HEADER_MAX,
             declared=_stream_dictionary,
             what="an xz stream's LZMA2 dictionary",
         )
+        self._ended = False
+        self._unused = b""
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        inner = self._inner
+        if inner is None:
+            if not self._ended:
+                raise ValueError("decompress() on a closed xz stream decoder")
+            if data:
+                raise EOFError("Already at end of stream")
+            return b""
         try:
-            return self._inner.decompress(data, max_length)
+            out = inner.decompress(data, max_length)
         except lzma.LZMAError as exc:
             raise lzma_error_to_archivey(
                 exc, "Error reading xz stream", self._limits
             ) from exc
+        if inner.eof:
+            self._ended = True
+            self._unused = inner.unused_data
+            self._inner = None
+            release_decoder(inner)
+        return out
 
     @property
     def eof(self) -> bool:
-        return self._inner.eof
+        return self._ended
 
     @property
     def unused_data(self) -> bytes:
-        return self._inner.unused_data
+        inner = self._inner
+        return self._unused if inner is None else inner.unused_data
 
     @property
     def needs_input(self) -> bool:
-        return self._inner.needs_input
+        inner = self._inner
+        return False if inner is None else inner.needs_input
 
     def close(self) -> None:
-        release_decoder(self._inner)
+        inner, self._inner = self._inner, None
+        if inner is not None:
+            release_decoder(inner)
 
 
 def _stream_dictionary(head: bytes) -> int | None:

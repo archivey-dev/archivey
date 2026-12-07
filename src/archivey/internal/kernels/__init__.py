@@ -450,6 +450,17 @@ def _call_speedups(
     return CallSpeedups(excluded, isolated=isolated)
 
 
+def speedups_of(call: object) -> CallSpeedups:
+    """The :class:`CallSpeedups` of a :class:`~archivey.formats.CodecCall`. A call
+    built by hand, as a plugin's own tests build one, gets the defaults, kept on it so
+    its later asks share one lease."""
+    state = call.__dict__.get("_speedups")  # set by ``CodecCall.__post_init__``
+    if not isinstance(state, CallSpeedups):
+        state = CallSpeedups(frozenset(), isolated=False)
+        object.__setattr__(call, "_speedups", state)
+    return state
+
+
 def for_plugin(
     name: SpeedupName,
     excluded: frozenset[OptionalLibrary],
