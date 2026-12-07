@@ -1711,6 +1711,12 @@ class ArchiveMember:
     version (a RAR file version, an older ISO 9660 version). An outer listing that
     takes this member from a nested reader still compares it by name
     (``_earlier_same_name``). Not part of the public contract."""
+    _name_order_inside: bool = field(default=False, repr=False, compare=False)
+    """Set on a nested reader's member whose duplicate names that reader reports the
+    pairs of (``BaseArchiveReader._nested_name_duplicates``): the listing it is in
+    lists them in another order than the one the pairs follow (a ZIP whose directory
+    is out of data order). The outer listing does not look its name up again. Not
+    part of the public contract."""
     _name_fallback_reported: bool = field(default=False, repr=False, compare=False)
     """Set once a reader reported ``MEMBER_NAME_FALLBACK_ENCODING`` for this member, so
     a listing that hands the member on (a TAR inside a makeself) adds no second report.

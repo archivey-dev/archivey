@@ -13,7 +13,9 @@ import gzip
 import inspect
 import io
 import lzma
+import struct
 import tarfile
+import warnings
 import zipfile
 from collections.abc import Iterator
 from typing import Any
@@ -311,6 +313,63 @@ def test_a_nested_duplicate_is_reported_by_the_names_the_listing_lists(
         ]
     collide = names[1] == names[2]
     assert duplicates == ([(names[2], 2)] if collide else [])
+
+
+def _zip_directory_reversed(copies: int) -> bytes:
+    """``copies`` members all named ``a.txt``, the central directory listing them in
+    the opposite order to their data."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for number in range(copies):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                archive.writestr("a.txt", b"copy %d" % number)
+    raw = data.getvalue()
+    end = raw.rindex(b"PK\x05\x06")
+    size, offset = struct.unpack_from("<II", raw, end + 12)
+    directory = raw[offset : offset + size]
+    records: list[bytes] = []
+    position = 0
+    while position < len(directory):
+        name_len, extra_len, comment_len = struct.unpack_from(
+            "<HHH", directory, position + 28
+        )
+        length = 46 + name_len + extra_len + comment_len
+        records.append(directory[position : position + length])
+        position += length
+    return raw[:offset] + b"".join(reversed(records)) + raw[offset + size :]
+
+
+def _duplicate_pairs(source: Any, **kwargs: Any) -> list[tuple[int, int]]:
+    """(earlier_member_id, member_id) of each ``MEMBER_NAME_DUPLICATE``, in report
+    order."""
+    with open_archive(source, **kwargs) as reader:
+        for _, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+        return [
+            (item.context.earlier_member_id, item.context.member_id)  # type: ignore[attr-defined]
+            for item in reader.diagnostics.retained
+            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
+        ]
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("copies", [2, 3])
+def test_a_nested_zip_out_of_data_order_reports_the_pairs_it_reports_alone(
+    copies: int,
+) -> None:
+    """S79-C16 (proof P1): a ZIP whose directory lists its duplicate names in the
+    opposite order to their data reports each on the copy the directory lists later,
+    which the listing (in data order) lists first. Nested, the same pairs are
+    reported, by the outer ids: the outer listing cannot redo that order, so the
+    inner reader decides the pairs."""
+    inner = _zip_directory_reversed(copies)
+    alone = _duplicate_pairs(io.BytesIO(inner))
+    assert len(alone) == copies - 1
+    data = _boxes((b"T", _tar([("first.txt", b"f")])), (b"Z", inner))
+    nested = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
+    assert nested == [(earlier + 1, member + 1) for earlier, member in alone]
 
 
 @pytest.mark.usefixtures("boxes")

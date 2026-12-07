@@ -1041,6 +1041,10 @@ class BaseArchiveReader(ArchiveReader):
     # How deep inside other archives this reader reads (``ReaderContext.open_nested``):
     # 0 for the archive the caller opened. Above 0, the outer listing checks the names.
     _nested_depth: int = 0
+    # A nested reader whose duplicate-name pairs follow another order than its
+    # listing (``ArchiveMember._name_order_inside``) records them here, (member,
+    # earlier) in report order, for the outer listing to report by its own copies.
+    _nested_name_duplicates: tuple[tuple[ArchiveMember, ArchiveMember], ...] = ()
 
     def __init__(
         self,
@@ -3317,7 +3321,9 @@ class BaseArchiveReader(ArchiveReader):
         leaves its names to this listing, and that copy is a duplicate, not a
         version.
         """
-        if not (member.is_current or member._superseded_by_name):
+        if member._name_order_inside or not (
+            member.is_current or member._superseded_by_name
+        ):
             return None
         index = self._listed_by_name
         name = member.name
@@ -3356,6 +3362,18 @@ class BaseArchiveReader(ArchiveReader):
         """
         if self._nested_depth:
             return
+        for member, earlier, nul_in_name in self._name_duplicate_pairs(members):
+            self._emit_presentation_shapes(
+                member, earlier, to_symlink=False, nul_in_name=nul_in_name
+            )
+
+    @staticmethod
+    def _name_duplicate_pairs(
+        members: Sequence[ArchiveMember],
+    ) -> Iterator[tuple[ArchiveMember, ArchiveMember | None, bool]]:
+        """Each member of ``members`` that has the name of an earlier one there, or a
+        NUL in its name: (member, the latest earlier member under its name or ``None``,
+        whether its name holds a NUL), by :meth:`_emit_name_duplicates`'s rule."""
         # By name: the position in ``members`` of the latest member so far, and it.
         latest: dict[str, tuple[int, ArchiveMember]] = {}
         for position, member in enumerate(members):
@@ -3381,9 +3399,7 @@ class BaseArchiveReader(ArchiveReader):
             )
             nul_in_name = "\x00" in name
             if earlier is not None or nul_in_name:
-                self._emit_presentation_shapes(
-                    member, earlier, to_symlink=False, nul_in_name=nul_in_name
-                )
+                yield member, earlier, nul_in_name
 
     def _hardlink_names_symlink(self, member: ArchiveMember) -> bool:
         """Whether the hard link ``member`` names a symlink listed before it

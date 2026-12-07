@@ -2319,7 +2319,9 @@ class ZipReader(BaseArchiveReader):
         and extraction, never take a copy the directory supersedes for the current
         one; a lookup by name returns the current copy. ``MEMBER_NAME_DUPLICATE``
         names the copy the directory lists later, so it waits for the whole listing
-        (``_emit_name_duplicates``), as from a pipe.
+        (``_emit_name_duplicates``), as from a pipe. Nested, the pairs are recorded
+        for the outer listing instead (``_nested_name_duplicates``), which lists the
+        members in data order and so cannot decide them by name.
 
         The names come from a first, muted build of every member, which reports
         nothing and keeps nothing but the names; each member is then built again
@@ -2356,6 +2358,9 @@ class ZipReader(BaseArchiveReader):
             if member_id < len(names) and last[names[member_id]] != member_id:
                 member.is_current = False
                 member._superseded_by_name = True
+            # Nested, the outer listing lists these in data order and cannot redo
+            # the directory's: this reader decides the pairs (below).
+            member._name_order_inside = bool(self._nested_depth)
             members.append(member)
             try:
                 yield member
@@ -2364,7 +2369,15 @@ class ZipReader(BaseArchiveReader):
                 # member was listed: it and the members after it are not kept.
                 self._keep_current_in(members[:member_id], names, last)
                 raise
-        self._emit_name_duplicates(sorted(self._listed, key=_directory_position))
+        in_directory_order = sorted(self._listed, key=_directory_position)
+        if self._nested_depth:
+            self._nested_name_duplicates = tuple(
+                (member, earlier)
+                for member, earlier, _ in self._name_duplicate_pairs(in_directory_order)
+                if earlier is not None
+            )
+        else:
+            self._emit_name_duplicates(in_directory_order)
 
     @staticmethod
     def _keep_current_in(

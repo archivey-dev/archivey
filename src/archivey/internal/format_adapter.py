@@ -1255,13 +1255,20 @@ class _PluginAdapter(BaseArchiveReader):
         try:
             pairs = iter(reader.stream_members())
             place = 0
+            # The copies of the members whose duplicate names the inner reader pairs
+            # (``_name_order_inside``), by the inner object.
+            copies: dict[int, ArchiveMember] = {}
             while True:
                 with collector.member_ids_from(first), quiet():
                     pair = next(pairs, None)
                 if pair is None:
+                    with quiet():
+                        self._emit_inner_name_duplicates(reader, copies)
                     return
                 member, stream = pair
                 outer = _outer_copy(member)
+                if member._name_order_inside:
+                    copies[id(member)] = outer
                 if nest is not None:
                     self._nest_spans[id(outer)] = (outer, nest, place)
                 place += 1
@@ -1281,6 +1288,18 @@ class _PluginAdapter(BaseArchiveReader):
         finally:
             with collector.member_ids_from(first), quiet():
                 reader.close()
+
+    def _emit_inner_name_duplicates(
+        self, reader: BaseArchiveReader, copies: dict[int, ArchiveMember]
+    ) -> None:
+        """Report the duplicate names the inner ``reader`` paired, once it has listed
+        all its members, on this listing's copies, by the ids and names the caller
+        sees: as that reader reports them when it is not nested."""
+        for member, earlier in reader._nested_name_duplicates:
+            outer = copies.get(id(member))
+            outer_earlier = copies.get(id(earlier))
+            if outer is not None and outer_earlier is not None:
+                self._emit_presentation_shapes(outer, outer_earlier, to_symlink=False)
 
     def _nested_config(self) -> ArchiveyConfig:
         """The configuration of a reader inside this one: this one's, with
@@ -1865,6 +1884,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     copy._link_target_resolved = member._link_target_resolved
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
+    copy._name_order_inside = member._name_order_inside
     return copy
 
 
