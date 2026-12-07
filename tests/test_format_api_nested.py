@@ -421,10 +421,8 @@ def test_a_nested_zip_out_of_data_order_reports_the_pairs_it_reports_alone(
     copies: int,
 ) -> None:
     """S79-C16 (proof P1): a ZIP whose directory lists its duplicate names in the
-    opposite order to their data reports each on the copy the directory lists later,
-    which the listing (in data order) lists first. Nested, the same pairs are
-    reported, by the outer ids: the outer listing cannot redo that order, so the
-    inner reader decides the pairs."""
+    opposite order to their data pairs them in listing order (data order), as every
+    listing does. Nested, the same pairs are reported, by the outer ids."""
     inner = _zip_directory_reversed(copies)
     alone = _duplicate_pairs(io.BytesIO(inner))
     assert len(alone) == copies - 1
@@ -439,21 +437,25 @@ def test_a_nested_zip_out_of_data_order_is_compared_with_the_other_members(
 ) -> None:
     """S79-C16 (review K4, proof P8): the members of a nested ZIP whose directory is
     out of data order are still compared by name with the members listed from
-    elsewhere in one namespace, as if listed in directory order: a TAR's ``a.txt``,
-    then the ZIP's two ``a.txt``: the copy the directory lists first collides with
-    the TAR's, the other with it."""
+    elsewhere in one namespace, in listing order: a TAR's ``a.txt``, then the ZIP's
+    two ``a.txt``: each collides with the one listed before it."""
     monkeypatch.setattr(BoxesReader, "prefix", False)
     data = _boxes((b"T", _tar([("a.txt", b"t")])), (b"Z", _zip_directory_reversed(2)))
     pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
-    assert sorted(pairs) == [(0, 2), (2, 1)]
+    assert sorted(pairs) == [(0, 1), (1, 2)]
 
-    # Two such ZIPs: each pairs its own, and the second's first copy collides with
-    # the first's last.
+    # Two such ZIPs: one chain in listing order.
     data = _boxes(
         (b"Z", _zip_directory_reversed(2)), (b"Z", _zip_directory_reversed(2))
     )
     pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
-    assert sorted(pairs) == [(1, 0), (1, 3), (3, 2)]
+    assert sorted(pairs) == [(0, 1), (1, 2), (2, 3)]
+
+    # The ZIP, then a TAR's ``a.txt``: it names the ZIP copy listed last (proof
+    # P12).
+    data = _boxes((b"Z", _zip_directory_reversed(2)), (b"T", _tar([("a.txt", b"t")])))
+    pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
+    assert sorted(pairs) == [(0, 1), (1, 2)]
 
 
 def _duplicate_reports(reader: Any) -> list[tuple[str, int | None]]:
@@ -468,7 +470,7 @@ def _duplicate_reports(reader: Any) -> list[tuple[str, int | None]]:
 
 
 @pytest.mark.usefixtures("boxes")
-def test_a_self_paired_nested_duplicate_is_not_reported_again_by_a_data_walk() -> None:
+def test_a_reordered_nested_duplicate_is_not_reported_again_by_a_data_walk() -> None:
     """S79-C16 (proof P2): opening a member listed after a nested ZIP whose directory
     is out of data order walks the archive again; that walk reports the ZIP's pairs
     no second time (only the listing walk reports them)."""
@@ -479,13 +481,13 @@ def test_a_self_paired_nested_duplicate_is_not_reported_again_by_a_data_walk() -
             with reader.open(members[-1]) as stream:
                 assert stream.read() == b"z"
         reports = _duplicate_reports(reader)
-        assert reports == [("0/a.txt", 0)]
+        assert reports == [("0/a.txt", 1)]
         assert reader.diagnostics.counts[DiagnosticCode.MEMBER_NAME_DUPLICATE] == 1
 
 
 @pytest.mark.usefixtures("boxes")
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_self_paired_duplicate_two_levels_down_is_reported_on_the_callers_members(
+def test_a_reordered_duplicate_two_levels_down_is_reported_on_the_callers_members(
     monkeypatch: pytest.MonkeyPatch, pipe: bool
 ) -> None:
     """S79-C16 (proof P3): a ZIP whose directory is out of data order, inside an
@@ -545,13 +547,12 @@ _RENAMES: dict[str, Callable[[int, int, str], str | None]] = {
 
 @pytest.mark.usefixtures("boxes")
 @pytest.mark.parametrize("rename", sorted(_RENAMES))
-def test_a_self_paired_nested_zip_reports_by_the_names_the_listing_lists(
+def test_a_reordered_nested_zip_reports_by_the_names_the_listing_lists(
     monkeypatch: pytest.MonkeyPatch, rename: str
 ) -> None:
     """S79-C16 (proof P4, P5): the duplicates of a nested ZIP whose directory is out
     of data order are reported exactly when two names the outer listing lists
-    collide, on members it lists: the inner reader's directory order only decides
-    which copy is named as the earlier one."""
+    collide, on members it lists, in listing order."""
     monkeypatch.setattr(BoxesReader, "rename", staticmethod(_RENAMES[rename]))
     names = ("/a.txt", "a.txt") if rename == "collide" else ("a.txt", "a.txt")
     data = _boxes(
@@ -561,7 +562,7 @@ def test_a_self_paired_nested_zip_reports_by_the_names_the_listing_lists(
         listed = [member.name for member in reader.members()]
         pairs = _duplicate_pairs_of(reader)
     collide = len(listed) == 3 and listed[1] == listed[2]
-    assert pairs == ([(2, 1)] if collide else [])
+    assert pairs == ([(1, 2)] if collide else [])
     assert all(None not in pair for pair in pairs)
 
 
@@ -573,7 +574,7 @@ _SELF_ORDERED_THEN_TAR = _boxes(
 
 
 @pytest.mark.usefixtures("boxes")
-def test_a_self_ordered_nested_duplicate_refuses_again_on_every_listing() -> None:
+def test_a_reordered_nested_duplicate_refuses_again_on_every_listing() -> None:
     """S79-C16 (proof P6): a strict policy refuses a nested ZIP's duplicate (its
     directory out of data order) on every listing, as for a TAR's."""
     config = ArchiveyConfig(
@@ -590,7 +591,7 @@ def test_a_self_ordered_nested_duplicate_refuses_again_on_every_listing() -> Non
 
 
 @pytest.mark.usefixtures("boxes")
-def test_a_self_ordered_nested_duplicate_is_paired_alike_after_a_restarted_walk(
+def test_a_reordered_nested_duplicate_is_paired_alike_after_a_restarted_walk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """S79-C16 (proof P6): a listing walk started over after a failure while the
@@ -600,7 +601,7 @@ def test_a_self_ordered_nested_duplicate_is_paired_alike_after_a_restarted_walk(
     ) as reader:
         reader.members()
         expected = _duplicate_pairs_of(reader)
-    assert expected == [(2, 1)]
+    assert expected == [(1, 2)]
     failed: list[bool] = []
 
     def rename(box: int, place: int, name: str) -> str:
@@ -625,7 +626,7 @@ def test_a_self_ordered_nested_duplicate_is_paired_alike_after_a_restarted_walk(
 
 
 @pytest.mark.usefixtures("boxes")
-def test_a_self_ordered_member_is_compared_by_its_exact_name_with_other_sources(
+def test_a_reordered_member_is_compared_by_its_exact_name_with_other_sources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """S79-C16 (proof P7): in one namespace, a TAR's file ``a`` and then a ZIP (its
@@ -645,7 +646,7 @@ def test_a_self_ordered_member_is_compared_by_its_exact_name_with_other_sources(
 
 
 @pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("order", [None, [2, 0, 1]], ids=["in-order", "self-ordered"])
+@pytest.mark.parametrize("order", [None, [2, 0, 1]], ids=["in-order", "reordered"])
 def test_a_nested_member_has_one_duplicate_report_whatever_its_zips_order(
     monkeypatch: pytest.MonkeyPatch, order: list[int] | None
 ) -> None:
@@ -671,7 +672,7 @@ def test_a_nested_member_has_one_duplicate_report_whatever_its_zips_order(
 
 @pytest.mark.usefixtures("boxes")
 @pytest.mark.parametrize("consume", ["first2", "buffer"])
-def test_a_self_ordered_nested_member_is_reported_however_the_walk_takes_spans(
+def test_a_reordered_nested_member_is_reported_however_the_walk_takes_spans(
     monkeypatch: pytest.MonkeyPatch, consume: str
 ) -> None:
     """S79-C16 (proof P9): a member of a nested ZIP whose directory is out of data
@@ -1798,20 +1799,18 @@ def test_under_alone_resolves_no_symlink_target(
 
 
 @pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("order", ["in-order", "self-ordered"])
+@pytest.mark.parametrize("order", ["in-order", "reordered"])
 def test_many_same_name_directories_in_a_nested_zip_list_in_linear_steps(
     monkeypatch: pytest.MonkeyPatch, order: str
 ) -> None:
     """S79-C16 (proof P10): a nested ZIP of many directory entries with one name
-    lists in steps linear in their number whatever the order of its directory: the
-    lookup of the member listed before the nest is made once per name, not once per
-    member (each skipping every member of the nest). The steps counted are the
-    candidates the listing's name lookups visit."""
+    lists in steps linear in their number whatever the order of its directory. The
+    steps counted are the candidates the listing's name lookups visit."""
     count = 2_000
     names = ["d/"] * count
     zip_data = (
         _zip_reversed_with_names(*names)
-        if order == "self-ordered"
+        if order == "reordered"
         else _zip_reversed_with_names(*names, order=list(range(count)))
     )
     data = _boxes((b"T", _tar([("f", b"f")])), (b"Z", zip_data))

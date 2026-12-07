@@ -1039,8 +1039,7 @@ class BaseArchiveReader(ArchiveReader):
     # ended (``ExtractionCoordinator._stage_then_place``).
     _REVISES_YIELDED_MEMBERS: bool = False
     # How deep inside other archives this reader reads (``ReaderContext.open_nested``):
-    # 0 for the archive the caller opened. Above 0, the outer listing checks the names,
-    # by the listing the caller opened (``_emit_self_ordered_duplicates``).
+    # 0 for the archive the caller opened. Above 0, the outer listing checks the names.
     _nested_depth: int = 0
 
     def __init__(
@@ -1255,12 +1254,6 @@ class BaseArchiveReader(ArchiveReader):
         # list per name would be one more object per member for the collector to walk.
         # Read it through ``_listed_named`` or ``_last_by_exact_name``.
         self._listed_by_name: dict[str, ArchiveMember | list[ArchiveMember]] = {}
-        # The members registered so far whose duplicates are paired once their nest's
-        # walk ends (``ArchiveMember._name_pairs_from``), by that value, then by id.
-        self._self_ordered: dict[tuple[int, ...], dict[int, ArchiveMember]] = {}
-        # What each such nest's pairing reported, kept across a walk started over so
-        # a repeat replays it rather than reporting it twice (``_flush_self_ordered``).
-        self._self_ordered_logs: dict[tuple[int, ...], EmitLog] = {}
         # The member id of each member the walk yielded and ``_drop_listed`` then took
         # out of the listing; extraction does not place them, and drops what it staged
         # for them (``ExtractionCoordinator._stage_then_place``).
@@ -2847,12 +2840,10 @@ class BaseArchiveReader(ArchiveReader):
                         member = self._pull_replayable(position)
                 except StopIteration:
                     self._raise_source_change()
-                    self._flush_self_ordered(list(self._self_ordered))
                     self._end_walk(None)
                     return None
                 except CorruptionError as exc:
                     self._raise_source_change(exc)
-                    self._flush_self_ordered(list(self._self_ordered))
                     self._end_walk(exc)
                     return None
                 self._register_member(position, member)
@@ -3012,7 +3003,6 @@ class BaseArchiveReader(ArchiveReader):
         # (``_ProgressivePassIterator._step_locked``), so it gets those same objects.
         self._listed = []
         self._listed_by_name = {}
-        self._self_ordered = {}
         self._walk_position = 0
         self._listing_tracker.reset()
 
@@ -3271,16 +3261,6 @@ class BaseArchiveReader(ArchiveReader):
             member.link_target = normalize_hardlink_target(member.link_target)
         # A nested reader's members are checked again, by name, as the outer
         # listing lists them (``ReaderContext.open_nested``): only once, there.
-        if self._self_ordered and not self._nested_depth:
-            # A nest's members are listed together: one from elsewhere means the
-            # nests before it are done, however the plugin took their spans.
-            ended = [
-                key for key in self._self_ordered if key != member._name_pairs_from
-            ]
-            if ended:
-                self._flush_self_ordered(ended)
-        if member._name_pairs_from is not None and not self._nested_depth:
-            self._self_ordered.setdefault(member._name_pairs_from, {})[idx] = member
         if idx >= self._walk_presented and not self._nested_depth:
             # Both lookups read only the members before this one: it is indexed after
             # registration. A hard link is looked up only when it is one, so the
@@ -3337,120 +3317,38 @@ class BaseArchiveReader(ArchiveReader):
         leaves its names to this listing, and that copy is a duplicate, not a
         version.
 
-        A member of a nested ZIP whose directory is out of data order
-        (``_name_pairs_from``) is not compared here: its walk lists it in another
-        order than its pairs follow, so it is compared once that walk ends
-        (:meth:`_emit_self_ordered_duplicates`). It is still a candidate for the
-        members listed after it.
+        "Earlier" is the listing's order, whatever order the archive's own index
+        keeps (a ZIP's central directory): that index decides only which copy is
+        current.
         """
-        if member._name_pairs_from is not None:
-            return None
-        return self._latest_same_name(member, before=None)
-
-    def _latest_same_name(
-        self,
-        member: ArchiveMember,
-        *,
-        before: int | None,
-        cache: dict[str, ArchiveMember | None] | None = None,
-    ) -> ArchiveMember | None:
-        """:meth:`_earlier_same_name`'s lookup: the latest listed member, with an id
-        below ``before`` when given, under ``member``'s name with or without a final
-        ``/``, by the same rule. ``cache`` keeps the latest candidate per name
-        without its final ``/`` for one ``before``, so many members of one name cost
-        one walk of the index (a nest of N same-name directories would otherwise
-        cost N walks over N entries each)."""
         if not (member.is_current or member._superseded_by_name):
             return None
+        index = self._listed_by_name
         name = member.name
-        stem = name.removesuffix("/")
-        if cache is not None and stem in cache:
-            found = cache[stem]
-        else:
-            found = self._latest_listed_as(stem, before=before)
-            if cache is not None:
-                cache[stem] = found
+        held = index.get(name)
+        other = index.get(name[:-1] if name.endswith("/") else name + "/")
+        if held is None and other is None:
+            return None
+        found: ArchiveMember | None = None
+        for entry in (held, other):
+            if entry is None:
+                continue
+            for candidate in reversed(entry if isinstance(entry, list) else (entry,)):
+                if candidate.is_current or candidate._superseded_by_name:
+                    if found is None or (candidate._member_id or 0) > (
+                        found._member_id or 0
+                    ):
+                        found = candidate
+                    break
         if found is None or (
             found.type is MemberType.DIRECTORY and member.type is MemberType.DIRECTORY
         ):
             return None
         return found
 
-    def _latest_listed_as(
-        self, stem: str, *, before: int | None
-    ) -> ArchiveMember | None:
-        """The latest current (or ``_superseded_by_name``) listed member named
-        ``stem`` or ``stem + "/"``, with an id below ``before`` when given."""
-        index = self._listed_by_name
-        found: ArchiveMember | None = None
-        for entry in (index.get(stem), index.get(stem + "/")):
-            if entry is None:
-                continue
-            for candidate in reversed(entry if isinstance(entry, list) else (entry,)):
-                if not (candidate.is_current or candidate._superseded_by_name):
-                    continue
-                if before is not None and (
-                    candidate._member_id is None or candidate._member_id >= before
-                ):
-                    continue
-                if found is None or (candidate._member_id or 0) > (
-                    found._member_id or 0
-                ):
-                    found = candidate
-                break
-        return found
-
-    def _emit_self_ordered_duplicates(self, nest: tuple[int, ...]) -> None:
-        """Report the duplicate names of the registered members of each nest under
-        ``nest`` whose listing order is not its pairing order
-        (``ArchiveMember._name_pairs_from``), now that its walk has ended, as if the
-        listing had listed them in ``_name_order_position`` order: each is paired
-        with the latest earlier member of its nest in that order, by
-        :meth:`_name_duplicate_pairs`'s rule on the names this listing lists, or,
-        with none, with the latest member listed before the nest
-        (:meth:`_latest_same_name`). Only the members this listing registered take
-        part, the objects it holds, so a walk that renames or drops members is
-        reported as it lists them, and a walk started over pairs the same objects.
-        Each member gets one report at most."""
-        self._flush_self_ordered(
-            [key for key in self._self_ordered if key[: len(nest)] == nest]
-        )
-
-    def _flush_self_ordered(self, keys: list[tuple[int, ...]]) -> None:
-        """Pair the nests ``keys`` names (:meth:`_emit_self_ordered_duplicates`):
-        once the plugin pulls past a nest, once a member from elsewhere is
-        registered, or once the walk ends, whichever comes first, so the report does
-        not depend on how the plugin takes the nest's spans. Each nest's emits go to
-        a log of its own, so a walk started over replays them."""
-        collector = self._diagnostics_collector
-        for key in keys:
-            group = self._self_ordered.pop(key)
-            first = min(group)
-            ordered = sorted(
-                group.values(), key=lambda member: member._name_order_position
-            )
-            inside = {
-                id(member): earlier
-                for member, earlier, _ in self._name_duplicate_pairs(ordered)
-                if earlier is not None
-            }
-            log = self._self_ordered_logs.setdefault(key, EmitLog())
-            before_nest: dict[str, ArchiveMember | None] = {}
-            with collector.replaying(log):
-                for member in ordered:
-                    earlier = inside.get(id(member))
-                    if earlier is None:
-                        earlier = self._latest_same_name(
-                            member, before=first, cache=before_nest
-                        )
-                    if earlier is not None:
-                        self._emit_presentation_shapes(
-                            member, earlier, to_symlink=False
-                        )
-
     def _emit_name_duplicates(self, members: Sequence[ArchiveMember]) -> None:
-        """Report ``MEMBER_NAME_DUPLICATE`` over ``members``, in the archive's index
-        order, for a backend whose names are not final when the walk registers them
+        """Report ``MEMBER_NAME_DUPLICATE`` over ``members``, in listing order, for
+        a backend whose names are not final when the walk registers them
         (``_NAMES_FINAL_AT_REGISTRATION``): the same rule as
         :meth:`_earlier_same_name`, decided once the names are.
 
@@ -3458,24 +3356,10 @@ class BaseArchiveReader(ArchiveReader):
         compared: such a backend lists no superseded versions of its own.
 
         A nested reader reports nothing here: the outer listing checks the names,
-        once, as it lists them (``_register_member``, ``_superseded_by_name``). A
-        nested ZIP whose directory is out of data order leaves the pairs to the
-        listing the caller opened as well (``_emit_self_ordered_duplicates``).
+        once, as it lists them (``_register_member``, ``_superseded_by_name``).
         """
         if self._nested_depth:
             return
-        for member, earlier, nul_in_name in self._name_duplicate_pairs(members):
-            self._emit_presentation_shapes(
-                member, earlier, to_symlink=False, nul_in_name=nul_in_name
-            )
-
-    @staticmethod
-    def _name_duplicate_pairs(
-        members: Sequence[ArchiveMember],
-    ) -> Iterator[tuple[ArchiveMember, ArchiveMember | None, bool]]:
-        """Each member of ``members`` that has the name of an earlier one there, or a
-        NUL in its name: (member, the latest earlier member under its name or ``None``,
-        whether its name holds a NUL), by :meth:`_emit_name_duplicates`'s rule."""
         # By name: the position in ``members`` of the latest member so far, and it.
         latest: dict[str, tuple[int, ArchiveMember]] = {}
         for position, member in enumerate(members):
@@ -3501,7 +3385,9 @@ class BaseArchiveReader(ArchiveReader):
             )
             nul_in_name = "\x00" in name
             if earlier is not None or nul_in_name:
-                yield member, earlier, nul_in_name
+                self._emit_presentation_shapes(
+                    member, earlier, to_symlink=False, nul_in_name=nul_in_name
+                )
 
     def _hardlink_names_symlink(self, member: ArchiveMember) -> bool:
         """Whether the hard link ``member`` names a symlink listed before it

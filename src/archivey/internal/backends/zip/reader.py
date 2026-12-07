@@ -2308,9 +2308,8 @@ class ZipReader(BaseArchiveReader):
     ) -> Iterator[ArchiveMember]:
         """The members of a directory in another order than the data, in data order:
         ``order`` holds each one's directory slot, and ``build(member_id, slot)``
-        builds it. Each is marked current or not before it is listed, and the names
-        an earlier member has are reported once all are listed, both in the
-        directory's order.
+        builds it. Each is marked current or not, in the directory's order, before it
+        is listed.
 
         Of two members with one name, the one the directory lists last is current,
         as unzip writes it and as a read from a pipe decides once the directory
@@ -2318,11 +2317,9 @@ class ZipReader(BaseArchiveReader):
         order (``_past_damage``). Marked before any is listed, so a streaming pass,
         and extraction, never take a copy the directory supersedes for the current
         one; a lookup by name returns the current copy. ``MEMBER_NAME_DUPLICATE``
-        names the copy the directory lists later, so it waits for the whole listing
-        (``_emit_name_duplicates``), as from a pipe. Nested, each member carries its
-        directory position instead (``_name_order_position``): the outer listing
-        lists the members in data order, and pairs them over its own names in the
-        directory's order once all are listed.
+        pairs the copies in listing order, as every listing does
+        (``_earlier_same_name``): the directory decides only which copy is
+        current.
 
         The names come from a first, muted build of every member, which reports
         nothing and keeps nothing but the names; each member is then built again
@@ -2346,7 +2343,6 @@ class ZipReader(BaseArchiveReader):
         last: dict[str, int] = {}
         for member_id in sorted(range(len(names)), key=order.__getitem__):
             last[names[member_id]] = member_id
-        self._NAMES_FINAL_AT_REGISTRATION = False
         members: list[ArchiveMember] = []
         for member_id, slot in enumerate(order):
             try:
@@ -2359,12 +2355,6 @@ class ZipReader(BaseArchiveReader):
             if member_id < len(names) and last[names[member_id]] != member_id:
                 member.is_current = False
                 member._superseded_by_name = True
-            if self._nested_depth:
-                # The outer listing lists these in data order: it pairs their
-                # duplicates over its own names, in the directory's order, once the
-                # inner walk ends (``_name_pairs_from``, ``_name_order_position``).
-                member._name_pairs_from = ()
-                member._name_order_position = _directory_position(member)
             members.append(member)
             try:
                 yield member
@@ -2373,7 +2363,6 @@ class ZipReader(BaseArchiveReader):
                 # member was listed: it and the members after it are not kept.
                 self._keep_current_in(members[:member_id], names, last)
                 raise
-        self._emit_name_duplicates(sorted(self._listed, key=_directory_position))
 
     @staticmethod
     def _keep_current_in(

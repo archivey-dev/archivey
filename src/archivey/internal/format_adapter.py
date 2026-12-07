@@ -1076,7 +1076,6 @@ class _PluginAdapter(BaseArchiveReader):
             first=self._walk_index,
             nest=nest,
             repeat=self._salvage_mode.repeat or self._walk_step != _LISTING,
-            reports_pairs=self._walk_step == _LISTING,
         )
         self._nested_iterators.add(spans)
         return spans
@@ -1159,7 +1158,6 @@ class _PluginAdapter(BaseArchiveReader):
         nest: _Nest | None = None,
         muted: bool = False,
         repeat: bool = False,
-        reports_pairs: bool = False,
     ) -> Iterator[MemberSpan]:
         """The spans of the inner archive ``data``: its members, numbered from
         ``first`` in what it reports, and their decoded data.
@@ -1169,11 +1167,7 @@ class _PluginAdapter(BaseArchiveReader):
         reports while it reads its headers, for a reopen (``_reopen_nested``).
         ``repeat`` builds the inner reader as one that reads again what the listing's
         inner reader reported: it salvages as that one did and records none of the
-        salvage codes (``SalvageRequest.repeat``). ``reports_pairs``, for the listing
-        walk only, reports the duplicate names among the members of an inner reader
-        whose listing order is not its pairing order once the nest's walk ends
-        (``_emit_self_ordered_duplicates``); a walk started over to reach data, or a
-        reopen, reports them no second time."""
+        salvage codes (``SalvageRequest.repeat``)."""
         # A ``take()`` stream over a seekable source becomes a view of it
         # (``_view_of_taken``): the inner reader reads it with random access. The
         # reader does not own its source, so the view is closed here, however the
@@ -1188,7 +1182,6 @@ class _PluginAdapter(BaseArchiveReader):
                 nest=nest,
                 muted=muted,
                 repeat=repeat,
-                reports_pairs=reports_pairs,
             )
         finally:
             if isinstance(data, _TakenView):
@@ -1204,7 +1197,6 @@ class _PluginAdapter(BaseArchiveReader):
         nest: _Nest | None,
         muted: bool,
         repeat: bool,
-        reports_pairs: bool,
     ) -> Iterator[MemberSpan]:
         """:meth:`_nested_spans`, once ``data`` is the stream the inner reader
         reads."""
@@ -1267,15 +1259,9 @@ class _PluginAdapter(BaseArchiveReader):
                 with collector.member_ids_from(first), quiet():
                     pair = next(pairs, None)
                 if pair is None:
-                    if reports_pairs and not self._nested_depth:
-                        with quiet():
-                            self._emit_self_ordered_duplicates((first,))
                     return
                 member, stream = pair
                 outer = _outer_copy(member)
-                if member._name_pairs_from is not None:
-                    # This nest, wherever it is, by where it starts in each listing.
-                    outer._name_pairs_from = (first, *member._name_pairs_from)
                 if nest is not None:
                     self._nest_spans[id(outer)] = (outer, nest, place)
                 place += 1
@@ -1879,8 +1865,6 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     copy._link_target_resolved = member._link_target_resolved
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
-    copy._name_pairs_from = member._name_pairs_from
-    copy._name_order_position = member._name_order_position
     return copy
 
 

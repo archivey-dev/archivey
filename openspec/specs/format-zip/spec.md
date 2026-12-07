@@ -440,8 +440,9 @@ header SHALL keep the directory's order among themselves, and members a walk ove
 local headers found past a damaged directory SHALL take their place by offset. Of two
 members with one name, the one the directory lists last SHALL be current, set before
 the first member is listed, and a lookup by name SHALL return it;
-`MEMBER_NAME_DUPLICATE` SHALL be reported on the member the directory lists later,
-naming the other. When the walk stops, at a listing limit or a failure, before the
+`MEMBER_NAME_DUPLICATE` SHALL be reported in listing order, as for every format: on
+the copy listed later, naming the copy listed before it; the directory decides only
+which copy is current. When the walk stops, at a listing limit or a failure, before the
 directory's current copy is kept, that copy SHALL supersede none of the kept copies: of
 the kept copies, the one the directory lists last SHALL be current.
 
@@ -450,7 +451,7 @@ the kept copies, the one the directory lists last SHALL be current.
 | Archive | Expected |
 | --- | --- |
 | Local entries `a`, `b`, `c`; directory `c`, `a`, `b` | Every read, from a file or a pipe, lists `a`, `b`, `c` with ids 0, 1, 2 |
-| Local entries `dup` ("first"), `other`, `dup` ("second"); directory lists the second `dup` first | Listed in file order; the first `dup` is current, `open("dup")` reads "first", extraction writes "first" (streaming too); `MEMBER_NAME_DUPLICATE` on the first `dup`, naming the second |
+| Local entries `dup` ("first"), `other`, `dup` ("second"); directory lists the second `dup` first | Listed in file order; the first `dup` is current, `open("dup")` reads "first", extraction writes "first" (streaming too); `MEMBER_NAME_DUPLICATE` on the second `dup`, naming the first |
 | Local entries `same` ("first"), `same` ("second"), `b`; directory `same` ("first"), `b`, `same` ("second"); `max_metadata_bytes` stops `stream_members()` before the second `same` is kept | The first `same` is yielded with `is_current=True`, then `ResourceLimitError` |
 | A directory in file order | Listed as before |
 

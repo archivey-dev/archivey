@@ -2420,8 +2420,12 @@ class ZipForwardReader(ZipReader):
         self._failed_at_end = [(member, error) for _, member, error in failed]
         self._keep_link_data_only(updates)
         self._report_unlisted(unlisted)
-        # The names are the directory's now, and the unlisted members are gone.
-        self._emit_name_duplicates(order)
+        # The names are the directory's now, and the unlisted members are gone. The
+        # duplicates pair in listing order, as from a file: the directory decides
+        # only which copy is current.
+        self._emit_name_duplicates(
+            sorted(order, key=lambda member: member._member_id or 0)
+        )
         for finding in () if damage is not None else walk.findings:
             self._emit_walk_finding(finding)
         # Scanned from the end of the end record and its declared comment, which
