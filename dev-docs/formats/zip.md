@@ -1517,6 +1517,7 @@ fixture would skip on every machine that matters and prove nothing about the ref
   `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·
   `internal/backends/zip/aes.py` · `internal/backends/zip/local_headers.py` (overlap
   guard bounds, local-header confirmation, members listed from local headers) ·
+  `internal/backends/zip/extras.py` (extra fields: times, owner, Unicode fields) ·
   `internal/volumes.py` (numbered-part discovery and joining, shared with 7z)
 - Investigations: [`archive-format-detection-algorithm.md`](../investigations/archive-format-detection-algorithm.md)
   (tail-tier design, corpus counts) ·

@@ -61,12 +61,12 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.zip.aes import iter_extra_fields
 from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
     LOCAL_HEADER_SIZE,
     validate_zip_local_header,
 )
+from archivey.internal.backends.zip.extras import iter_extra_fields
 from archivey.internal.backends.zip.parser import (
     ARCHIVE_EXTRA_DATA_SIGNATURE,
     CENTRAL_HEADER_SIGNATURE,

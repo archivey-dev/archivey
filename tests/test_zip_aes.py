@@ -29,16 +29,18 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.zip import aes as zip_aes
 from archivey.internal.backends.zip.aes import (
-    ExtraField,
     WinZipAesCodecEnd,
     WinZipAesDecryptStream,
     WinZipAesForwardStream,
     WinZipAesInfo,
     derive_winzip_aes_keys,
-    iter_extra_fields,
     open_winzip_aes_forward,
     open_winzip_aes_member,
     parse_winzip_aes_extra,
+)
+from archivey.internal.backends.zip.extras import (
+    ExtraField,
+    iter_extra_fields,
     split_extra_fields,
 )
 from archivey.internal.streams import codecs
