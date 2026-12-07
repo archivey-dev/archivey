@@ -263,6 +263,7 @@ from archivey.types import (
     MemberExtra,
     MemberStreams,
     MemberType,
+    SpecialFileType,
 )
 
 _new_tuple = tuple.__new__
@@ -1612,6 +1613,84 @@ def _reparse_fallback_type(
     if not _is_flagged_reparse_point(external_attr, create_system):
         return None
     return MemberType.DIRECTORY if stored_as_directory else MemberType.FILE
+
+
+def _member_typing(
+    external_attr: int,
+    full_mode: int,
+    is_unix: bool,
+    create_system: CreateSystem,
+    name: str,
+    file_size: int,
+) -> tuple[MemberType, bool, MemberType | None, SpecialFileType | None, bool]:
+    """The type of a member whose entry stores ``external_attr`` (``full_mode`` its
+    high word) and the decoded ``name``, from a host ``create_system``
+    (``ZipReader._to_member`` step 1).
+
+    Returns ``(type, stored_as_directory, reparse_fallback, special,
+    directory_by_attribute)``:
+
+    - ``stored_as_directory``: the name ends in a separator
+      (:func:`_stored_as_directory`).
+    - ``reparse_fallback``: for a Windows reparse point, the type it falls back to
+      when its data holds no link buffer; ``None`` for any other member.
+    - ``special``: the device, FIFO or socket type a Unix mode stored, if any.
+    - ``directory_by_attribute``: a directory by its attributes whose name lacks the
+      final "/".
+
+    A plain tuple, called positionally: this runs once per member on the listing hot
+    path.
+    """
+    stored_as_directory = _stored_as_directory(name, create_system)
+
+    # A Windows reparse point (symlink or junction) is marked by a DOS attribute
+    # bit in the low word, and 7-Zip's `-snl` is the only common writer that sets
+    # it. Checked before the directory marker: a directory reparse point carries
+    # both and is a link, not a directory — its trailing "/" is then dropped by
+    # normalize_member_name, which is how 7z already presents the same member.
+    # The type is provisional: the data decides, in `_apply_reparse_data`, whether
+    # the entry really holds a link buffer, and a member that does not goes back to
+    # `reparse_fallback`.
+    reparse_fallback = (
+        _reparse_fallback_type(
+            external_attr, create_system, stored_as_directory=stored_as_directory
+        )
+        if external_attr & FILE_ATTRIBUTE_REPARSE_POINT
+        else None
+    )
+    is_reparse_point = reparse_fallback is not None
+
+    special = special_file_type(full_mode) if is_unix else None
+    if is_reparse_point:
+        member_type = MemberType.SYMLINK
+    elif stored_as_directory:
+        member_type = MemberType.DIRECTORY
+    elif is_unix and stat.S_ISLNK(full_mode):
+        member_type = MemberType.SYMLINK
+    elif special is not None and file_size == 0:
+        # A device, FIFO or socket with no data. unzip writes these as empty regular
+        # files, but every format types them OTHER, so extraction refuses them
+        # everywhere. With data the entry is a FILE: ``zip -FI`` stores a named
+        # pipe's content under the pipe's FIFO mode, and every extractor writes the
+        # bytes (DR-25). ``extra["special_file_type"]`` keeps the stored type.
+        member_type = MemberType.OTHER
+    else:
+        member_type = MemberType.FILE
+    # A directory by its attributes whose name lacks the final "/": a directory,
+    # as 7-Zip and libarchive extract it, even over data (APPNOTE 4.3.8 gives a
+    # directory none; the listing reports the bytes, as for a "d/" entry's).
+    directory_by_attribute = member_type is MemberType.FILE and _marked_directory(
+        external_attr, full_mode, create_system
+    )
+    if directory_by_attribute:
+        member_type = MemberType.DIRECTORY
+    return (
+        member_type,
+        stored_as_directory,
+        reparse_fallback,
+        special,
+        directory_by_attribute,
+    )
 
 
 class _WalkedMembers:
@@ -2983,49 +3062,21 @@ class ZipReader(BaseArchiveReader):
         decoded_name = self._decode_member_name(entry, fields)
         name_source = decoded_name.text
         raw_name = decoded_name.raw_name
-        stored_as_directory = _stored_as_directory(name_source, create_system)
-
-        # A Windows reparse point (symlink or junction) is marked by a DOS attribute
-        # bit in the low word, and 7-Zip's `-snl` is the only common writer that sets
-        # it. Checked before the directory marker: a directory reparse point carries
-        # both and is a link, not a directory — its trailing "/" is then dropped by
-        # normalize_member_name, which is how 7z already presents the same member.
-        # The type is provisional: the data decides, in `_apply_reparse_data`, whether
-        # the entry really holds a link buffer, and a member that does not goes back to
-        # `reparse_fallback`.
-        reparse_fallback = (
-            _reparse_fallback_type(
-                external_attr, create_system, stored_as_directory=stored_as_directory
-            )
-            if external_attr & FILE_ATTRIBUTE_REPARSE_POINT
-            else None
+        (
+            member_type,
+            stored_as_directory,
+            reparse_fallback,
+            special,
+            directory_by_attribute,
+        ) = _member_typing(
+            external_attr,
+            full_mode,
+            is_unix,
+            create_system,
+            name_source,
+            entry.file_size,
         )
         is_reparse_point = reparse_fallback is not None
-
-        special = special_file_type(full_mode) if is_unix else None
-        if is_reparse_point:
-            member_type = MemberType.SYMLINK
-        elif stored_as_directory:
-            member_type = MemberType.DIRECTORY
-        elif is_unix and stat.S_ISLNK(full_mode):
-            member_type = MemberType.SYMLINK
-        elif special is not None and entry.file_size == 0:
-            # A device, FIFO or socket with no data. unzip writes these as empty regular
-            # files, but every format types them OTHER, so extraction refuses them
-            # everywhere. With data the entry is a FILE: ``zip -FI`` stores a named
-            # pipe's content under the pipe's FIFO mode, and every extractor writes the
-            # bytes (DR-25). ``extra["special_file_type"]`` keeps the stored type.
-            member_type = MemberType.OTHER
-        else:
-            member_type = MemberType.FILE
-        # A directory by its attributes whose name lacks the final "/": a directory,
-        # as 7-Zip and libarchive extract it, even over data (APPNOTE 4.3.8 gives a
-        # directory none; the bytes are reported below, as for a "d/" entry's).
-        directory_by_attribute = member_type is MemberType.FILE and _marked_directory(
-            external_attr, full_mode, create_system
-        )
-        if directory_by_attribute:
-            member_type = MemberType.DIRECTORY
         # Convert "\\" to "/" only for DOS/Windows-origin entries (where it is a separator);
         # a Unix (or other) entry keeps a backslash as a literal filename character.
         backslash_is_separator = host in _BACKSLASH_SEPARATOR_HOSTS
@@ -3199,51 +3250,14 @@ class ZipReader(BaseArchiveReader):
         # listing, because registration has not stamped `_member_id` yet and stamps
         # that same position.
         if decoded_name.fallback_encoding is not None:
-            self._emit_name_fallback_encoding(
-                member,
-                index,
-                codec=decoded_name.fallback_encoding,
-                format_label="ZIP",
-                why=(
-                    "has its UTF-8 flag set, but its bytes are not UTF-8"
-                    if decoded_name.declared_encoding == "utf-8"
-                    else "is not valid UTF-8 and has no UTF-8 flag"
-                ),
-            )
-            if decoded_name.declared_encoding == "utf-8":
-                self._emit_name_encoding_mismatch(
-                    member, index, codec=decoded_name.fallback_encoding
-                )
-        if decoded_name.unicode_extra_fault is not None:
-            self._emit_extra_field_dropped(
-                member,
-                index,
-                field="The Unicode Path extra field (0x7075)",
-                record="unicode_path",
-                tag=_ZIP_EXTRA_UNICODE_PATH,
-                fault=decoded_name.unicode_extra_fault,
-                outcome="the name was decoded from the header.",
-            )
-        if unicode_comment.fault is not None:
-            self._emit_extra_field_dropped(
-                member,
-                index,
-                field="The Unicode Comment extra field (0x6375)",
-                record="unicode_comment",
-                tag=_ZIP_EXTRA_UNICODE_COMMENT,
-                fault=unicode_comment.fault,
-                outcome="the comment was decoded from the header.",
-            )
-        if owner.fault is not None:
-            owner_tag, owner_fault = owner.fault
-            self._emit_extra_field_dropped(
-                member,
-                index,
-                field=f"The Unix owner extra field (0x{owner_tag:04x})",
-                record="unix_owner",
-                tag=owner_tag,
-                fault=owner_fault,
-                outcome="the member has no owner ids.",
+            self._report_name_fallback(member, index, decoded_name)
+        if (
+            decoded_name.unicode_extra_fault is not None
+            or unicode_comment.fault is not None
+            or owner.fault is not None
+        ):
+            self._report_dropped_extra_fields(
+                member, index, decoded_name, unicode_comment, owner
             )
         # member.name is still ``name``: this is the callee's own early return, kept
         # here to skip the call for the common unchanged name.
@@ -3306,6 +3320,70 @@ class ZipReader(BaseArchiveReader):
                 ),
             )
         return member
+
+    def _report_name_fallback(
+        self, member: ArchiveMember, index: int, decoded_name: _DecodedName
+    ) -> None:
+        """Report a name decoded with a fallback encoding, and a set UTF-8 flag its
+        bytes refute (``_to_member`` step 7)."""
+        codec = decoded_name.fallback_encoding
+        assert codec is not None
+        flagged = decoded_name.declared_encoding == "utf-8"
+        self._emit_name_fallback_encoding(
+            member,
+            index,
+            codec=codec,
+            format_label="ZIP",
+            why=(
+                "has its UTF-8 flag set, but its bytes are not UTF-8"
+                if flagged
+                else "is not valid UTF-8 and has no UTF-8 flag"
+            ),
+        )
+        if flagged:
+            self._emit_name_encoding_mismatch(member, index, codec=codec)
+
+    def _report_dropped_extra_fields(
+        self,
+        member: ArchiveMember,
+        index: int,
+        decoded_name: _DecodedName,
+        unicode_comment: _UnicodePath,
+        owner: _ZipOwner,
+    ) -> None:
+        """Report each malformed extra field the listing dropped: the Unicode Path,
+        the Unicode Comment, the Unix owner (``_to_member`` step 7)."""
+        if decoded_name.unicode_extra_fault is not None:
+            self._emit_extra_field_dropped(
+                member,
+                index,
+                field="The Unicode Path extra field (0x7075)",
+                record="unicode_path",
+                tag=_ZIP_EXTRA_UNICODE_PATH,
+                fault=decoded_name.unicode_extra_fault,
+                outcome="the name was decoded from the header.",
+            )
+        if unicode_comment.fault is not None:
+            self._emit_extra_field_dropped(
+                member,
+                index,
+                field="The Unicode Comment extra field (0x6375)",
+                record="unicode_comment",
+                tag=_ZIP_EXTRA_UNICODE_COMMENT,
+                fault=unicode_comment.fault,
+                outcome="the comment was decoded from the header.",
+            )
+        if owner.fault is not None:
+            owner_tag, owner_fault = owner.fault
+            self._emit_extra_field_dropped(
+                member,
+                index,
+                field=f"The Unix owner extra field (0x{owner_tag:04x})",
+                record="unix_owner",
+                tag=owner_tag,
+                fault=owner_fault,
+                outcome="the member has no owner ids.",
+            )
 
     def _member_comment(
         self, entry: CentralEntry, fields: Sequence[ExtraField], name: _DecodedName
