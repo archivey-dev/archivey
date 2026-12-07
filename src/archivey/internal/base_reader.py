@@ -93,6 +93,12 @@ from typing import (
 )
 from weakref import WeakMethod, ref
 
+from archivey.internal.caller_stop import (
+    CallerStop,
+    as_raised_to_caller,
+    raise_collected,
+)
+from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.overrides import override
 from archivey.internal.pe_resources import ProgramResources
 
@@ -446,8 +452,8 @@ def _problem_handling(
             "'finish', 'continue' or 'keep_partial'). archivey 0.7.0 removes "
             "on_error=, on_blocked= and abort_on=.",
             DeprecationWarning,
-            # The caller's extract_all() line: this function, then extract_all().
-            stacklevel=3,
+            # The caller's extract_all() line, past archivey's own frames.
+            stacklevel=caller_stacklevel(),
         )
         return (
             coerce_enum(
@@ -1574,7 +1580,10 @@ class BaseArchiveReader(ArchiveReader):
         propagating = (
             None
             if in_flight is entry_exc or isinstance(in_flight, GeneratorExit)
-            else in_flight
+            # A caller's callback stop: the note goes on what the caller sees.
+            else None
+            if in_flight is None
+            else as_raised_to_caller(in_flight)
         )
         try:
             # What close() deferred while this call ran: the pass wind-down and the
@@ -2799,11 +2808,12 @@ class BaseArchiveReader(ArchiveReader):
             if self._walk_failure_unraised:
                 self._walk_failure_unraised = False
                 raise self._walk_failure
+            failure = as_raised_to_caller(self._walk_failure)
             raise ReadError(
                 "The archive scan previously failed "
-                f"({type(self._walk_failure).__name__}); the member list is incomplete "
+                f"({type(failure).__name__}); the member list is incomplete "
                 "and cannot be resumed. Reopen the archive to retry."
-            ) from self._walk_failure
+            ) from failure
         if self._walk_pulling:
             # A diagnostic callback fired while the backend was typing a member, and it
             # called back into this reader for a listing. The generator is suspended
@@ -3047,7 +3057,7 @@ class BaseArchiveReader(ArchiveReader):
             return
         try:
             self._drain_walk()
-        except Exception as exc:
+        except (Exception, CallerStop) as exc:
             if exc is not self._walk_failure:
                 raise
             self._walk_failure_unraised = True
@@ -6178,12 +6188,7 @@ class BaseArchiveReader(ArchiveReader):
                 stream._close_owned()
             except BaseException as exc:  # noqa: BLE001 - report every failure, not the first
                 failures.append(exc)
-        if len(failures) == 1:
-            raise failures[0]
-        if failures:
-            raise BaseExceptionGroup(
-                "closing member streams during reader close failed", failures
-            )
+        raise_collected(failures, "closing member streams during reader close failed")
 
     @override
     def __enter__(self) -> Self:

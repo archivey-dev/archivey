@@ -65,6 +65,7 @@ from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.callback_scope import callback_depth, has_mark, set_mark
+from archivey.internal.caller_stop import CallerStop, raise_collected
 from archivey.types import MemberStreams
 
 if TYPE_CHECKING:
@@ -583,7 +584,7 @@ class ReaderState:
             return self._run_pass_wind_downs
 
     def _run_pass_wind_downs(self) -> None:
-        errors: list[Exception] = []
+        errors: list[BaseException] = []
         while True:
             with self._lock:
                 if not self._pass_wind_down:
@@ -591,12 +592,10 @@ class ReaderState:
                 closer = self._pass_wind_down.pop(0)
             try:
                 closer()
-            except Exception as exc:  # noqa: BLE001 - raised below, together
+            # A caller's stop too: every pass still winds down.
+            except (Exception, CallerStop) as exc:  # noqa: BLE001 - raised below, together
                 errors.append(exc)
-        if len(errors) == 1:
-            raise errors[0]
-        if errors:
-            raise ExceptionGroup("winding down several passes failed", errors)
+        raise_collected(errors, "winding down several passes failed")
 
     def release_pass(self, token: OperationToken) -> None:
         """End a pass, once. The children filed under the pass go with it. The last

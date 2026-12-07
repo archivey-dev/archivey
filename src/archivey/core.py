@@ -88,6 +88,7 @@ from archivey.internal.backends.zip.detect import (
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
 )
+from archivey.internal.caller_stop import public_boundary
 from archivey.internal.config import stream_config_from_archivey
 from archivey.internal.config_copy import config_with_callbacks, copy_config_quietly
 from archivey.internal.detection import (
@@ -104,6 +105,7 @@ from archivey.internal.format_args import (
     outer_stream_format,
 )
 from archivey.internal.format_provenance import FormatProvenance, stamp_error_context
+from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.nesting import joining
 from archivey.internal.open_site import OpenSite, capture_open_site
 from archivey.internal.password import _PasswordCandidates
@@ -480,6 +482,7 @@ def open_archive(
 ) -> ForwardArchiveReader: ...
 
 
+@public_boundary
 def open_archive(
     source: OpenSourceInput,
     *,
@@ -648,7 +651,7 @@ def open_archive(
             "config=ArchiveyConfig(fallback_encoding=...), which nested opens inherit. "
             "archivey 0.7.0 removes it.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=caller_stacklevel(),
         )
 
     if (streaming or pipe) and concurrent_operations:
@@ -1520,6 +1523,7 @@ def _open_resolved(
     return reader
 
 
+@public_boundary
 def open_stream(
     source: SourceItem,
     *,

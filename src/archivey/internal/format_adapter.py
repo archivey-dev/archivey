@@ -91,6 +91,7 @@ from archivey.internal.base_reader import (
     reject_start_offset,
 )
 from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
+from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
 from archivey.internal.config import KeyDerivationBudget, stream_config_from_archivey
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
@@ -3877,19 +3878,25 @@ class SequentialReaderAdapter(_PluginAdapter):
                     # Every stream is closed even when one close raises. The first
                     # error propagates and each later one is added to it as a note:
                     # ExitStack would keep only the last, with no __context__.
-                    first: Exception | None = None
+                    failures: list[BaseException] = []
                     for stream in reversed(streams):
                         try:
                             stream.close()
-                        except Exception as err:  # noqa: BLE001 — re-raised after the rest close
-                            if first is None:
-                                first = err
-                            else:
-                                first.add_note(
+                        # A caller's stop too: the other layers still close, and the
+                        # stop is what propagates.
+                        except (Exception, CallerStop) as err:  # noqa: BLE001 — re-raised after the rest close
+                            failures.append(err)
+                    if failures:
+                        first = next(
+                            (f for f in failures if isinstance(f, CallerStop)),
+                            failures[0],
+                        )
+                        for err in failures:
+                            if err is not first:
+                                as_raised_to_caller(first).add_note(
                                     "closing another layer failed: "
                                     + exception_detail(err, with_type=True)
                                 )
-                    if first is not None:
                         raise first
                 finally:
                     if self._codec_stream is not None:

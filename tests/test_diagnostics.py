@@ -49,6 +49,7 @@ from archivey.internal.diagnostics_collector import (
     new_occurrence_id,
 )
 from archivey.types import ArchiveFormat, ExtractionStatus, MemberType
+from tests.caller_stop_util import carried, raises_carried
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
 
@@ -224,7 +225,7 @@ def test_callback_order_and_failure_propagates(
     collector = DiagnosticCollector(on_diagnostic=cb)
     with caplog.at_level(logging.WARNING, logger="archivey.normalization"):
         _emit_norm(collector, message="first")
-        with pytest.raises(RuntimeError, match="callback boom"):
+        with raises_carried(RuntimeError, match="callback boom"):
             _emit_norm(collector, message="second")
     assert order == ["first", "second"]
     assert collector.snapshot().total_count == 2
@@ -253,7 +254,7 @@ def test_deferring_raises_holds_a_callback_exception_but_not_an_interrupt() -> N
     collector = DiagnosticCollector(on_diagnostic=boom)
     with collector.deferring_raises() as pending:
         _emit_norm(collector, message="first")
-        assert isinstance(pending(), RuntimeError)
+        assert isinstance(carried(pending()), RuntimeError)
 
     def interrupt(d: Diagnostic) -> None:
         raise KeyboardInterrupt
@@ -470,7 +471,7 @@ def test_operational_reentrancy_rejected() -> None:
         )
 
     collector = DiagnosticCollector(on_diagnostic=cb)
-    with pytest.raises(ArchiveyUsageError, match="reentrancy"):
+    with raises_carried(ArchiveyUsageError, match="reentrancy"):
         _emit_norm(collector)
 
 
@@ -1388,7 +1389,7 @@ def test_a_held_callback_error_ends_the_emit() -> None:
                 checkpoint=lambda: checkpoints.append(1),
             )
         held = pending()
-    assert isinstance(held, CallbackBoom)
+    assert isinstance(carried(held), CallbackBoom)
     assert checkpoints == []
     # The policy's raise is still recorded, for a replay to repeat (review K1).
     assert log.raised is not None
@@ -1420,7 +1421,7 @@ def test_a_log_handler_error_is_held_like_a_callback_error() -> None:
                 code=DiagnosticCode.EMPTY_ARCHIVE, message="empty", context=ctx
             )
             held = pending()
-        assert isinstance(held, HandlerBoom)
+        assert isinstance(carried(held), HandlerBoom)
         assert called == []
     finally:
         logger.removeHandler(handler)
@@ -1457,7 +1458,7 @@ def test_a_replay_raises_where_the_callback_failed_the_first_run(
         if held is not None:
             raise held
 
-    with pytest.raises(RuntimeError, match="callback"):
+    with raises_carried(RuntimeError, match="callback"):
         run()
     with pytest.raises(DiagnosticRaisedError):
         run()
@@ -1824,3 +1825,82 @@ def test_raise_on_eof_marker_missing_raises_as_its_docstring_says(
     ):
         reader.members()
     assert type(caught.value) is raised
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random-access", "streaming"])
+def test_a_checksum_error_out_of_a_listing_diagnostic_delivery_stops_verify_all(
+    streaming: bool,
+) -> None:
+    """S79-C15 (Antigravity A1): a ``StreamChecksumError`` a callback raises (one it
+    met reading another archive) stops ``verify_all()`` as itself: not taken for
+    the archive's own checksum failure (random access once returned ``ok=True``,
+    streaming a ``ReadError``)."""
+    from archivey import open_archive
+    from archivey.internal.streams.decompressor_stream import StreamChecksumError
+
+    stop = StreamChecksumError("caller stop")
+    on_diagnostic, _ = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE, stop)
+    with (
+        pytest.raises(StreamChecksumError) as caught,
+        open_archive(
+            io.BytesIO(_duplicate_name_tar()),
+            streaming=streaming,
+            on_diagnostic=on_diagnostic,
+        ) as reader,
+    ):
+        reader.verify_all()
+    assert caught.value is stop
+
+
+def test_an_error_out_of_a_diagnostic_delivery_inside_a_package_payload_stops() -> None:
+    """S79-C15 (Antigravity A2): a stop raised by a diagnostic reported while a
+    ``.pkg`` payload is listed stops the listing as itself, not taken for a payload
+    that is no CPIO archive (the payload was listed as one opaque member)."""
+    from archivey import CorruptionError, open_archive
+    from tests.pbzx_util import odc_cpio
+    from tests.xar_util import XarFile, write_xar
+
+    payload = gzip.compress(odc_cpio([("a//b.txt", b"x")]))
+    blob = write_xar(
+        [
+            XarFile("Bom", b"BOMStore"),
+            XarFile("PackageInfo", b"<pkg-info/>"),
+            XarFile("Payload", payload, encoding="none"),
+        ]
+    )
+    stop = CorruptionError("caller stop")
+    on_diagnostic, _ = _stop_on(DiagnosticCode.MEMBER_NAME_NORMALIZED, stop)
+    with (
+        pytest.raises(CorruptionError) as caught,
+        open_archive(io.BytesIO(blob), on_diagnostic=on_diagnostic) as reader,
+    ):
+        reader.members()
+    assert caught.value is stop
+
+
+def test_an_error_out_of_a_diagnostic_delivery_is_no_verdict_on_the_stream() -> None:
+    """S79-C15 (Antigravity A3): a stop a callback raises once while a member is
+    read is not kept as the stream's corruption verdict: the next read, with the
+    callback quiet, goes on with the stream's own bytes."""
+    import random
+
+    from archivey import CorruptionError, open_archive
+
+    data = random.Random(8).randbytes(100_000)
+    stop = CorruptionError("caller stop")
+    raised: list[bool] = []
+
+    def on_diagnostic(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.ARCHIVE_TRAILING_DATA and not raised:
+            raised.append(True)
+            raise stop
+
+    with open_archive(
+        io.BytesIO(gzip.compress(data) + b"trailer"), on_diagnostic=on_diagnostic
+    ) as reader:
+        member = reader.members()[0]
+        with reader.open(member) as stream:
+            with pytest.raises(CorruptionError) as caught:
+                stream.read()
+            assert caught.value is stop
+            assert stream._verdict is None  # type: ignore[attr-defined]

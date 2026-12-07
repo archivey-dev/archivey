@@ -17,6 +17,7 @@ from archivey import ArchiveyConfig, CorruptionError, open_archive, open_stream
 from archivey.config import RarOptions, SpoolLimits
 from archivey.internal.read_progress import LOCAL_REPORT_STEP, SourceReadReporter
 from archivey.types import SourceProgress
+from tests.caller_stop_util import raises_carried
 from tests.conftest import requires, requires_unrar_cli
 
 _RAR_FIXTURES = Path(__file__).parent / "fixtures" / "rar"
@@ -807,10 +808,8 @@ def test_a_read_after_a_stop_does_not_touch_the_caller_s_source() -> None:
 
 
 def test_a_read_ahead_buffer_keeps_only_a_callback_stop_across_a_seek() -> None:
-    from archivey.internal.streams.callers_source import (
-        mark_callers_source,
-        mark_source_callback,
-    )
+    from archivey.internal.caller_stop import CallerStop
+    from archivey.internal.streams.callers_source import mark_callers_source
     from archivey.internal.streams.readahead import ReadAheadStream
 
     class Failing(io.BytesIO):
@@ -835,14 +834,13 @@ def test_a_read_ahead_buffer_keeps_only_a_callback_stop_across_a_seek() -> None:
 
     # A stop from ``on_source_read`` holds across the seek.
     inner = Failing(b"abcdefgh" * 1024)
-    stop = _StopValue("stop")
-    mark_source_callback(stop)
-    inner.fail_with = stop
+    # ``on_source_read`` raises its stop carried, as ``read_progress`` does.
+    inner.fail_with = CallerStop(_StopValue("stop"))
     stream = ReadAheadStream(cast("BinaryIO", inner), 64)
-    with pytest.raises(_StopValue):
+    with raises_carried(_StopValue):
         stream.read(8)
     stream.seek(0)
-    with pytest.raises(_StopValue):
+    with raises_carried(_StopValue):
         stream.read(8)
 
 
@@ -860,7 +858,7 @@ def test_every_source_read_and_peek_raises_a_recorded_stop() -> None:
 
     source.report_reads(stop, step=0)
     assert source.peek(10) == b"abcdefghij"
-    with pytest.raises(_StopValue):
+    with raises_carried(_StopValue):
         source.peek(20)
     # The prefix already holds these bytes, and an empty read asks for none: each
     # still raises the stop.
@@ -871,7 +869,7 @@ def test_every_source_read_and_peek_raises_a_recorded_stop() -> None:
         lambda: source.read_arrived(0),
         lambda: source.read(5),
     ):
-        with pytest.raises(_StopValue):
+        with raises_carried(_StopValue):
             call()
 
 
@@ -1439,14 +1437,14 @@ def test_a_stop_holds_for_every_later_read_of_a_url_source() -> None:
                 raise RuntimeError("user stop")
 
         src.report_reads(stop_at_end)
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             src.read(200_000)
         src.seek(200_000)
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             src.read(10)
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             src.read(0)
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             src.readinto(bytearray(10))
     finally:
         src.close()
@@ -1477,17 +1475,17 @@ def test_a_stop_holds_for_replayed_bytes_of_a_piped_url_source() -> None:
         # The first request fills the replay prefix; a longer peek makes the
         # second request, which stops, and leaves the prefix in place.
         assert len(piped.peek(10)) == 10
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             piped.peek(100_000)
         # The prefix still holds these bytes: each of these must raise, not serve
         # them. ``read(10)`` goes last because it drains the prefix.
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             piped.peek(10)
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             piped.read(0)
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             piped.read_arrived(5)
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             piped.read(10)
     finally:
         piped.close()

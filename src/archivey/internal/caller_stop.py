@@ -1,0 +1,186 @@
+"""The carrier for an exception a caller's callback raises, and the public boundaries
+that unwrap it.
+
+An exception that ``on_diagnostic``, a log handler or ``on_source_read`` raises is the
+caller's own stop: it ends the call that delivered it and reaches the caller as
+itself (DR-0). Between the callback and the caller lie archivey's own error
+boundaries, hundreds of ``except`` blocks that recover from, translate or record
+archive damage. Each would take a caller's ``CorruptionError`` for damage. So the
+callback's exception does not travel as itself: the dispatch site raises a
+:class:`CallerStop` around it, a ``BaseException`` that no ``except Exception`` (nor
+any narrower clause) catches, and the public entry point the caller called raises
+the exception it carries (:func:`public_boundary`). A plugin's code in between sees
+the carrier too, so a plugin's recovery leaves the stop alone as well.
+
+Only the outermost public call on the stack unwraps: archivey's own code calls its
+public methods (extraction reads its member streams, a nested listing pulls the
+inner reader), and those calls must pass the carrier on. A callback that opens an
+archive of its own is a caller too: counting starts again at the frame that called
+the callback (:func:`archivey.internal.callback_scope.user_callback`), so a public
+call the callback makes unwraps for the callback's own code. On a thread archivey
+started nothing unwraps: the carrier is handed to the caller's thread.
+
+Whether a boundary is the outermost is decided only when a carrier reaches it, by
+walking the frames above it, so a call that raises nothing pays for one frame and a
+``try`` block.
+"""
+
+from __future__ import annotations
+
+import functools
+import sys
+from collections.abc import Callable
+from types import FrameType
+from typing import Any, ParamSpec, TypeVar
+
+from archivey.internal.callback_scope import dispatcher_frame
+from archivey.internal.overrides import override
+from archivey.internal.streams.callers_source import mark_source_callback
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_T = TypeVar("_T", bound=type)
+
+
+class CallerStop(BaseException):
+    """Carries ``error``, raised by a caller's callback, to the public call that
+    raises it as itself. Never seen by a caller: a carrier that reaches one is a
+    boundary archivey missed, and its message says what it carries."""
+
+    __slots__ = ("error",)
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__(error)
+        self.error = error
+        # The carrier answers the stop checks as the stop does, so code that keeps a
+        # stop to raise it again (``KeptError``) keeps this one.
+        mark_source_callback(self)
+
+    @override
+    def __str__(self) -> str:
+        return (
+            "a caller's callback raised "
+            f"{type(self.error).__name__}: {self.error} "
+            "(archivey failed to raise it as itself; please report this)"
+        )
+
+
+def as_raised_to_caller(exc: BaseException) -> BaseException:
+    """The exception the caller will see for ``exc``: the one a carrier carries, or
+    ``exc`` itself. For code that adds a note or a cause on the way out."""
+    return exc.error if isinstance(exc, CallerStop) else exc
+
+
+def raise_collected(failures: list[BaseException], message: str) -> None:
+    """Raise what a cleanup loop collected, after every step ran: nothing for an empty
+    list, the failure itself for one, else a group, unless a caller's stop is among
+    them. A stop is raised alone, with the others as notes on what it carries: inside
+    a group no public boundary would find it, and it is the call's answer anyway."""
+    if not failures:
+        return
+    stop = next((f for f in failures if isinstance(f, CallerStop)), None)
+    if stop is not None:
+        for other in failures:
+            if other is not stop:
+                stop.error.add_note(f"{message}; also: {type(other).__name__}: {other}")
+        raise stop
+    if len(failures) == 1:
+        raise failures[0]
+    raise BaseExceptionGroup(message, failures)
+
+
+def carried(error: BaseException) -> BaseException:
+    """What a dispatch site raises for ``error``, out of a caller's callback: an
+    ``Exception`` in a :class:`CallerStop`; a ``BaseException`` that is not one
+    (``KeyboardInterrupt``) as itself, which no recovery catches anyway."""
+    if isinstance(error, Exception):
+        return CallerStop(error)
+    return error
+
+
+def _outermost(boundary: FrameType) -> bool:
+    """Whether ``boundary``, a public boundary's frame, is the outermost one since the
+    caller's code last called archivey: no boundary frame above it before the frame
+    that called the innermost running callback, or the thread's first frame."""
+    stop_at = dispatcher_frame()
+    frame = boundary.f_back
+    while frame is not None:
+        if frame is stop_at:
+            return True
+        if frame.f_code is _BOUNDARY_CODE:
+            return False
+        frame = frame.f_back
+    # The thread's first frame: the caller's, unless archivey started the thread.
+    from archivey.internal.read_progress import on_archivey_thread
+
+    return not on_archivey_thread()
+
+
+def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """``fn`` as a public entry point: the outermost one on the stack raises the
+    exception a :class:`CallerStop` carries."""
+
+    @functools.wraps(fn)
+    def boundary(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return fn(*args, **kwargs)
+        except CallerStop as stop:
+            if not _outermost(sys._getframe(0)):
+                raise
+            error = stop.error
+        # Raised outside the handler, so the carrier is not chained to it.
+        raise error
+
+    setattr(boundary, "__archivey_public_boundary__", True)  # noqa: B010 - a mark
+    return boundary
+
+
+def _probe() -> None:
+    return None
+
+
+# The code every boundary runs: a frame running it is a public boundary's.
+_BOUNDARY_CODE = getattr(public_boundary(_probe), "__code__")  # noqa: B009
+
+# The dunder methods a caller calls on a public object.
+_PUBLIC_DUNDERS = frozenset(
+    {"__iter__", "__next__", "__enter__", "__exit__", "__contains__", "__len__"}
+)
+
+
+def _wrap(value: Any) -> Any:
+    """``value``, a class attribute, with its callables made public boundaries."""
+    if isinstance(value, property):
+        getter = value.fget
+        if getter is None or getattr(getter, "__isabstractmethod__", False):
+            return value
+        if getattr(getter, "__archivey_public_boundary__", False):
+            return value
+        return property(public_boundary(getter), value.fset, value.fdel, value.__doc__)
+    if isinstance(value, (staticmethod, classmethod)) or not callable(value):
+        return value
+    if not hasattr(value, "__code__"):
+        return value
+    if getattr(value, "__isabstractmethod__", False):
+        return value
+    if getattr(value, "__archivey_public_boundary__", False):
+        return value
+    return public_boundary(value)
+
+
+def public_methods(cls: _T, *, private_too: bool = False) -> _T:
+    """Make each public method and property ``cls`` defines a public boundary
+    (:func:`public_boundary`): every name without a leading underscore, and the
+    dunders a caller calls (iteration, ``with``, ``in``). With ``private_too``, the
+    single-underscore names as well, for a class a framework's base calls through
+    its own hooks (fsspec's ``_open``)."""
+    for name, value in list(vars(cls).items()):
+        if name.startswith("__"):
+            if name not in _PUBLIC_DUNDERS:
+                continue
+        elif name.startswith("_") and not private_too:
+            continue
+        wrapped = _wrap(value)
+        if wrapped is not value:
+            setattr(cls, name, wrapped)
+    return cls

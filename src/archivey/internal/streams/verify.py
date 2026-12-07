@@ -1080,7 +1080,7 @@ class MemberVerifier:
         target = self._seek_target(offset, whence)
         due = self._read_through_due
         end = self._end()
-        planned: Exception | None = None
+        planned: BaseException | None = None
         if (
             target is not None
             and target > self._hashed_to

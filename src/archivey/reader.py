@@ -29,6 +29,7 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.arg_checks import check_bool
+from archivey.internal.caller_stop import public_methods
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.types import (
@@ -98,6 +99,11 @@ class ArchiveStream(ReadOnlyIOStream):
     and :func:`~archivey.open_stream` return one; there is no need to build one yourself.
     It is an ``io.RawIOBase``, and ``seekable()`` says whether it can seek.
     """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # Each public method raises a caller's callback stop as itself (``caller_stop``).
+        public_methods(cls)
 
     def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         # ``io.RawIOBase`` builds an instance without the abstract-method check that
@@ -440,6 +446,11 @@ class MemberPass(Iterator[_T_co]):
 
     __slots__ = ()
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # Each public method raises a caller's callback stop as itself (``caller_stop``).
+        public_methods(cls)
+
     def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         # Without this, a call with arguments fails on ``object.__new__``'s "takes no
         # arguments" before its abstract-method check.
@@ -499,6 +510,11 @@ class ForwardArchiveReader(ABC):
       interrupted one). For complete-or-raise there, raise ``report.error`` yourself.
     - :meth:`members_report_if_available` — never scans; ``None`` if not yet cached.
     """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # Each public method raises a caller's callback stop as itself (``caller_stop``).
+        public_methods(cls)
 
     @property
     @abstractmethod
@@ -1047,3 +1063,9 @@ __all__ = [
     "MemberPass",
     "MemberSelector",
 ]
+
+
+# The concrete methods the public bases define themselves (``caller_stop``).
+for _base in (ArchiveStream, MemberPass, ForwardArchiveReader, ArchiveReader):
+    public_methods(_base)
+del _base

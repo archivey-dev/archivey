@@ -48,6 +48,7 @@ from archivey.diagnostics import (
 from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal import logs
 from archivey.internal.callback_scope import user_callback
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.streams.callers_source import mark_diagnostic_delivery
 
 if TYPE_CHECKING:
@@ -260,7 +261,7 @@ def _restore_replay(
         replays[thread_id] = outer
 
 
-def nothing_held() -> Exception | None:
+def nothing_held() -> BaseException | None:
     """The pending-raise getter of a block that never holds anything."""
     return None
 
@@ -272,11 +273,11 @@ class _DeferringBlock:
 
     def __init__(self, collector: DiagnosticCollector) -> None:
         self._collector = collector
-        self._held: list[Exception] = []
+        self._held: list[BaseException] = []
         self._nested = True
         self._thread_id = 0
 
-    def __enter__(self) -> Callable[[], Exception | None]:
+    def __enter__(self) -> Callable[[], BaseException | None]:
         collector = self._collector
         self._thread_id = thread_id = threading.get_ident()
         with collector._lock:
@@ -286,7 +287,7 @@ class _DeferringBlock:
             return nothing_held
         return self._first_held
 
-    def _first_held(self) -> Exception | None:
+    def _first_held(self) -> BaseException | None:
         held = self._held
         return held[0] if held else None
 
@@ -332,7 +333,7 @@ class DiagnosticCollector:
         # every one of those accesses takes.
         self._replays: dict[int, _Replay] = {}
         # Per thread, the raises a ``deferring_raises()`` block is holding back.
-        self._deferred: dict[int, list[Exception]] = {}
+        self._deferred: dict[int, list[BaseException]] = {}
         # Per thread, the scopes entered on it, outermost first (``scope_stack``). A
         # ``threading.local`` and not a locked dict: a member stream enters its scope on
         # every read, and each thread touches only its own list.
@@ -487,7 +488,7 @@ class DiagnosticCollector:
 
     def _hold(self, thread_id: int, exc: BaseException) -> bool:
         """Hold ``exc`` for this thread's ``deferring_raises`` block, if one is open."""
-        if not isinstance(exc, Exception):
+        if not isinstance(exc, (Exception, CallerStop)):
             return False
         with self._lock:
             held = self._deferred.get(thread_id)
@@ -866,13 +867,16 @@ class DiagnosticCollector:
             if self._on_diagnostic is not None:
                 with user_callback():
                     self._on_diagnostic(diagnostic)
-        except Exception as exc:
-            # The caller's own stop, wherever it surfaces (S79-C15).
+        except Exception as exc:  # noqa: BLE001 - carried, raised below
+            # The caller's own stop: carried past every recovery to the public call
+            # (``caller_stop``, S79-C15).
             mark_diagnostic_delivery(exc)
-            if not self._hold(thread_id, exc):
-                raise
-            return True
-        return False
+            stop = CallerStop(exc)
+        else:
+            return False
+        if not self._hold(thread_id, stop):
+            raise stop
+        return True
 
     def escalate_only(
         self,
