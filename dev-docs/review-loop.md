@@ -352,10 +352,10 @@ A fourth round runs by number (`$cold-review 1917`, or `batch_cold_review.py cod
 three rounds.
 
 The dashboard also takes a first-read label off a head that is not ready for one,
-with the checks `batch_cold_review.py` applies before it picks a pull request: the
-label stays only on a deep pull request with `ok:opus`, no sweep, waiver or second
-model's `ok:` label, and a settled proof pass (the pass read the head, or Opus approved
-after it). #1986 got `cold-review: codex` before its proof pass; that label now comes
+with the checks `batch_cold_review.py` applies before it picks a pull request, and
+stricter on the proof pass: the label stays only on a deep pull request with `ok:opus`,
+no sweep, waiver or second model's `ok:` label, and a settled proof pass (Opus approved
+after it, or it read the head and none of its threads is open). #1986 got `cold-review: codex` before its proof pass; that label now comes
 off on the next run.
 
 ### The next-step label
@@ -367,14 +367,14 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 
 | Label | Waits for |
 | --- | --- |
-| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, or a `merge: maintainer` pull request that is ready |
+| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds spent without approval, or a `merge: maintainer` pull request that is ready |
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
 | `next: opus` | an Opus round: `review` is on, or the implementer adds it (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
 | `next: cold-review` | the first cold read: the implementer puts `cold-review: codex` or `cold-review: antigravity` on |
 | `next: codex`, `next: antigravity` | that model's read: its ready label is on, or Opus has approved the fixes for its recheck and the implementer puts the label on |
 | `next: ci` | CI, pending or red, on an approved head |
-| `next: merge` | an agent enables auto-merge |
+| `next: merge` | an agent enables auto-merge, or the merge queue merges it |
 
 The checks run in that order, first match wins: the maintainer, a conflict, a queued
 round or pass, the Opus loop, then for a deep pull request without `second-model:
@@ -382,6 +382,25 @@ sweep`, `swept` or `waived` the proof pass, its fixes and the second model, then
 threads, CI and the merge. "Nothing pushed since" compares the head with the commit the
 review or pass read, so a push of half the fixes already shows `next: opus`.
 `next_step` in `scripts/review/pr_dashboard.py` holds the rules.
+
+### Who is on it now
+
+A session marks the pull request it is working on with a `working: <role>` label, put
+on and taken off by `scripts/review/pr_activity.py start|finish <PR> <role>`. The roles
+are `fixes` for the implementer (`address-review-findings` §1 and §7), and `opus`,
+`proof`, `codex`, `antigravity` and `fable` for a reviewer working outside the
+workflows (`code-review-skill` §6). `batch_cold_review.py` puts its model's marker on
+in `--next` and takes it off in `--post`, and around each review in a batch. The review
+loop's and the proof pass's own runs need no marker: the dashboard reads the queued and
+running runs of those two workflows.
+
+The dashboard's Now column shows each one with how long ago it started. A marker older
+than its role's limit (2 hours for `opus` and `proof`, 3 for a second model, 8 for
+`fixes`) gets ⚠ and a line under "Stale markers": the session most likely ended without
+taking it off, so check on it or take the label off. A `working: fixes` marker that is
+not stale keeps the `next:` label at `next: fixes`, even after a push of half the
+fixes. The script never stops a session: with no `gh`, or when GitHub refuses, it says
+so and exits 0.
 
 ### Running them in a batch
 

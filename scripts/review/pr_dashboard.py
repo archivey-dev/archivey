@@ -34,13 +34,19 @@ latest review (`label_changes`), so nobody adds those labels by hand. It also ta
 `READY_LABEL` (`cold-review: <model>`) off once it is stale: after a push, after that
 model's review, once its `COLD_REVIEW_ROUNDS` are spent, or, on a recheck, when Opus had
 not approved after the model's review and before the label went on
-(`ready_label_removals`). The "Cold review queue" section lists the pull requests that
-carry one, per model.
+(`ready_label_removals`). It also takes one off a pull request that is not deep, and a
+first-read one off a head not ready for it: no `ok:opus`, the proof pass not settled
+or its threads open, a sweep, swept or waiver label, or a second model's `ok:`. The
+"Cold review queue" section lists the pull requests that carry one, per model.
 
 After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
 waits for next (`next_step`; `dev-docs/review-loop.md`, "The next-step label"), and
-shows it in the Next column. A first-read `READY_LABEL` on a head not ready for one
-(no `ok:opus`, the proof pass not settled, a sweep or waiver label) comes off too.
+shows it in the Next column.
+
+The Now column shows who is on each pull request: the `WORKING_PREFIX` markers
+sessions put on with `pr_activity.py`, and the queued or running `WORKING_RUNS`
+workflow runs, with their age; one past its role's `WORKING_STALE_HOURS` is flagged
+and listed under "Stale markers".
 
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs (`approvals_status`), which branch protection can
@@ -128,11 +134,30 @@ NEXT_STEPS = {
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
     "ci": "CI: pending or red",
     "maintainer": "The maintainer: a decision, a review, spent rounds or the merge",
-    "merge": "Approved and green: an agent enables auto-merge",
+    "merge": "Approved and green: an agent enables auto-merge, or the queue merges it",
 }
+#: The prefix of the in-progress marker a session puts on with `pr_activity.py`.
+WORKING_PREFIX = "working: "
+#: Each marker's role, and how many hours it may stay on before the dashboard calls it
+#: stale: a session that died without `pr_activity.py finish`. The review loop and the
+#: proof pass time out within an hour; a cold read takes up to an hour or two; fixes
+#: can take a working day.
+WORKING_STALE_HOURS = {
+    "opus": 2,
+    "proof": 2,
+    "codex": 3,
+    "antigravity": 3,
+    "fable": 3,
+    "fixes": 8,
+}
+#: The workflows whose own runs show as working, by role, with no marker needed.
+WORKING_RUNS = {"Review loop": "opus", "Proof pass": "proof"}
 #: The words in a title that mark a pull request that never merges (sweep hubs, design
 #: drafts), as `batch_cold_review.select_reason` reads them.
 NEVER_MERGE = ("never merge", "do not merge")
+#: The review loop's rounds an agent can ask for; past them only a person's `review`
+#: label runs one (`review_loop_gate.py`'s `MAX_ROUNDS`).
+LOOP_AGENT_ROUNDS = 5
 #: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
 REVIEW_WINDOW = 100
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
@@ -167,6 +192,46 @@ def parse_review(body: str) -> tuple[str, str] | None:
 
 
 @dataclass
+class Working:
+    """Someone on the pull request now: a `working:` marker or a running workflow."""
+
+    role: str
+    minutes: int
+    stale: bool
+
+    def cell(self) -> str:
+        age = f"{self.minutes}m" if self.minutes < 60 else f"{self.minutes // 60}h"
+        return f"{self.role} {age}{' ⚠' if self.stale else ''}"
+
+
+def _minutes(since: str, now: str) -> int:
+    try:
+        start = datetime.fromisoformat(since)
+        end = datetime.fromisoformat(now)
+    except ValueError:
+        return 0
+    return max(0, int((end - start).total_seconds() // 60))
+
+
+def _working(pr: dict, running: list[tuple[str, str]], now: str) -> list[Working]:
+    """The markers on the pull request, then the workflow runs on it, oldest first."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    on = _label_times(pr, "LabeledEvent")
+    found = [
+        (n[len(WORKING_PREFIX) :], on.get(n, ""))
+        for n in sorted(labels)
+        if n.startswith(WORKING_PREFIX)
+        and n[len(WORKING_PREFIX) :] in WORKING_STALE_HOURS
+    ]
+    out = []
+    for role, since in [*found, *running]:
+        minutes = _minutes(since, now) if since else 0
+        stale = not since or minutes >= 60 * WORKING_STALE_HOURS[role]
+        out.append(Working(role, minutes, stale))
+    return out
+
+
+@dataclass
 class Row:
     number: int
     title: str
@@ -198,6 +263,8 @@ class Row:
     #: What the pull request waits for next, a key of `NEXT_STEPS` (`next_step`), or
     #: ``None`` for one that never merges.
     next: str | None = None
+    #: Who is on it now (`Working`).
+    working: list[Working] = field(default_factory=list)
 
     @property
     def missing(self) -> list[str]:
@@ -391,8 +458,9 @@ def _is_head(pr: dict, sha: str) -> bool:
 
 
 def proof_settled(pr: dict) -> bool:
-    """Whether the proof pass is done and its fixes approved: the pass read the head
-    (nothing to fix, or fixes not pushed yet), or the loop approved after it."""
+    """Whether no fixes of the proof pass wait for Opus: the pass read the head
+    (nothing was pushed after it), or the loop approved after it. With the pass at the
+    head its findings may still be open: callers check the threads."""
     proof = _proof_pass(pr)
     if proof is None:
         return False
@@ -401,14 +469,22 @@ def proof_settled(pr: dict) -> bool:
 
 
 def _first_read_unready(pr: dict, labels: set[str]) -> bool:
-    """Whether a first-read `READY_LABEL` came too early: the guards
-    `batch_cold_review.select_reason` applies, so the label cannot queue a pull request
-    the script would refuse (#1986 got `cold-review: codex` before its proof pass)."""
+    """Whether a first-read `READY_LABEL` came too early (#1986 got `cold-review:
+    codex` before its proof pass): `batch_cold_review.select_reason`'s guards, and on
+    the proof pass stricter, since that script accepts any finished pass. Here the pass
+    must be settled (`proof_settled`), and when it read the head, no thread may be open,
+    since those are its findings not yet fixed."""
+    proof = _proof_pass(pr)
     return (
         "ok:opus" not in labels
         or bool(labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL})
         or any(f"ok:{m}" in labels for m in SECOND_MODELS)
         or not proof_settled(pr)
+        or (
+            proof is not None
+            and _is_head(pr, proof[1])
+            and any(not t.get("isResolved") for t in _nodes(pr, "reviewThreads"))
+        )
     )
 
 
@@ -527,8 +603,12 @@ def ci_state(rollup: dict | None) -> str:
     return "none"
 
 
-def summarize(pr: dict) -> Row:
-    """One pull request's row, without the cross-PR `stacked_on`."""
+def summarize(
+    pr: dict, *, now: str | None = None, running: list[tuple[str, str]] | None = None
+) -> Row:
+    """One pull request's row, without the cross-PR `stacked_on`. `running` lists the
+    `WORKING_RUNS` runs on it as ``(role, started)``; `now` defaults to the clock."""
+    now = now or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     tier = next(
         (n.split(": ", 1)[1] for n in sorted(labels) if n.startswith("risk: ")), "?"
@@ -598,6 +678,7 @@ def summarize(pr: dict) -> Row:
         and not row.conflict
     ):
         row.waits.append("merge")
+    row.working = _working(pr, running or [], now)
     row.next = next_step(pr, row)
     return row
 
@@ -625,15 +706,24 @@ def next_step(pr: dict, row: Row) -> str | None:
         return "maintainer"
     if row.conflict:
         return "fixes"
-    if "review" in labels:
+    active = {w.role for w in row.working if not w.stale}
+    if "review" in labels or "opus" in active:
         return "opus"
-    if "proof" in labels:
+    if "proof" in labels or "proof" in active:
         return "proof"
+    if "fixes" in active:
+        return "fixes"
+    for model in COLD_REVIEWERS:
+        if model in active:
+            return model
     if "opus" not in row.approvals:
         last = _last_round(pr)
         if last is None or _approves(last[1]):
             return "opus"
-        return _fixes_or_opus(pr, last[1].get("sha", "").rstrip("->"))
+        step = _fixes_or_opus(pr, last[1].get("sha", "").rstrip("->"))
+        if step == "opus" and row.rounds >= LOOP_AGENT_ROUNDS:
+            return "maintainer"
+        return step
     if "second model" in row.missing:
         proof = _proof_pass(pr)
         if proof is None:
@@ -716,8 +806,29 @@ def status_change(row: Row) -> tuple[str, str] | None:
     return None if row.status == want else want
 
 
-def summarize_all(prs: list[dict]) -> list[Row]:
-    rows = [summarize(pr) for pr in prs]
+def runs_by_pr(runs: list[dict], prs: list[dict]) -> dict[int, list[tuple[str, str]]]:
+    """The `WORKING_RUNS` runs queued or running, per pull request: by the run's
+    pull request list, else by its head branch."""
+    by_head = {pr.get("headRefName", ""): pr["number"] for pr in prs}
+    out: dict[int, list[tuple[str, str]]] = {}
+    for run in runs:
+        role = WORKING_RUNS.get(run.get("name", ""))
+        if role is None or run.get("status") not in ("queued", "in_progress"):
+            continue
+        numbers = [p["number"] for p in run.get("pull_requests") or []]
+        if not numbers and run.get("head_branch") in by_head:
+            numbers = [by_head[run["head_branch"]]]
+        since = run.get("run_started_at") or run.get("created_at") or ""
+        for n in numbers:
+            out.setdefault(n, []).append((role, since))
+    return out
+
+
+def summarize_all(
+    prs: list[dict], *, runs: list[dict] | None = None, now: str | None = None
+) -> list[Row]:
+    running = runs_by_pr(runs or [], prs)
+    rows = [summarize(pr, now=now, running=running.get(pr["number"], [])) for pr in prs]
     by_head = {r.head: r.number for r in rows}
     for r in rows:
         if r.base and r.base != "main":
@@ -762,6 +873,7 @@ def _line(row: Row) -> str:
         f"[#{row.number}]({row.url})",
         title,
         f"`{row.next}`" if row.next else "",
+        ", ".join(w.cell() for w in row.working),
         row.tier,
         rounds,
         str(row.open_threads or ""),
@@ -775,9 +887,9 @@ def _line(row: Row) -> str:
 
 
 _HEADER = (
-    "| PR | Title | Next | Tier | Rounds | Open threads | Approvals | CI | Merge "
+    "| PR | Title | Next | Now | Tier | Rounds | Open threads | Approvals | CI | Merge "
     "| Stacked on | Maintainer |\n"
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
 )
 
 
@@ -829,15 +941,33 @@ def render(rows: list[Row], updated: str) -> str:
     rows = sorted(rows, key=lambda r: (r.draft, -r.number))
     waiting = [r for r in rows if r.waits]
     rest = [r for r in rows if not r.waits]
+    stale = [r for r in rows if any(w.stale for w in r.working)]
+    stale_section = (
+        f"## Stale markers ({len(stale)})\n\n"
+        + "\n".join(
+            f"- [#{r.number}]({r.url}): "
+            + ", ".join(w.cell() for w in r.working if w.stale)
+            for r in stale
+        )
+        + "\n\nThe session that put the marker on did not take it off: check on it,"
+        " or take the label off.\n\n"
+        if stale
+        else ""
+    )
     return (
         f"{MARKER}\n"
         f"{UPDATED_PREFIX}{updated} by `.github/workflows/pr-dashboard.yml`; "
         "edits here are overwritten._\n\n"
         f"## Waiting on the maintainer ({len(waiting)})\n\n{_table(waiting)}\n\n"
+        f"{stale_section}"
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
         f"{_queue_section(rows)}"
         "<sub>Next: the `next:` label this run keeps on the pull request ("
         + "; ".join(f"`{k}`: {v}" for k, v in NEXT_STEPS.items())
+        + "). Now: who is on it, from the `working:` labels `pr_activity.py` puts on "
+        "and the review loop's and proof pass's runs, with how long ago it started; "
+        "⚠ past the role's limit ("
+        + ", ".join(f"{k} {v}h" for k, v in WORKING_STALE_HOURS.items())
         + "). "
         "Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
@@ -1051,6 +1181,19 @@ def post_statuses(repo: str, rows: list[Row], target_url: str) -> list[str]:
     return done
 
 
+def fetch_runs(repo: str) -> tuple[list[dict], str | None]:
+    """The repository's queued and running workflow runs, and an error if reading
+    them failed (the rows then show no runs)."""
+    runs: list[dict] = []
+    try:
+        for state in ("in_progress", "queued"):
+            out = _gh("api", f"repos/{repo}/actions/runs?status={state}&per_page=100")
+            runs += json.loads(out).get("workflow_runs") or []
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        return runs, f"could not read the workflow runs: {exc}"
+    return runs, None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument(
@@ -1071,7 +1214,10 @@ def main(argv: list[str] | None = None) -> int:
             errors += failed
         apply_label_changes(pr, changes)
         labelled += [f"#{pr['number']}: {a} {lb}" for a, lb in changes]
-    rows = summarize_all(prs)
+    runs, failed_runs = fetch_runs(args.repo)
+    if failed_runs:
+        errors.append(failed_runs)
+    rows = summarize_all(prs, runs=runs)
     for pr, row in zip(prs, rows, strict=True):
         changes = next_label_changes(pr, row)
         if not changes:

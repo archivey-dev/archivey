@@ -33,6 +33,13 @@ def _load(name: str):
 batch = _load("batch_cold_review")
 dash = _load("pr_dashboard")
 
+
+@pytest.fixture(autouse=True)
+def _no_activity_marks(monkeypatch) -> None:
+    """No test puts a real `working:` label on: `mark_activity` runs `gh`."""
+    monkeypatch.setattr(batch, "mark_activity", lambda *a: None)
+
+
 HEAD = "a" * 40
 BASE = "b" * 40
 CODEX = batch.REVIEWERS["codex"]
@@ -732,3 +739,45 @@ def test_a_refused_start_never_prints_none(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(batch, "reserve_job", lambda *a: False)  # freed in between
     assert batch.next_job(CODEX, [7], None) == 2
     assert "None" not in capsys.readouterr().err
+
+
+# --- the in-progress marker ------------------------------------------------------------
+
+
+@pytest.fixture
+def marks(monkeypatch) -> list[tuple[str, int, str]]:
+    calls: list[tuple[str, int, str]] = []
+    monkeypatch.setattr(
+        batch, "mark_activity", lambda action, n, role: calls.append((action, n, role))
+    )
+    return calls
+
+
+def test_next_marks_the_pull_request_it_checked_out(tmp_path, monkeypatch, marks):
+    """The PR dashboard shows `working: codex` while the conversation reviews it."""
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    job = batch.Job(7, "t", HEAD, BASE, str(tmp_path), "/w/7")
+    monkeypatch.setattr(batch, "prepare", lambda *a, **k: (job, "ok"))
+    monkeypatch.setattr(batch, "prompt_for", lambda *a: "prompt")
+    assert batch.next_job(CODEX, [7], None) == 0
+    assert marks == [("start", 7, "codex")]
+
+
+def test_a_start_that_finds_nothing_marks_nothing(tmp_path, monkeypatch, marks):
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(batch, "prepare", lambda *a, **k: (None, "skipped"))
+    assert batch.next_job(CODEX, [7], None) == 0
+    assert marks == []
+
+
+def test_post_takes_the_marker_off(tmp_path, monkeypatch, marks):
+    monkeypatch.setattr(batch, "git", lambda *a, **k: str(tmp_path))
+    state = batch.state_path(tmp_path, CODEX)
+    state.parent.mkdir()
+    job = batch.Job(7, "t", HEAD, BASE, str(tmp_path), "/w/7")
+    state.write_text(json.dumps(job.__dict__))
+    result = {"verdict": "approve", "summary": "s", "findings": []}
+    state.with_name("codex-result-7.json").write_text(json.dumps(result))
+    monkeypatch.setattr(batch, "publish", lambda *a, **k: None)
+    assert batch.post_job(CODEX, None, False) == 0
+    assert marks == [("finish", 7, "codex")]

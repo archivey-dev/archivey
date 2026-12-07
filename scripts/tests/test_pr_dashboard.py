@@ -722,6 +722,14 @@ def test_a_first_read_label_after_a_clean_proof_pass_stays() -> None:
         labeled=[(CODEX_READY, "2026-11-25T07:00:00Z")],
     )
     assert dash.label_changes(ready) == []
+    # The pass read the head and left a thread open: its findings are not fixed yet.
+    unfixed = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[4])],
+        labeled=[(CODEX_READY, "2026-11-25T07:00:00Z")],
+        threads=(False,),
+    )
+    assert dash.label_changes(unfixed) == [("remove", CODEX_READY)]
 
 
 def test_proof_fixes_need_opus_s_approval_before_the_first_read() -> None:
@@ -784,6 +792,13 @@ def test_next_is_opus_until_the_loop_approves() -> None:
     assert next_of(labels=("risk: standard",), comments=[findings]) == "opus"
     # The implementer took `ok:opus` off after a significant change.
     assert next_of(labels=("risk: standard",), comments=[OPUS_OK]) == "opus"
+    # The gate refuses an agent's round past its cap: the maintainer decides.
+    spent = [
+        opus_round(n, SHAS[3], "findings", f"2026-11-25T0{n}:00:00Z")
+        for n in range(1, 6)
+    ]
+    assert next_of(labels=("risk: standard",), comments=spent) == "maintainer"
+    assert next_of(labels=("risk: standard",), comments=spent[:4]) == "opus"
 
 
 def test_next_on_a_deep_pr_goes_proof_then_a_second_model() -> None:
@@ -895,3 +910,80 @@ def test_render_shows_the_next_step() -> None:
     text = dash.render(dash.summarize_all([node(1, labels=("risk: standard",))]), "x")
     assert "| Next |" in text
     assert "`opus`" in text
+
+
+# --- who is on it now ------------------------------------------------------------------
+
+NOW = "2026-11-25T12:00:00Z"
+
+
+def test_a_working_label_shows_its_role_and_age() -> None:
+    pr = node(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-25T11:20:00Z")],
+    )
+    row = dash.summarize(pr, now=NOW)
+    assert [(w.role, w.minutes, w.stale) for w in row.working] == [("fixes", 40, False)]
+    assert "fixes 40m" in dash._line(row)
+
+
+def test_a_marker_older_than_its_role_allows_is_stale() -> None:
+    pr = node(
+        labels=("risk: deep", "working: codex"),
+        labeled=[("working: codex", "2026-11-25T08:00:00Z")],
+    )
+    row = dash.summarize(pr, now=NOW)
+    assert row.working[0].stale
+    text = dash.render([row], "x")
+    assert "codex 4h ⚠" in text
+    assert "## Stale markers (1)" in text
+
+
+def test_a_fixes_marker_makes_the_next_step_fixes() -> None:
+    """A push of half the fixes shows `opus` by commits alone; the marker says the
+    implementer is still on it."""
+    half = opus_round(1, SHAS[3], "findings", "2026-11-25T00:00:00Z")
+    pr = node(
+        labels=("risk: standard", "working: fixes"),
+        comments=[half],
+        labeled=[("working: fixes", "2026-11-25T11:00:00Z")],
+    )
+    assert dash.summarize(pr, now=NOW).next == "fixes"
+    # A stale marker no longer speaks for anyone.
+    pr = node(
+        labels=("risk: standard", "working: fixes"),
+        comments=[half],
+        labeled=[("working: fixes", "2026-11-24T00:00:00Z")],
+    )
+    assert dash.summarize(pr, now=NOW).next == "opus"
+
+
+def test_a_running_review_loop_or_proof_pass_shows_as_working() -> None:
+    runs = [
+        {
+            "name": "Review loop",
+            "status": "in_progress",
+            "pull_requests": [{"number": 100}],
+            "run_started_at": "2026-11-25T11:50:00Z",
+        },
+        {
+            "name": "Proof pass",
+            "status": "queued",
+            "pull_requests": [],
+            "head_branch": "other",
+            "run_started_at": "2026-11-25T11:55:00Z",
+        },
+        {
+            "name": "CI",
+            "status": "in_progress",
+            "pull_requests": [{"number": 100}],
+            "run_started_at": "2026-11-25T11:00:00Z",
+        },
+    ]
+    a = node(100, labels=("risk: standard",))
+    b = node(101, labels=("risk: deep", "ok:opus"), head="other")
+    rows = dash.summarize_all([a, b], runs=runs, now=NOW)
+    assert [(w.role, w.minutes) for w in rows[0].working] == [("opus", 10)]
+    assert [(w.role, w.minutes) for w in rows[1].working] == [("proof", 5)]
+    assert rows[0].next == "opus"
+    assert rows[1].next == "proof"

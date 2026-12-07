@@ -52,6 +52,9 @@ permissions:
   issues: write
   checks: read
   statuses: write
+  # Read, for the queued and running review-loop and proof-pass runs the Now column
+  # shows (`fetch_runs`).
+  actions: read
 
 jobs:
   dashboard:

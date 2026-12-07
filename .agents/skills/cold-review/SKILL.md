@@ -72,6 +72,9 @@ Run every `batch_cold_review.py` command below from there.
    available here, follow what it prints: the review counts only when it is posted from
    the maintainer's GitHub account, so post it only if your GitHub tool posts as that
    account, and otherwise give the JSON to the user.
+   `--next` puts a `working: <model>` label on the pull request and `--post` takes it
+   off, so the PR dashboard shows the review as in progress. Without `gh` neither can,
+   and the review goes on without it.
 4. Tell the user in one line what you posted: the pull request, the verdict and how many
    findings.
 5. Watch for your recheck, below.
