@@ -1,20 +1,20 @@
 """The password state of one RAR reader.
 
-A RAR reader tries the caller's candidates in three places: the header parse, the
+A RAR reader tries the caller's candidates in four places: the header parse, the
 program that decodes member data (``unrar`` or ``unar``, which take one password and
-cannot try a list), and a RAR5 digest the writer tweaked with the password
-(``ConvertHashToMAC``). :class:`RarPasswords` owns what those attempts learn, so each
-candidate is judged once per reader: the candidates themselves, the key-derivation
-cache, the candidate each RAR5 PswCheck accepted, and the candidate a RAR 3/4 list
-resolved to by decoding a member that has no check. Which member stands in for the
-archive, and how a RAR 3/4 member is decoded to judge a candidate, stay with the
-reader, which passes them in.
+cannot try a list), archivey's own decryption of a stored member, and a RAR5 digest
+the writer tweaked with the password (``ConvertHashToMAC``). :class:`RarPasswords`
+owns what those attempts learn, so each candidate is judged once per reader: the
+candidates themselves, the key-derivation cache, the candidate each RAR5 PswCheck
+accepted, and the candidate a RAR 3/4 list resolved to by decoding or decrypting a
+member that has no check. Which member stands in for the archive, and how a RAR 3/4
+member is decoded or decrypted to judge a candidate, stay with the reader, which
+passes them in.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Literal
 
 from archivey.exceptions import (
     EncryptionError,
@@ -87,12 +87,6 @@ class RarPasswords:
         # record's salt, KDF cost and check. RAR writes one salt per archiving run,
         # so this is usually one derivation per archive rather than one per member.
         self._checked: dict[tuple[bytes, int, bytes], bytes] = {}
-        # The first member whose PswCheck can judge a candidate, found once on first
-        # use (:meth:`check_member`); ``False`` until looked for, ``None`` when there
-        # is none.
-        self._check_member: ArchiveMember | None | Literal[False] = False
-        # Likewise :meth:`reference_member`, with the same sentinel.
-        self._reference: ArchiveMember | None | Literal[False] = False
         # The password a RAR3/4 candidate list resolved to, by ``id`` of the member it
         # was judged on (:meth:`judged`), and the members it was confirmed against,
         # whose read then needs no unverified-read report.
@@ -171,7 +165,6 @@ class RarPasswords:
         password itself. Exhausting the candidates raises ``EncryptionError``.
         """
         if not self.candidates.has_passwords():
-            # Nothing to try: unrar reports the missing password itself, as before.
             return None
         try:
             found = self.checked(enc, member, ask_provider=True)
@@ -184,23 +177,6 @@ class RarPasswords:
             ) from exc
         assert found is not None
         return _password_as_str(found)
-
-    def check_member(
-        self, find: Callable[[], ArchiveMember | None]
-    ) -> ArchiveMember | None:
-        """The first member whose PswCheck can judge a candidate, ``find``-ed once."""
-        if self._check_member is False:
-            self._check_member = find()
-        return self._check_member
-
-    def reference_member(
-        self, find: Callable[[], ArchiveMember | None]
-    ) -> ArchiveMember | None:
-        """The encrypted member a RAR3/4 candidate list is judged on for the archive,
-        ``find``-ed once."""
-        if self._reference is False:
-            self._reference = find()
-        return self._reference
 
     def judged(
         self,
@@ -215,7 +191,7 @@ class RarPasswords:
 
         ``make_checks`` builds the bounded probe, the full check (or ``None``) and the
         cleanup to run once the candidate is chosen (or none was); the reader builds
-        them, since they run a program on ``reference``
+        them, since they decode ``reference`` with a program, or decrypt a stored one
         (``RarReader._unchecked_password_checks``). The candidates are tried by
         :func:`~archivey.internal.password_confirm.attempt_with_confirm`.
 
