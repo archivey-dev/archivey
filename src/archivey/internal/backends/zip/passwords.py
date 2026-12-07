@@ -322,7 +322,9 @@ def _try_candidate(
     - Codec settings a ZipCrypto key decrypted (``keyed_settings``) that trip a
       decoder limit fail the candidate (:meth:`_CandidateFailures.limit_failed`). A
       shortage (``ResourceUnavailableError``) is not what the settings asked for and
-      propagates.
+      propagates. The candidate failure ``limit_failed`` builds is an
+      ``EncryptionError`` raised in here, and it propagates unchanged, ``ran_out``
+      or not.
     - A WinZip AES candidate the plan rejects because its data ended before ``size``
       (``None``: no declared size to hold it to) fails with that ``TruncatedError``
       as its cause, the damage the one-password path reports.
@@ -355,6 +357,8 @@ def _try_candidate(
                     f"Decompressed content ended after {got} of {size} expected bytes."
                 )
     except EncryptionError:
+        # The candidate failure ``limit_failed`` built above. It propagates as is,
+        # before the ``ran_out`` rule below could make the candidate INCONCLUSIVE.
         raise
     except ArchiveyError as exc:
         if ran_out is not None and ran_out():

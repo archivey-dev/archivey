@@ -30,6 +30,7 @@ from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     EncryptionError,
+    ResourceLimitError,
     TruncatedError,
 )
 from archivey.internal import kernels, password as password_module, password_confirm
@@ -1335,3 +1336,33 @@ def test_a_walked_directory_with_data_is_checked_against_its_crc(
         assert member.hashes == {
             HashAlgorithm.CRC32: zlib.crc32(data).to_bytes(4, "big")
         }
+
+
+def test_a_limit_failed_candidate_stays_failed_once_the_kept_bytes_ran_out() -> None:
+    """The candidate failure a decoder limit builds propagates as is from the shared
+    trial, even when the pipe's kept bytes have run out: the ``ran_out`` rule, which
+    leaves an error raised past them ``INCONCLUSIVE``, must not swallow it.
+
+    Mutation check: deleting ``except EncryptionError: raise`` in
+    ``_try_candidate`` makes this return ``INCONCLUSIVE``.
+    """
+    failures = zip_passwords._CandidateFailures()
+
+    def decode(body: BinaryIO) -> BinaryIO:
+        raise ResourceLimitError("LZMA dictionary over max_decoder_memory")
+
+    with pytest.raises(EncryptionError) as raised:
+        zip_passwords._try_candidate(
+            io.BytesIO(b""),
+            decode=decode,
+            track=lambda stream: stream,
+            judge=lambda decoded: password_confirm.PasswordConfirmVerdict.CONFIRMED,
+            failures=failures,
+            keyed_settings=True,
+            is_aes=False,
+            size=None,
+            payload_complete=lambda: True,
+            ran_out=lambda: True,
+        )
+    assert isinstance(raised.value.__cause__, ResourceLimitError)
+    assert len(failures.limits) == 1
