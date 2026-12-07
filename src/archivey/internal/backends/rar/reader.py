@@ -13,6 +13,11 @@ Module split:
   :mod:`archivey.internal.external.unar`
 - :mod:`.synthetic` — small RAR files holding only the headers and packed bytes
   one read needs, so ``unrar`` neither walks nor copies the whole archive
+- :mod:`.passwords` — the password candidates and what trying them settled
+- :mod:`.spool` — the volume set, the links and copies ``unrar`` and ``unar`` read,
+  and the reader's spool budget
+- :mod:`.synthetic_files` — the synthetic archives a reader keeps on disk, and
+  their spool charges
 - :mod:`.copy_sources` — keeps the bytes a solid pass decodes for the RAR5 file
   copies that read them later
 - this module — ``BaseArchiveReader``: list from the parser; member **data** via unrar,
@@ -46,7 +51,7 @@ Under ``unar`` the direct views are the same, but no synthetic archive is built:
 ``open()`` runs ``unar -i <index>``, and a solid pass runs one ``unar`` over every entry,
 or over the readable ones by index when some are refused (:mod:`.unar`). Both read
 the whole archive, from a private directory that holds its volumes linked or copied
-(``RarReader._unar_archive_path``).
+(``RarSpool.unar_path``).
 
 WinRAR ``-ver`` history members are presented as ``path;n`` (see
 :func:`_presented_filename`). Passwords feed three places: header parse, ``unrar``,
@@ -57,12 +62,8 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import itertools
 import os
-import shutil
 import subprocess
-import tempfile
-import threading
 import unicodedata
 import zlib
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
@@ -70,7 +71,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, Literal, NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from archivey.config import ArchiveyConfig, RarDecompressor, RarOptions, SpoolLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
@@ -132,6 +133,12 @@ from archivey.internal.backends.rar.headers import (
     walked_members,
 )
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
+from archivey.internal.backends.rar.passwords import (
+    PasswordCheck,
+    RarPasswords,
+    _password_as_str,
+    _undecodable_with_candidate,
+)
 from archivey.internal.backends.rar.rar3 import decode_rar3_cmt_text
 from archivey.internal.backends.rar.rar5 import (
     _RAR5_XENC_AES256,
@@ -142,6 +149,7 @@ from archivey.internal.backends.rar.rolling import (
     VolumeFeeder,
     start_rolling_unrar,
 )
+from archivey.internal.backends.rar.spool import RarSpool
 from archivey.internal.backends.rar.synthetic import (
     HeaderKeys,
     SyntheticArchive,
@@ -155,6 +163,11 @@ from archivey.internal.backends.rar.synthetic import (
     placeholder_name,
     read_stored_header,
     solid_chain,
+)
+from archivey.internal.backends.rar.synthetic_files import (
+    RarSyntheticFiles,
+    _SolidRead,
+    _SyntheticFile,
 )
 from archivey.internal.backends.rar.unar import (
     REFUSE_NON_ASCII_PASSWORD,
@@ -173,7 +186,6 @@ from archivey.internal.backends.rar.unrar import (
     rarlab_unrar_missing,
     unrar_mask_carries_non_ascii,
     unrar_matches_names_as_windows,
-    unrar_needs_staged_name,
     unrar_plain_name_max,
     unrar_reads_rolling_volumes,
 )
@@ -221,7 +233,6 @@ from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
     PasswordConfirmPlan,
     PasswordConfirmVerdict,
-    attempt_with_confirm,
     plan_password_confirm,
     run_password_confirm_plan,
 )
@@ -229,7 +240,6 @@ from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.registry import register_reader
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.source import ArchiveSource
-from archivey.internal.spool import SpoolBudget
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
@@ -250,7 +260,6 @@ from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     ReadOnlyIOStream,
-    SharedSource,
     SlicingStream,
     SolidBlockReader,
     read_exact,
@@ -260,12 +269,7 @@ from archivey.internal.streams.verify import build_member_verifier
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.volumes import (
     REMOTE_VOLUMES_AS_LIST,
-    ConcatenatedFile,
     JoinedViews,
-    discover_volume_siblings,
-    next_rar_volume_name,
-    rar_volume_name,
-    rar_volume_number,
 )
 from archivey.terminal import quoted
 from archivey.types import (
@@ -459,69 +463,6 @@ AUTO_CHOSE_UNAR_NOTE = (
 _UNAR_MAX_OLD_STYLE_VOLUMES = 901
 
 
-def _gapped_volume_numbers(paths: list[Path]) -> list[int] | None:
-    """Each volume's number in its set, when the names leave a gap; else ``None``.
-
-    Discovery returns the volumes present in order (``discover_volume_siblings``).
-    A set whose names number it ``1..N`` needs no numbers; one missing volume 1 or
-    a middle volume does, so the parse checks each volume against its own number and
-    the reader knows where the gaps are. Names that do not number the set, or not
-    in increasing order, leave it as given.
-    """
-    numbers = [rar_volume_number(path.name) for path in paths]
-    if any(number is None for number in numbers):
-        return None
-    known = [number for number in numbers if number is not None]
-    if any(later <= earlier for earlier, later in itertools.pairwise(known)):
-        return None
-    if known == list(range(1, len(known) + 1)):
-        return None
-    return known
-
-
-def _unrar_finds_exactly(
-    paths: list[Path], *, is_volume: bool, old_numbering: bool
-) -> bool:
-    """Whether unrar, given ``paths[0]``, walks exactly ``paths`` by name.
-
-    unrar looks for each next volume by name beside the one before, under the
-    scheme volume 1's MAIN header names (``old_numbering``), not under the names
-    the files carry: an old-scheme set renamed ``x.part1.rar``, ``x.part2.rar`` is
-    continued from ``x.part1.r00``. So each next name is predicted from that flag,
-    and must be the next given file. Past the last one, no file may answer to the
-    next name, nor to the old-scheme name unrar retries when that one is missing
-    (``OldSchemeTested`` in unrar's ``volume.cpp``: ``x.part2.rar`` is followed by
-    ``x.part2.r00``), or unrar could read it as a further volume. Before the last
-    one, a missing predicted name fails ``samefile``, so the retry cannot pick a
-    given file there unnoticed. A name the prediction does not cover counts as not
-    found, and the set is staged.
-    """
-    if not is_volume:
-        # unrar never looks for another file beside a non-volume archive.
-        return len(paths) == 1
-    try:
-        current = paths[0]
-        for index in range(1, len(paths) + 1):
-            name = next_rar_volume_name(current.name, old_numbering=old_numbering)
-            if name is None:
-                return False
-            candidate = current.parent / name
-            if index == len(paths):
-                retry = next_rar_volume_name(current.name, old_numbering=True)
-                return not os.path.lexists(candidate) and (
-                    retry is not None and not os.path.lexists(current.parent / retry)
-                )
-            if not os.path.samefile(candidate, paths[index]):
-                return False
-            current = candidate
-    except (OSError, ValueError):
-        # ValueError: a predicted name the filesystem cannot encode (a lone
-        # surrogate, the name after an extension of U+D7FF and "99", on POSIX)
-        # cannot exist, so unrar cannot find it either.
-        return False
-    return True
-
-
 def _restarts_decoder(info: RarMemberInfo) -> bool:
     """Whether a solid decode surely starts fresh at this member, for the password:
     a file with its own solid flag clear, whose header passed its CRC. A directory has
@@ -557,15 +498,6 @@ def _data_is_reachable(info: RarMemberInfo) -> bool:
     )
 
 
-def _link_file(src: Path, dest: Path) -> None:
-    """Make ``dest`` name ``src``'s bytes without copying them: a symlink, else a
-    hard link. Raises ``OSError`` when neither is possible."""
-    try:
-        dest.symlink_to(src)
-    except (OSError, NotImplementedError):
-        os.link(src, dest)
-
-
 def _stream_copy_refused_note(program: str, reason: str) -> str:
     return (
         f"Reading a member that {program} has to read, such as a compressed one, will "
@@ -588,8 +520,8 @@ def _rar_stream_copy_cost_notes(
     noted then (see ``RarReader.__init__``). Both stream shapes get the same predictive
     caveat: the copy happens on the first read the decompressor has to serve, not at
     open. Keyed from the source's facts so a mixed set, whose file parts
-    ``_materialize_stream_volumes`` copies alongside the streams, is labelled as the
-    streams it contains. ``program`` names the decompressor in the note.
+    ``RarSpool._materialize_stream_volumes`` copies alongside the streams, is labelled
+    as the streams it contains. ``program`` names the decompressor in the note.
 
     The caveat names the spool limit, so the caller reads the worst case at open.
     When the limit already decides the outcome — ``max_bytes=0``, or ``copy_size``
@@ -994,14 +926,6 @@ def _presented_filename(info: RarMemberInfo) -> str:
     return info.filename
 
 
-def _password_as_str(password: bytes | str | None) -> str | None:
-    if password is None or password == b"" or password == "":
-        return None
-    if isinstance(password, bytes):
-        return password.decode("utf-8", errors="surrogateescape")
-    return password
-
-
 def _compression_for(info: RarMemberInfo) -> tuple[CompressionMethod, ...]:
     cached = _COMPRESSION_BY_METHOD.get(info.compress_type)
     if cached is not None:
@@ -1009,26 +933,6 @@ def _compression_for(info: RarMemberInfo) -> tuple[CompressionMethod, ...]:
     # Outside M0–M5: UNKNOWN with no level. ``level`` is the M1–M5 method-byte
     # offset (1–5), not ``method - 0x30`` for an arbitrary byte.
     return (CompressionMethod(algo=CompressionAlgorithm.UNKNOWN),)
-
-
-_UNDECODABLE_WITH_CANDIDATE = (
-    "This RAR member did not decode with the password: it may be wrong, or the "
-    "member may be damaged"
-)
-_UNDECODABLE_WITH_ANY_CANDIDATE = (
-    "This RAR member did not decode with any of the passwords: they may all be "
-    "wrong, or the member may be damaged"
-)
-
-
-def _undecodable_with_candidate() -> EncryptionError:
-    """The failure of a RAR3/4 candidate judged by decoding, which cannot tell why.
-
-    RAR3/4 has no password check, so a wrong key and damage the right key decodes
-    into look the same: garbage the decoder refuses, output that ends early, or a CRC
-    mismatch. Not marked as a wrong password, so exhaustion does not claim one.
-    """
-    return EncryptionError(_UNDECODABLE_WITH_CANDIDATE)
 
 
 def _crc_is_tweaked(info: RarMemberInfo) -> bool:
@@ -1455,55 +1359,6 @@ class _UnrarOwnedStream(ProcessOutputStream):
             )
 
 
-class _SyntheticFile:
-    """The synthetic archive one read's ``unrar`` runs share, and its spool charge.
-
-    It holds one member. Made on the first spawn and kept for the respawns
-    after a backward seek, so the bytes are copied once. :meth:`close` removes the
-    file and gives back the charge; the member stream calls it when it closes, and
-    the reader at its own close for any left (a password probe's).
-    """
-
-    def __init__(
-        self,
-        reader: RarReader,
-        members: list[SyntheticMember],
-        charge: int,
-    ) -> None:
-        self._reader = reader
-        self._members = members
-        self._charge = charge
-        # One member: unrar prints it with no mask.
-        self.mask: str | None = None
-        self._file: SyntheticArchive | None = None
-        self._closed = False
-        self._lock = threading.Lock()
-
-    def path(self) -> Path:
-        with self._lock:
-            if self._closed:
-                raise ValueError("synthetic RAR archive is closed")
-            if self._file is None:
-                synthetic = SyntheticArchive(self._reader._archive.version)
-                try:
-                    synthetic.append(self._members)
-                except BaseException:
-                    synthetic.close()
-                    raise
-                self._file = synthetic
-            return self._file.path
-
-    def close(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            synthetic, self._file = self._file, None
-        if synthetic is not None:
-            synthetic.close()
-        self._reader._drop_synthetic(self, self._charge)
-
-
 class _SolidPassPipe(ReadOnlyIOStream):
     """A pass's output from several ``unrar`` runs, read back to back: for a solid
     pass over a stream source, one run per run of whole solid streams
@@ -1676,79 +1531,6 @@ class _CheckedRun(ReadOnlyIOStream):
             super().close()
 
 
-class _SolidStream:
-    """The synthetic archive of one solid stream, kept until the reader closes.
-
-    A stream no read holds is removed earlier, its charge given back, when another
-    copy does not fit the spool limit and removing it makes room
-    (:meth:`RarReader._reserve_synthetic`).
-
-    It holds the stream's members with packed data, from the stream start, as far
-    as reads have reached: a read further in appends the members between, and a
-    read of a member already in it copies nothing. ``unrar`` gets the target's
-    placeholder name as its mask and decodes from the stream start. The reader
-    changes it only under its ``_materialize_lock``, and appends only while no read
-    holds it (:attr:`readers`): ``unrar`` may still be reading past its target, and
-    on Windows it opens the file with read sharing only.
-
-    A read further in while another read holds the file starts a new generation:
-    a new :class:`_SolidStream` for the same stream start, which later reads
-    extend. The old one is :attr:`retired`, and removed, its charge given back,
-    when its last read closes. So each packed byte is copied once per generation,
-    and again after its file was removed to make room; only reads that each go
-    further in while every earlier one is still open copy the stream's start again
-    each time.
-    """
-
-    def __init__(self, version: int) -> None:
-        self.version = version
-        # Archive indices of the members in the file, in order; position = mask.
-        self.indices: list[int] = []
-        # The spool bytes charged for the file, given back when it is removed.
-        self.charge = 0
-        self.file: SyntheticArchive | None = None
-        self.readers = 0
-        self.retired = False
-
-    def size(self) -> int:
-        return self.file.size if self.file is not None else 0
-
-
-class _SolidRead:
-    """One read's hold on a :class:`_SolidStream`: the file and the mask its
-    ``unrar`` runs use. :meth:`close` lets the stream grow again; the reader removes
-    the file itself, at its own close, or earlier when another copy needs the room
-    and no read holds the stream."""
-
-    def __init__(self, reader: RarReader, stream: _SolidStream, mask: str) -> None:
-        self._reader = reader
-        self._stream = stream
-        self.mask = mask
-        self._closed = False
-
-    def path(self) -> Path:
-        file = self._stream.file
-        if self._closed or file is None:
-            raise ValueError("synthetic RAR archive is closed")
-        return file.path
-
-    def close(self) -> None:
-        stream = self._stream
-        with self._reader._materialize_lock:
-            if self._closed:
-                return
-            self._closed = True
-            stream.readers -= 1
-            if not stream.retired or stream.readers:
-                return
-            self._reader._retired_streams.discard(stream)
-            file, stream.file = stream.file, None
-            self._reader._spool_budget(None).release(stream.charge)
-            stream.charge = 0
-        if file is not None:
-            file.close()
-
-
 class _RollingRead:
     """A read whose ``unrar`` runs are fed rolling volumes (``rar.rolling``): no file
     is kept between runs, and each run writes its members again from the source.
@@ -1919,10 +1701,10 @@ class RarReader(BaseArchiveReader):
 
         The steps, in order: set up per-reader state; refuse a non-seekable source;
         find the volumes and where the RAR starts and ends in the source
-        (:meth:`_open_shared_source`); note what the source's shape will cost to copy
+        (:meth:`RarSpool.open_shared`); note what the source's shape will cost to copy
         (:meth:`_source_copy_notes`); parse the headers, trying the passwords
         (:meth:`_parse_archive`); decide how ``unrar`` will reach the volumes
-        (:meth:`_choose_unrar_volume_paths`); work out what is encrypted and what a
+        (:meth:`RarSpool.choose_unrar_paths`); work out what is encrypted and what a
         solid decode reaches only through encrypted data; revise the copy notes for
         the data program (:meth:`_program_copy_notes`); check the listing's metadata
         budget (:meth:`_check_header_metadata_budget`, which can refuse the archive);
@@ -1946,75 +1728,21 @@ class RarReader(BaseArchiveReader):
         # Applied to RAR 1.5-4 names stored as 8-bit bytes; RAR5 names are UTF-8.
         self._encoding = encoding
         self._source = source
-        self._passwords = passwords or _PasswordCandidates()
-        # The candidate each RAR5 encryption record's PswCheck accepted, keyed by the
-        # record's salt, KDF cost and check. RAR writes one salt per archiving run,
-        # so this is usually one derivation per archive rather than one per member.
-        self._checked_passwords: dict[tuple[bytes, int, bytes], bytes] = {}
-        # Every RAR key this reader derives: the header parse, each PswCheck and each
-        # tweaked-digest HashKey. An ``-hp`` archive's members repeat the header's
-        # salt, so their PswCheck is the header's own derivation.
-        kdf_budget = KeyDerivationBudget(self._config.decoder_limits)
-        self._usage.watch_key_derivation(kdf_budget)
-        self._kdf_cache = RarKdfCache(budget=kdf_budget)
         # The call's ``FormatPolicy._libraries_off``: ``cryptography`` there reads
         # as not installed for this reader.
         self._excluded = self._config.formats._libraries_off
-        # The first member whose PswCheck can judge a candidate, found once on first
-        # use; ``False`` until looked for, ``None`` when there is none.
-        self._archive_check_member: ArchiveMember | None | Literal[False] = False
-        # Likewise :meth:`_unchecked_reference_member`, with the same sentinel.
-        self._unchecked_reference: ArchiveMember | None | Literal[False] = False
-        # The password a RAR3/4 candidate list resolved to, by ``id`` of the member it
-        # was judged on (:meth:`_unchecked_data_password`), and the members it was
-        # confirmed against, whose read then needs no unverified-read report.
-        self._unchecked_passwords: dict[int, bytes] = {}
-        self._unchecked_confirmed: set[int] = set()
+        kdf_budget = KeyDerivationBudget(self._config.decoder_limits)
+        self._usage.watch_key_derivation(kdf_budget)
+        # The candidates, the key-derivation cache, and what trying them settled.
+        self._passwords = RarPasswords(
+            passwords or _PasswordCandidates(), kdf_budget, self._archive_name
+        )
         # The members a mask on the original selects alone (_plain_unrar_masks).
         self._plain_masks: dict[int, str] | None = None
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
         self._rolling_volumes: bool | None = None
         self._volume_count = max(source.volume_count, volume_count)
-        self._temp_path: Path | None = None
-        self._temp_dir: Path | None = None
-        self._owned_concat: ConcatenatedFile | None = None
-        self._archive_path: Path | None = None
-        # unar's private directory (``_unar_archive_path``) and the path in it that
-        # unar is handed. The directory is removed on close.
-        self._unar_dir: Path | None = None
-        self._unar_path: Path | None = None
-        # Guards the check-then-write in ``_ensure_archive_path``: without it, two
-        # concurrent compressed opens could both see ``None`` and both copy, and
-        # close would remove only one of the copies.
-        self._materialize_lock = threading.Lock()
-        # The one spool allowance for this reader's copies, made on the first copy
-        # (``_spool_budget``) and kept, so a refused copy is not retried.
-        self._spool: SpoolBudget | None = None
-        # Synthetic archives made for ``unrar`` reads and not yet removed, so reader
-        # close removes any a member stream left (``_SyntheticFile``).
-        self._synthetic_files: set[_SyntheticFile] = set()
-        # One synthetic archive per solid stream, by the archive index of its first
-        # member with data, least recently read first; removed at reader close, or
-        # earlier to make room (``_reserve_synthetic``).
-        self._solid_streams: dict[int, _SolidStream] = {}
-        # Older generations still held by a read (:class:`_SolidStream`).
-        self._retired_streams: set[_SolidStream] = set()
         self._member_positions: dict[int, int] | None = None
-        self._volume_paths: list[Path] = []
-        # Each discovered volume's 1-based number in its set, read from its name,
-        # when the set has a gap: volume 1 missing, or one in the middle. ``None``
-        # for a set numbered 1..N, which is every set but those. See
-        # ``_segment_start``.
-        self._volume_numbers: list[int] | None = None
-        # A lone path whose name numbers it as a later volume (``x.part3.rar``).
-        self._lone_volume_number: int | None = None
-        # Stream volumes, kept unmaterialized until unrar actually needs files.
-        self._stream_volume_items: list[Path | BinaryIO] = []
-        # Volume files (explicit or discovered) that unrar would not find by name from
-        # the first one (_choose_unrar_volume_paths), linked into a temp directory on
-        # the first read that needs it.
-        self._stage_volume_paths = False
-        self._volume0_parse_origin = 0  # set after sibling discovery when origin > 0
         # The data program, with ``AUTO`` resolved once for the life of this reader.
         # ``RarOptions.unrar_path`` / ``unar_path``: the one binary each program
         # may be, or ``None`` to search ``PATH``. Every spawn passes them on.
@@ -2029,6 +1757,19 @@ class RarReader(BaseArchiveReader):
             self._unrar_program,
             self._unar_program,
         )
+        # The volume set, the files ``unrar`` and ``unar`` read, and the one spool
+        # budget every copy of this reader is charged to. Its lock also guards the
+        # synthetic-archive state above.
+        self._spool = RarSpool(
+            source=source,
+            config=self._config,
+            archive_name=self._archive_name,
+            decompressor=self._decompressor,
+            usage=self._usage,
+        )
+        # The synthetic archives kept for ``unrar`` reads, charged to the spool and
+        # under its lock.
+        self._synthetics = RarSyntheticFiles(self._spool, self._translated_errors)
         self._open_archive(
             source,
             start_offset=start_offset,
@@ -2062,16 +1803,15 @@ class RarReader(BaseArchiveReader):
         # decoys the same way detection does (then falls back to the first
         # identified candidate if none validate), but pinning volume 1 to that
         # origin still avoids a second scan, and still matters for a CRC-valid
-        # decoy that would win as first-VALID. ConcatenatedFile + parser ``tell()``
-        # offsets are file-absolute (each volume contributes its full size, stub
-        # included), so stored reads must not also shift by ``_origin`` — that is
-        # why a discovered multi-volume set zeroes it after copying it to
-        # ``_volume0_parse_origin``.
-        self._origin = start_offset
-        self._shared = self._open_shared_source(source)
-        if self._origin and self._volume_set_size() > 1:
-            self._volume0_parse_origin = self._origin
-            self._origin = 0
+        # decoy that would win as first-VALID. A discovered multi-volume set moves
+        # it to ``RarSpool.volume0_parse_origin`` and reads from 0
+        # (:meth:`RarSpool.open_shared`).
+        self._shared, count = self._spool.open_shared(
+            self._seek_handle_wrapper(), start_offset
+        )
+        if count is not None:
+            self._volume_count = count
+        self._origin = self._spool.origin
         # Where a lone archive's region ends: a signed executable's certificate table
         # follows it, read from the executable's headers by detection or, under a
         # forced ``format=``, by ``open_archive`` (``ReadBackend.open_read``). The
@@ -2080,9 +1820,10 @@ class RarReader(BaseArchiveReader):
         # ``unrar`` reads the real file: the end bounds archivey's own checks only. A
         # volume set is left as it is: its parts are joined, and no part's table ends
         # the join.
-        self._end: int | None = end_offset if self._volume_set_size() <= 1 else None
+        self._end: int | None = end_offset if self._spool.set_size() <= 1 else None
         self._cost_notes = self._source_copy_notes(source)
         self._archive, self._unrar_password = self._parse_archive()
+        self._spool.old_numbering = self._archive.old_volume_naming
         if self._salvage_mode.enabled and self._archive.has_header_encryption:
             if self._salvage_mode.searched_bytes or any(
                 info.found is not None for info in self._archive.members
@@ -2113,7 +1854,7 @@ class RarReader(BaseArchiveReader):
         # archive (``emit_trailing_data``). Decided here, while nothing else reads
         # the source, and only when the walk found such bytes.
         self._program_tail = self._trailing_in_program(program_resources)
-        self._choose_unrar_volume_paths()
+        self._spool.choose_unrar_paths(is_volume=self._archive.is_volume)
         # unrar only consults the password when something is actually encrypted, so
         # a spawn for a plain archive is not given one: nothing is decrypted with it,
         # and handing a secret to a subprocess that ignores it buys nothing. This is
@@ -2135,7 +1876,7 @@ class RarReader(BaseArchiveReader):
             note_crypto_use(self._usage)
         self._behind_encryption = self._members_behind_encryption()
         if self._in_set:
-            self._volume_count = max(self._volume_count, self._volume_set_size() or 1)
+            self._volume_count = max(self._volume_count, self._spool.set_size() or 1)
         # Each compressed member's solid run under unar (``_unar_solid_runs``).
         self._unar_runs: dict[int, SolidRun] | None = None
         # ``_member_for`` and ``_measured_size``: a pass over members of unknown size.
@@ -2193,7 +1934,7 @@ class RarReader(BaseArchiveReader):
             else _rar_stream_copy_cost_notes(
                 source,
                 self._config.spool_limits,
-                self._spool_copy_size(),
+                self._spool.copy_size(),
                 self._decompressor_name(),
             )
         )
@@ -2221,7 +1962,7 @@ class RarReader(BaseArchiveReader):
         if (
             self._unar_policy is not None
             and source.path is not None
-            and self._volume_set_size() <= 1
+            and self._spool.set_size() <= 1
             and self._origin + self._archive.sfx_offset > 0
         ):
             # ``_unar_archive_path`` copies a prefixed file from where the RAR starts,
@@ -2234,7 +1975,7 @@ class RarReader(BaseArchiveReader):
                     "the archive",
                     "a prefixed archive for unar",
                     self._config.spool_limits,
-                    self._unar_copy_size(),
+                    self._spool.unar_copy_size(self._archive.sfx_offset),
                     "unar",
                 ),
             )
@@ -2290,119 +2031,6 @@ class RarReader(BaseArchiveReader):
             )
         }
 
-    def _open_shared_source(self, source: ArchiveSource) -> SharedSource:
-        """Build SharedSource, discovering/materializing volumes as needed."""
-        wrap = self._seek_handle_wrapper()
-        path = source.path
-        if path is not None:
-            siblings = (
-                discover_volume_siblings(path)
-                if self._config.discover_volumes
-                else None
-            )
-            if siblings is not None and len(siblings) > 1:
-                # The source reads volume 1 only; ``unrar`` walks the set on disk, and
-                # the header walk reads across it through a join this reader builds.
-                # That join is the one source-level object a backend still opens and
-                # closes itself, because the boundary hands RAR volume 1's path.
-                self._volume_paths = siblings
-                self._volume_count = len(siblings)
-                self._archive_path = siblings[0]
-                self._volume_numbers = _gapped_volume_numbers(siblings)
-                concat = ConcatenatedFile(siblings)
-                self._owned_concat = concat
-                return SharedSource(concat, wrap_handle=wrap)
-            self._volume_paths = [path]
-            self._archive_path = path
-            number = rar_volume_number(path.name)
-            if number is not None and number > 1:
-                # Possibly a later volume with none of its set beside it; only the
-                # parse can tell (``_parse_archive``).
-                self._lone_volume_number = number
-            return SharedSource(source, wrap_handle=wrap)
-
-        joined = source.joined
-        if isinstance(joined, ConcatenatedFile):
-            paths = source.volume_paths
-            if paths:
-                # An explicit list of volume files is used as given, in the order
-                # given. Whether unrar may read them in place is decided after the
-                # parse (_choose_unrar_volume_paths).
-                self._volume_paths = paths
-                self._volume_count = len(paths)
-                self._archive_path = paths[0]
-                return SharedSource(source, wrap_handle=wrap)
-            # Stream volumes: parse from the originals; copy for unrar only when
-            # a member actually needs one (_ensure_archive_path).
-            items = joined.volume_items
-            self._stream_volume_items = items
-            self._volume_count = len(items)
-            return SharedSource(source, wrap_handle=wrap)
-
-        # Single non-path stream — materialize later when unrar is needed.
-        return SharedSource(source, wrap_handle=wrap)
-
-    def _choose_unrar_volume_paths(self) -> None:
-        """Stage the volume files unless unrar, handed the first, reads exactly them.
-
-        unrar finds later volumes by name beside the first, under the naming scheme
-        the MAIN header names, which can differ from the one the files carry or
-        the one sibling discovery matched. Unless that walk finds exactly the files
-        parsed here, unrar is pointed at links to them under the set's own names
-        instead (:meth:`_stage_explicit_volumes`, on the first read that needs
-        unrar), so it cannot read a file this reader never parsed, or miss one it
-        did.
-
-        A file whose name unrar would misread is staged too
-        (:func:`unrar_needs_staged_name`): unrar expands a wildcard in the archive
-        name, so ``rep*.rar`` would also open a planted ``rep-a.rar``, or block on
-        a FIFO of that name, and 6.x cuts a long one and opens the file the cut
-        path names. The staged names are fixed and hold none. On POSIX
-        ``open_unrar_p`` always starts ``unrar`` in the archive's directory and
-        passes the name alone, so only the name counts there: a long or wildcard
-        directory, the caller's or the private one in the system temp directory,
-        never reaches unrar. On Windows unrar gets the whole path, so the whole
-        path counts.
-        """
-        if self._archive_path is None or self._stage_volume_paths:
-            return
-        if (
-            not any(unrar_needs_staged_name(path) for path in self._volume_paths)
-            and self._volume_numbers is None
-            and _unrar_finds_exactly(
-                self._volume_paths,
-                is_volume=self._archive.is_volume,
-                old_numbering=self._archive.old_volume_naming,
-            )
-        ):
-            return
-        self._archive_path = None
-        self._stage_volume_paths = True
-
-    def _volume_numbers_or_default(self) -> list[int]:
-        """Each volume's number in its set: ``_volume_numbers``, or ``1..N``."""
-        if self._volume_numbers is not None:
-            return self._volume_numbers
-        return list(range(1, len(self._volume_paths) + 1))
-
-    def _segment_start(self, info: RarMemberInfo) -> int | None:
-        """The first volume of the unbroken run that holds this member's header.
-
-        ``None`` for a set with no gap. ``unrar`` finds later volumes by name from
-        the one it is given and stops at the first that is missing, so a member
-        past a gap is read from the first volume after that gap; that is how
-        ``unrar`` itself reads such a set, opened there (measured on 7.00).
-        """
-        numbers = self._volume_numbers
-        if numbers is None:
-            return None
-        number = info.volume_index + 1
-        start = number
-        present = set(numbers)
-        while start - 1 in present:
-            start -= 1
-        return start
-
     def _missing_data_error(
         self, member: ArchiveMember, info: RarMemberInfo
     ) -> TruncatedError | None:
@@ -2426,7 +2054,7 @@ class RarReader(BaseArchiveReader):
             detail = "starts in a volume that is missing from the set"
         elif (
             self._archive.is_solid
-            and (start := self._segment_start(info)) is not None
+            and (start := self._spool.segment_start(info.volume_index)) is not None
             and start > 1
         ):
             detail = (
@@ -2470,7 +2098,7 @@ class RarReader(BaseArchiveReader):
             return None
         if end <= size:
             return None
-        if self._volume_set_size() > 1:
+        if self._spool.set_size() > 1:
             # Offsets in a volume set are in the volumes laid end to end, which
             # locate nothing in any one file.
             where = "its packed data runs past the end of the set's volumes"
@@ -2486,223 +2114,11 @@ class RarReader(BaseArchiveReader):
             source_format=ArchiveFormat.RAR,
         )
 
-    def _unrar_path_for(self, info: RarMemberInfo) -> Path:
-        """The volume ``unrar`` is pointed at to read this member.
-
-        Volume 1, or the staged first volume, for a set with no gap. Past a gap it
-        is the first volume of the member's run, under the staged names, which keep
-        each volume's own number so ``unrar`` stops at the next gap.
-        """
-        path = self._ensure_archive_path()
-        start = self._segment_start(info)
-        numbers = self._volume_numbers
-        if start is None or numbers is None or start == numbers[0]:
-            return path
-        return path.parent / rar_volume_name(
-            "archive", start, old_numbering=self._archive.old_volume_naming
-        )
-
-    def _volume_set_size(self) -> int:
-        """Volumes in this set, whether or not they are files yet."""
-        return max(len(self._volume_paths), len(self._stream_volume_items))
-
-    def _materialize_stream_volumes(self) -> None:
-        """Write ordered volumes into a temp dir under the names the set's own scheme uses.
-
-        ``name.partN.rar``, or ``name.rar``, ``name.r00``, ``name.r01`` … for a RAR
-        1.5-2.x set without the new-numbering flag. ``unrar`` and ``unar`` both look
-        for the next volume only under the scheme the header names: an old-style set
-        written as ``partN`` reads as volume 1 alone.
-
-        Called from :meth:`_ensure_archive_path`, on the first read ``unrar``
-        has to serve — not from ``__init__``. Listing a stream-volume set never
-        reaches this, so a caller that only lists writes nothing.
-
-        Stream items are copied through a :class:`SharedSource` view rather than
-        read directly, so the copy takes the same lock every other read of these
-        volumes takes. ``Path`` items are copied by the filesystem: they are not
-        shared state. Assignments to ``_archive_path`` / ``_volume_paths`` /
-        ``_temp_dir`` are a different lock: the caller
-        (:meth:`_ensure_archive_path`) holds ``_materialize_lock`` across this
-        method so two concurrent opens cannot each copy and leave the loser's
-        directory behind on ``close()``.
-        """
-        items = self._stream_volume_items
-        ranges = self._stream_volume_ranges()
-        budget = self._spool_budget("every volume of the stream source")
-        # The whole set is one copy, so the limit weighs the total. The joined source
-        # already knows every volume's size, so an oversized set is refused here,
-        # before the temp directory exists.
-        budget.check_total(self._spool_copy_size())
-        temp_dir = Path(tempfile.mkdtemp(prefix="archivey-rar-vol-"))
-        self._temp_dir = temp_dir
-        paths: list[Path] = []
-        try:
-            for index, item in enumerate(items, start=1):
-                # A fixed stem, not the source's name: that can hold ``*`` or ``?``,
-                # which unrar expands in the archive name (unrar_expands_wildcards).
-                dest = temp_dir / rar_volume_name(
-                    "archive", index, old_numbering=self._archive.old_volume_naming
-                )
-                # A file volume goes through the budget too, not ``shutil.copy2``:
-                # its size was read when the set was joined, and a file that grew
-                # since then must not carry the copy past the limit.
-                if isinstance(item, Path):
-                    with item.open("rb") as src, dest.open("wb") as out:
-                        budget.copy(src, out)
-                else:
-                    start, size = ranges[index - 1]
-                    view = self._shared.view(start, size)
-                    try:
-                        with dest.open("wb") as out:
-                            budget.copy(view, out)
-                    finally:
-                        view.close()
-                paths.append(dest)
-        except BaseException:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            self._temp_dir = None
-            raise
-        self._volume_paths = paths
-        self._archive_path = paths[0]
-
-    def _stage_explicit_volumes(self) -> None:
-        """Link the parsed volume files into a temp dir under the set's own names.
-
-        The files may sit in different directories, or carry names that unrar's
-        rule for this set (:func:`_unrar_finds_exactly`) does not continue, and
-        unrar finds each later volume by name beside the one before. Each file is
-        linked (:meth:`_link_volumes`) rather than copied; only a file the system will
-        not link is copied, and only those copies are charged to ``SpoolLimits``.
-        Called under ``_materialize_lock`` from :meth:`_ensure_archive_path`.
-        """
-        temp_dir = Path(tempfile.mkdtemp(prefix="archivey-rar-vol-"))
-        self._temp_dir = temp_dir
-        names = [
-            temp_dir
-            / rar_volume_name(
-                "archive", number, old_numbering=self._archive.old_volume_naming
-            )
-            for number in self._volume_numbers_or_default()
-        ]
-        try:
-            self._link_volumes(
-                self._volume_paths,
-                names,
-                "each volume the system would not link beside the others",
-            )
-        except BaseException:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            self._temp_dir = None
-            raise
-        self._archive_path = names[0]
-
     def _decompressor_name(self) -> str:
         """The data program as the open-time notes name it."""
         if self._decompressor is RarDecompressor.UNAR:
             return "unar"
         return "RARLAB unrar or rar"
-
-    def _spool_budget(self, what: str | None) -> SpoolBudget:
-        """This reader's spool budget, made on first use and kept for its lifetime.
-
-        One budget per reader, not per attempt: a copy that was refused, or failed
-        part-way, is not given a fresh allowance by the next read. Called under
-        ``_materialize_lock``. ``what`` names the copy in the refusal; the first call
-        that passes one fixes it (``None`` is a file-copy source kept by a solid pass,
-        :meth:`_try_spool`, which never refuses). Neither link fallback follows a
-        stream source's copy on one reader. Only a path source's files are ever linked
-        for ``unar``. For unrar, :meth:`_ensure_archive_path` either copies stream
-        volumes or stages explicit volume files, never both.
-        """
-        program = (
-            "unar" if self._decompressor is RarDecompressor.UNAR else "RARLAB unrar"
-        )
-        if self._spool is None:
-            remedy: dict[str, str] = {}
-            source = self._source
-            if source is None:
-                pass
-            elif source.path is not None:
-                # A file copied for unar: from where a prefixed RAR starts, or because
-                # it could not be linked into unar's private directory. unrar reads
-                # a path where it is.
-                remedy["remedy"] = (
-                    "Set RarOptions.decompressor to 'unrar', which reads an "
-                    "archive file in place, or raise the limit (None removes it)."
-                )
-            elif source.volume_paths and self._decompressor is RarDecompressor.UNAR:
-                # unar reads every set from its private directory, so where the
-                # caller keeps the files does not matter; unrar can read them there.
-                remedy["remedy"] = (
-                    "Set RarOptions.decompressor to 'unrar', which reads "
-                    "volumes in place when they sit in one directory under their "
-                    "set's names, or raise the limit (None removes it)."
-                )
-            elif source.volume_paths:
-                # Explicit volume files that could not be linked side by side.
-                remedy["remedy"] = (
-                    "Put the volumes in one directory under their set's names, where "
-                    "they are read in place, or raise the limit (None removes it)."
-                )
-            self._spool = SpoolBudget(
-                self._config.spool_limits,
-                what=None,
-                archive_name=self._archive_name,
-                source_format=ArchiveFormat.RAR,
-                **remedy,
-            )
-            self._usage.watch_spool(self._spool)
-        if what is not None:
-            self._spool.describe(
-                f"reading this member needs {program}, which reads only files, "
-                f"so {what} must be copied to a temporary location"
-            )
-        return self._spool
-
-    def _try_spool(self, size: int) -> bool:
-        """Charge ``size`` bytes of a kept file-copy source to the spool budget, if they fit.
-
-        ``False`` when they do not: the copy then reads its source as it would without
-        the solid pass (:meth:`_open_file_copy`), and the budget is left open.
-        """
-        with self._materialize_lock:
-            return self._spool_budget(None).try_reserve(size)
-
-    def _release_spool(self, size: int) -> None:
-        """Give back what :meth:`_try_spool` charged, once the kept file is deleted."""
-        with self._materialize_lock:
-            assert self._spool is not None
-            self._spool.release(size)
-
-    def _unar_copy_size(self) -> int | None:
-        """Bytes :meth:`_unar_archive_path` copies from where the RAR starts, if known."""
-        size = self._shared.size
-        if size is None:
-            return None
-        return max(size - self._origin - self._archive.sfx_offset, 0)
-
-    def _spool_copy_size(self) -> int | None:
-        """Bytes the copy for ``unrar`` would write, or ``None`` when not known.
-
-        Stream volumes copy every volume whole, and the joined source measured each
-        one. A single stream copies from the origin to the end of the source.
-        """
-        if self._stream_volume_items:
-            return sum(size for _, size in self._stream_volume_ranges())
-        source_size = self._shared.size
-        if source_size is None:
-            return None
-        return max(source_size - self._origin, 0)
-
-    def _stream_volume_ranges(self) -> list[tuple[int, int]]:
-        """``(start, size)`` per volume in the concatenated space this reader reads."""
-        assert self._source is not None
-        joined = self._source.joined
-        assert isinstance(joined, ConcatenatedFile), (
-            "stream volumes only come from a joined source"
-        )
-        return joined.volume_ranges
 
     def _parse_archive(self) -> tuple[RarArchive, str | None]:
         """Parse the headers, trying the password candidates when they are encrypted.
@@ -2726,28 +2142,28 @@ class RarReader(BaseArchiveReader):
             try:
                 archive = self._parse_headers(None)
             except EncryptionError:
-                if not self._passwords.has_passwords():
+                if not self._passwords.candidates.has_passwords():
                     raise
-                archive = self._passwords.attempt(None, self._parse_headers)
+                archive = self._passwords.candidates.attempt(None, self._parse_headers)
             # A set whose last volume present says another follows: list what the
             # volumes hold, then raise (``_iter_members``), as for a cut file.
             mark_missing_next_volume(
                 archive,
                 volumes_read=(
-                    self._volume_numbers[-1]
-                    if self._volume_numbers
-                    else max(self._volume_set_size(), 1)
+                    self._spool.numbers[-1]
+                    if self._spool.numbers
+                    else max(self._spool.set_size(), 1)
                 ),
                 remedy=remedy,
             )
-            # _first_candidate_str is the first configured candidate when
+            # first_candidate_str is the first configured candidate when
             # headers parsed without a password (data-only encryption; a wrong
             # guess is rejected by PswCheck or unrar exit 11). After
             # attempt(), record_success has moved the working password to
             # the front of _known_good, so the same call is the password that
             # worked. core.py mints a fresh _PasswordCandidates per
             # open_archive, so _known_good is not shared across archives.
-            return archive, self._first_candidate_str()
+            return archive, self._passwords.first_candidate_str()
         except _PasswordCandidatesExhausted as exc:
             message = (
                 exc.last_error.message
@@ -2783,14 +2199,14 @@ class RarReader(BaseArchiveReader):
         return archive
 
     def _parse_headers_in_shape(self, password: bytes | None) -> RarArchive:
-        if len(self._volume_paths) > 1:
+        if len(self._spool.paths) > 1:
             return self._parse_volume_files(password)
-        if len(self._stream_volume_items) > 1:
+        if len(self._spool.stream_items) > 1:
             return self._parse_stream_volumes(password)
         # Single volume: a path source, or a lone stream. Nothing is copied here: a
         # stream volume *set* is parsed from views over the originals (above), and
         # any copy waits for a member read.
-        if self._volume_paths:
+        if self._spool.paths:
             return self._parse_lone_file(password)
         return self._parse_lone_stream(password)
 
@@ -2798,21 +2214,21 @@ class RarReader(BaseArchiveReader):
         """Parse a set of volume files, each opened on its own."""
         handles: list[BinaryIO] = []
         try:
-            for index, path in enumerate(self._volume_paths):
+            for index, path in enumerate(self._spool.paths):
                 handle = path.open("rb")
-                if index == 0 and self._volume0_parse_origin:
-                    handle.seek(self._volume0_parse_origin)
+                if index == 0 and self._spool.volume0_parse_origin:
+                    handle.seek(self._spool.volume0_parse_origin)
                 handles.append(handle)
             return parse_rar_volumes(
                 handles,
                 password=password,
                 max_members=self._config.listing_limits.max_members,
                 max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._kdf_cache,
+                kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
                 name_encoding=self._encoding,
-                volume_numbers=self._volume_numbers,
+                volume_numbers=self._spool.numbers,
             )
         finally:
             for handle in handles:
@@ -2826,17 +2242,17 @@ class RarReader(BaseArchiveReader):
         # lock, so nothing here touches the caller's streams.
         views: list[BinaryIO] = []
         try:
-            for index, (start, size) in enumerate(self._stream_volume_ranges()):
+            for index, (start, size) in enumerate(self._spool.stream_volume_ranges()):
                 view = self._shared.view(start, size)
                 views.append(view)
-                if index == 0 and self._volume0_parse_origin:
-                    view.seek(self._volume0_parse_origin)
+                if index == 0 and self._spool.volume0_parse_origin:
+                    view.seek(self._spool.volume0_parse_origin)
             return parse_rar_volumes(
                 views,
                 password=password,
                 max_members=self._config.listing_limits.max_members,
                 max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._kdf_cache,
+                kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
                 name_encoding=self._encoding,
@@ -2849,7 +2265,7 @@ class RarReader(BaseArchiveReader):
         """Parse one archive file; a later volume alone is read as an incomplete set."""
         max_members = self._config.listing_limits.max_members
         max_metadata_bytes = self._config.listing_limits.max_metadata_bytes
-        with self._volume_paths[0].open("rb") as file:
+        with self._spool.paths[0].open("rb") as file:
             handle: BinaryIO = (
                 file
                 if self._end is None
@@ -2863,7 +2279,7 @@ class RarReader(BaseArchiveReader):
                     password=password,
                     max_members=max_members,
                     max_metadata_bytes=max_metadata_bytes,
-                    kdf_cache=self._kdf_cache,
+                    kdf_cache=self._passwords.kdf_cache,
                     excluded=self._excluded,
                     salvage=salvage,
                     name_encoding=self._encoding,
@@ -2871,25 +2287,25 @@ class RarReader(BaseArchiveReader):
             except UnsupportedFeatureError:
                 # "Need first volume": a later volume alone. Its name says
                 # which one, so it is read as a set missing the others.
-                if self._lone_volume_number is None:
+                if self._spool.lone_number is None:
                     raise
-                self._volume_numbers = [self._lone_volume_number]
+                self._spool.numbers = [self._spool.lone_number]
                 handle.seek(self._origin)
                 if salvage.enabled:
                     # Drops what the first walk made, held back (``_parse_archive``):
                     # the walk below records the same ranges, in volume
-                    # ``_lone_volume_number``.
+                    # ``RarSpool.lone_number``.
                     salvage.restart()
                 return parse_rar_volumes(
                     [handle],
                     password=password,
                     max_members=max_members,
                     max_metadata_bytes=max_metadata_bytes,
-                    kdf_cache=self._kdf_cache,
+                    kdf_cache=self._passwords.kdf_cache,
                     excluded=self._excluded,
                     salvage=self._salvage_mode,
                     name_encoding=self._encoding,
-                    volume_numbers=self._volume_numbers,
+                    volume_numbers=self._spool.numbers,
                 )
             return archive
 
@@ -2903,7 +2319,7 @@ class RarReader(BaseArchiveReader):
                 password=password,
                 max_members=self._config.listing_limits.max_members,
                 max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._kdf_cache,
+                kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
                 name_encoding=self._encoding,
@@ -2933,10 +2349,10 @@ class RarReader(BaseArchiveReader):
     def _unrar_data_password(self) -> str | None:
         """The password to hand an ``unrar`` spawn, or ``None`` when none is needed.
 
-        ``_first_candidate_str`` returns a configured candidate whenever the caller
-        supplied one, encrypted archive or not. Passing that on made every ``unrar``
-        spawn carry a password the archive has no use for — which is how a password
-        that cannot be handed to ``unrar`` at all (see
+        ``RarPasswords.first_candidate_str`` returns a configured candidate whenever the
+        caller supplied one, encrypted archive or not. Passing that on made every
+        ``unrar`` spawn carry a password the archive has no use for — which is how a
+        password that cannot be handed to ``unrar`` at all (see
         :func:`rar.unrar._password_stdin_bytes`) stopped a plain archive from opening.
 
         The gate is the whole archive rather than the member being read, and
@@ -2946,69 +2362,6 @@ class RarReader(BaseArchiveReader):
         no path at all, which is the case worth cutting.
         """
         return self._unrar_password if self._archive_has_encryption else None
-
-    def _first_candidate_str(self) -> str | None:
-        """Password to hand unrar / ConvertHashToMAC, or ``None``.
-
-        Relies on ``_PasswordCandidates.iter_candidates`` yielding
-        ``_known_good`` first. After a successful ``attempt()``, that front
-        item is the password that worked, not the originally first candidate.
-        """
-        for password in self._passwords.iter_candidates():
-            return _password_as_str(password)
-        return None
-
-    def _checked_password(
-        self,
-        enc: RarEncryptionInfo,
-        member: ArchiveMember | None,
-        *,
-        ask_provider: bool,
-    ) -> bytes | None:
-        """The candidate ``enc``'s PswCheck accepts, found by trying them in order.
-
-        ``enc`` must pass :func:`_psw_check_usable`. With ``ask_provider`` this is the
-        ordinary per-unit attempt (known-good, then the list, then the provider) and
-        exhaustion raises ``_PasswordCandidatesExhausted``. Without it, only the
-        concrete candidates are tried and ``None`` means none matched: a caller that
-        must not prompt (building a digest check for a member nobody read yet) still
-        gets the right password when the caller listed it, just not first.
-        """
-        assert enc.check_value is not None
-        check_value = enc.check_value
-        key = (enc.salt, enc.kdf_count, check_value)
-        found = self._checked_passwords.get(key)
-        if found is not None:
-            return found
-
-        def check(password: bytes) -> bytes:
-            try:
-                _check_rar5_password(
-                    check_value,
-                    enc.kdf_count,
-                    enc.salt,
-                    _password_as_str(password) or "",
-                    kdf_cache=self._kdf_cache,
-                )
-            except (EncryptionError, UnicodeError):
-                raise wrong_password_error(
-                    "Wrong password for this RAR member"
-                ) from None
-            return password
-
-        if ask_provider:
-            found = self._passwords.attempt(member, check)
-        else:
-            for password in self._passwords.iter_candidates():
-                try:
-                    found = check(password)
-                except EncryptionError:
-                    continue
-                break
-            if found is None:
-                return None
-        self._checked_passwords[key] = found
-        return found
 
     def _member_needs_password(self, raw: RarMemberInfo) -> bool:
         """Whether a spawn reading only this member has any use for a password.
@@ -3043,7 +2396,7 @@ class RarReader(BaseArchiveReader):
             return None
         enc = raw.file_encryption
         if enc is not None and _psw_check_usable(enc):
-            return self._checked_data_password(enc, member)
+            return self._passwords.checked_data_password(enc, member)
         if self._archive.is_solid:
             return self._archive_data_password()
         if raw.is_encrypted:
@@ -3059,37 +2412,41 @@ class RarReader(BaseArchiveReader):
         solid archive the first, which the solid stream decodes first anyway; in a
         non-solid one the smallest, the cheapest to decode.
         """
-        if self._passwords.has_passwords():
+        if self._passwords.candidates.has_passwords():
             member = self._archive_check_member
-            if member is False:
-                member = next(
-                    (
-                        candidate
-                        for candidate in self._members
-                        if isinstance(candidate._raw, RarMemberInfo)
-                        and candidate._raw.file_encryption is not None
-                        and _psw_check_usable(candidate._raw.file_encryption)
-                    ),
-                    None,
-                )
-                self._archive_check_member = member
             if member is not None:
                 raw = member._raw
                 assert isinstance(raw, RarMemberInfo)
                 assert raw.file_encryption is not None
-                return self._checked_data_password(raw.file_encryption, member)
+                return self._passwords.checked_data_password(
+                    raw.file_encryption, member
+                )
             reference = self._unchecked_reference_member()
             if reference is not None:
                 return self._unchecked_data_password(reference, for_archive=True)
         return self._unrar_data_password()
 
+    @functools.cached_property
+    def _archive_check_member(self) -> ArchiveMember | None:
+        """The first member whose PswCheck can judge a candidate, found on first use."""
+        return next(
+            (
+                candidate
+                for candidate in self._members
+                if isinstance(candidate._raw, RarMemberInfo)
+                and candidate._raw.file_encryption is not None
+                and _psw_check_usable(candidate._raw.file_encryption)
+            ),
+            None,
+        )
+
     def _unchecked_reference_member(self) -> ArchiveMember | None:
         """The encrypted member a RAR3/4 candidate list is judged on for the archive."""
-        if self._unchecked_reference is False:
-            self._unchecked_reference = self._find_unchecked_reference_member()
         return self._unchecked_reference
 
-    def _find_unchecked_reference_member(self) -> ArchiveMember | None:
+    @functools.cached_property
+    def _unchecked_reference(self) -> ArchiveMember | None:
+        """:meth:`_unchecked_reference_member`, found on first use."""
         encrypted = [
             member
             for member in self._members
@@ -3139,54 +2496,23 @@ class RarReader(BaseArchiveReader):
         judged, as before, rather than refusing a read that does not need it.
         """
         if (
-            not self._passwords.has_passwords()
-            or not self._passwords.is_ambiguous()
+            not self._passwords.candidates.has_passwords()
+            or not self._passwords.candidates.is_ambiguous()
             or self._archive.has_header_encryption
         ):
             return self._unrar_data_password()
-        found = self._unchecked_passwords.get(id(reference))
+        found = self._passwords.judged(
+            reference,
+            lambda: self._unchecked_password_checks(reference),
+            for_archive=for_archive,
+        )
         if found is None:
-            try:
-                probe, full_check, cleanup = self._unchecked_password_checks(reference)
-            except UnsupportedFeatureError:
-                if not for_archive:
-                    raise
-                return self._unrar_data_password()
-            try:
-                found, verdict = attempt_with_confirm(
-                    self._passwords, reference, probe, full_check
-                )
-            except _PasswordCandidatesExhausted as exc:
-                undecodable = (
-                    exc.last_error is not None
-                    and raw_message_of(exc.last_error) == _UNDECODABLE_WITH_CANDIDATE
-                )
-                error = EncryptionError(
-                    _UNDECODABLE_WITH_ANY_CANDIDATE
-                    if undecodable
-                    else raw_message_of(exc),
-                    archive_name=self._archive_name,
-                    member_name=reference.name,
-                    source_format=ArchiveFormat.RAR,
-                )
-                if undecodable:
-                    # Wrong password or damage: nothing here can tell which.
-                    mark_unverified_data(error)
-                raise error from exc
-            finally:
-                cleanup()
-            self._unchecked_passwords[id(reference)] = found
-            if verdict is PasswordConfirmVerdict.CONFIRMED:
-                self._unchecked_confirmed.add(id(reference))
+            return self._unrar_data_password()
         return _password_as_str(found)
 
     def _unchecked_password_checks(
         self, member: ArchiveMember
-    ) -> tuple[
-        Callable[[bytes], tuple[bytes, PasswordConfirmVerdict]],
-        Callable[[bytes], tuple[bytes, PasswordConfirmVerdict]] | None,
-        Callable[[], None],
-    ]:
+    ) -> tuple[PasswordCheck, PasswordCheck | None, Callable[[], None]]:
         """The bounded probe and the full check for one encrypted RAR3/4 member,
         and the cleanup to run once the candidate is chosen (or none was).
 
@@ -3353,11 +2679,11 @@ class RarReader(BaseArchiveReader):
             enc = raw.file_encryption
             assert enc is not None and enc.iv is not None
             key = rar5_data_key(
-                password, enc.salt, enc.kdf_count, kdf_cache=self._kdf_cache
+                password, enc.salt, enc.kdf_count, kdf_cache=self._passwords.kdf_cache
             )
             return AesParams(key=key, iv=enc.iv)
         assert raw.rar3_salt is not None
-        key, iv = self._kdf_cache.rar3(password, raw.rar3_salt)
+        key, iv = self._passwords.kdf_cache.rar3(password, raw.rar3_salt)
         return AesParams(key=key, iv=iv)
 
     def _stored_natively_checkable(self, raw: RarMemberInfo) -> bool:
@@ -3420,105 +2746,21 @@ class RarReader(BaseArchiveReader):
             crc = convert_crc_to_mac(
                 crc,
                 rar5_hash_key(
-                    password, enc.salt, enc.kdf_count, kdf_cache=self._kdf_cache
+                    password,
+                    enc.salt,
+                    enc.kdf_count,
+                    kdf_cache=self._passwords.kdf_cache,
                 ),
             )
         return crc == raw.crc32 & 0xFFFFFFFF
-
-    def _checked_data_password(
-        self, enc: RarEncryptionInfo, member: ArchiveMember
-    ) -> str | None:
-        if not self._passwords.has_passwords():
-            # Nothing to try: unrar reports the missing password itself, as before.
-            return None
-        try:
-            found = self._checked_password(enc, member, ask_provider=True)
-        except _PasswordCandidatesExhausted as exc:
-            raise EncryptionError(
-                raw_message_of(exc),
-                archive_name=self._archive_name,
-                member_name=member.name,
-                source_format=ArchiveFormat.RAR,
-            ) from exc
-        assert found is not None
-        return _password_as_str(found)
-
-    def _ensure_archive_path(self) -> Path:
-        """Return a filesystem path ``unrar`` can open (materialize streams once).
-
-        Concurrent compressed ``open()`` calls share one copy: the check-then-write
-        is under ``_materialize_lock``, and ``_close_archive`` takes the same lock
-        so it cannot unlink while a copy is still landing, or miss the loser's
-        directory if two copies raced.
-        """
-        if self._archive_path is not None:
-            return self._archive_path
-        with self._materialize_lock:
-            if self._archive_path is not None:
-                return self._archive_path
-            if self._stream_volume_items:
-                # Stream volumes: unrar needs sibling files on disk, so the whole set
-                # is written, not just the volume holding this member. Nothing before
-                # this point needed them — the listing was parsed from the originals.
-                self._materialize_stream_volumes()
-                assert self._archive_path is not None
-                return self._archive_path
-            if self._stage_volume_paths:
-                self._stage_explicit_volumes()
-                assert self._archive_path is not None
-                return self._archive_path
-            # Single stream source: write one temp .rar for unrar.
-            budget = self._spool_budget("the whole stream source")
-            # Checked before mkstemp, so a refused archive leaves no temp file. With
-            # no size known this still refuses a retry after an earlier refusal.
-            budget.check_total(self._spool_copy_size())
-            path = self._spool_from(self._origin, budget)
-            self._temp_path = path
-            self._archive_path = path
-            return path
-
-    def _spool_from(
-        self,
-        start: int,
-        budget: SpoolBudget,
-        *,
-        directory: Path | None = None,
-    ) -> Path:
-        """Copy the source from ``start`` to a new temp ``.rar``; the caller owns it.
-
-        ``budget`` bounds the copy: a stream source's for ``unrar``, and a single
-        archive's for ``unar`` (a stream, or a prefixed path). The caller checks the
-        known total against it first. ``directory`` is where the file is made, the
-        system temp directory if omitted.
-        """
-        fd, name = tempfile.mkstemp(suffix=".rar", dir=directory)
-        path = Path(name)
-        try:
-            with os.fdopen(fd, "wb") as out:
-                # From ``start``, so the temp holds the RAR alone and a program that
-                # does not look past a prefix sees a plain RAR at byte 0. ``unrar``
-                # skips a stub itself, so its path source is passed as is and only
-                # a stream comes here; ``unar`` also sends a prefixed path source.
-                view = self._shared.view(start)
-                try:
-                    # The budget stops the copy at the limit when the size checked
-                    # before was not known, or was wrong. It reads in 1 MiB chunks,
-                    # which keeps the SharedView lock acquisitions few.
-                    budget.copy(view, out)
-                finally:
-                    view.close()
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        return path
 
     def _unar_path_refusal(self) -> str | None:
         """Why ``unar`` cannot be handed this archive, or ``None`` when it can.
 
         Decided from the volume set alone, so it is the same for every member.
         """
-        if self._volume_set_size() > 1 and (
-            self._volume0_parse_origin or self._archive.sfx_offset
+        if self._spool.set_size() > 1 and (
+            self._spool.volume0_parse_origin or self._archive.sfx_offset
         ):
             return (
                 "unar does not find a RAR after a prefix, and a prefixed multi-volume "
@@ -3527,7 +2769,7 @@ class RarReader(BaseArchiveReader):
             )
         if (
             self._archive.old_volume_naming
-            and self._volume_set_size() > _UNAR_MAX_OLD_STYLE_VOLUMES
+            and self._spool.set_size() > _UNAR_MAX_OLD_STYLE_VOLUMES
         ):
             return (
                 f"unar reads at most {_UNAR_MAX_OLD_STYLE_VOLUMES} volumes of an "
@@ -3551,111 +2793,13 @@ class RarReader(BaseArchiveReader):
         }
 
     def _unar_archive_path(self, member: ArchiveMember | None) -> Path:
-        """A path ``unar`` can open, in a directory that holds this archive alone.
-
-        ``unar`` picks a volume set by file name: handed ``report2024.rar`` beside
-        ``report2023.rar``, it reads the pair as one set and returns the neighbour's
-        data. So ``unar`` never gets the caller's path. It gets a private directory
-        holding exactly the volumes archivey found, under the names
-        :func:`rar_volume_name` gives them; a single archive is ``archive.rar``
-        there, with no name another file could continue.
-
-        Each volume is linked, not copied (:func:`_link_file`). Where the system
-        allows neither link, the volumes that could not be linked are copied through
-        the reader's spool budget: their total is checked before the first byte, so a
-        limit below it refuses the read and leaves no directory behind. That copy has
-        no open-time cost note, because whether a link works is known only when it is
-        tried; the notes cover only the copies known at open (a stream source, and a
-        prefixed path source).
-
-        A single stream source has no file to link, so it is copied once straight
-        into that directory, within the spool budget.
-
-        ``unar`` also does not look for a RAR after a prefix, whether that is an SFX
-        stub or anything else; it reports an unknown format and writes nothing. A
-        single prefixed archive is therefore copied once into that directory from
-        where the RAR starts: the detected origin plus any stub the parser skipped
-        past. A prefixed multi-volume set is refused: every volume would need
-        copying under its sibling name, and ``unrar`` reads that set in place.
-        """
-        start = self._origin + self._archive.sfx_offset
+        """A path ``unar`` can open, in a directory that holds this archive alone
+        (:meth:`RarSpool.unar_path`), or the refusal for a set ``unar`` cannot be
+        handed (:meth:`_unar_path_refusal`)."""
         refusal = self._unar_path_refusal()
         if refusal is not None:
             raise self._unar_refused(member, refusal)
-        if self._unar_path is not None:
-            return self._unar_path
-        if start == 0 and self._stream_volume_items:
-            # Stream volumes are already written to a directory of their own, holding
-            # the set and nothing else.
-            return self._ensure_archive_path()
-        # A path source's files are linked. A single stream source has none: it is
-        # copied once, straight into the private directory, by the branch below, so
-        # no temp copy of it is made first and then copied again.
-        volumes = self._volume_paths if start == 0 else []
-        with self._materialize_lock:
-            if self._unar_path is not None:
-                return self._unar_path
-            budget = None
-            if not volumes:
-                # Bounded like any other copy, and checked before the directory
-                # exists when the size is known, as it is for a path.
-                budget = self._spool_budget("the archive from where the RAR starts")
-                budget.check_total(self._unar_copy_size())
-            temp_dir = Path(tempfile.mkdtemp(prefix="archivey-unar-"))
-            try:
-                if budget is not None:
-                    target = temp_dir / "archive.rar"
-                    self._spool_from(start, budget, directory=temp_dir).replace(target)
-                    self._unar_path = target
-                else:
-                    self._unar_path = self._link_volumes_for_unar(volumes, temp_dir)
-            except BaseException:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                raise
-            self._unar_dir = temp_dir
-            return self._unar_path
-
-    def _link_volumes_for_unar(self, volumes: list[Path], temp_dir: Path) -> Path:
-        """Put ``volumes`` in ``temp_dir`` for ``unar``; return volume 1's path there.
-
-        A lone archive is ``archive.rar``; a set takes its own naming scheme. A volume
-        the system will not link is copied, within the spool budget (see
-        :meth:`_unar_archive_path`).
-        """
-        if len(volumes) == 1:
-            names = ["archive.rar"]
-        else:
-            old_numbering = self._archive.old_volume_naming
-            names = [
-                rar_volume_name("archive", number, old_numbering=old_numbering)
-                for number in self._volume_numbers_or_default()
-            ]
-        self._link_volumes(
-            volumes,
-            [temp_dir / name for name in names],
-            "each volume the system would not link into a private directory",
-        )
-        return temp_dir / names[0]
-
-    def _link_volumes(self, volumes: list[Path], dests: list[Path], what: str) -> None:
-        """Link each of ``volumes`` to its ``dests`` path; copy the ones that will not link.
-
-        Only the copies are charged to the spool budget, and their total is checked
-        before the first byte, so a limit below it refuses the read with nothing
-        copied. The caller removes the directory on failure.
-        """
-        unlinked: list[tuple[Path, Path]] = []
-        for volume, dest in zip(volumes, dests, strict=True):
-            try:
-                _link_file(volume.absolute(), dest)
-            except OSError:
-                unlinked.append((volume, dest))
-        if unlinked:
-            budget = self._spool_budget(what)
-            budget.check_total(sum(volume.stat().st_size for volume, _ in unlinked))
-            for volume, dest in unlinked:
-                with volume.open("rb") as src, dest.open("wb") as out:
-                    budget.copy(src, out)
+        return self._spool.unar_path(self._archive.sfx_offset)
 
     @override
     def _iter_members(self) -> Iterator[ArchiveMember]:
@@ -3741,7 +2885,7 @@ class RarReader(BaseArchiveReader):
         archive is stored in (``ProgramResources.explains``). The walk's offsets are
         the file's own for a lone archive, as the resources' are."""
         trailing = self._archive.trailing_data_volumes.get(0)
-        if resources is None or trailing is None or self._volume_set_size() > 1:
+        if resources is None or trailing is None or self._spool.set_size() > 1:
             return False
         return resources.explains(
             trailing.archive_end, trailing.archive_end + trailing.offset
@@ -4184,8 +3328,8 @@ class RarReader(BaseArchiveReader):
         keep_source = copies.keep_source
         return FileCopySources(
             counts,
-            self._try_spool,
-            self._release_spool,
+            self._spool.try_reserve,
+            self._spool.release,
             keep=None if keep_source is None else lambda key: keep_source(sources[key]),
         )
 
@@ -4298,7 +3442,7 @@ class RarReader(BaseArchiveReader):
                 )
             if runs is not None:
                 return _SolidPassPipe(self._solid_pass_runs(runs, password))
-            path = self._ensure_archive_path()
+            path = self._spool.ensure_archive_path()
             proc, stdout = open_unrar_p(
                 path,
                 password=password,
@@ -4523,16 +3667,16 @@ class RarReader(BaseArchiveReader):
                 return _CheckedRun(None, batch), _no_cleanup
             entries.append(entry)
         charge = SyntheticArchive.overhead(version) + sum(e.size for e in entries)
-        with self._materialize_lock:
-            if not self._spool_budget(None).try_reserve(charge):
+        with self._spool.lock:
+            if not self._spool.budget(None).try_reserve(charge):
                 return _CheckedRun(None, batch), _no_cleanup
         synthetic: SyntheticArchive | None = None
 
         def cleanup() -> None:
             if synthetic is not None:
                 synthetic.close()
-            with self._materialize_lock:
-                self._spool_budget(None).release(charge)
+            with self._spool.lock:
+                self._spool.budget(None).release(charge)
 
         # The file is made inside the ``try``: a temporary file that cannot be
         # made must give the charge back too.
@@ -4671,11 +3815,11 @@ class RarReader(BaseArchiveReader):
         """Whether the copy of the whole stream source for ``unrar`` fits the spool
         limit beside the copies already charged; ``False`` when its size is not
         known and there is a limit."""
-        size = self._spool_copy_size()
+        size = self._spool.copy_size()
         if size is None:
             return self._config.spool_limits.max_bytes is None
-        with self._materialize_lock:
-            return self._spool_budget(None).would_fit(size)
+        with self._spool.lock:
+            return self._spool.budget(None).would_fit(size)
 
     def _solid_pass_groups(self) -> list[_PassRun] | None:
         """The solid streams of a pass over a stream source, each with the archive
@@ -4690,7 +3834,7 @@ class RarReader(BaseArchiveReader):
         change. A group that is empty is left out.
         """
         members = self._archive.members
-        if self._volume_paths or any(
+        if self._spool.paths or any(
             id(info) in self._solid_after_unknown for info in walked_members(members)
         ):
             return None
@@ -4864,8 +4008,8 @@ class RarReader(BaseArchiveReader):
                     raise AssertionError("a synthetic header the pass cannot write")
                 entries.append(entry)
             charge = SyntheticArchive.overhead(version) + sum(e.size for e in entries)
-            with self._materialize_lock:
-                self._reserve_synthetic(
+            with self._spool.lock:
+                self._synthetics.reserve(
                     charge,
                     name,
                     "the packed bytes of one run of solid streams",
@@ -4876,8 +4020,8 @@ class RarReader(BaseArchiveReader):
             def cleanup() -> None:
                 if synthetic is not None:
                     synthetic.close()
-                with self._materialize_lock:
-                    self._spool_budget(None).release(charge)
+                with self._spool.lock:
+                    self._spool.budget(None).release(charge)
 
             # The file is made inside the ``try``: a temporary file that cannot be
             # made must give the charge back too.
@@ -5166,20 +4310,20 @@ class RarReader(BaseArchiveReader):
             # The candidate the check accepts, not the first one: the first may be
             # another member's password, and its HashKey would fail good data.
             # Never prompts; a provider's answer is here once a read asked for it.
-            checked = self._checked_password(enc, None, ask_provider=False)
+            checked = self._passwords.checked(enc, None, ask_provider=False)
             if checked is None:
                 return None
             hash_key = rar5_hash_key(
                 _password_as_str(checked) or "",
                 enc.salt,
                 enc.kdf_count,
-                kdf_cache=self._kdf_cache,
+                kdf_cache=self._passwords.kdf_cache,
             )
         else:
             password = self._unrar_password
             if password is None:
                 return None
-            hash_key = _tweaked_hash_key(enc, password, self._kdf_cache)
+            hash_key = _tweaked_hash_key(enc, password, self._passwords.kdf_cache)
             if hash_key is None:
                 return None
         expected: dict[HashAlgorithm, bytes] = {}
@@ -5979,7 +5123,7 @@ class RarReader(BaseArchiveReader):
         enc = raw.file_encryption
         password: str | None
         if enc is not None and _psw_check_usable(enc):
-            password = self._checked_data_password(enc, member)
+            password = self._passwords.checked_data_password(enc, member)
         elif self._stored_natively_checkable(raw):
             password = self._unchecked_data_password(member)
         else:
@@ -6158,7 +5302,7 @@ class RarReader(BaseArchiveReader):
 
         # Only on spawn, so a stream source is not spooled to disk to reach a refusal.
         def _spawn(data_password: str | None, has_hash: bool) -> BinaryIO:
-            path = self._unrar_path_for(raw)
+            path = self._spool.unrar_path_for(raw.volume_index)
             proc, stdout = open_unrar_p(
                 path,
                 password=data_password,
@@ -6205,7 +5349,7 @@ class RarReader(BaseArchiveReader):
             return self._solid_synthetic(member, raw)
         # The member alone: no other member's dictionary is decoded.
         self._check_dictionary_memory(member, self._dictionary_costs[id(member)])
-        in_place = bool(self._volume_paths) and self._plain_mask(member) is not None
+        in_place = bool(self._spool.paths) and self._plain_mask(member) is not None
         if in_place and raw.compress_size > _SYNTHETIC_IN_PLACE_THRESHOLD:
             return None
         entry = self._synthetic_entry(member.name, raw, 0)
@@ -6217,8 +5361,8 @@ class RarReader(BaseArchiveReader):
         if rolling and entry.size > _SYNTHETIC_IN_PLACE_THRESHOLD:
             return _RollingRead(lambda: [entry], None, solid=False)
         charge = SyntheticArchive.overhead(self._archive.version) + entry.size
-        with self._materialize_lock:
-            if not self._reserve_synthetic(
+        with self._spool.lock:
+            if not self._synthetics.reserve(
                 charge,
                 member.name,
                 "this member's packed bytes",
@@ -6227,9 +5371,7 @@ class RarReader(BaseArchiveReader):
                 if rolling:
                     return _RollingRead(lambda: [entry], None, solid=False)
                 return None
-            synthetic = _SyntheticFile(self, [entry], charge)
-            self._synthetic_files.add(synthetic)
-        return synthetic
+            return self._synthetics.add_file(self._archive.version, [entry], charge)
 
     def _synthetic_entry(
         self, name: str, raw: RarMemberInfo, position: int
@@ -6274,62 +5416,6 @@ class RarReader(BaseArchiveReader):
         shared = self._shared
         return [(shared.view(start, length), length) for start, length in parts]
 
-    def _reserve_synthetic(
-        self,
-        charge: int,
-        name: str,
-        what: str,
-        *,
-        fallback: bool,
-        keep: _SolidStream | None = None,
-    ) -> bool:
-        """Charge a synthetic copy to the spool budget; under ``_materialize_lock``.
-
-        When the charge does not fit and removing the solid streams no read holds
-        would make room, those streams are removed, least recently read first,
-        until it fits; ``keep`` is the stream the copy extends, never removed. A
-        read of a removed stream later copies it again. Without that, earlier reads
-        would refuse a copy that fits the limit on its own. When removing them all
-        would not make room, nothing is removed.
-
-        ``fallback`` says the caller has another way to read when the charge does
-        not fit (the original archive on disk, rolling volumes), and gets
-        ``False``. Without one the refusal raises ``ResourceLimitError``, naming
-        ``what``, and is not recorded, so a smaller copy later still fits.
-        """
-        # Named only when this copy refuses: a fallback's own copy names itself.
-        budget = self._spool_budget(None)
-        if budget.try_reserve(charge):
-            return True
-        idle = [
-            (start, stream)
-            for start, stream in self._solid_streams.items()
-            if not stream.readers and stream is not keep
-        ]
-        if budget.would_fit(charge, freed=sum(stream.charge for _, stream in idle)):
-            for start, stream in idle:
-                self._drop_solid_stream(start, stream)
-                if budget.try_reserve(charge):
-                    return True
-        if not fallback:
-            budget = self._spool_budget(what)
-            with self._translated_errors(name):
-                # Raises for any charge try_reserve refused.
-                budget.check_fits(charge)
-        return False
-
-    def _drop_solid_stream(self, start: int, stream: _SolidStream) -> None:
-        """Remove ``stream``, which no read holds, and give back its charge; under
-        ``_materialize_lock``. A retired generation is not in ``_solid_streams``:
-        it is removed when its last read closes."""
-        assert not stream.readers
-        del self._solid_streams[start]
-        file, stream.file = stream.file, None
-        self._spool_budget(None).release(stream.charge)
-        stream.charge = 0
-        if file is not None:
-            file.close()
-
     def _member_position(self, member: ArchiveMember) -> int:
         """``member``'s index in the member list, which is the parsed list's order."""
         positions = self._member_positions
@@ -6361,31 +5447,16 @@ class RarReader(BaseArchiveReader):
             return None
         # The chain alone: a member before the stream start is not decoded.
         self._check_dictionary_memory(member, _chain_dictionary_cost(members, span))
-        in_place = bool(self._volume_paths) and self._plain_mask(member) is not None
+        in_place = bool(self._spool.paths) and self._plain_mask(member) is not None
         overhead = SyntheticArchive.overhead(self._archive.version)
         what = "the packed bytes of this member's solid stream up to it"
         mask = placeholder_mask(len(chain) - 1, raw, self._archive.version)
-        with self._materialize_lock:
-            # Taken out and put back last, so the dict runs from the least
-            # recently read stream to the most, the order _reserve_synthetic
-            # removes idle streams in. A new stream goes in only once its file
-            # is written, so a copy that is refused leaves no empty entry.
-            current = self._solid_streams.pop(chain[0], None)
-            if current is not None:
-                self._solid_streams[chain[0]] = current
-            stream = (
-                current if current is not None else _SolidStream(self._archive.version)
+        with self._spool.lock:
+            current, stream, have = self._synthetics.touch_stream(
+                chain, self._archive.version
             )
-            have = len(stream.indices)
-            assert stream.indices[: len(chain)] == chain[:have]
             if have >= len(chain):
-                stream.readers += 1
-                return _SolidRead(self, stream, mask)
-            if stream.readers:
-                # The held file cannot grow: the chain starts a new generation.
-                # The old one is removed when its last read closes.
-                stream = _SolidStream(self._archive.version)
-                have = 0
+                return self._synthetics.hold_stream(stream, mask)
             entries = []
             for position in range(have, len(chain)):
                 entry = self._synthetic_entry(
@@ -6402,7 +5473,7 @@ class RarReader(BaseArchiveReader):
             # A stream source's chain the spool limit has no room to keep is fed
             # to unrar one volume at a time instead, each read from the stream start.
             rolling = not in_place and self._rolling_ok()
-            if not self._reserve_synthetic(
+            if not self._synthetics.reserve(
                 charge,
                 member.name,
                 what,
@@ -6412,26 +5483,9 @@ class RarReader(BaseArchiveReader):
                 if rolling:
                     return self._rolling_chain(member, chain, mask)
                 return None
-            created = stream.file is None
-            try:
-                if stream.file is None:
-                    stream.file = SyntheticArchive(self._archive.version, solid=True)
-                stream.file.append(entries)
-            except BaseException:
-                self._spool_budget(None).release(charge)
-                if created and stream.file is not None:
-                    # Nothing else holds the new file: remove it with its charge.
-                    stream.file.close()
-                    stream.file = None
-                raise
-            if current is not None and current is not stream:
-                current.retired = True
-                self._retired_streams.add(current)
-            self._solid_streams[chain[0]] = stream
-            stream.indices.extend(chain[have:])
-            stream.charge += charge
-            stream.readers += 1
-            return _SolidRead(self, stream, mask)
+            return self._synthetics.grow_stream(
+                chain[0], current, stream, chain[have:], entries, charge, mask
+            )
 
     def _rolling_ok(self) -> bool:
         """Whether reads may be fed rolling volumes (``rar.rolling``): ``unrar`` is the
@@ -6452,7 +5506,7 @@ class RarReader(BaseArchiveReader):
     ) -> _RollingRead | None:
         """A solid ``member``'s chain (archive indices ``chain``) as a rolling read,
         or ``None`` when a header cannot be written (:class:`SyntheticUnsupported`).
-        Under ``_materialize_lock``; every header is read again and checked here."""
+        Under ``RarSpool.lock``; every header is read again and checked here."""
         members = self._archive.members
         entries = []
         for position, index in enumerate(chain):
@@ -6484,13 +5538,13 @@ class RarReader(BaseArchiveReader):
         """
         version = self._archive.version
         volume_bytes = charge = _rolling_volume_bytes(self._config.spool_limits)
-        with self._materialize_lock:
-            if not self._reserve_synthetic(charge, name, what, fallback=False):
+        with self._spool.lock:
+            if not self._synthetics.reserve(charge, name, what, fallback=False):
                 raise AssertionError("a refused spool charge check_fits let through")
 
         def release() -> None:
-            with self._materialize_lock:
-                self._spool_budget(None).release(charge)
+            with self._spool.lock:
+                self._spool.budget(None).release(charge)
 
         volumes: RollingVolumes | None = None
         try:
@@ -6527,14 +5581,6 @@ class RarReader(BaseArchiveReader):
             encrypted=encrypted,
         )
 
-    def _drop_synthetic(self, synthetic: _SyntheticFile, charge: int) -> None:
-        """Forget a removed synthetic archive and give back its spool charge."""
-        with self._materialize_lock:
-            if synthetic in self._synthetic_files:
-                self._synthetic_files.discard(synthetic)
-                assert self._spool is not None
-                self._spool.release(charge)
-
     def _read_source_at(self, offset: int, size: int) -> bytes:
         view = self._shared.view(offset, size)
         try:
@@ -6561,7 +5607,7 @@ class RarReader(BaseArchiveReader):
                 "RAR archive's crypt header has no password check and its headers "
                 "decrypted with the empty password, which no writer uses"
             )
-        return HeaderKeys(self._kdf_cache, password)
+        return HeaderKeys(self._passwords.kdf_cache, password)
 
     def _synthetic_spawner(
         self, raw: RarMemberInfo, synthetic: _SyntheticRead
@@ -6706,7 +5752,7 @@ class RarReader(BaseArchiveReader):
         enc = raw.file_encryption
         if enc is not None and _psw_check_usable(enc):
             return stream
-        if id(member) in self._unchecked_confirmed:
+        if self._passwords.confirmed(member):
             # The candidate list was settled by this member's own CRC.
             return stream
         return self._watch_unverified_read(
@@ -6966,12 +6012,12 @@ class RarReader(BaseArchiveReader):
         is_multivolume = (
             self._archive.is_volume
             or self._volume_count > 1
-            or self._volume_set_size() > 1
+            or self._spool.set_size() > 1
         )
         archive_comment = self._archive.comment
         assert not isinstance(archive_comment, _Rar3Comment)
         info_extra = ArchiveInfoExtra(
-            {"rar.volume_count": max(self._volume_count, self._volume_set_size())}
+            {"rar.volume_count": max(self._volume_count, self._spool.set_size())}
         )
         return ArchiveInfo(
             format=ArchiveFormat.RAR,
@@ -6987,42 +6033,10 @@ class RarReader(BaseArchiveReader):
 
     @override
     def _close_archive(self) -> None:
-        with self._materialize_lock:
-            left = list(self._synthetic_files)
-            streams = [*self._solid_streams.values(), *self._retired_streams]
-            self._solid_streams.clear()
-            self._retired_streams.clear()
-        for synthetic in left:
-            synthetic.close()
-        for stream in streams:
-            if stream.file is not None:
-                stream.file.close()
-        with self._materialize_lock:
+        self._synthetics.close()
+        with self._spool.lock:
             self._shared.close()
-            if self._owned_concat is not None:
-                try:
-                    self._owned_concat.close()
-                except OSError:
-                    pass
-                self._owned_concat = None
-            if self._temp_path is not None:
-                try:
-                    self._temp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                self._temp_path = None
-            if self._unar_dir is not None:
-                # Links, or copies where links are unavailable: removing them leaves
-                # the caller's files alone.
-                shutil.rmtree(self._unar_dir, ignore_errors=True)
-                self._unar_dir = None
-                self._unar_path = None
-            if self._temp_dir is not None:
-                # Single-stream copy (_ensure_archive_path) owns _temp_path;
-                # stream volumes (_materialize_stream_volumes) own _temp_dir.
-                # unlink vs rmtree, so _close_archive unwinds them separately.
-                shutil.rmtree(self._temp_dir, ignore_errors=True)
-                self._temp_dir = None
+            self._spool.discard_files()
 
 
 class RarReadBackend(ReadBackend):

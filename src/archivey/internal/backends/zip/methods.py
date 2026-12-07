@@ -108,4 +108,5 @@ _ZIP_EMPTY_BODY_SIZES: dict[int, int] = {
 
 #: WinZip AES: the real method sits in the 0x9901 extra field.
 _WINZIP_AES_METHOD = 99
+_METHOD_STORED = 0
 _METHOD_DEFLATE = 8

@@ -157,7 +157,6 @@ from archivey.internal.backends.zip.local_headers import (
     _WalkedMembers,
 )
 from archivey.internal.backends.zip.local_walk import (
-    _METHOD_STORED,
     LocalEntry,
     LocalHeaderWalk,
     local_entry_at,
@@ -165,6 +164,7 @@ from archivey.internal.backends.zip.local_walk import (
 )
 from archivey.internal.backends.zip.methods import (
     _METHOD_DEFLATE,
+    _METHOD_STORED,
     _UNKNOWN_COMPRESSION,
     _WINZIP_AES_METHOD,
     _ZIP_COMPRESSION_ALGOS,

@@ -1301,7 +1301,7 @@ stdin. `unrar` reads only the files archivey parsed: it expands `*` and `?` anyw
 the archive argument, `--` or not, and 6.x cuts a long one. On POSIX
 `_unrar_archive_argument` always starts `unrar` in the archive's directory with the name
 alone, so no part of a directory, the staging directory included, reaches argv, and
-`_choose_unrar_volume_paths` stages only a file whose name `unrar` would misread
+`RarSpool.choose_unrar_paths` stages only a file whose name `unrar` would misread
 (`unrar_needs_staged_name`). The program is always an absolute path, so the working
 directory never chooses it. On Windows `unrar` gets the whole path: a path holding a
 wildcard or too long anywhere is staged, and the staged path goes over whole while 6.x

@@ -568,6 +568,14 @@ the user asked for in chat, of something that is not a pull request, stays in ch
 posting fails, say so and give the error. Do not paste the review into chat in its place
 (Codex did this on 2026-11-24/25 until told to post).
 
+**Mark the review in progress** when you review a pull request outside the review-loop
+and proof-pass workflows, whose runs the PR dashboard already shows: run
+`python3 scripts/review/pr_activity.py start <PR> <role>` before you start and
+`python3 scripts/review/pr_activity.py finish <PR> <role>` once the review is posted,
+with your role: `opus`, `fable`, `codex` or `antigravity`. `batch_cold_review.py`
+`--next` and `--post` do it for Codex and Antigravity. The dashboard shows the marker
+with its age and flags one left on past its limit.
+
 That handoff is the reason for the rules below: a review that reads well in a terminal but
 cannot be dispositioned finding-by-finding costs the next round more than it saved.
 
