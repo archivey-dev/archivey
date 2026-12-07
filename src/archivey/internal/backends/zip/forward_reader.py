@@ -54,6 +54,13 @@ from archivey.internal.backends.zip.aes import (
     open_winzip_aes_member,
     parse_winzip_aes_extra,
 )
+from archivey.internal.backends.zip.local_headers import (
+    _bound_offset,
+    _DataBounds,
+    _local_crc_stands_in,
+    _local_header_confirms,
+    _shifted_bound,
+)
 from archivey.internal.backends.zip.local_walk import (
     _CODEC_RETAIN,
     DataDescriptor,
@@ -82,15 +89,10 @@ from archivey.internal.backends.zip.reader import (
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_REJECTING_METHODS,
     ZipReader,
-    _bound_offset,
     _CandidateFailures,
-    _DataBounds,
     _is_candidate_integrity_failure,
     _is_encrypted_entry,
-    _local_crc_stands_in,
-    _local_header_confirms,
     _max_members_error,
-    _shifted_bound,
     _unconfirmed_resource_limit,
     _zipcrypto_check_byte,
     _ZipLocator,
