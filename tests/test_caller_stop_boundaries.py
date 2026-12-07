@@ -432,7 +432,7 @@ def _opens_a_stopping_archive(seen: list[BaseException]) -> None:
             io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
         ) as inner:
             inner.members()
-    except BaseException as exc:  # noqa: BLE001 - recorded for the assert
+    except BaseException as exc:
         seen.append(exc)
         if not isinstance(exc, _CallerStop):
             raise
