@@ -421,3 +421,53 @@ def test_a_diagnostic_stop_in_a_read_holds_for_every_later_read() -> None:
             with pytest.raises(_CallerStop) as again:
                 stream.read()
             assert again.value is stop
+
+
+def _opens_a_stopping_archive(seen: list[BaseException]) -> None:
+    """Caller code that opens an archive of its own whose callback stops, and catches
+    the stop."""
+    on_diagnostic, stop = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE)
+    try:
+        with open_archive(
+            io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
+        ) as inner:
+            inner.members()
+    except BaseException as exc:  # noqa: BLE001 - recorded for the assert
+        seen.append(exc)
+        if not isinstance(exc, _CallerStop):
+            raise
+    assert seen and seen[-1] is stop
+
+
+@pytest.mark.parametrize("call", ["stream_members", "extract_all"])
+def test_a_public_call_a_members_predicate_makes_unwraps_for_it(
+    tmp_path: Path, call: str
+) -> None:
+    """Proof pass P7: a ``members=`` predicate is caller code; a public call it makes
+    raises the predicate's own stop as itself, so its ``except`` catches it."""
+    seen: list[BaseException] = []
+
+    def predicate(member: Any) -> bool:
+        _opens_a_stopping_archive(seen)
+        return True
+
+    with open_archive(io.BytesIO(_zip())) as reader:
+        if call == "stream_members":
+            for _ in reader.stream_members(predicate):
+                pass
+        else:
+            reader.extract_all(tmp_path / "out", members=predicate)
+    assert seen and all(isinstance(exc, _CallerStop) for exc in seen)
+
+
+def test_a_public_call_a_members_iterable_makes_unwraps_for_it(tmp_path: Path) -> None:
+    """Proof pass P7: the caller's iterable of names is caller code too."""
+    seen: list[BaseException] = []
+
+    def names() -> Any:
+        _opens_a_stopping_archive(seen)
+        yield "a.bin"
+
+    with open_archive(io.BytesIO(_zip())) as reader:
+        reader.extract_all(tmp_path / "out", members=names())
+    assert seen and isinstance(seen[0], _CallerStop)

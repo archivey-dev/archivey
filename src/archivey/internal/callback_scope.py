@@ -107,6 +107,30 @@ def callback_depth() -> int:
     return getattr(_local, "depth", 0)
 
 
+class caller_code:
+    """Context manager: the body runs caller code that is not a callback, such as a
+    ``members=`` predicate or the caller's iterable of members. Only the frame that
+    calls it is recorded (:func:`dispatcher_frame`), so a public call the caller's code
+    makes raises its own stops as themselves (``caller_stop``). The re-entry gate is
+    untouched: such code may use the reader it selects for, as before."""
+
+    __slots__ = ()
+
+    def __enter__(self) -> None:
+        frames = getattr(_local, "frames", None)
+        if frames is None:
+            frames = _local.frames = []
+        frames.append(sys._getframe(1))
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        _local.frames.pop()
+
+
 class user_callback:
     """Context manager: the body is a caller's callback (see the module docstring)."""
 

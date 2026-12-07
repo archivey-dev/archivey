@@ -78,6 +78,7 @@ from archivey.internal.backends.rar.synthetic import (
 from archivey.internal.backends.rar.unrar import (
     open_unrar_p,
 )
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.external.cli import terminate_process
 from archivey.internal.logs import backends as logger
 from archivey.internal.read_progress import mark_archivey_thread
@@ -493,7 +494,7 @@ class VolumeFeeder:
         self._proc = proc
         self._volumes = volumes
         #: Why the feeder stopped ``unrar``, if it did.
-        self.error: ArchiveyError | OSError | None = None
+        self.error: ArchiveyError | OSError | CallerStop | None = None
         #: The last bytes ``unrar`` wrote on stderr, for a diagnosis.
         self.stderr_tail = b""
         # ``_exited`` and ``_on_exit`` under ``_lock``: the cleanup a caller left for
@@ -556,6 +557,11 @@ class VolumeFeeder:
                     except ArchiveyError as exc:
                         self._stop(exc)
                         return
+                    except CallerStop as exc:
+                        # A caller's stop, delivered on this thread: handed to the
+                        # caller's thread as it is, and unwrapped there.
+                        self._stop(exc)
+                        return
                     except OSError as exc:
                         self._stop(
                             ReadError(
@@ -608,7 +614,7 @@ class VolumeFeeder:
                 except Exception:  # noqa: BLE001 - no caller is left to raise to
                     logger.debug("rolling volume cleanup failed", exc_info=True)
 
-    def _stop(self, error: ArchiveyError | OSError) -> None:
+    def _stop(self, error: ArchiveyError | OSError | CallerStop) -> None:
         self.error = error
         try:
             self._proc.kill()
