@@ -66,8 +66,9 @@ from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIZE,
     validate_zip_local_header,
 )
-from archivey.internal.backends.zip.extras import iter_extra_fields
+from archivey.internal.backends.zip.extras import _ZIP_EXTRA_ZIP64, iter_extra_fields
 from archivey.internal.backends.zip.methods import (
+    _METHOD_STORED,
     _ZIP_MASK_ENCRYPTED,
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
 )
@@ -117,8 +118,6 @@ DATA_DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
 # question (rar.forward.KEEP_BYTES; maintainer, 2026-11-21).
 _DAMAGED_HEADER_HOLD = 4 << 20
 
-_METHOD_STORED = 0
-_ZIP64_EXTRA_TAG = 0x0001
 _ZIP64_RECORD = "ZIP64 end of central directory record"
 _END_RECORD = "ZIP end of central directory record"
 _U16_MAX = 0xFFFF
@@ -300,7 +299,7 @@ class DataDescriptor:
 
 
 def _has_zip64_extra(extra: bytes) -> bool:
-    return any(field.tag == _ZIP64_EXTRA_TAG for field in iter_extra_fields(extra))
+    return any(field.tag == _ZIP_EXTRA_ZIP64 for field in iter_extra_fields(extra))
 
 
 def match_descriptor(
