@@ -2187,6 +2187,11 @@ class DiagnosticSummary:
                 f"{self.total_count}. A summary pickled before 0.6.0 that counted two "
                 "codes 0.6.0 merged cannot be restored."
             )
+        if len(self.retained) > self.total_count:
+            raise _UsageValueError(
+                f"DiagnosticSummary retains {len(self.retained)} diagnostics but "
+                f"total_count is {self.total_count}."
+            )
         dropped = self.total_count - len(self.retained)
         if self.dropped_count == 0:
             object.__setattr__(self, "dropped_count", dropped)
@@ -2273,7 +2278,10 @@ class DiagnosticPolicy:
     raises that typed error instead: ``EXTENSION_FORMAT_UNCONFIRMED`` and
     ``PROBE_FORMAT_UNCONFIRMED`` after a failed read (with
     ``format_unconfirmed=True``), and ``ARCHIVE_EOF_MARKER_MISSING`` for a TAR whose
-    first zero block is followed by other bytes (a ``CorruptionError``)."""
+    header does not parse where a header or the trailer belongs, or one with no
+    member and a non-zero block after its first zero block (a ``CorruptionError``).
+    A damaged second trailer block after listed members still raises
+    :class:`~archivey.exceptions.DiagnosticRaisedError`."""
 
     # A hand-written __init__ (the decorator has init=False) so the parameters can
     # describe what a caller passes while the fields describe what every reader gets
