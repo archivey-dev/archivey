@@ -26,7 +26,8 @@ class _SyntheticFile:
     It holds one member. Made on the first spawn and kept for the respawns
     after a backward seek, so the bytes are copied once. :meth:`close` removes the
     file and gives back the charge; the member stream calls it when it closes, and
-    the reader at its own close for any left (a password probe's).
+    :meth:`RarSyntheticFiles.close` at reader close for any left (a password
+    probe's).
     """
 
     def __init__(
@@ -81,10 +82,10 @@ class _SolidStream:
     It holds the stream's members with packed data, from the stream start, as far
     as reads have reached: a read further in appends the members between, and a
     read of a member already in it copies nothing. ``unrar`` gets the target's
-    placeholder name as its mask and decodes from the stream start. The reader
-    changes it only under its ``RarSpool.lock``, and appends only while no read
-    holds it (:attr:`readers`): ``unrar`` may still be reading past its target, and
-    on Windows it opens the file with read sharing only.
+    placeholder name as its mask and decodes from the stream start.
+    :class:`RarSyntheticFiles` changes it only under ``RarSpool.lock``, and appends
+    only while no read holds it (:attr:`readers`): ``unrar`` may still be reading
+    past its target, and on Windows it opens the file with read sharing only.
 
     A read further in while another read holds the file starts a new generation:
     a new :class:`_SolidStream` for the same stream start, which later reads
@@ -111,9 +112,10 @@ class _SolidStream:
 
 class _SolidRead:
     """One read's hold on a :class:`_SolidStream`: the file and the mask its
-    ``unrar`` runs use. :meth:`close` lets the stream grow again; the reader removes
-    the file itself, at its own close, or earlier when another copy needs the room
-    and no read holds the stream."""
+    ``unrar`` runs use. :meth:`close` lets the stream grow again;
+    :class:`RarSyntheticFiles` removes the file at reader close
+    (:meth:`RarSyntheticFiles.close`), or earlier when another copy needs the room
+    and no read holds the stream (:meth:`RarSyntheticFiles.reserve`)."""
 
     def __init__(
         self, files: RarSyntheticFiles, stream: _SolidStream, mask: str
@@ -245,21 +247,36 @@ class RarSyntheticFiles:
                 self.spool.budget(None).release(charge)
 
     def touch_stream(
-        self, start: int, version: int
-    ) -> tuple[_SolidStream | None, _SolidStream]:
-        """The kept stream that starts at archive index ``start``, if any, and the
-        stream to read from: that one, or a new empty one. Under ``spool.lock``.
+        self, chain: list[int], version: int
+    ) -> tuple[_SolidStream | None, _SolidStream, int]:
+        """The stream a read of solid ``chain`` (archive indices, from the stream
+        start) uses; under ``spool.lock``.
+
+        Returns the kept stream for ``chain[0]``, if any; the stream to read from;
+        and how many members of ``chain`` that stream already holds. When it holds
+        them all, the caller reads it as it is (:meth:`hold_stream`). Otherwise the
+        caller appends the rest (:meth:`grow_stream`). A kept stream that a read
+        holds cannot grow, so the chain then starts a new generation, empty; the old
+        one is retired when the new one is written, and removed when its last read
+        closes.
 
         The kept one is taken out and put back last, so :attr:`solid_streams` runs
         from the least recently read stream to the most, the order :meth:`reserve`
         removes idle streams in. A new stream goes in only once its file is written
         (:meth:`grow_stream`), so a copy that is refused leaves no empty entry.
         """
+        start = chain[0]
         current = self.solid_streams.pop(start, None)
         if current is not None:
             self.solid_streams[start] = current
         stream = current if current is not None else _SolidStream(version)
-        return current, stream
+        have = len(stream.indices)
+        assert stream.indices[: len(chain)] == chain[:have]
+        if have < len(chain) and stream.readers:
+            # The held file cannot grow: the chain starts a new generation.
+            stream = _SolidStream(version)
+            have = 0
+        return current, stream, have
 
     def hold_stream(self, stream: _SolidStream, mask: str) -> _SolidRead:
         """A read of ``stream`` as it is, printing ``mask``; under ``spool.lock``."""

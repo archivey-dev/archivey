@@ -167,7 +167,6 @@ from archivey.internal.backends.rar.synthetic import (
 from archivey.internal.backends.rar.synthetic_files import (
     RarSyntheticFiles,
     _SolidRead,
-    _SolidStream,
     _SyntheticFile,
 )
 from archivey.internal.backends.rar.unar import (
@@ -5453,18 +5452,11 @@ class RarReader(BaseArchiveReader):
         what = "the packed bytes of this member's solid stream up to it"
         mask = placeholder_mask(len(chain) - 1, raw, self._archive.version)
         with self._spool.lock:
-            current, stream = self._synthetics.touch_stream(
-                chain[0], self._archive.version
+            current, stream, have = self._synthetics.touch_stream(
+                chain, self._archive.version
             )
-            have = len(stream.indices)
-            assert stream.indices[: len(chain)] == chain[:have]
             if have >= len(chain):
                 return self._synthetics.hold_stream(stream, mask)
-            if stream.readers:
-                # The held file cannot grow: the chain starts a new generation.
-                # The old one is removed when its last read closes.
-                stream = _SolidStream(self._archive.version)
-                have = 0
             entries = []
             for position in range(have, len(chain)):
                 entry = self._synthetic_entry(
