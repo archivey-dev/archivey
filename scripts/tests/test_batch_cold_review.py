@@ -732,3 +732,21 @@ def test_a_refused_start_never_prints_none(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(batch, "reserve_job", lambda *a: False)  # freed in between
     assert batch.next_job(CODEX, [7], None) == 2
     assert "None" not in capsys.readouterr().err
+
+
+def test_next_says_why_a_labelled_pull_request_was_skipped(monkeypatch, capsys):
+    """`--next` picks quietly, but a pull request that carries the ready label and is
+    still skipped says why on stderr; one without the label stays silent."""
+    labelled = {**pr("risk: deep", "ok:opus", LABEL), "number": 7}
+    other = {**pr("risk: deep", "ok:opus"), "number": 8}
+    reviews = [{**OPUS, "user": {"login": "davitf"}}]
+
+    def pages(path: str) -> list:
+        return [labelled, other] if path.endswith("pulls?state=open") else reviews
+
+    monkeypatch.setattr(batch, "gh_pages", pages)
+    monkeypatch.setattr(batch, "recheck_times", lambda number, model: ("", ""))
+    assert batch.auto_select("codex", quiet=True) == []
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "#7: no proof pass yet · Fix a thing\n"

@@ -1066,6 +1066,10 @@ def auto_select(model: str, *, quiet: bool = False) -> list[int]:
         reason = select_reason(pr, reviews, model, *recheck_times(pr["number"], model))
         if not quiet:
             print(f"#{pr['number']}: {reason or 'to review'} · {pr['title'][:70]}")
+        elif reason is not None:
+            # Quiet (`--next`) still says why a pull request that carries the ready
+            # label is skipped: otherwise the run only prints "nothing to review".
+            print(f"#{pr['number']}: {reason} · {pr['title'][:70]}", file=sys.stderr)
         if reason is None:
             picked.append(pr["number"])
     return picked
