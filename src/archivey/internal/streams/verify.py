@@ -891,7 +891,7 @@ class MemberVerifier:
             self._failed = failed
             # Any verdict the nested read deferred is replaced by the kept one.
             self._deferred = None
-        if n < 0 or len(data) < n or self._at_end(inner):
+        if n < 0 or len(data) < n or self._at_end():
             self._failed_rewound = False
             if self.returns_failed_chunk and data:
                 return data
@@ -899,19 +899,10 @@ class MemberVerifier:
             self._failed.raise_again()
         return data
 
-    def _at_end(self, inner: BinaryIO) -> bool:
-        """Whether the caller's position is at or past the member's known end.
-
-        Asks the inner: after the length verdict a plain read no longer moves
-        ``_pos``. Only after a seek, so the inner can say where it is.
-        """
+    def _at_end(self) -> bool:
+        """Whether the position is at or past the member's known end."""
         end = self._end()
-        if end is None:
-            return False
-        try:
-            return self.tell(inner) >= end
-        except Exception:  # noqa: BLE001 - the next read reaches the end and says so
-            return False
+        return end is not None and self._pos >= end
 
     def read(self, inner: BinaryIO, n: int | None = -1) -> bytes:
         """Read from ``inner``, update digests/bounds, and verify on clean EOF.
@@ -944,7 +935,13 @@ class MemberVerifier:
             # Complete-stream read: include the EOF verdict in this call.
             if self._expected_size is not None and not self._concluded:
                 return self._read_sized_all(inner)
-            data = inner.read(-1)
+            if self._concluded and self._expected_size is not None:
+                # Capped at the declared size: after an over-run verdict and a seek,
+                # the inner still holds the bytes the verdict refused.
+                remaining = self._expected_size - self._pos
+                data = inner.read(remaining) if remaining > 0 else b""
+            else:
+                data = inner.read(-1)
             if self._concluded and self._frontier_pending:
                 return self._after_conclusion(data, at_eof=True)
             if data:
@@ -966,9 +963,15 @@ class MemberVerifier:
                 # bytes of a broken ``bounded`` promise, or ask once more for an end
                 # the verdict already saw.
                 return b""
-            data = inner.read(n)
+            want = n
+            if self._expected_size is not None:
+                # Capped, as above: no byte past the declared size.
+                want = min(n, self._expected_size - self._pos)
+            data = inner.read(want)
             if self._frontier_pending:
                 return self._after_conclusion(data, at_eof=not data)
+            # Keep the position, so the cap and the end hold on the next read.
+            self._pos += len(data)
             return data
 
         want = n
@@ -1144,7 +1147,13 @@ class MemberVerifier:
             self._read_through_due = (target, self._pos)
             self._pos = target
             raise
-        self._pos = inner.seek(target)
+        try:
+            self._pos = inner.seek(target)
+        except BaseException:
+            # As above: nothing more to read, but the seek is still owed.
+            self._read_through_due = (target, self._pos)
+            self._pos = target
+            raise
 
     def note_seek(self, result: int) -> None:
         """Update the position after a successful (or raised but moved) inner seek.

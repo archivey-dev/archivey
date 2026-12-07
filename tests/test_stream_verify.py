@@ -791,3 +791,49 @@ def test_a_raised_seek_that_did_not_move_warns_of_no_rewind() -> None:
         impl._note_raised_seek(inner, here)  # type: ignore[attr-defined]
         assert warned == [(here, here)]
         assert verifier._held
+
+
+def test_tell_after_a_failed_final_seek_of_a_read_through_is_the_target() -> None:
+    """S79-C7 (proof P6): the read-through's last step, the seek to the caller's
+    target, keeps the read-through due when it fails, so tell() stays the target."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class Resumable(_NthSeekFails):
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+    src = Resumable(b"abcdefghi", fail_at=1)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(b"abcdefghi")}) as stream:
+        assert stream.read(4) == b"abcd"
+        assert stream.seek(12) == 12
+        src.seeks = 0  # 1: the read-through's seek to the target
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.read(1)
+        assert stream.tell() == 12
+        assert stream.read(1) == b""
+
+
+@pytest.mark.parametrize("keep_chunks", [False, True])
+def test_a_read_after_a_seek_past_an_overrun_verdict_stops_at_the_declared_size(
+    keep_chunks: bool,
+) -> None:
+    """S79-C8 (proof P7): after an over-run verdict and a seek, no read hands over a
+    byte past the declared size, also under returns_failed_chunk."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = b"abcdefg"
+    with VerifyingStream(
+        io.BytesIO(body + b"XXX"),
+        {HashAlgorithm.CRC32: _crc(body)},
+        expected_size=len(body),
+    ) as stream:
+        stream._verifier.returns_failed_chunk = keep_chunks
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read()
+        assert stream.seek(5) == 5
+        if keep_chunks:
+            assert stream.read(5) == b"fg"
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read(5)
