@@ -419,9 +419,12 @@ API_SURFACE = "dev-docs/api-surface.txt"
 SPEEDUPS_API = "packages/archivey-speedups/python/archivey_speedups/"
 # The trailer that raises a pull request to deep, in any of its commit messages:
 # `Review-Tier: deep (why)`. History keeps it, so a later push cannot lower the tier.
-# Git parses the trailers (`%(trailers)`: the last paragraph only), so a body line that
-# happens to start with the key is not one.
+# A trailer is a line of a paragraph made only of `Key: value` lines, after the subject
+# (`tier_trailer_values`), so a body line that happens to start with the key is not one.
+# Not git's own `%(trailers)`, which reads the last paragraph only: sessions put their
+# attribution lines in a paragraph of their own after it (#1985 fell to standard).
 TIER_TRAILER = "Review-Tier"
+_TRAILER_LINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*:[ \t]")
 _DEEP_VALUE_RE = re.compile(r"^deep\b[ \t]*(.*)$", re.IGNORECASE)
 # The release's and the review loop's own files: standard, with the security pass and
 # the pull request's author as the attacker (skill §1). The loop's rules are here
@@ -874,9 +877,27 @@ def _code_changed(before: str | None, after: str | None) -> bool:
     return ast.dump(old) != ast.dump(new)
 
 
+def tier_trailer_values(messages: str) -> str:
+    """The `TIER_TRAILER` values in these NUL-separated commit messages (`git log
+    --format=%B%x00`), one per line: from every paragraph after the subject whose lines
+    are all `Key: value` trailers."""
+    values = []
+    for message in messages.split("\0"):
+        paragraphs = re.split(r"\n[ \t]*\n", message.strip("\n"))
+        for para in paragraphs[1:]:
+            lines = [ln for ln in para.splitlines() if ln.strip()]
+            if not lines or not all(_TRAILER_LINE_RE.match(ln) for ln in lines):
+                continue
+            for ln in lines:
+                key, _, value = ln.partition(":")
+                if key.lower() == TIER_TRAILER.lower():
+                    values.append(value.strip() + "\n")
+    return "".join(values)
+
+
 def raised_tiers(values: str) -> list[str]:
     """The reasons of the `deep` values among these `Review-Tier` trailer values, one
-    per line, as `git log --format=%(trailers:key=Review-Tier,valueonly)` prints them."""
+    per line, as `tier_trailer_values` returns them."""
     return [
         _unwrap(m.group(1).strip())
         for line in values.splitlines()
@@ -924,11 +945,7 @@ def review_tier(base: str, head: str) -> Tier:
         return _code_changed(base_text(fork, path), base_text(head, path))
 
     raised = raised_tiers(
-        git(
-            "log",
-            f"--format=%(trailers:key={TIER_TRAILER},valueonly,separator=%x0a)",
-            f"{fork}..{head}",
-        )
+        tier_trailer_values(git("log", "--format=%B%x00", f"{fork}..{head}"))
     )
     t = tier(paths, added, code_changed, raised)
     files = parse_diff(git("diff", "-U0", "-M", f"{base}...{head}"))
