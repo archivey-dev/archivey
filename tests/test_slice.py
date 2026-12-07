@@ -826,3 +826,30 @@ def test_a_retry_after_a_failed_inner_read_reads_from_the_view_position(
             view.read(3)
         assert view.tell() == start
         assert view.read(3) == b"abc"
+
+
+class _ForwardAdvancesThenFails(_AdvancesThenFails):
+    def seekable(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize("kind", ["slice", "sparse"])
+def test_a_retry_after_a_failed_forward_only_read_is_refused(kind: str) -> None:
+    """S79-C5 (review K1): over a forward-only inner, a view whose inner read raised
+    cannot go back to its position, so the retry raises instead of handing over
+    bytes from wherever the inner was left."""
+    from archivey.internal.streams.streamtools.sparse import SparseStream
+
+    inner = _ForwardAdvancesThenFails(b"abc")
+    if kind == "slice":
+        view: SlicingStream | SparseStream = SlicingStream(inner, None, 3)
+    else:
+        view = SparseStream(inner, (0,), (3,), 3)
+    with view:
+        with pytest.raises(OSError, match="read interrupted"):
+            view.read(3)
+        assert view.tell() == 0
+        with pytest.raises(ValueError, match="forward-only"):
+            view.read(3)
+        with pytest.raises(ValueError, match="forward-only"):
+            view.read(1)

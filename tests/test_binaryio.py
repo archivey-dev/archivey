@@ -1297,15 +1297,11 @@ def test_a_borrowing_buffer_closes_when_the_raw_flush_raises() -> None:
         buf = ensure_bufferedio(raw)
         try:
             assert buf.read(1) == b"a"
-            try:
-                buf.close()
-            except OSError:
-                pass
+            buf.close()  # no OSError: the raw's flush is not called
             assert buf.closed
             assert not raw.closed
             with pytest.raises(ValueError):
                 buf.read(1)
-            buf.close()
         finally:
             raw.fail_flush = False
             buf.close()
