@@ -20,6 +20,12 @@ the callback (:func:`archivey.internal.callback_scope.user_callback`), so a publ
 call the callback makes unwraps for the callback's own code. On a thread archivey
 started nothing unwraps: the carrier is handed to the caller's thread.
 
+**The rule for an ``except`` arm.** An arm that records damage or keeps an error to
+raise later must not see a stop, and it does not. An arm whose work applies to any
+exit (a note on the exception, a rewind, a seek back, closing the rest of a list)
+catches ``(Exception, CallerStop)`` and writes on :func:`as_raised_to_caller`'s
+result, never on the carrier, so the caller's exception gets the note.
+
 Whether a boundary is the outermost is decided only when a carrier reaches it, by
 walking the frames above it, so a call that raises nothing pays for one frame and a
 ``try`` block.

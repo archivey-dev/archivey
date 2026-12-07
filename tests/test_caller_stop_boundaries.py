@@ -282,3 +282,63 @@ def test_a_second_stop_in_a_cleanup_loop_is_noted_as_itself() -> None:
     notes = "\n".join(first.__notes__)
     assert "_CallerStop: second" in notes
     assert "CallerStop:" not in notes.replace("_CallerStop:", "")
+
+
+def _zip_with_bad_crc_first() -> bytes:
+    import os
+    import struct
+
+    body = os.urandom(1 << 20)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("a.bin", body)
+        archive.writestr("b.bin", body[::-1])
+    raw = bytearray(data.getvalue())
+    crc = zipfile.ZipFile(io.BytesIO(bytes(raw))).getinfo("a.bin").CRC
+    packed, bad = struct.pack("<I", crc), struct.pack("<I", crc ^ 1)
+    raw[:] = raw.replace(packed, bad)  # the local header and the directory entry
+    return bytes(raw)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_stop_during_keep_partial_still_names_the_partial_files(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """Opus round 5 K8: a stop that ends ``extract_all(on_problem="keep_partial")``
+    carries the note naming the partial files it left, as any other error does."""
+    dest = tmp_path / "out"
+    stop = _CallerStop("caller stop")
+
+    def on_source_read(progress: SourceProgress) -> None:
+        if (dest / "a.bin").exists():
+            raise stop
+
+    with (
+        open_archive(
+            io.BytesIO(_zip_with_bad_crc_first()),
+            streaming=streaming,
+            on_source_read=on_source_read,
+            source_read_step=0,
+        ) as reader,
+        pytest.raises(_CallerStop) as caught,
+    ):
+        reader.extract_all(dest, on_problem="keep_partial")
+    assert caught.value is stop
+    assert (dest / "a.bin").exists()
+    notes = getattr(caught.value, "__notes__", [])
+    assert any("a.bin" in note for note in notes), notes
+
+
+def test_a_retried_streaming_listing_after_a_stop_names_the_callers_error() -> None:
+    """Opus round 5 K9: the listing's "previously failed" error after a stop names
+    the caller's exception, and is caused by it, not by the carrier."""
+    on_diagnostic, stop = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE)
+    with open_archive(
+        io.BytesIO(_tar(duplicate=True)), streaming=True, on_diagnostic=on_diagnostic
+    ) as reader:
+        with pytest.raises(_CallerStop):
+            list(reader.members_report().members)
+        with pytest.raises(Exception) as caught:
+            reader.members_report()
+    assert "(_CallerStop)" in str(caught.value)
+    assert caught.value.__cause__ is stop

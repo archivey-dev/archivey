@@ -29,7 +29,7 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.arg_checks import check_bool
-from archivey.internal.caller_stop import public_methods
+from archivey.internal.caller_stop import CallerStop, public_methods
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.types import (
@@ -279,7 +279,8 @@ class ArchiveStream(ReadOnlyIOStream):
                 # A seek may have skipped bytes before ``start``: read them too.
                 self._verify_seek(0)
                 self._verify_read_on(level)
-        except Exception:
+        # A caller's stop too: the position is put back on any exit.
+        except (Exception, CallerStop):
             with contextlib.suppress(Exception):
                 self._verify_seek(start)
             raise

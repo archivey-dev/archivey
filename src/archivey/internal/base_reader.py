@@ -6282,12 +6282,13 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
             # PARTIAL listing and finalize it as the complete, resolved member cache —
             # members_report() would then silently return a truncated listing after the
             # caller caught the original error. Fail loud and keep the cache unpublished.
+            failure = as_raised_to_caller(self._error)
             err = ReadError(
                 "The archive scan previously failed "
-                f"({type(self._error).__name__}); the member list is incomplete and "
+                f"({type(failure).__name__}); the member list is incomplete and "
                 "cannot be resumed. Reopen the archive to retry."
             )
-            raise err from self._error
+            raise err from failure
         if self._finished:
             raise StopIteration
         reader = self._reader

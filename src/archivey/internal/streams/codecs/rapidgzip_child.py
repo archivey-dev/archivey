@@ -899,7 +899,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             message = (
                 f"the rapidgzip decoder process for this {label} stream ended ({how}) "
                 f"after a read from the source failed: "
-                f"{exception_detail(caused_by_source)}"
+                f"{exception_detail(as_raised_to_caller(caused_by_source))}"
             )
         elif returncode == MEMORY_LIMIT_EXIT:
             cls = ResourceLimitError
@@ -1119,7 +1119,8 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         want = -1 if n is None or n < 0 else n
         try:
             data = self._read_into(want)
-        except Exception:
+        # A caller's stop too: the next read must start where this one did.
+        except (Exception, CallerStop):
             self._rewind_after_failed_read(start)
             raise
         if self._noted:
