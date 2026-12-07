@@ -29,7 +29,7 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.arg_checks import check_bool
-from archivey.internal.caller_stop import CallerStop, public_methods
+from archivey.internal.caller_stop import CallerStop, is_interrupt, public_methods
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.types import (
@@ -257,7 +257,8 @@ class ArchiveStream(ReadOnlyIOStream):
                     # A Ctrl-C (or another BaseException) still consumes the stream:
                     # a later verify() names the interruption, as read() does, rather
                     # than answering NONE. The interruption itself is not kept.
-                    if isinstance(exc, Exception):
+                    if not is_interrupt(exc):
+                        # An error, or a caller's stop (kept as the stop).
                         self._keep_verify_failure(exc)
                     else:
                         self._keep_verify_failure(
@@ -304,7 +305,7 @@ class ArchiveStream(ReadOnlyIOStream):
         A stream class that does not override it raises nothing here.
         """
 
-    def _keep_verify_failure(self, exc: Exception) -> None:
+    def _keep_verify_failure(self, exc: BaseException) -> None:
         """Keep what the consuming ``verify()`` raised, for :meth:`_verify_raise_again`.
 
         A stream class that does not override it keeps nothing.

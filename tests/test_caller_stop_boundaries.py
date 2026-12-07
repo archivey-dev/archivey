@@ -342,3 +342,61 @@ def test_a_retried_streaming_listing_after_a_stop_names_the_callers_error() -> N
             reader.members_report()
     assert "(_CallerStop)" in str(caught.value)
     assert caught.value.__cause__ is stop
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_lazy_member_open_a_stop_ended_raises_the_stop_again(
+    streaming: bool,
+) -> None:
+    """Proof pass P4: a lazy member open that a stop ended raises the caller's stop
+    again on a retry, not a usage error naming an interruption by the carrier."""
+    on_source_read = _ArmedStop()
+    with open_archive(
+        io.BytesIO(_zip()),
+        streaming=streaming,
+        on_source_read=on_source_read,
+        source_read_step=0,
+    ) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            on_source_read.armed = True
+            with pytest.raises(_CallerStop) as first:
+                stream.read(10)
+            on_source_read.armed = False
+            with pytest.raises(_CallerStop) as again:
+                stream.read(10)
+            break
+    assert first.value is on_source_read.stop
+    assert again.value is on_source_read.stop
+
+
+def test_a_consuming_verify_a_stop_ended_raises_the_stop_again() -> None:
+    """Proof pass P5: a consuming ``verify()`` that a stop ended keeps the stop, so a
+    second ``verify()`` raises it again rather than naming an interruption."""
+    import os
+
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+        for name in ("a.bin", "b.bin"):
+            body = os.urandom(4 << 20)
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    on_source_read = _ArmedStop()
+    with open_archive(
+        io.BytesIO(data.getvalue()),
+        streaming=True,
+        on_source_read=on_source_read,
+        source_read_step=0,
+    ) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            stream.read(1)
+            on_source_read.armed = True
+            with pytest.raises(_CallerStop):
+                stream.verify()
+            on_source_read.armed = False
+            with pytest.raises(_CallerStop) as again:
+                stream.verify()
+            break
+    assert again.value is on_source_read.stop

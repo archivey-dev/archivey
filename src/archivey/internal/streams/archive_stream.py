@@ -40,6 +40,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
 )
+from archivey.internal.caller_stop import is_interrupt
 from archivey.internal.diagnostics_collector import leave_scope, resolve_collector
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
@@ -718,9 +719,14 @@ class ArchiveStreamImpl(ArchiveStream):
             # re-entering a half-open backend. It raises what this open raised.
             self._fail_open(e)
         except BaseException as e:
-            # KeyboardInterrupt, SystemExit and the like propagate as they are (DR-15a).
             with self._open_lock:
-                self._open_interrupted_by = type(e)
+                if is_interrupt(e):
+                    # KeyboardInterrupt, SystemExit and the like propagate as they
+                    # are (DR-15a).
+                    self._open_interrupted_by = type(e)
+                else:
+                    # A caller's stop: kept, so a retry raises it again.
+                    self._open_error = KeptError.of(e)
             raise
         inner: BinaryIO | None = None
         with self._open_lock:
@@ -1173,7 +1179,7 @@ class ArchiveStreamImpl(ArchiveStream):
         self._raise_verdict()
 
     @override
-    def _keep_verify_failure(self, exc: Exception) -> None:
+    def _keep_verify_failure(self, exc: BaseException) -> None:
         self._verify_failure = KeptError.of(exc)
 
     @override

@@ -77,6 +77,13 @@ def as_raised_to_caller(exc: BaseException) -> BaseException:
     return exc.error if isinstance(exc, CallerStop) else exc
 
 
+def is_interrupt(exc: BaseException) -> bool:
+    """Whether ``exc`` is an interrupt (``KeyboardInterrupt``, ``SystemExit``...): not an
+    ``Exception`` and not a caller's stop. For the arms that split errors from
+    interrupts: a stop goes on the error side, to be kept and raised again."""
+    return not isinstance(exc, (Exception, CallerStop))
+
+
 def raise_collected(failures: list[BaseException], message: str) -> None:
     """Raise what a cleanup loop collected, after every step ran: nothing for an empty
     list, the failure itself for one, else a group, unless a caller's stop is among
