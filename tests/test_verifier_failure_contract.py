@@ -7,7 +7,7 @@ answer to "what happens on the next call" after:
 - a source error before the inner stream moved: the retry continues where the
   failed call started, and the checks cover exactly the bytes returned;
 - a source error after the inner stream moved and lost bytes: the retry never
-  finishes cleanly with wrong bytes, so the checks or a refusal catch it;
+  finishes cleanly with wrong bytes; the length check refuses the short member;
 - a checksum failure, then a rewind: the reread returns the member and the verdict
   is raised again at the end;
 - a failed close: the stream is closed anyway and refuses further I/O.
@@ -24,7 +24,7 @@ from typing import BinaryIO
 
 import pytest
 
-from archivey import ArchiveyError
+from archivey import ArchiveyError, TruncatedError
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.verify import _SIZED_DRAIN_CHUNK, VerifyingStream
 from archivey.types import HashAlgorithm
@@ -172,12 +172,14 @@ def test_a_retry_after_a_source_lost_bytes_never_finishes_cleanly(
     """The inner stream moved before it raised, so the bytes it took are gone: the
     retry must not hand over a member short of them as if it were whole."""
     source = _FailsOnce(_PAYLOAD, fail_at, moves=1000)
-    with _SHAPES[shape](source, _GOOD) as stream:
-        try:
-            got, _ = _drain_with_retries(stream, _METHODS[method], exact=False)
-        except (ArchiveyError, ValueError):
-            return
-        assert got == _PAYLOAD
+    # Both shapes refuse the short member at the length check. A shape that
+    # handed the retry's shifted bytes over as whole, or refused the retry as a
+    # closed stream (a ValueError), fails here.
+    with (
+        _SHAPES[shape](source, _GOOD) as stream,
+        pytest.raises(TruncatedError),
+    ):
+        _drain_with_retries(stream, _METHODS[method], exact=False)
 
 
 @pytest.mark.parametrize("method", sorted(_METHODS))
