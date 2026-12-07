@@ -2440,7 +2440,8 @@ def test_verify_decoding_seek_is_lazy() -> None:
 
 def test_verify_decode_error_in_a_deferred_gap_raises_from_the_read() -> None:
     """A decode error in the skipped bytes surfaces from the read that decodes them,
-    not from the seek, and abandons the checks."""
+    not from the seek. The checks stay armed: the error may be the source failing
+    once, and a retry still owes the verdicts."""
 
     class _Failing(_DecodingBytesIO):
         def read(self, n: int | None = -1, /) -> bytes:
@@ -2453,7 +2454,33 @@ def test_verify_decode_error_in_a_deferred_gap_raises_from_the_read() -> None:
     assert stream.seek(500) == 500
     with pytest.raises(OSError, match="bad block"):
         stream.read(1)
-    assert not stream._verifier.enabled
+    assert stream._verifier._digest_pending
+    stream.close()
+
+
+def test_verify_a_retry_after_a_failed_read_through_lands_on_the_seek_target() -> None:
+    """A read-through that failed once is still due: the retry reads the rest of the
+    gap through the hashers and returns the bytes at the caller's target, and the
+    digest verdict still runs at the end."""
+
+    class _FailsOnce(_DecodingBytesIO):
+        failed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            # Fails once inside the read-through of the skipped gap [10, 500).
+            if not self.failed and 0 < self.tell() < 500:
+                self.failed = True
+                raise OSError("bad block")
+            return super().read(n)
+
+    stream = VerifyingStream(_FailsOnce(CONTENT), _GOOD_CRC, expected_size=len(CONTENT))
+    assert stream.read(10) == CONTENT[:10]
+    assert stream.seek(500) == 500
+    with pytest.raises(OSError, match="bad block"):
+        stream.read(1)
+    assert stream.read(1) == CONTENT[500:501]
+    assert stream.read() == CONTENT[501:]
+    assert stream._verifier._digest_matched
     stream.close()
 
 
