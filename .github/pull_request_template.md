@@ -29,7 +29,7 @@ standard or deep), and the paths behind it. When the change is tricky in a way t
 do not show (architecture, concurrency, crypto, resumable state, limits), end a commit
 message with the trailer `Review-Tier: deep (why)`: its own line in a paragraph of
 `Key: value` lines after the body, such as the attribution lines. The script then prints
-deep; the same words inside prose do not count.
+deep; the same words on a line that shares its paragraph with prose do not count.
 Public API: "none" when the script's "public API:" line says unchanged, or the names
 added, changed or removed (the diff of dev-docs/api-surface.txt or of an archivey-speedups
 .pyi stub lists them). Removing or renaming a public name is the

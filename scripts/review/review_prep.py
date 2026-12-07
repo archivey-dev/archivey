@@ -419,12 +419,16 @@ API_SURFACE = "dev-docs/api-surface.txt"
 SPEEDUPS_API = "packages/archivey-speedups/python/archivey_speedups/"
 # The trailer that raises a pull request to deep, in any of its commit messages:
 # `Review-Tier: deep (why)`. History keeps it, so a later push cannot lower the tier.
-# A trailer is a line of a paragraph made only of `Key: value` lines, after the subject
-# (`tier_trailer_values`), so a body line that happens to start with the key is not one.
-# Not git's own `%(trailers)`, which reads the last paragraph only: sessions put their
-# attribution lines in a paragraph of their own after it (#1985 fell to standard).
+# A trailer is a line of a paragraph made only of trailer lines, after the subject
+# (`tier_trailer_values`), in git's grammar: `Key: value`, `Key:value` or `Key :value`,
+# and a line that starts with whitespace folds onto the one before. So a key line that
+# shares its paragraph with prose is not one; a one-line paragraph that starts with the
+# key is (the safe side: an extra deep review). Not git's own `%(trailers)`, which reads
+# the last paragraph only: sessions put their attribution lines in a paragraph of their
+# own after it (#1985 fell to standard). Git's rule that a paragraph with a
+# `Signed-off-by` line needs only a quarter of trailer lines is left out.
 TIER_TRAILER = "Review-Tier"
-_TRAILER_LINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*:[ \t]")
+_TRAILER_LINE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)[ \t]*:(.*)$")
 _DEEP_VALUE_RE = re.compile(r"^deep\b[ \t]*(.*)$", re.IGNORECASE)
 # The release's and the review loop's own files: standard, with the security pass and
 # the pull request's author as the attacker (skill §1). The loop's rules are here
@@ -885,13 +889,22 @@ def tier_trailer_values(messages: str) -> str:
     for message in messages.split("\0"):
         paragraphs = re.split(r"\n[ \t]*\n", message.strip("\n"))
         for para in paragraphs[1:]:
-            lines = [ln for ln in para.splitlines() if ln.strip()]
-            if not lines or not all(_TRAILER_LINE_RE.match(ln) for ln in lines):
-                continue
-            for ln in lines:
-                key, _, value = ln.partition(":")
-                if key.lower() == TIER_TRAILER.lower():
-                    values.append(value.strip() + "\n")
+            trailers: list[list[str]] = []
+            for ln in para.splitlines():
+                if not ln.strip():
+                    continue
+                if ln[0] in " \t" and trailers:
+                    trailers[-1][1] += " " + ln.strip()
+                elif m := _TRAILER_LINE_RE.match(ln):
+                    trailers.append([m.group(1), m.group(2).strip()])
+                else:
+                    break
+            else:
+                values += [
+                    value + "\n"
+                    for key, value in trailers
+                    if key.lower() == TIER_TRAILER.lower()
+                ]
     return "".join(values)
 
 
