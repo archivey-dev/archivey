@@ -2355,6 +2355,7 @@ class ZipReader(BaseArchiveReader):
                 raise
             if member_id < len(names) and last[names[member_id]] != member_id:
                 member.is_current = False
+                member._superseded_by_name = True
             members.append(member)
             try:
                 yield member
@@ -2379,11 +2380,13 @@ class ZipReader(BaseArchiveReader):
             if name is None or last[name] < len(kept):
                 continue
             member.is_current = False
+            member._superseded_by_name = True
             held = orphans.get(name)
             if held is None or _directory_position(member) > _directory_position(held):
                 orphans[name] = member
         for member in orphans.values():
             member.is_current = True
+            member._superseded_by_name = False
 
     def _charge_held_directory(self, held: int) -> None:
         """Stop holding directory entries: their text passed ``max_metadata_bytes``.

@@ -230,6 +230,44 @@ def test_names_are_checked_once_by_the_outer_listing() -> None:
 
 
 @pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_duplicate_inside_a_nested_zip_is_reported_once_with_outer_ids(
+    pipe: bool,
+) -> None:
+    """S79-C16: a ZIP inside the archive holds two ``notes.txt``. The outer listing
+    reports the duplicate once, by the names and ids the caller sees, from a file and
+    from a pipe alike: the inner ZIP's superseded copy takes part (from a file it is
+    marked not current before it is listed), and the inner reader's own late check
+    (made once its names are final) does not report it a second time."""
+    inner_zip = io.BytesIO()
+    with zipfile.ZipFile(inner_zip, "w") as archive:
+        archive.writestr("notes.txt", b"one")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("notes.txt", b"two")
+    data = _boxes(
+        (b"T", _tar([("first.txt", b"first")])),
+        (b"Z", inner_zip.getvalue()),
+    )
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+
+    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
+        for _, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+        code = DiagnosticCode.MEMBER_NAME_DUPLICATE
+        duplicates = [
+            item.context.to_dict()
+            for item in reader.diagnostics.retained
+            if item.code is code
+        ]
+        assert [
+            (item["member_name"], item["earlier_member_id"], item["member_id"])
+            for item in duplicates
+        ] == [("1/notes.txt", 1, 2)]
+        assert reader.diagnostics.counts[code] == 1
+
+
+@pytest.mark.usefixtures("boxes")
 def test_the_walk_resumes_after_the_taken_bytes() -> None:
     """The inner tar ends before its box does: the rest of the box is skipped, and
     the walk reads the next box where it starts."""

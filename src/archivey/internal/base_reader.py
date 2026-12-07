@@ -388,6 +388,7 @@ def _apply_last_entry_wins_is_current(members: list[ArchiveMember]) -> None:
             continue
         if member.name in seen:
             member.is_current = False
+            member._superseded_by_name = True
         else:
             member.is_current = True
             seen.add(member.name)
@@ -3310,9 +3311,12 @@ class BaseArchiveReader(ArchiveReader):
 
         A backend's superseded versions (a RAR file version, an older ISO 9660
         version) are not current and take no part, as in
-        :func:`_apply_last_entry_wins_is_current`.
+        :func:`_apply_last_entry_wins_is_current`. A nested reader's copy superseded
+        by a later same-name member does (``_superseded_by_name``): the inner reader
+        leaves its names to this listing, and that copy is a duplicate, not a
+        version.
         """
-        if not member.is_current:
+        if not (member.is_current or member._superseded_by_name):
             return None
         index = self._listed_by_name
         name = member.name
@@ -3325,7 +3329,7 @@ class BaseArchiveReader(ArchiveReader):
             if entry is None:
                 continue
             for candidate in reversed(entry if isinstance(entry, list) else (entry,)):
-                if candidate.is_current:
+                if candidate.is_current or candidate._superseded_by_name:
                     if found is None or (candidate._member_id or 0) > (
                         found._member_id or 0
                     ):
@@ -3345,7 +3349,12 @@ class BaseArchiveReader(ArchiveReader):
 
         The backend calls it once, after the last rename. Every member here is
         compared: such a backend lists no superseded versions of its own.
+
+        A nested reader reports nothing here: the outer listing checks the names,
+        once, as it lists them (``_register_member``, ``_superseded_by_name``).
         """
+        if self._nested_depth:
+            return
         # By name: the position in ``members`` of the latest member so far, and it.
         latest: dict[str, tuple[int, ArchiveMember]] = {}
         for position, member in enumerate(members):
