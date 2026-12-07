@@ -1224,7 +1224,14 @@ def post_statuses(
             )
         except subprocess.CalledProcessError as exc:
             if STATUS_CAP in (exc.stderr or ""):
-                done.append(f"#{row.number}: left as is (GitHub's status cap)")
+                # Not a failed run: no run can change it. But the required check now
+                # disagrees with the dashboard, so say what was wanted, loudly.
+                line = (
+                    f"#{row.number}: left at the old status; GitHub's status cap "
+                    f"refused {state} ({description}); push a new head commit"
+                )
+                print(f"::warning::{STATUS_CONTEXT} {line}", file=sys.stderr)
+                done.append(line)
             else:
                 errors.append(f"#{row.number}: could not set {STATUS_CONTEXT}: {exc}")
             continue

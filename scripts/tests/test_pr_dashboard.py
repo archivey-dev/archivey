@@ -1071,7 +1071,7 @@ def test_the_current_status_is_read_past_the_rollup_s_first_contexts() -> None:
     assert 'status { context(name: "approvals") { state description } }' in dash.QUERY
 
 
-def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch) -> None:
+def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -> None:
     """GitHub refuses more statuses on a commit past its cap; nothing this run can do
     changes that, so it is a note, not a failed run."""
     import subprocess
@@ -1088,3 +1088,8 @@ def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch) -> None:
     done, errors = dash.post_statuses("o/r", dash.summarize_all([node(1)]), "x")
     assert errors == []
     assert len(done) == 1 and "status cap" in done[0]
+    # The line says what the run wanted and that a new head commit is the way out,
+    # since the required check now disagrees with the dashboard.
+    assert "failure (0/1 approvals; needs opus)" in done[0]
+    assert "push a new head commit" in done[0]
+    assert "::warning::" in capsys.readouterr().err
