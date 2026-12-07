@@ -1162,24 +1162,33 @@ def sync_labels(
     return applied, errors
 
 
+def status_posts(rows: list[Row]) -> list[tuple[Row, tuple[str, str]]]:
+    """The `STATUS_CONTEXT` statuses to post: ``(row, (state, description))``, at most
+    one per head commit, and only where it would change.
+
+    A status belongs to a commit, so pull requests that share a head (two sweep hubs on
+    one branch) get one. Posting one per pull request flipped it every run until GitHub
+    refused more statuses on that commit (12-06). The most cautious one decides: the
+    lowest-numbered pull request that fails, else the lowest-numbered one, so no pull
+    request's required check reads another's approval."""
+    heads: dict[str, list[Row]] = {}
+    for row in sorted(rows, key=lambda r: r.number):
+        if row.head_sha:
+            heads.setdefault(row.head_sha, []).append(row)
+    out = []
+    for group in heads.values():
+        row = next((r for r in group if approvals_status(r)[0] != "success"), group[0])
+        if (change := status_change(row)) is not None:
+            out.append((row, change))
+    return out
+
+
 def post_statuses(
     repo: str, rows: list[Row], target_url: str
 ) -> tuple[list[str], list[str]]:
-    """Set the `STATUS_CONTEXT` status on each head whose status changed: ``(done,
-    errors)``. One failure does not stop the others.
-
-    A status belongs to a commit, so pull requests that share a head (two sweep hubs
-    on one branch) get one, from the lowest-numbered of them. Posting one per pull
-    request flipped it every run until GitHub refused more statuses on that commit."""
+    """Post `status_posts`: ``(done, errors)``. One failure does not stop the others."""
     done, errors = [], []
-    seen: set[str] = set()
-    for row in sorted(rows, key=lambda r: r.number):
-        if not row.head_sha or row.head_sha in seen:
-            continue
-        seen.add(row.head_sha)
-        change = status_change(row)
-        if change is None:
-            continue
+    for row, change in status_posts(rows):
         state, description = change
         payload = {
             "state": state,
@@ -1254,9 +1263,8 @@ def main(argv: list[str] | None = None) -> int:
         print(body)
         for line in labelled:
             print(f"would {line}")
-        for row in rows:
-            if (change := status_change(row)) is not None:
-                print(f"would set {STATUS_CONTEXT} on #{row.number}: {change}")
+        for row, change in status_posts(rows):
+            print(f"would set {STATUS_CONTEXT} on #{row.number}: {change}")
         return 0
     result = write(args.repo, body)
     print(result)

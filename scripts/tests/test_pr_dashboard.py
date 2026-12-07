@@ -1008,7 +1008,24 @@ def test_two_prs_on_one_head_post_one_status(monkeypatch) -> None:
     rows = dash.summarize_all([a, b])
     _, errors = dash.post_statuses("o/r", rows, "https://x")
     assert len(posted) == 1 and errors == []
-    assert '"success"' in posted[0][1]  # the lower number decides
+    # The most cautious one decides: no pull request borrows another's approval.
+    assert '"failure"' in posted[0][1]
+    # Both approved: success, from the lower number.
+    both = dash.summarize_all(
+        [node(1, labels=("ok:opus",)), node(2, labels=("ok:opus",))]
+    )
+    assert [(r.number, c) for r, c in dash.status_posts(both)] == [
+        (1, ("success", "1/1 approvals: opus"))
+    ]
+
+
+def test_the_dry_run_names_one_status_per_head(monkeypatch, capsys) -> None:
+    prs = [node(1, labels=("ok:opus",)), node(2)]
+    monkeypatch.setattr(dash, "fetch", lambda repo: prs)
+    monkeypatch.setattr(dash, "fetch_runs", lambda repo: ([], None))
+    assert dash.main(["--dry-run", "--repo", "o/r"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("would set approvals") == 1
 
 
 def test_a_refused_status_does_not_stop_the_others(monkeypatch) -> None:
