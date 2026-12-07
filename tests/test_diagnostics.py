@@ -1596,10 +1596,22 @@ def _duplicate_name_tar() -> bytes:
     return data.getvalue()
 
 
+def _tar_with_trailing_junk() -> bytes:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        info = tarfile.TarInfo("notes.txt")
+        info.size = 3
+        archive.addfile(info, io.BytesIO(b"one"))
+    return data.getvalue() + b"X" * 700
+
+
+# Each archive and the diagnostic its listing records: after the walk has
+# registered the member (a duplicate name), or from inside the walk (trailing data).
 _LISTING_STOP_ARCHIVES = {
-    "zip": _duplicate_name_zip,
-    "tar": _duplicate_name_tar,
-    "tar.gz": lambda: gzip.compress(_duplicate_name_tar()),
+    "zip": (_duplicate_name_zip, "MEMBER_NAME_DUPLICATE"),
+    "tar": (_duplicate_name_tar, "MEMBER_NAME_DUPLICATE"),
+    "tar.gz": (lambda: gzip.compress(_duplicate_name_tar()), "MEMBER_NAME_DUPLICATE"),
+    "tar-trailing": (_tar_with_trailing_junk, "ARCHIVE_TRAILING_DATA"),
 }
 
 _LISTING_STOP_OPERATIONS = {
@@ -1622,15 +1634,17 @@ def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
     tmp_path, kind: str, mode: str, operation: str, delivery: str
 ) -> None:
     """S79-C15: an ``ArchiveyError`` raised by the delivery of a diagnostic the listing
-    records (a duplicate name) stops every whole-archive call as itself, in every
-    mode: not damage that ends the listing (``verify_all()`` once returned
-    ``ok=True``, a streaming ``members_report()`` failed an assertion) and with no
+    records (a duplicate name, or trailing data met inside the walk) stops every
+    whole-archive call as itself, in every mode: not damage that ends the listing
+    (``verify_all()`` once returned ``ok=True``, a streaming ``members_report()``
+    failed an assertion, a random-access one kept the stop as its error) and with no
     archive context stamped on it."""
     from archivey import CorruptionError, open_archive
     from archivey.diagnostics import DiagnosticCode
 
+    build, code_name = _LISTING_STOP_ARCHIVES[kind]
     stop = CorruptionError("caller stop")
-    on_diagnostic, handler = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE, stop)
+    on_diagnostic, handler = _stop_on(DiagnosticCode[code_name], stop)
     logger = logging.getLogger("archivey")
     level = logger.level
     if delivery == "logger":
@@ -1641,7 +1655,7 @@ def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
         with (
             pytest.raises(CorruptionError) as caught,
             open_archive(
-                io.BytesIO(_LISTING_STOP_ARCHIVES[kind]()),
+                io.BytesIO(build()),
                 streaming=mode != "random-access",
                 pipe=mode == "pipe",
                 on_diagnostic=on_diagnostic if delivery == "callback" else None,
@@ -1650,6 +1664,7 @@ def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
             _LISTING_STOP_OPERATIONS[operation](reader, tmp_path / "out")
         assert caught.value is stop
         assert stop.member_name is None
+        assert stop.source_format is None
     finally:
         logger.removeHandler(handler)
         logger.setLevel(level)

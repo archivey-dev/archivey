@@ -1827,6 +1827,8 @@ class BaseArchiveReader(ArchiveReader):
         try:
             self._read_link_target_on_request(member)
         except UNREADABLE_LINK_TARGET_ERRORS as exc:
+            if from_source_callback(exc):
+                raise
             self._report_unreadable_link_target(member, exc)
 
     def _check_member_method(self, member: ArchiveMember) -> None:
@@ -2842,6 +2844,11 @@ class BaseArchiveReader(ArchiveReader):
                     self._end_walk(None)
                     return None
                 except CorruptionError as exc:
+                    if from_source_callback(exc):
+                        # The caller's own stop (a diagnostic's delivery raised it
+                        # inside the walk): not damage that ends the listing, so it is
+                        # neither stamped nor kept. The walk is abandoned below.
+                        raise
                     self._raise_source_change(exc)
                     self._end_walk(exc)
                     return None
