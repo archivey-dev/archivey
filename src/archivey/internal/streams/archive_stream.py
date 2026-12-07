@@ -1284,7 +1284,9 @@ class ArchiveStreamImpl(ArchiveStream):
             return
         if before is not None:
             try:
-                self._maybe_warn_rewind(before, after)
+                # The inner's positions: ``after`` is the caller's, which is behind
+                # the inner by any bytes the verifier holds for a retry.
+                self._maybe_warn_rewind(before, inner.tell())
             except Exception:  # noqa: BLE001, S110 - the seek's own error propagates instead
                 pass
 

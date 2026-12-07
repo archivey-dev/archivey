@@ -597,7 +597,7 @@ def _add_extract_verb(
         action="store_true",
         help=(
             "run the extraction's checks and read every member, but write nothing; "
-            "reports what extracting into an empty destination would do"
+            "reports what extracting into the destination as it is would do"
         ),
     )
     p_extract.add_argument(
@@ -770,8 +770,10 @@ def _format_os_error(exc: OSError) -> str:
         return f"archivey: {redact(exc.strerror or str(exc))}"
     shown = str(path) if isinstance(path, int) else os.fsdecode(path)
     redacted = redact(shown)
-    # A URL is not a local path: only a local one is rendered ``/``-separated.
-    shown = redacted if redacted != shown else display_path(shown)
+    # A URL is not a local path: only a local one is rendered ``/``-separated. A URL
+    # with nothing to redact is still one (``//`` must not fold to ``/``).
+    is_url = redacted != shown or sources.first_protocol(shown) is not None
+    shown = redacted if is_url else display_path(shown)
     if exc.errno == errno.ENOENT:
         return f"archivey: cannot open {quoted(shown)}: no such file or directory"
     # Not ``str(exc)`` as the fallback: it embeds the filename through ``repr``.
