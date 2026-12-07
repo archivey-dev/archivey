@@ -265,11 +265,13 @@ def _name_makeself(
     ``format=TAR_GZ`` fails at byte 0 and does not look for them: the same file must
     not list one way when its format is named and another when detected. The error
     names the format that reads it instead. Only a source that can seek is looked
-    at again; a stream's first bytes are gone.
+    at again; a stream's first bytes are gone. The caller's own exception, raised
+    out of a diagnostic's delivery or a read callback, is left as raised.
     """
     if (
         format.container is ContainerFormat.MAKESELF
         or not isinstance(exc, CorruptionError)
+        or from_source_callback(exc)
         or not archive_source.seekable()
     ):
         return
