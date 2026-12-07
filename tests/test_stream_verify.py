@@ -837,3 +837,57 @@ def test_a_read_after_a_seek_past_an_overrun_verdict_stops_at_the_declared_size(
             assert stream.read(5) == b"fg"
         with pytest.raises(CorruptionError, match="exceeds its declared size"):
             stream.read(5)
+
+
+def test_a_read_to_the_end_after_the_length_verdict_drains_in_bounded_steps() -> None:
+    """S79-C7 (Antigravity A1): after the length verdict, a read to the end reads the
+    declared remainder in bounded steps, not as one read of a header's size: it
+    raises the kept TruncatedError again, not a MemoryError."""
+    from archivey.internal.streams.verify import VerifyingStream
+
+    inner = io.BufferedReader(io.BytesIO(b"hello"))  # type: ignore[arg-type]
+    with VerifyingStream(inner, {}, expected_size=10**12) as stream:
+        with pytest.raises(TruncatedError):
+            stream.read()
+        assert stream.seek(1) == 1
+        with pytest.raises(TruncatedError, match="5 of 1000000000000"):
+            stream.read()
+
+
+def test_held_bytes_of_a_failed_chunk_come_before_its_verdict() -> None:
+    """S79-C7 (Antigravity A2): under returns_failed_chunk, a retry that asks for fewer
+    bytes than were held gets the rest of them before the verdict."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthReadFails(b"abcdef", fail_at=2)  # 1: the body, 2: the probe
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=6
+    ) as stream:
+        stream._verifier.returns_failed_chunk = True
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(6)
+        assert stream.read(2) == b"ab"
+        assert stream.read(2) == b"cd"
+        assert stream.read(2) == b"ef"
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read(2)
+
+
+def test_a_conclusion_retried_at_the_declared_size_forgets_its_restore_target() -> None:
+    """S79-C7 (Antigravity A3): a conclusion that finishes on a retry leaves no restore
+    target behind, also when the retry no longer needed the gap read."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthReadFails(b"abcdef", fail_at=2)  # 1: the gap, 2: the probe
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.seek(6) == 6
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.read(1) == b""
+        assert stream._verifier._conclude_resume is None
+        assert stream.seek(2) == 2
+        assert stream.tell() == 2

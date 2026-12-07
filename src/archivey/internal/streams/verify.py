@@ -367,6 +367,9 @@ class MemberVerifier:
         # The caller never got them: the retry returns them first. The caller's
         # position is ``len(_held)`` behind the inner's.
         self._held = b""
+        # The held bytes are the rest of a failed chunk returned under
+        # ``returns_failed_chunk``: they come before its deferred verdict.
+        self._held_before_verdict = False
         # Where the inner was when a seek started, taken only while ``_held`` or
         # ``_conclude_resume`` records where the caller is: a seek that raised and left
         # the inner there moved nothing, and keeps them (``note_raised_seek``).
@@ -405,6 +408,7 @@ class MemberVerifier:
         self._hashed_to = 0
         self._conclude_resume = None
         self._held = b""
+        self._held_before_verdict = False
         self._end_seen = None
         self._read_through_due = None
         self._deferred = None
@@ -736,7 +740,9 @@ class MemberVerifier:
             # without asking the inner, and ``tell()`` reports ``_conclude_resume``
             # until a seek replaces it. A verdict that fails skips it (we are raising).
             inner.seek(resume)
-            self._conclude_resume = None
+        # Also when a retry found no gap left (a seek to exactly the declared size
+        # whose probe failed): the caller's position is the inner's again.
+        self._conclude_resume = None
 
     def _after_conclusion(self, data: bytes, *, at_eof: bool) -> bytes:
         """Record a read made after the length verdict; it may complete the hash.
@@ -809,6 +815,7 @@ class MemberVerifier:
                     if self._defer(exc, held):
                         if 0 < n < len(held):
                             self._held = held[n:]
+                            self._held_before_verdict = True
                             return held[:n]
                         return held
                     del held  # withheld: the kept traceback must not pin it
@@ -918,6 +925,13 @@ class MemberVerifier:
         # read(0) is a no-op — never treat it as EOF (stdlib file / BytesIO contract).
         if n == 0:
             return b""
+        if self._held_before_verdict:
+            # The rest of a failed chunk, before the verdict deferred for it.
+            held = self._held
+            chunk = held if n < 0 else held[:n]
+            self._held = held[len(chunk) :]
+            self._held_before_verdict = bool(self._held)
+            return chunk
         deferred = self._deferred
         if deferred is not None:
             self._deferred = None
@@ -938,8 +952,19 @@ class MemberVerifier:
             if self._concluded and self._expected_size is not None:
                 # Capped at the declared size: after an over-run verdict and a seek,
                 # the inner still holds the bytes the verdict refused.
-                remaining = self._expected_size - self._pos
-                data = inner.read(remaining) if remaining > 0 else b""
+                # In bounded steps, as ``_read_sized_all`` drains: the declared size
+                # is a header's word, not a size to hand to one read.
+                pieces: list[bytes] = []
+                end = self._expected_size
+                at = self._pos
+                while at < end:
+                    piece = inner.read(min(_SIZED_DRAIN_CHUNK, end - at))
+                    if not piece:
+                        break
+                    pieces.append(piece)
+                    at += len(piece)
+                data = b"".join(pieces)
+                del pieces
             else:
                 data = inner.read(-1)
             if self._concluded and self._frontier_pending:
@@ -1065,6 +1090,7 @@ class MemberVerifier:
                 self._pos = target
                 # ``read`` serves held bytes before it settles a read-through.
                 self._held = b""
+                self._held_before_verdict = False
                 self._conclude_resume = None
                 self._seek_from = None
                 self._failed_rewound = self._failed is not None
@@ -1175,6 +1201,7 @@ class MemberVerifier:
         # and the bytes held for a retry.
         self._conclude_resume = None
         self._held = b""
+        self._held_before_verdict = False
         self._seek_from = None
         if result == 0:
             self._rearm()
