@@ -1765,7 +1765,7 @@ def test_concatenated_file_zero_length_volumes() -> None:
 def test_concatenated_file_volume_ranges_match_item_sizes_and_order() -> None:
     """``volume_ranges[i]`` is ``(start, size)`` of ``volume_items[i]``.
 
-    ``_materialize_stream_volumes`` pairs ``ranges[index - 1]`` with item
+    ``RarSpool._materialize_stream_volumes`` pairs ``ranges[index - 1]`` with item
     ``index``; a permutation here would copy the wrong bytes into the wrong
     ``partN`` file.
     """

@@ -1417,8 +1417,9 @@ def _open_resolved(
     # reports where the payload starts and the backend opens there. Handed over as an
     # explicit argument rather than by slicing here, so a path source stays a path:
     # RAR needs one to hand `unrar`, and turning it into a stream would spill the whole
-    # archive to a temp file for every compressed member (`_ensure_archive_path`). The
-    # argument carries the same promise a slice would — see `ReadBackend.open_read`.
+    # archive to a temp file for every compressed member
+    # (`RarSpool.ensure_archive_path`). The argument carries the same promise a slice
+    # would — see `ReadBackend.open_read`.
     payload_offset = detected.payload_offset if detected is not None else 0
     # Where the archive's region ends: a signed executable's certificate table follows
     # it. Passed beside the start, with the same promise (``ReadBackend.open_read``).
