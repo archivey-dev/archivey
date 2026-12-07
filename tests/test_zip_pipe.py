@@ -1668,8 +1668,9 @@ def test_a_walk_started_over_keeps_each_members_reports(
     directory: tuple[int, ...],
 ) -> None:
     """An interrupt from a callback ends the first listing part way; the second
-    listing starts the walk over and replays it (a caller's stop would hold). Each member still carries the
-    reports made while it was typed, whatever the directory's order."""
+    listing starts the walk over and replays it (a caller's stop would hold). Each
+    member still carries the reports made while it was typed, whatever the
+    directory's order."""
     hand = _Hand()
     hand.local(b"a.txt", b"one")
     hand.local("b\u202e.txt".encode(), b"two")

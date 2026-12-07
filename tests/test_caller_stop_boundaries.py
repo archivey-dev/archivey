@@ -30,6 +30,7 @@ from archivey import (
     open_stream,
 )
 from archivey.internal.caller_stop import CallerStop
+from archivey.internal.overrides import override
 from archivey.types import SourceProgress
 
 _BODY = bytes(range(256)) * 512  # 128 KiB: reading it takes source reads of its own
@@ -247,6 +248,7 @@ def test_a_public_call_a_log_handler_makes_unwraps_for_the_handler() -> None:
     inner_stop.armed = True
 
     class Handler(logging.Handler):
+        @override
         def emit(self, record: logging.LogRecord) -> None:
             if getattr(record, "diagnostic_code", None) is not (
                 DiagnosticCode.MEMBER_NAME_DUPLICATE
@@ -510,9 +512,11 @@ def test_a_public_call_a_callers_source_makes_unwraps_for_it() -> None:
         def __init__(self, stream: Any) -> None:
             self.stream = stream
 
+        @override
         def readable(self) -> bool:
             return True
 
+        @override
         def readinto(self, b: Any) -> int:
             try:
                 data = self.stream.read(len(b))
