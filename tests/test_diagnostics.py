@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import logging
+import lzma
 import os
 import tarfile
 import threading
@@ -1574,6 +1575,39 @@ def test_an_error_out_of_a_diagnostic_delivery_stops_the_call_unchanged(
         logger.removeHandler(handler)
 
 
+@pytest.mark.parametrize(
+    ("fixture", "code_name"),
+    [
+        ("rar/wildcard_backslash__.rar", "MEMBER_NAME_NORMALIZED"),
+        ("external/junction/junction_7zip_snl.7z", "SYMLINK_TARGET_UNAVAILABLE"),
+    ],
+)
+@pytest.mark.parametrize("streaming", [False, True], ids=["random-access", "streaming"])
+def test_an_error_out_of_a_diagnostic_delivery_at_open_reaches_the_caller_unchanged(
+    fixture: str, code_name: str, streaming: bool
+) -> None:
+    """S79-C15 (proof P2): a stop raised by a diagnostic delivered while the reader
+    reads its first headers, inside ``open_archive``, reaches the caller as itself,
+    with no format or archive name stamped on it and its message unchanged."""
+    from archivey import CorruptionError, open_archive
+    from archivey.diagnostics import DiagnosticCode
+
+    path = Path(__file__).parent / "fixtures" / fixture
+    if not path.exists():
+        pytest.skip(f"fixture {fixture} not present")
+    stop = CorruptionError("caller stop")
+    on_diagnostic, _ = _stop_on(DiagnosticCode[code_name], stop)
+    with (
+        pytest.raises(CorruptionError) as caught,
+        open_archive(path, streaming=streaming, on_diagnostic=on_diagnostic),
+    ):
+        pass
+    assert caught.value is stop
+    assert stop.source_format is None
+    assert stop.archive_name is None
+    assert str(stop) == "caller stop"
+
+
 def _duplicate_name_zip() -> bytes:
     import warnings
 
@@ -1612,6 +1646,16 @@ _LISTING_STOP_ARCHIVES = {
     "tar": (_duplicate_name_tar, "MEMBER_NAME_DUPLICATE"),
     "tar.gz": (lambda: gzip.compress(_duplicate_name_tar()), "MEMBER_NAME_DUPLICATE"),
     "tar-trailing": (_tar_with_trailing_junk, "ARCHIVE_TRAILING_DATA"),
+    # Bytes after the compressed stream: met by the scan past the end-of-archive
+    # marker, which keeps a tail that fails to decode as an unverified checksum.
+    "tar.gz-trailing": (
+        lambda: gzip.compress(_duplicate_name_tar()) + b"appended junk",
+        "ARCHIVE_TRAILING_DATA",
+    ),
+    "tar.xz-trailing": (
+        lambda: lzma.compress(_duplicate_name_tar()) + b"appended junk",
+        "ARCHIVE_TRAILING_DATA",
+    ),
 }
 
 _LISTING_STOP_OPERATIONS = {

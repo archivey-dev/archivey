@@ -36,6 +36,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     ResourceUnavailableError,
 )
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.terminal import escape_control_chars
 
 if TYPE_CHECKING:
@@ -175,7 +176,12 @@ def stamp_error_context(
     the diagnostic is one per reader however many errors it stamps. Without it, every
     call emits. An exception whose bytes confirmed the format (:func:`confirm_format`)
     is not marked.
+
+    The caller's own exception, raised out of a diagnostic's delivery or a read
+    callback (``from_source_callback``), is left as the caller raised it.
     """
+    if from_source_callback(exc):
+        return
     if exc.source_format is None:
         exc.source_format = archive_format
     if exc.archive_name is None:
