@@ -2672,7 +2672,7 @@ def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(
     # like Windows', the member still lists its 1901 date and no diagnostic.
     from archivey.diagnostics import DiagnosticCode
     from archivey.internal import timestamps as timestamps_module
-    from archivey.internal.backends.zip import reader as zip_reader_module
+    from archivey.internal.backends.zip import extras as zip_extras_module
 
     class _WindowsLikeDatetime(datetime):
         @classmethod
@@ -2681,7 +2681,7 @@ def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(
                 raise OSError(22, "Invalid argument (simulated Windows gmtime)")
             return datetime.fromtimestamp(ts, tz)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(zip_reader_module, "datetime", _WindowsLikeDatetime)
+    monkeypatch.setattr(zip_extras_module, "datetime", _WindowsLikeDatetime)
     monkeypatch.setattr(timestamps_module, "datetime", _WindowsLikeDatetime)
 
     extra = struct.pack("<HHBi", 0x5455, 5, 0x01, -(2**31))

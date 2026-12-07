@@ -47,11 +47,11 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.backends.zip.aes import iter_extra_fields
 from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
     LOCAL_HEADER_SIZE,
 )
+from archivey.internal.backends.zip.extras import iter_extra_fields
 from archivey.internal.format_provenance import confirm_format
 from archivey.terminal import quoted
 
