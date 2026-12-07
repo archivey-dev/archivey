@@ -9,6 +9,7 @@ inner archive. A length of 0 ends it. The walk lists inner archive ``n``'s membe
 
 from __future__ import annotations
 
+import builtins
 import gzip
 import inspect
 import io
@@ -55,7 +56,7 @@ from archivey.formats import (
     SequentialReader,
     register_format,
 )
-from archivey.internal import format_adapter
+from archivey.internal import base_reader, format_adapter
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_adapter import (
     MAX_NESTED_DEPTH,
@@ -1794,3 +1795,35 @@ def test_under_alone_resolves_no_symlink_target(
         io.BytesIO(data), format=BorderBoxesHandler.format, config=config
     ) as reader:
         assert len(reader.members()) == 21
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("order", ["in-order", "self-ordered"])
+def test_many_same_name_directories_in_a_nested_zip_list_in_linear_steps(
+    monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """S79-C16 (proof P10): a nested ZIP of many directory entries with one name
+    lists in steps linear in their number whatever the order of its directory: the
+    lookup of the member listed before the nest is made once per name, not once per
+    member (each skipping every member of the nest). The steps counted are the
+    candidates the listing's name lookups visit."""
+    count = 2_000
+    names = ["d/"] * count
+    zip_data = (
+        _zip_reversed_with_names(*names)
+        if order == "self-ordered"
+        else _zip_reversed_with_names(*names, order=list(range(count)))
+    )
+    data = _boxes((b"T", _tar([("f", b"f")])), (b"Z", zip_data))
+    visited = 0
+
+    def counting_reversed(items: Any) -> Iterator[Any]:
+        nonlocal visited
+        for item in builtins.reversed(items):
+            visited += 1
+            yield item
+
+    monkeypatch.setattr(base_reader, "reversed", counting_reversed, raising=False)
+    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
+        assert len(reader.members()) == count + 1
+    assert visited < 20 * count, visited

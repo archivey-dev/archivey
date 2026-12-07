@@ -3348,21 +3348,42 @@ class BaseArchiveReader(ArchiveReader):
         return self._latest_same_name(member, before=None)
 
     def _latest_same_name(
-        self, member: ArchiveMember, *, before: int | None
+        self,
+        member: ArchiveMember,
+        *,
+        before: int | None,
+        cache: dict[str, ArchiveMember | None] | None = None,
     ) -> ArchiveMember | None:
         """:meth:`_earlier_same_name`'s lookup: the latest listed member, with an id
         below ``before`` when given, under ``member``'s name with or without a final
-        ``/``, by the same rule."""
+        ``/``, by the same rule. ``cache`` keeps the latest candidate per name
+        without its final ``/`` for one ``before``, so many members of one name cost
+        one walk of the index (a nest of N same-name directories would otherwise
+        cost N walks over N entries each)."""
         if not (member.is_current or member._superseded_by_name):
             return None
-        index = self._listed_by_name
         name = member.name
-        held = index.get(name)
-        other = index.get(name[:-1] if name.endswith("/") else name + "/")
-        if held is None and other is None:
+        stem = name.removesuffix("/")
+        if cache is not None and stem in cache:
+            found = cache[stem]
+        else:
+            found = self._latest_listed_as(stem, before=before)
+            if cache is not None:
+                cache[stem] = found
+        if found is None or (
+            found.type is MemberType.DIRECTORY and member.type is MemberType.DIRECTORY
+        ):
             return None
+        return found
+
+    def _latest_listed_as(
+        self, stem: str, *, before: int | None
+    ) -> ArchiveMember | None:
+        """The latest current (or ``_superseded_by_name``) listed member named
+        ``stem`` or ``stem + "/"``, with an id below ``before`` when given."""
+        index = self._listed_by_name
         found: ArchiveMember | None = None
-        for entry in (held, other):
+        for entry in (index.get(stem), index.get(stem + "/")):
             if entry is None:
                 continue
             for candidate in reversed(entry if isinstance(entry, list) else (entry,)):
@@ -3377,10 +3398,6 @@ class BaseArchiveReader(ArchiveReader):
                 ):
                     found = candidate
                 break
-        if found is None or (
-            found.type is MemberType.DIRECTORY and member.type is MemberType.DIRECTORY
-        ):
-            return None
         return found
 
     def _emit_self_ordered_duplicates(self, nest: tuple[int, ...]) -> None:
@@ -3418,11 +3435,14 @@ class BaseArchiveReader(ArchiveReader):
                 if earlier is not None
             }
             log = self._self_ordered_logs.setdefault(key, EmitLog())
+            before_nest: dict[str, ArchiveMember | None] = {}
             with collector.replaying(log):
                 for member in ordered:
                     earlier = inside.get(id(member))
                     if earlier is None:
-                        earlier = self._latest_same_name(member, before=first)
+                        earlier = self._latest_same_name(
+                            member, before=first, cache=before_nest
+                        )
                     if earlier is not None:
                         self._emit_presentation_shapes(
                             member, earlier, to_symlink=False
