@@ -267,16 +267,46 @@ def test_without_fill_arrived_the_buffer_reads_to_its_size() -> None:
     assert source.calls == len(_CHUNKS) + 1
 
 
-def test_seeks_and_tell_inside_the_surplus() -> None:
+def test_a_seek_over_an_inner_that_cannot_seek_is_refused() -> None:
+    # seekable() says False, so seek refuses, even to a target the buffer still
+    # holds: the answer follows seekable(), not where the target happens to fall.
     inner, source = _decoded(*_CHUNKS)
     buffer = ReadAheadStream(inner, 8192, fill_arrived=True)  # type: ignore[arg-type]
+    assert not buffer.seekable()
     assert buffer.read(10) == _DATA[:10]
+    with pytest.raises(io.UnsupportedOperation):
+        buffer.seek(2)
+    with pytest.raises(io.UnsupportedOperation):
+        buffer.seek(50, io.SEEK_CUR)
+    assert buffer.tell() == 10
+    assert buffer.read(5) == _DATA[10:15]
+    assert source.calls == 1
+
+
+class _TrackedSeeks(io.BytesIO):
+    """A seekable inner that counts the seeks it is asked for."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.seeks = 0
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self.seeks += 1
+        return super().seek(offset, whence)
+
+
+def test_seeks_and_tell_inside_the_surplus_over_a_seekable_inner() -> None:
+    inner = _TrackedSeeks(_DATA)
+    buffer = ReadAheadStream(inner, 100)  # type: ignore[arg-type]
+    assert buffer.read(10) == _DATA[:10]
+    seeks = inner.seeks
     assert buffer.seek(2) == 2
     assert buffer.tell() == 2
     assert buffer.read(3) == _DATA[2:5]
     assert buffer.seek(50, io.SEEK_CUR) == 55
     assert buffer.read(45) == _DATA[55:100]
-    assert source.calls == 1
+    # Inside the buffer, the inner is not moved.
+    assert inner.seeks == seeks
     assert buffer.read(150) == _DATA[100:250]
     assert buffer.tell() == 250
     assert buffer.read() == _DATA[250:]

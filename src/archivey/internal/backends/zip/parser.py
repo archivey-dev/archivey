@@ -1805,15 +1805,21 @@ def read_local_header(
     if len(fixed) != LOCAL_HEADER_SIZE:
         if fixed and not LOCAL_HEADER_SIGNATURE.startswith(fixed[:4]):
             raise CorruptionError("Bad magic number for file header")
-        raise TruncatedError("Truncated local file header")
+        raise truncated_local_header()
     variable_len = local_header_variable_length(fixed)
     variable = read_at(header_offset + LOCAL_HEADER_SIZE, variable_len)
     if len(variable) != variable_len:
-        raise TruncatedError("Truncated local file header")
+        raise truncated_local_header()
     data_start = header_offset + LOCAL_HEADER_SIZE + variable_len
     if data_start > MAX_DATA_OFFSET:
         raise CorruptionError(f"Absurd local-header data offset: {data_start}")
     return local_header_from(fixed, variable, data_start, zip64_sizes=zip64_sizes)
+
+
+def truncated_local_header() -> TruncatedError:
+    """The error for data that ends inside a local header, in its fixed 30 bytes or
+    its name and extra field: the file read and the pipe walk word it alike."""
+    return TruncatedError("Truncated local file header")
 
 
 def local_header_variable_length(fixed: bytes) -> int:

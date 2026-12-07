@@ -288,3 +288,19 @@ def test_verify_refuses_a_password_only_that_is_not_a_bool(
         with pytest.raises(TypeError, match="password_only"):
             stream.verify(password_only=bad)  # type: ignore[arg-type]
         assert stream.read() == _DATA
+
+
+def test_raised_from_corruption_follows_the_cause_chain() -> None:
+    from archivey.exceptions import CorruptionError, EncryptionError
+    from archivey.internal.streams.verify import raised_from_corruption
+
+    assert raised_from_corruption(CorruptionError("bad"))
+    wrapped = EncryptionError("password or damage")
+    wrapped.__cause__ = CorruptionError("bad")
+    assert raised_from_corruption(wrapped)
+    assert not raised_from_corruption(ValueError("x"))
+    looped = ValueError("a")
+    other = ValueError("b")
+    looped.__cause__ = other
+    other.__cause__ = looped
+    assert not raised_from_corruption(looped)
