@@ -32,6 +32,7 @@ nearest seek point.
 from __future__ import annotations
 
 import bisect
+import copy
 import io
 from typing import BinaryIO
 
@@ -165,6 +166,10 @@ class SegmentedStream(ReadOnlyIOStream):
         # And where that unit's output starts, in the decoded stream's offsets, when
         # the decoder knows it and the segment's own start is known.
         self._failed_decoded: dict[int, int | None] = {}
+        # Each failed segment's error, and the offset, in its own offsets, of the
+        # read that raised it: a read from there on raises it again without moving
+        # the segment's stream (:meth:`read`).
+        self._failed_at: dict[int, tuple[int, BaseException]] = {}
         _keep_failed_units(first)
         # Present only when segment 1 keeps checked spans; each later segment adds
         # its own.
@@ -225,6 +230,7 @@ class SegmentedStream(ReadOnlyIOStream):
         del self._reached[1:]
         self._failed_bits = {n: b for n, b in self._failed_bits.items() if n == 1}
         self._failed_decoded = {n: d for n, d in self._failed_decoded.items() if n == 1}
+        self._failed_at = {n: f for n, f in self._failed_at.items() if n == 1}
         if self._failure is not None and self._failure[0] > 1:
             self._failure = None
         if isinstance(self.checked_spans, _SegmentSpans):
@@ -290,6 +296,17 @@ class SegmentedStream(ReadOnlyIOStream):
         number = self.segment_at(self._pos)
         stream = self._streams[number - 1]
         offset = self._pos - self.origin(number)
+        kept = self._failed_at.get(number)
+        if kept is not None and offset >= max(kept[0], self._reached[number - 1]):
+            # Past where the segment's decode raised: the damage lies between, so
+            # the read raises it again. Seeking the segment's stream there would
+            # decode nothing and count every byte it passes against the
+            # archive-wide ratio, as a skip past a size the damage hides asks.
+            # A copy each time: callers add context to the error they catch, and
+            # each raise stands for its own read.
+            again = copy.copy(kept[1])
+            self._failure = (number, again)
+            raise again
         if stream.tell() != offset:
             stream.seek(offset)
         try:
@@ -298,6 +315,8 @@ class SegmentedStream(ReadOnlyIOStream):
             # TruncatedError included: a segment's decode that ends on damage.
             if not from_source_callback(exc):
                 self._failure = (number, exc)
+                if number not in self._failed_at or offset < self._failed_at[number][0]:
+                    self._failed_at[number] = (offset, copy.copy(exc))
                 # A later read can raise the kept error again, from a decoder
                 # already given back: the bit is the first raise's.
                 if number not in self._failed_bits:

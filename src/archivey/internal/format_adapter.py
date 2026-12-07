@@ -2807,10 +2807,29 @@ class SequentialReaderAdapter(_PluginAdapter):
         forward = layer.forward
         stream = layer.stream
 
+        segments = self._salvage_segments if shared is self._shared else None
+
+        def read_full(view: BinaryIO, n: int) -> bytes:
+            # On a layer split into stream segments, fewer than ``n`` bytes only where
+            # the layer ends (``read_at``'s contract): a segment's decoder may return
+            # the bytes before its damage as a short read and raise on the next, and
+            # the search must meet that raise to go on in the next segment. Other
+            # damage behind a short read reads as the layer's end, as before.
+            data = read_blocking(view, n)
+            if segments is None or not data or len(data) == n:
+                return data
+            out = bytearray(data)
+            while len(out) < n:
+                chunk = read_blocking(view, n - len(out))
+                if not chunk:
+                    break
+                out += chunk
+            return bytes(out)
+
         def read_at(offset: int, n: int) -> bytes:
             view = shared.view(offset, None)
             try:
-                return read_blocking(view, n)
+                return read_full(view, n)
             finally:
                 view.close()
 
@@ -2825,7 +2844,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 nonlocal at
                 if offset != at:
                     view.seek(offset - start)
-                data = read_blocking(view, n)
+                data = read_full(view, n)
                 at = offset + len(data)
                 return data
 
@@ -2848,7 +2867,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             format_name=self._format.display_name,
             # Only the outer codec's layer has segments; a layer the walk starts
             # with ``ForwardStream.decompress`` reads as without them.
-            segments=self._salvage_segments if shared is self._shared else None,
+            segments=segments,
         )
 
     def _layer_forward(self, walk: _Walk, layer: _Layer, *, seekable: bool) -> _Layer:

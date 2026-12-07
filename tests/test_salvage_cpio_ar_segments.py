@@ -348,3 +348,67 @@ def test_every_cpio_member_past_any_damaged_xz_block_is_listed() -> None:
             assert contents[name] == by_name[name], (index, name)
         for context in _found(contexts).values():
             assert context.offset == offsets[context.member_name], (index, context)
+
+
+@pytest.mark.parametrize(
+    ("container", "codec", "blocks", "block"),
+    [
+        ("cpio", "xz", (1,), 60_000),
+        ("ar", "xz", (3,), 60_000),
+        ("cpio", "bz2", (1, 3), None),
+        ("ar", "bz2", (1, 3), None),
+        ("cpio", "xz", (1, 4), 100_000),
+    ],
+)
+def test_a_short_read_before_the_damage_still_ends_the_segment(
+    container: str, codec: str, blocks: tuple[int, ...], block: int | None
+) -> None:
+    # A segment's decoder can hand back the good bytes before its damage as a short
+    # read and raise only on the next one. The search takes a short read as the
+    # layer's end only where the layer ends: past each damaged block the walk goes
+    # on to the archive's last member.
+    files = _files(400)
+    raw, _ = (_cpio if container == "cpio" else _ar)(files)
+    if codec == "xz":
+        assert block is not None
+        data, _ = _xz_damaged(raw, *blocks, block=block)
+        fmt = CPIO_XZ if container == "cpio" else AR_XZ
+    else:
+        data = _bz2_damaged(raw, *blocks)
+        fmt = CPIO_BZ2 if container == "cpio" else AR_BZ2
+    names, _, error, _ = _listing(data, fmt, salvage=True)
+    assert isinstance(error, CorruptionError)
+    assert names[-1].rsplit("/", 1)[-1] == "f399.txt", names[-3:]
+
+
+@pytest.mark.parametrize("codec", ["xz", "bz2"])
+@pytest.mark.parametrize("container", ["cpio", "ar"])
+def test_a_size_past_the_damage_ends_in_a_report_not_a_ratio_refusal(
+    container: str, codec: str
+) -> None:
+    # ``big.bin`` claims about 4 GB and its data runs into the damage. The skip past
+    # its data stops at the damage and leaves the stream at the claimed end; the
+    # walk's next read there meets the damage again, not a seek that counts the
+    # bytes it passes against the ratio limit. Salvage stays add-only: a report
+    # with the damage error, at least the default listing.
+    rng = random.Random(3)
+    files = [("head.bin", rng.randbytes(30_000)), ("big.bin", rng.randbytes(250_000))]
+    files += [(f"tail{i:02d}.bin", rng.randbytes(2_000 + i)) for i in range(20)]
+    raw, offsets = (_cpio if container == "cpio" else _ar)(files)
+    out = bytearray(raw)
+    at = offsets["big.bin"]
+    if container == "cpio":
+        out[at + 54 : at + 62] = b"F0000000"
+        fmt = CPIO_XZ if codec == "xz" else CPIO_BZ2
+    else:
+        out[at + 48 : at + 58] = b"4026531840"
+        fmt = AR_XZ if codec == "xz" else AR_BZ2
+    if codec == "xz":
+        data, _ = _xz_damaged(bytes(out), 2, block=80_000)
+    else:
+        data = _bz2_damaged(bytes(out), 1)
+    names, _, error, _ = _listing(data, fmt)
+    s_names, _, s_error, _ = _listing(data, fmt, salvage=True)
+    assert isinstance(error, CorruptionError)
+    assert isinstance(s_error, CorruptionError), s_error
+    assert s_names[: len(names)] == names
