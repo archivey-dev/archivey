@@ -1027,3 +1027,13 @@ def test_a_refused_status_does_not_stop_the_others(monkeypatch) -> None:
     done, errors = dash.post_statuses("o/r", rows, "https://x")
     assert len(calls) == 2
     assert len(done) == 1 and len(errors) == 1
+
+
+def test_a_marker_without_its_label_event_shows_an_unknown_age() -> None:
+    """Past the query's `LABEL_WINDOW` the label's event is out of sight: stale, and
+    its age unknown, not "0m"."""
+    row = dash.summarize(node(labels=("risk: standard", "working: fixes")), now=NOW)
+    assert [(w.role, w.minutes, w.stale) for w in row.working] == [
+        ("fixes", None, True)
+    ]
+    assert "fixes ? ⚠" in dash._line(row)

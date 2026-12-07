@@ -196,11 +196,17 @@ class Working:
     """Someone on the pull request now: a `working:` marker or a running workflow."""
 
     role: str
-    minutes: int
+    #: ``None`` when the label's event is past the query's `LABEL_WINDOW`.
+    minutes: int | None
     stale: bool
 
     def cell(self) -> str:
-        age = f"{self.minutes}m" if self.minutes < 60 else f"{self.minutes // 60}h"
+        if self.minutes is None:
+            age = "?"
+        elif self.minutes < 60:
+            age = f"{self.minutes}m"
+        else:
+            age = f"{self.minutes // 60}h"
         return f"{self.role} {age}{' ⚠' if self.stale else ''}"
 
 
@@ -225,8 +231,8 @@ def _working(pr: dict, running: list[tuple[str, str]], now: str) -> list[Working
     ]
     out = []
     for role, since in [*found, *running]:
-        minutes = _minutes(since, now) if since else 0
-        stale = not since or minutes >= 60 * WORKING_STALE_HOURS[role]
+        minutes = _minutes(since, now) if since else None
+        stale = minutes is None or minutes >= 60 * WORKING_STALE_HOURS[role]
         out.append(Working(role, minutes, stale))
     return out
 
@@ -696,8 +702,10 @@ def next_step(pr: dict, row: Row) -> str | None:
     `dev-docs/review-loop.md`: the Opus loop until it approves; for a deep pull request
     with no sweep or waiver label, the proof pass, its fixes approved, then a second
     model's cold read, its fixes approved and its recheck; then open threads, CI and
-    the merge. What waits on the maintainer, and a conflict, come first. ``None`` for a
-    draft or a pull request that never merges."""
+    the merge. What waits on the maintainer, and a conflict, come first; then a queued
+    or running round or proof pass (`review` or `proof` label, a `WORKING_RUNS` run),
+    and a `working:` marker that is not stale, which gives its role's step. ``None``
+    for a draft or a pull request that never merges."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     title = row.title.lower()
     if row.draft or "no-review" in labels or any(w in title for w in NEVER_MERGE):

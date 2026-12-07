@@ -369,15 +369,16 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | --- | --- |
 | `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds spent without approval, or a `merge: maintainer` pull request that is ready |
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
-| `next: opus` | an Opus round: `review` is on, or the implementer adds it (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
+| `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
 | `next: cold-review` | the first cold read: the implementer puts `cold-review: codex` or `cold-review: antigravity` on |
-| `next: codex`, `next: antigravity` | that model's read: its ready label is on, or Opus has approved the fixes for its recheck and the implementer puts the label on |
+| `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), its ready label is on, or Opus has approved the fixes for its recheck and the implementer puts the label on |
 | `next: ci` | CI, pending or red, on an approved head |
 | `next: merge` | an agent enables auto-merge, or the merge queue merges it |
 
 The checks run in that order, first match wins: the maintainer, a conflict, a queued
-round or pass, the Opus loop, then for a deep pull request without `second-model:
+or running round or pass, a `working:` marker that is not stale (its role's step), the
+Opus loop, then for a deep pull request without `second-model:
 sweep`, `swept` or `waived` the proof pass, its fixes and the second model, then open
 threads, CI and the merge. "Nothing pushed since" compares the head with the commit the
 review or pass read, so a push of half the fixes already shows `next: opus`.
