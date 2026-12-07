@@ -2670,6 +2670,36 @@ def test_damage_ending_the_walk_is_not_replaced_by_a_held_report(
         reader.members()
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_callers_stop_on_a_held_report_is_not_dropped_on_damage(
+    toys: ArchiveFormat, tmp_path: Path, streaming: bool
+) -> None:
+    """Proof pass P12: a caller's stop raised on a held report of a walk that
+    damage ended is the call's answer, with the damage as a note. Only a policy raise
+    gives way to the damage (the test above)."""
+
+    class Stop(archivey.CorruptionError):
+        pass
+
+    stop = Stop("caller stop")
+
+    def on_diagnostic(diagnostic: archivey.Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_TIMESTAMP_INVALID:
+            raise stop
+
+    fmt = _variant(_ReportsOnLate, ToysContainer.REPORTS_LATE)
+    path = _write(tmp_path, build_toys(_ENTRIES, end=False))
+    with (
+        open_archive(
+            path, format=fmt, on_diagnostic=on_diagnostic, streaming=streaming
+        ) as reader,
+        pytest.raises(Stop) as caught,
+    ):
+        reader.members_report()
+    assert caught.value is stop
+    assert any("damage" in note for note in getattr(stop, "__notes__", []))
+
+
 class _ReportingDecodedReader(_DecodedReader):
     """Reports on every member as it walks to it, under the name as stored."""
 

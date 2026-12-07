@@ -91,7 +91,7 @@ from archivey.internal.base_reader import (
     reject_start_offset,
 )
 from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
-from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
+from archivey.internal.caller_stop import CallerStop, as_raised_to_caller, combined
 from archivey.internal.config import KeyDerivationBudget, stream_config_from_archivey
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
@@ -829,22 +829,31 @@ class _PluginAdapter(BaseArchiveReader):
             for send in sends:
                 send(member_id)
 
-    def _send_unyielded_reports(self, *, may_raise: bool) -> None:
+    def _send_unyielded_reports(
+        self, *, may_raise: bool, damage: BaseException | None = None
+    ) -> None:
         """Send the reports held for members the walk never yielded, under the names
         the reader gave them and with no member id: archivey listed no such member.
 
         A report the caller's policy raises on raises only when ``may_raise`` (the
         walk ended normally). On a walk closed part-way, or ended by an error, the
         report is still recorded, but its raise is dropped: it would replace the
-        error, or be lost in a generator's close."""
+        error, or be lost in a generator's close. A caller's stop is the exception:
+        on a walk that ``damage`` ended it is raised, with the damage as a note
+        (``caller_stop``). Only a walk closed part-way drops it: the caller has
+        already stopped there."""
         with self._diagnostics_collector.deferring_raises() as first_held:
             while self._held_reports:
                 _key, sends = self._held_reports.popitem()
                 for send in sends:
                     send(None)
         held = first_held()
-        if may_raise and held is not None:
+        if held is None:
+            return
+        if may_raise:
             raise held
+        if isinstance(held, CallerStop) and damage is not None:
+            raise combined(held, damage, "the walk also ended on damage")
 
     def _name_member(self, member: ArchiveMember, index: int) -> None:
         """Give a listed member the name callers see, and send what was reported on
@@ -860,30 +869,37 @@ class _PluginAdapter(BaseArchiveReader):
     @override
     def _iter_members(self) -> Iterator[ArchiveMember]:
         ended = False
+        damage: BaseException | None = None
         try:
             yield from self._walk_members()
             ended = True
-        except StreamChecksumError:
+        except StreamChecksumError as e:
             # The codec reported its checksum failing (gzip, zlib, lzip, zstd, LZ4):
             # it stays the ceiling of the members it covers, which verify_all()
             # returns. An xz or bzip2 check failure reads as damage, handled below.
             self._spanning_check_ran("codec")
+            damage = e
             raise
-        except SpanningCheckError:
+        except SpanningCheckError as e:
             # A check the reader ran failed (``SpanningCheck.failed``), which records
             # the members it covers itself.
+            damage = e
             raise
         except ArchiveyError as e:
             # Damage ended the walk before the outer codec's end, so its checksum
             # cannot run. Damage does not lower ``verifiable``: the members only that
             # checksum covers are failures of verify_all() instead.
             self._note_spanning_unreachable("codec", self._listed, e)
+            damage = e
+            raise
+        except Exception as e:
+            damage = e
             raise
         finally:
             # Members held and never yielded stop counting with the walk that held
             # them, however it ends: at its end, on damage, or closed part-way.
             self._listing_tracker.release_held()
-            self._send_unyielded_reports(may_raise=ended)
+            self._send_unyielded_reports(may_raise=ended, damage=damage)
 
     def _walk_members(self) -> Iterator[ArchiveMember]:
         """The listing walk of the reader's shape (``_iter_members``)."""
