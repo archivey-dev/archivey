@@ -23,9 +23,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO, NoReturn
 
 from archivey.exceptions import (
+    ArchiveyError,
     CorruptionError,
     EncryptionError,
     ResourceLimitError,
+    ResourceUnavailableError,
     TruncatedError,
     raw_message_of,
 )
@@ -48,7 +50,9 @@ from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
     REJECTING_CODECS,
     PasswordConfirmPlan,
+    PasswordConfirmVerdict,
     plan_password_confirm,
+    run_password_confirm_plan,
 )
 from archivey.internal.streams.codecs import Codec
 from archivey.internal.streams.streamtools import DelegatingStream
@@ -210,12 +214,15 @@ class _ZipCipher:
 
 
 def _password_confirm_plans(
-    cipher: _ZipCipher, size: int
+    size: int, *, method: int, crc_anchor: int | None, is_aes: bool
 ) -> tuple[PasswordConfirmPlan, bool, PasswordConfirmPlan | None]:
-    """How ``ZipReader._open_encrypted_confirmed`` tests each password candidate.
+    """How each password candidate is tested, from a file
+    (``ZipReader._open_encrypted_confirmed``) and from a pipe
+    (``_PassData._judge_sized``).
 
     Returns ``(per_candidate, reads_to_hmac, full)`` for a member of plaintext
-    ``size``:
+    ``size`` whose plaintext uses ``method``, anchored on ``crc_anchor``
+    (:func:`_member_crc_anchor`), under WinZip AES when ``is_aes``:
 
     - ``per_candidate`` runs for every candidate. It reads at most the prefix budget
       when the member fits in it (the CRC-32 decides) or its codec rejects garbage
@@ -226,10 +233,10 @@ def _password_confirm_plans(
     - ``full`` is the walk to the member's end: its CRC, or for WinZip AES the HMAC.
       It runs for each candidate that passed ``per_candidate`` when several did,
       since only the end can tell them apart. ``None`` when ``per_candidate``
-      already confirms, or the end has nothing to check.
+      already confirms, or the end has nothing to check. A read from a pipe sees the
+      data once and never runs it.
     """
-    crc_anchor = cipher.crc_anchor
-    codec_rejects = cipher.method in _ZIP_REJECTING_METHODS
+    codec_rejects = method in _ZIP_REJECTING_METHODS
     # One substream, the member itself: its CRC is the anchor when the member fits
     # the prefix, and codec rejection decides a larger one.
     plan = plan_password_confirm(
@@ -243,7 +250,7 @@ def _password_confirm_plans(
     # walk wherever a CRC walk would be taken: the member fits the budget, or its
     # codec cannot reject a wrong key on its own.
     reads_to_hmac = (
-        cipher.is_aes
+        is_aes
         and not plan.confirms
         and (size <= PASSWORD_CONFIRM_PREFIX_BYTES or not codec_rejects)
     )
@@ -258,12 +265,112 @@ def _password_confirm_plans(
     if (
         not plan.confirms
         and size > PASSWORD_CONFIRM_PREFIX_BYTES
-        and (crc_anchor is not None or cipher.is_aes)
+        and (crc_anchor is not None or is_aes)
     ):
         full_plan = PasswordConfirmPlan(
             ((size, crc_anchor),), None, confirms=True, bounded=False
         )
     return plan, reads_to_hmac, full_plan
+
+
+def _judge_by_plan(
+    decoded: BinaryIO,
+    plan: PasswordConfirmPlan,
+    *,
+    to_hmac: bool,
+    input_exhausted: Callable[[], bool] | None = None,
+) -> PasswordConfirmVerdict:
+    """Run ``plan`` over a candidate's ``decoded`` data (:func:`_password_confirm_plans`).
+
+    ``to_hmac``: the plan reads a WinZip AES member to its end, and a confirmed plan
+    then reads once more, because the read that finds the end is the one that checks
+    the HMAC (a mismatch raises from it). Data past the declared size rejects the
+    candidate. ``input_exhausted`` is passed on (a pipe's kept bytes ran out).
+    """
+    verdict = run_password_confirm_plan(decoded, plan, input_exhausted=input_exhausted)
+    if to_hmac and verdict is PasswordConfirmVerdict.CONFIRMED and decoded.read(1):
+        return PasswordConfirmVerdict.REJECTED
+    return verdict
+
+
+def _try_candidate(
+    body: BinaryIO,
+    *,
+    decode: Callable[[BinaryIO], BinaryIO],
+    track: Callable[[BinaryIO], BinaryIO],
+    judge: Callable[[BinaryIO], PasswordConfirmVerdict],
+    failures: _CandidateFailures,
+    keyed_settings: bool,
+    is_aes: bool,
+    size: int | None,
+    payload_complete: Callable[[], bool],
+    ran_out: Callable[[], bool] | None = None,
+) -> PasswordConfirmVerdict:
+    """Judge one password candidate on its decrypt stage ``body``; never ``REJECTED``,
+    which raises the error that rejects the candidate instead.
+
+    The trial both readers run: from a file for each candidate
+    (``ZipReader._open_encrypted_confirmed``) and from a pipe on the data's kept first
+    bytes (``_PassData._probe``). ``decode`` opens the codec over ``body``; ``track``
+    wraps the result so a trial decode counts and draws like the caller's stream (the
+    measurement counter, the nest's and the listing's decoded caps); ``judge`` reads
+    it and gives the verdict.
+
+    A wrong key raises its ``EncryptionError`` from the stage, before ``body`` exists,
+    so nothing here mistakes a damaged header for garbage. Then:
+
+    - Codec settings a ZipCrypto key decrypted (``keyed_settings``) that trip a
+      decoder limit fail the candidate (:meth:`_CandidateFailures.limit_failed`). A
+      shortage (``ResourceUnavailableError``) is not what the settings asked for and
+      propagates.
+    - A WinZip AES candidate the plan rejects because its data ended before ``size``
+      (``None``: no declared size to hold it to) fails with that ``TruncatedError``
+      as its cause, the damage the one-password path reports.
+    - An error the key may have caused (:func:`_is_candidate_integrity_failure`)
+      fails the candidate; any other propagates. ``ran_out``: an error raised once
+      the input given ran out is not the key's doing, and leaves it ``INCONCLUSIVE``.
+
+    Closes what it opened over ``body``, not ``body`` itself.
+    """
+    probe: BinaryIO | None = None
+    decoded: BinaryIO | None = None
+    ended_early: TruncatedError | None = None
+    try:
+        try:
+            probe = decode(body)
+        except ResourceUnavailableError:
+            raise
+        except ResourceLimitError as exc:
+            if not keyed_settings:
+                raise
+            raise failures.limit_failed(exc) from exc
+        decoded = track(probe)
+        verdict = judge(decoded)
+        if verdict is PasswordConfirmVerdict.REJECTED and is_aes and size is not None:
+            # The plan rejects a short read without saying so. For WinZip AES that is
+            # the data ending before its declared size; say so.
+            got = probe.tell()
+            if got < size and not decoded.read(1):
+                ended_early = TruncatedError(
+                    f"Decompressed content ended after {got} of {size} expected bytes."
+                )
+    except EncryptionError:
+        raise
+    except ArchiveyError as exc:
+        if ran_out is not None and ran_out():
+            return PasswordConfirmVerdict.INCONCLUSIVE
+        if not _is_candidate_integrity_failure(exc, payload_complete=payload_complete):
+            raise
+        raise failures.failed(exc) from exc
+    finally:
+        # The trial's decoder, then the codec stream under it.
+        if decoded is not None:
+            decoded.close()
+        if probe is not None:
+            probe.close()
+    if verdict is PasswordConfirmVerdict.REJECTED:
+        raise failures.failed(ended_early)
+    return verdict
 
 
 class _UnconfirmedZipCryptoStream(DelegatingStream):

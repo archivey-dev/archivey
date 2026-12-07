@@ -199,8 +199,10 @@ from archivey.internal.backends.zip.passwords import (
     _CandidateFailures,
     _is_candidate_integrity_failure,
     _is_encrypted_entry,
+    _judge_by_plan,
     _member_crc_anchor,
     _password_confirm_plans,
+    _try_candidate,
     _unconfirmed_resource_limit,
     _UnconfirmedZipCryptoStream,
     _uses_strong_encryption,
@@ -247,7 +249,6 @@ from archivey.internal.password_confirm import (
     PasswordConfirmVerdict,
     attempt_with_confirm,
     first_crc_match,
-    run_password_confirm_plan,
 )
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.registry import register_reader
@@ -3893,67 +3894,38 @@ class ZipReader(BaseArchiveReader):
         # the fused verifier on the caller's stream checks it at EOF.
         size = loc.file_size
         stage = cipher.stage
-        plan, reads_to_hmac, full_plan = _password_confirm_plans(cipher, size)
+        plan, reads_to_hmac, full_plan = _password_confirm_plans(
+            size,
+            method=cipher.method,
+            crc_anchor=cipher.crc_anchor,
+            is_aes=cipher.is_aes,
+        )
         # A ZipCrypto candidate whose decrypted codec settings tripped a decoder
         # limit counts as failing (it may be a wrong key that passed the one-byte
         # check), and that limit is what is raised when no candidate succeeds.
         # WinZip AES keeps propagating the limit: its 16-bit pw_verify and the HMAC
         # make a garbage size from a wrong key negligible.
         failures = _CandidateFailures()
-        candidate_failed = failures.failed
 
         def run_plan(
             password: bytes, walk: PasswordConfirmPlan, walk_to_hmac: bool
         ) -> tuple[bytes, PasswordConfirmVerdict]:
             # A damaged local header, a short encryption header and a failed cheap
-            # check all raise from the stage, before anything below can mistake them
-            # for a wrong key's garbage.
-            body = stage(password)
-            probe: BinaryIO | None = None
-            decoded: BinaryIO | None = None
-            ended_early: TruncatedError | None = None
-            try:
-                try:
-                    probe = decode_body(body)
-                except ResourceUnavailableError:
-                    # A shortage, not what the decrypted settings asked for: it must
-                    # not become a candidate failure below.
-                    raise
-                except ResourceLimitError as exc:
-                    if not cipher.keyed_settings:
-                        raise
-                    raise failures.limit_failed(exc) from exc
-                # A trial decode counts and draws like the caller's stream: the
-                # measurement counter, the nest's and the listing's decoded caps.
-                decoded = self._track_decompressed(probe)
-                verdict = run_password_confirm_plan(decoded, walk)
-                if verdict is not PasswordConfirmVerdict.REJECTED and walk_to_hmac:
-                    # The read that finds the end is the one that checks the HMAC.
-                    if decoded.read(1):
-                        verdict = PasswordConfirmVerdict.REJECTED
-                elif verdict is PasswordConfirmVerdict.REJECTED and cipher.is_aes:
-                    # The plan rejects a short read without saying so. For WinZip AES
-                    # that is the data ending before its declared size, the damage the
-                    # one-password path reports as TruncatedError; say so here too.
-                    got = probe.tell()
-                    if got < size and not decoded.read(1):
-                        ended_early = TruncatedError(
-                            f"Decompressed content ended after {got} of {size} "
-                            f"expected bytes."
-                        )
-            except ArchiveyError as exc:
-                if not _is_candidate_integrity_failure(
-                    exc, payload_complete=payload_complete
-                ):
-                    raise
-                raise candidate_failed(exc) from exc
-            finally:
-                if decoded is not None:
-                    decoded.close()
-                if probe is not None:
-                    probe.close()
-            if verdict is PasswordConfirmVerdict.REJECTED:
-                raise candidate_failed(ended_early)
+            # check all raise from the stage, before the trial can mistake them for
+            # a wrong key's garbage.
+            verdict = _try_candidate(
+                stage(password),
+                decode=decode_body,
+                track=self._track_decompressed,
+                judge=lambda decoded: _judge_by_plan(
+                    decoded, walk, to_hmac=walk_to_hmac
+                ),
+                failures=failures,
+                keyed_settings=cipher.keyed_settings,
+                is_aes=cipher.is_aes,
+                size=size,
+                payload_complete=payload_complete,
+            )
             return password, verdict
 
         def per_candidate_check(
