@@ -3307,9 +3307,8 @@ class BaseArchiveReader(ArchiveReader):
         """The latest member listed before ``member`` under its name, or under its
         name with or without a final ``/``, when the two are not both directories and
         each is current or superseded by a later same-name member
-        (``_superseded_by_name``) (``MEMBER_NAME_DUPLICATE``). ``None`` otherwise, the
-        common
-        case.
+        (``_superseded_by_name``) (``MEMBER_NAME_DUPLICATE``). ``None`` otherwise,
+        the common case.
 
         A backend's superseded versions (a RAR file version, an older ISO 9660
         version) are not current and take no part, as in
