@@ -597,6 +597,28 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
 | the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
 
+### Requirement: A codec that wraps xz decodes it with archivey's xz decoder
+
+`CodecCall.core_decompressor(StreamFormat.XZ)` SHALL return a decompressor for one xz
+stream: bytes after its end in `unused_data`, a dictionary over the call's
+`max_decoder_memory` refused with `ResourceLimitError` before liblzma allocates it, the
+dictionary the first block declares noted to the caller's resource usage, the decoder
+run in a decoder child under `ProcessIsolation.NATIVE_DECODERS`, and liblzma's errors
+raised as `ArchiveyError` subclasses. archivey SHALL give back its decoder child when the
+member stream closes, as for `CodecCall.speedup`. Any other stream format SHALL raise
+`ArchiveyUsageError`. A call built by hand SHALL decode with default isolation and no
+usage record.
+
+#### Scenario: a core xz decoder inside a codec
+
+| Case | Expected |
+| --- | --- |
+| a hand-built call, one xz stream then `b"tail"` | the stream's bytes; `eof`; `unused_data == b"tail"` |
+| bytes that are not xz | `CorruptionError`, no `LZMAError` |
+| `max_decoder_memory=8 MiB`, a 64 MiB dictionary | `ResourceLimitError` naming the cap |
+| `StreamFormat.GZIP` | `ArchiveyUsageError` |
+| a pbzx stream under `NATIVE_DECODERS`, closed part-way | each chunk's child is given back at close |
+
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 
 `ReaderContext.speedup(name)` and `CodecCall.speedup(name)` SHALL return the named fast

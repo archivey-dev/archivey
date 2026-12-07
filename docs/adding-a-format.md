@@ -1180,6 +1180,14 @@ archivey raises `TruncatedError`.
   `restart_points` (see [Seeking to a block](#seeking-to-a-block)). `None` at the start
   of a stream.
 
+A format that wraps xz streams in a framing of its own, as Apple's pbzx does, gets
+archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decoder per
+xz stream. It refuses a dictionary over `limits.max_decoder_memory` before allocating
+it, runs in a decoder child when the caller's process isolation asks for one, and raises
+archivey's own exceptions, so `translate_exception` need not know liblzma. Bytes fed
+after the end of its stream are in its `unused_data`. archivey gives back its decoder
+child when the stream closes. No other stream format is served yet.
+
 ```python
 import lzham  # a stand-in for the library that decodes the format
 

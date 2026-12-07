@@ -57,6 +57,7 @@ from archivey.internal.diagnostics_collector import (
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
 from archivey.internal.streams.child_process import mark_no_verdict
+from archivey.internal.streams.codecs.declared_memory import noting
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.decompressor_stream import (
     TRAILING_DATA_CANDIDATES,
@@ -685,6 +686,61 @@ def lzma_error_to_archivey(
             f"archive is trusted."
         )
     return CorruptionError(f"{context}: {exc}")
+
+
+class XzStreamDecompressor:
+    """One xz stream for a codec that wraps xz (pbzx's chunks), as
+    :meth:`archivey.formats.CodecCall.core_decompressor` gives it: liblzma under
+    ``max_decoder_memory`` (:func:`new_capped_decompressor`), noting the dictionary
+    the first block declares, with liblzma's errors raised as archivey's own.
+    :meth:`close` gives back a decoder child it holds."""
+
+    __slots__ = ("__weakref__", "_inner", "_limits")
+
+    def __init__(
+        self,
+        limits: DecoderLimits,
+        natives: Natives,
+        usage: ResourceUsageRecorder | None,
+    ) -> None:
+        self._limits = limits
+        self._inner = noting(
+            new_capped_decompressor(limits, natives=natives),
+            usage,
+            header_size=STREAM_HEADER_SIZE + BLOCK_HEADER_MAX,
+            declared=_stream_dictionary,
+            what="an xz stream's LZMA2 dictionary",
+        )
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        try:
+            return self._inner.decompress(data, max_length)
+        except lzma.LZMAError as exc:
+            raise lzma_error_to_archivey(
+                exc, "Error reading xz stream", self._limits
+            ) from exc
+
+    @property
+    def eof(self) -> bool:
+        return self._inner.eof
+
+    @property
+    def unused_data(self) -> bytes:
+        return self._inner.unused_data
+
+    @property
+    def needs_input(self) -> bool:
+        return self._inner.needs_input
+
+    def close(self) -> None:
+        release_decoder(self._inner)
+
+
+def _stream_dictionary(head: bytes) -> int | None:
+    """The LZMA2 dictionary the first block header of the xz stream ``head`` starts
+    declares, or ``None`` when ``head`` does not hold that header whole yet, or it
+    declares none."""
+    return first_block_dictionary(head[STREAM_HEADER_SIZE:])[1]
 
 
 def _report_unverifiable_check(

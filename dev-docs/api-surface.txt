@@ -1311,6 +1311,7 @@ field archivey.formats.CodecCall.probe_bound: int | None = None
 field archivey.formats.CodecCall.properties: bytes | None = None
 field archivey.formats.CodecCall.restart: BlockStart | None = None
 field archivey.formats.CodecCall.size: int | None = None
+method archivey.formats.CodecCall.core_decompressor(self, stream_format: StreamFormat) -> Decompressor
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
 attribute archivey.formats.CodecHandler.checks_content = False

@@ -26,7 +26,7 @@ import functools
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
 from archivey.internal.kernels._select import (
     caused_by_panic,
@@ -46,6 +46,9 @@ from archivey.speedups import (
     SpeedupName,
 )
 from archivey.types import OptionalLibrary
+
+if TYPE_CHECKING:
+    from archivey.internal.resource_usage import ResourceUsageRecorder
 
 __all__ = [
     "AppleLz",
@@ -411,23 +414,33 @@ class KernelLease:
 
 
 class CallSpeedups:
-    """What :meth:`archivey.formats.CodecCall.speedup` needs for one
-    ``decompressor(call)``: the caller's excluded libraries and isolation, and the
-    lease of what it hands out. archivey passes it to the call it builds as the
+    """What :meth:`archivey.formats.CodecCall.speedup` and
+    :meth:`~archivey.formats.CodecCall.core_decompressor` need for one
+    ``decompressor(call)``: the caller's excluded libraries and isolation, the usage
+    record core's decoders note what they declare to, and the lease of what it hands
+    out. archivey passes it to the call it builds as the
     init-only argument ``CodecCall._speedups``, which ``__post_init__`` keeps on the
     instance, so a ``dataclasses.replace`` copy keeps the caller's policy and lease;
     :meth:`__reduce__` keeps the record picklable."""
 
-    __slots__ = ("excluded", "isolated", "lease")
+    __slots__ = ("excluded", "isolated", "lease", "usage")
 
-    def __init__(self, excluded: frozenset[OptionalLibrary], *, isolated: bool) -> None:
+    def __init__(
+        self,
+        excluded: frozenset[OptionalLibrary],
+        *,
+        isolated: bool,
+        usage: ResourceUsageRecorder | None = None,
+    ) -> None:
         self.excluded = excluded
         self.isolated = isolated
+        self.usage = usage
         self.lease = KernelLease()
 
     @override
     def __reduce__(self) -> tuple[Any, ...]:
-        # A copy asks with the same policy and owns what it hands out itself.
+        # A copy asks with the same policy and owns what it hands out itself. It
+        # notes to no reader's usage record: the record is the stream's, not a value.
         return (_call_speedups, (self.excluded, self.isolated))
 
 

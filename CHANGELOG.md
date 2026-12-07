@@ -20,6 +20,9 @@ line. How to write the entry: see
   `block_starts()`, `BlockStart` and `CodecCall.restart`, in `archivey.formats`.
   `CodecHandler.holds_back_errors` says the decoder returns its good bytes before it
   raises. See [Adding a format](docs/adding-a-format.md#seeking-to-a-block).
+- A plugin codec that wraps xz, as Apple's pbzx does, gets archivey's own xz decoder
+  from `CodecCall.core_decompressor(StreamFormat.XZ)`, under the caller's decoder
+  limits and process isolation.
 - `ArchiveyConfig(salvage=SalvageLimits())` opts into salvage mode, capped by the
   `SalvageLimits` given. TAR, CPIO, ar (a `.deb` package's outer layer
   too) and RAR search past damage for the next header and list what they find, flagged
