@@ -401,13 +401,22 @@ as it's recorded, the same record the summaries keep. An exception it raises sto
 and reaches your code. An archive opened from a member with `parent=` reports to the same
 function unless you pass it one of its own.
 
-Two codes are logged at INFO rather than as a warning, because they report how your code reads
-an archive, not a problem with the archive: `STREAM_REWIND_REDECOMPRESSES` (seeking back in a
-compressed stream) and `SOLID_OPEN_REDECOMPRESSES` (opening members of a solid 7z or RAR archive
-out of order, so the same data is decompressed again). `logging.basicConfig()` and the `archivey`
-command without `-v` show only warnings, so they print nothing there. They are still counted in
-`reader.diagnostics`, passed to `on_diagnostic`, and raised by a policy that names them. To see
-their log lines, set the `archivey` logger to INFO.
+Six codes are logged at INFO rather than as a warning, because they don't report a problem with
+the archive:
+
+- `STREAM_REWIND_REDECOMPRESSES` and `SOLID_OPEN_REDECOMPRESSES` report how your code reads the
+  archive: seeking back in a compressed stream, or opening members of a solid 7z or RAR archive out
+  of order, so the same data is decompressed again.
+- `MEMBER_NAME_DUPLICATE` and `MEMBER_READERS_DISAGREE` report shapes that ordinary archives have
+  and that other tools read differently, such as two members with one name. They matter when you
+  compare archivey with another reader.
+- `SOURCE_CHANGE_UNDETECTABLE` is recorded each time you open a remote archive whose store can't
+  pin a version.
+- `SALVAGE_UNAVAILABLE` says how archivey took your salvage request, not what the archive holds.
+
+`logging.basicConfig()` and the `archivey` command without `-v` show only warnings, so these print
+nothing there. They are still counted in `reader.diagnostics`, passed to `on_diagnostic`, and
+raised by a policy that names them. To see their log lines, set the `archivey` logger to INFO.
 
 ## Raising or quieting a diagnostic
 
