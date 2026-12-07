@@ -741,16 +741,20 @@ def test_the_guides_lzw_adapter_decodes_as_the_twin_does_with_a_real_speedup(
             stream.read()
 
 
-def test_a_readers_first_speedup_calls_share_one_lease(
+def test_first_speedup_objects_made_at_once_are_all_given_back(
     monkeypatch: pytest.MonkeyPatch, fake_lzw: None, tmp_path: Path
 ) -> None:
     import threading
+    import types
+    import weakref
 
-    # Two threads that ask at once both see no lease yet if it is made on first use;
-    # the barrier holds each in the lease's constructor until the other arrives.
+    # The lease makes its set of tracked objects at the first object. Two threads that
+    # make their first objects at once both see no set yet unless that step is locked;
+    # the barrier holds each in the set's constructor until the other arrives, so an
+    # unlocked lease makes two sets and forgets what the lost one tracked.
     barrier = threading.Barrier(2, timeout=1)
 
-    class Racing(kernels.KernelLease):
+    class Racing(weakref.WeakSet[Any]):
         def __init__(self) -> None:
             super().__init__()
             try:
@@ -758,7 +762,7 @@ def test_a_readers_first_speedup_calls_share_one_lease(
             except threading.BrokenBarrierError:
                 pass
 
-    monkeypatch.setattr(kernels, "KernelLease", Racing)
+    monkeypatch.setattr(kernels, "weakref", types.SimpleNamespace(WeakSet=Racing))
 
     class Reader(ToyReader):
         def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
