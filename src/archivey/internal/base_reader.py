@@ -5022,7 +5022,11 @@ class BaseArchiveReader(ArchiveReader):
                 next(gen)
             except StopIteration:
                 break
-            except CorruptionError:
+            except CorruptionError as exc:
+                if from_source_callback(exc):
+                    # The caller's own stop (a diagnostic's delivery raised it), not
+                    # damage that ends the listing.
+                    raise
                 assert self._materialized is not None
                 break
         published = self._published_within_limits()
@@ -5561,7 +5565,11 @@ class BaseArchiveReader(ArchiveReader):
                     ]
                     failures.extend(earlier.values())
                     break
-                except CorruptionError:
+                except CorruptionError as e:
+                    if from_source_callback(e):
+                        # The caller's own stop (a diagnostic's delivery raised it),
+                        # not damage that stops the listing.
+                        raise
                     # Damage that stops the listing: members_report().error holds it.
                     break
                 if stream is None:

@@ -1515,3 +1515,141 @@ def test_a_scope_entered_twice_counts_an_emit_once() -> None:
         assert summary.counts == {DiagnosticCode.EMPTY_ARCHIVE: 1}
         assert len(summary.retained) == 1
         assert summary.dropped_count == 0
+
+
+def _stop_on(code, stop):
+    """An ``on_diagnostic`` callback and a log handler that raise ``stop`` on ``code``."""
+    import logging
+
+    def on_diagnostic(diagnostic):
+        if diagnostic.code is code:
+            raise stop
+
+    class StopHandler(logging.Handler):
+        def emit(self, record):
+            if getattr(record, "diagnostic_code", None) is code:
+                raise stop
+
+    return on_diagnostic, StopHandler()
+
+
+@pytest.mark.parametrize("operation", ["extract", "verify", "read"])
+@pytest.mark.parametrize("delivery", ["callback", "logger"])
+def test_an_error_out_of_a_diagnostic_delivery_stops_the_call_unchanged(
+    tmp_path, operation: str, delivery: str
+) -> None:
+    """S79-C15: an ``ArchiveyError`` that ``on_diagnostic`` or a log handler raises
+    while a member's data is decoded stops the call as itself: not one member's
+    failure in a report, and with no archive context stamped on it."""
+    import gzip
+    import io
+    import logging
+    import random
+
+    from archivey import CorruptionError, open_archive
+    from archivey.diagnostics import DiagnosticCode
+
+    payload = gzip.compress(random.Random(8).randbytes(100_000)) + b"trailer"
+    stop = CorruptionError("caller stop")
+    on_diagnostic, handler = _stop_on(DiagnosticCode.ARCHIVE_TRAILING_DATA, stop)
+    logger = logging.getLogger("archivey")
+    if delivery == "logger":
+        logger.addHandler(handler)
+    try:
+        with open_archive(
+            io.BytesIO(payload),
+            on_diagnostic=on_diagnostic if delivery == "callback" else None,
+        ) as reader:
+            with pytest.raises(CorruptionError) as caught:
+                if operation == "extract":
+                    reader.extract_all(tmp_path / "out", on_problem="continue")
+                elif operation == "verify":
+                    reader.verify_all()
+                else:
+                    reader.read(reader.members()[0])
+            assert caught.value is stop
+            assert stop.member_name is None
+            assert stop.source_format is None
+    finally:
+        logger.removeHandler(handler)
+
+
+def _duplicate_name_zip() -> bytes:
+    import warnings
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("notes.txt", b"one")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            archive.writestr("notes.txt", b"two")
+    return data.getvalue()
+
+
+def _duplicate_name_tar() -> bytes:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for body in (b"one", b"two"):
+            info = tarfile.TarInfo("notes.txt")
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    return data.getvalue()
+
+
+_LISTING_STOP_ARCHIVES = {
+    "zip": _duplicate_name_zip,
+    "tar": _duplicate_name_tar,
+    "tar.gz": lambda: gzip.compress(_duplicate_name_tar()),
+}
+
+_LISTING_STOP_OPERATIONS = {
+    "verify_all": lambda reader, out: reader.verify_all(),
+    "members_report": lambda reader, out: reader.members_report(),
+    "extract_all": lambda reader, out: reader.extract_all(out, on_problem="continue"),
+    "stream_members": lambda reader, out: [
+        stream.read() for _, stream in reader.stream_members() if stream is not None
+    ],
+}
+
+
+@pytest.mark.parametrize("operation", sorted(_LISTING_STOP_OPERATIONS))
+@pytest.mark.parametrize(
+    "mode", ["random-access", "streaming", "pipe"], ids=lambda mode: mode
+)
+@pytest.mark.parametrize("kind", sorted(_LISTING_STOP_ARCHIVES))
+@pytest.mark.parametrize("delivery", ["callback", "logger"])
+def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
+    tmp_path, kind: str, mode: str, operation: str, delivery: str
+) -> None:
+    """S79-C15: an ``ArchiveyError`` raised by the delivery of a diagnostic the listing
+    records (a duplicate name) stops every whole-archive call as itself, in every
+    mode: not damage that ends the listing (``verify_all()`` once returned
+    ``ok=True``, a streaming ``members_report()`` failed an assertion) and with no
+    archive context stamped on it."""
+    from archivey import CorruptionError, open_archive
+    from archivey.diagnostics import DiagnosticCode
+
+    stop = CorruptionError("caller stop")
+    on_diagnostic, handler = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE, stop)
+    logger = logging.getLogger("archivey")
+    level = logger.level
+    if delivery == "logger":
+        # A duplicate name logs at INFO.
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+    try:
+        with (
+            pytest.raises(CorruptionError) as caught,
+            open_archive(
+                io.BytesIO(_LISTING_STOP_ARCHIVES[kind]()),
+                streaming=mode != "random-access",
+                pipe=mode == "pipe",
+                on_diagnostic=on_diagnostic if delivery == "callback" else None,
+            ) as reader,
+        ):
+            _LISTING_STOP_OPERATIONS[operation](reader, tmp_path / "out")
+        assert caught.value is stop
+        assert stop.member_name is None
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)

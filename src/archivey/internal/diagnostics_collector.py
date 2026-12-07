@@ -48,6 +48,7 @@ from archivey.diagnostics import (
 from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal import logs
 from archivey.internal.callback_scope import user_callback
+from archivey.internal.streams.callers_source import mark_diagnostic_delivery
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
@@ -849,7 +850,8 @@ class DiagnosticCollector:
         """Log ``diagnostic`` and pass it to ``on_diagnostic``. True when an error
         was held.
 
-        An ``Exception`` out of a log handler or the callback is held for an open
+        An ``Exception`` out of a log handler or the callback is marked as the caller's
+        own (``mark_diagnostic_delivery``), then held for an open
         :meth:`deferring_raises` block, or raised. After a log handler's error the
         callback is not called, as when that error propagates.
         """
@@ -872,6 +874,8 @@ class DiagnosticCollector:
                 with user_callback():
                     self._on_diagnostic(diagnostic)
         except Exception as exc:
+            # The caller's own stop, wherever it surfaces (S79-C15).
+            mark_diagnostic_delivery(exc)
             if not self._hold(thread_id, exc):
                 raise
             return True
