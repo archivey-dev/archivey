@@ -2172,7 +2172,9 @@ class DiagnosticSummary:
     ``ArchiveyConfig.max_retained_diagnostic_references`` budget."""
 
     dropped_count: int = 0
-    """How many of ``total_count`` are not in ``retained``."""
+    """How many of ``total_count`` are not in ``retained``: ``total_count`` less the
+    length of ``retained``. Left out (or 0), the constructor works it out; another
+    value that disagrees is refused."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "counts", _freeze_mapping(self.counts))
@@ -2184,6 +2186,16 @@ class DiagnosticSummary:
                 f"DiagnosticSummary counts add up to {counted}, not total_count="
                 f"{self.total_count}. A summary pickled before 0.6.0 that counted two "
                 "codes 0.6.0 merged cannot be restored."
+            )
+        dropped = self.total_count - len(self.retained)
+        if self.dropped_count == 0:
+            object.__setattr__(self, "dropped_count", dropped)
+        elif self.dropped_count != dropped:
+            raise _UsageValueError(
+                f"DiagnosticSummary dropped_count={self.dropped_count} does not match "
+                f"total_count={self.total_count} less the {len(self.retained)} "
+                "retained diagnostics. Leave dropped_count out: the summary works it "
+                "out."
             )
 
     @override
@@ -2253,7 +2265,15 @@ class DiagnosticPolicy:
     """Codes that are counted but not kept, logged or passed to ``on_diagnostic``."""
 
     raise_on: frozenset[DiagnosticCode]
-    """Codes that raise :class:`~archivey.exceptions.DiagnosticRaisedError` once recorded."""
+    """Codes whose occurrences stop the call that found them.
+
+    Each occurrence raises :class:`~archivey.exceptions.DiagnosticRaisedError`, also
+    one past the first of a code recorded once per stream or per reader (a repeated
+    rewind or solid open still raises). An occurrence that comes with a read error
+    raises that typed error instead: ``EXTENSION_FORMAT_UNCONFIRMED`` and
+    ``PROBE_FORMAT_UNCONFIRMED`` after a failed read (with
+    ``format_unconfirmed=True``), and ``ARCHIVE_EOF_MARKER_MISSING`` for a TAR whose
+    first zero block is followed by other bytes (a ``CorruptionError``)."""
 
     # A hand-written __init__ (the decorator has init=False) so the parameters can
     # describe what a caller passes while the fields describe what every reader gets

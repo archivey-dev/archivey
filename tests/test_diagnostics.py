@@ -1515,3 +1515,42 @@ def test_a_scope_entered_twice_counts_an_emit_once() -> None:
         assert summary.counts == {DiagnosticCode.EMPTY_ARCHIVE: 1}
         assert len(summary.retained) == 1
         assert summary.dropped_count == 0
+
+
+def test_a_summary_derives_how_many_occurrences_it_does_not_retain() -> None:
+    """S79-C12: a summary built without ``dropped_count`` counts the occurrences
+    ``retained`` does not hold, and refuses a count that disagrees."""
+    summary = DiagnosticSummary(total_count=1, counts={DiagnosticCode.EMPTY_ARCHIVE: 1})
+    assert summary.dropped_count == 1
+    assert DiagnosticSummary.empty().dropped_count == 0
+    with pytest.raises(ValueError, match="dropped_count"):
+        DiagnosticSummary(
+            total_count=1, counts={DiagnosticCode.EMPTY_ARCHIVE: 1}, dropped_count=2
+        )
+
+
+def test_the_errors_page_names_every_code_logged_at_info() -> None:
+    """S79-C13: the guide's list of codes logged at INFO is the collector's."""
+    from archivey.diagnostics import _INFO_LOG_CODES
+
+    page = (
+        Path(__file__).parent.parent / "docs" / "errors-and-diagnostics.md"
+    ).read_text(encoding="utf-8")
+    start = page.index("are logged at INFO rather than as a warning")
+    section = page[start : page.index("To see their log lines", start)]
+    named = {code for code in DiagnosticCode if f"`{code.name}`" in section}
+    assert named == set(_INFO_LOG_CODES)
+
+
+def test_set_message_rewrites_the_three_message_fields_together() -> None:
+    """S79-C11: one helper rewrites ``raw_message``, ``message`` and ``args[0]``,
+    escaping as the constructor does and keeping any later ``args``."""
+    from archivey import CorruptionError
+    from archivey.exceptions import _set_message
+
+    error = CorruptionError("old")
+    error.args = (*error.args, "tail")
+    _set_message(error, "new\x1b[31m")
+    assert error.raw_message == "new\x1b[31m"
+    assert error.message == CorruptionError("new\x1b[31m").message
+    assert error.args == (error.message, "tail")
