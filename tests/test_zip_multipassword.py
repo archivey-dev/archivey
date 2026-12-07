@@ -1369,13 +1369,31 @@ def test_a_limit_failed_candidate_stays_failed_once_the_kept_bytes_ran_out() -> 
     assert len(failures.limits) == 1
 
 
+class _PanicException(BaseException):
+    """Stands in for PyO3's ``pyo3_runtime.PanicException``."""
+
+
+_PanicException.__name__ = "PanicException"
+_PanicException.__module__ = "pyo3_runtime"
+
+
+def _kernel_panic_corruption() -> CorruptionError:
+    """A ``CorruptionError`` with a speedups kernel panic as its cause: a kernel bug,
+    never damage, so the ``ran_out`` rule must not make it ``INCONCLUSIVE``."""
+    error = CorruptionError("the ZipCrypto kernel panicked")
+    error.__cause__ = _PanicException("index out of bounds")
+    assert kernels.caused_by_panic(error)
+    return error
+
+
 @pytest.mark.parametrize(
     "error",
     [
         ResourceLimitError("decoded past max_nest_decoded_bytes"),
         UnsupportedFeatureError("an unsupported feature in the decoded data"),
+        _kernel_panic_corruption(),
     ],
-    ids=["limit", "unsupported"],
+    ids=["limit", "unsupported", "kernel-panic"],
 )
 def test_an_error_no_wrong_key_causes_propagates_once_the_kept_bytes_ran_out(
     error: ArchiveyError,
