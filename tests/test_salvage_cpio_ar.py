@@ -1,5 +1,6 @@
 """``ArchiveyConfig(salvage=...)`` on CPIO, ar and a ``.deb``'s ar level: the header
-search past damage (openspec/changes/salvage-mode, design decisions 7 and 8).
+search past damage (openspec/changes/archive/2026-12-06-salvage-mode, design decisions 7
+and 8).
 
 Every damaged copy is built here from crafted bytes (GNU ``ar`` too, when installed).
 The add-only rule holds for each: the default listing is a prefix of the salvage

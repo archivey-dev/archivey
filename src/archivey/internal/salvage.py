@@ -74,7 +74,7 @@ class SalvageRequest:
     whether the reader reads again what an earlier reader of the same archive
     reported. ``lost_start`` is set when the format came from ``format=`` or the
     source name's extension, not from the archive's own bytes (decision 9 of
-    ``openspec/changes/salvage-mode/design.md``).
+    ``openspec/changes/archive/2026-12-06-salvage-mode/design.md``).
     ``repeat`` marks an inner archive built again by a walk started over to reach
     member data: a repeat reader salvages as the first one did, and records none of
     the salvage codes, since the first one recorded them."""
@@ -212,14 +212,15 @@ class SalvageState:
     """One reader's salvage mode: whether it salvages, its limits, the search budget,
     each layer's search position and the ``ARCHIVE_REGION_SKIPPED`` records.
 
-    ``requested`` is whether the reader was asked to salvage; ``enabled``
-    is whether it salvages, which also needs its backend to have a salvage search.
-    A reader asks ``enabled`` before it searches, and reads ``limits`` for the caps.
-    ``lost_start`` says the format came from ``format=`` or the name's extension, so
-    the archive's first header may be lost (decision 9 of
-    ``openspec/changes/salvage-mode/design.md``), for a format whose search depends
-    on it: a RAR reader whose first header does not parse searches for one from the
-    start (CPIO's and ar's search will read it too, in a later PR; TAR does not).
+    ``requested`` is whether the reader was asked to salvage; ``enabled`` is whether it
+    salvages, which also needs its backend to have a salvage search. A reader asks
+    ``enabled`` before it searches, and reads ``limits`` for the caps. ``lost_start``
+    says the format came from ``format=`` or the name's extension, so the archive's
+    first header may be lost (decision 9 of
+    ``openspec/changes/archive/2026-12-06-salvage-mode/design.md``), for a format whose
+    search depends on it: a RAR reader whose first header does not parse, and a CPIO or
+    ar reader with no magic at offset 0, searches for one from the start (TAR's search
+    does not depend on it).
 
     A format calls :func:`search_forward` with this state, and :meth:`finish` when its
     walk ends, which records the ``report_limit`` record if any range went
@@ -1236,7 +1237,8 @@ def walk_salvage(context: ReaderContext, stream: ForwardStream) -> WalkSalvage |
 
     It is the one place a reader reaches the context's salvage hook, so that readers
     bound for a plugin package read no private attribute of ``ReaderContext``. Plugins
-    get salvage later through a hook of their own (openspec/changes/salvage-mode,
+    get salvage later through a hook of their own
+    (openspec/changes/archive/2026-12-06-salvage-mode,
     design decision 4)."""
     search = context._salvage
     return search(stream) if search is not None else None
