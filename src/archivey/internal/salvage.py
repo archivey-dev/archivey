@@ -38,12 +38,11 @@ from archivey.diagnostics import (
     SalvageScanContext,
     SalvageUnavailableContext,
 )
-from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.exceptions import ArchiveyError, CorruptionError, _set_message
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.logs import backends as logger
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
-from archivey.terminal import escape_control_chars
 
 if TYPE_CHECKING:
     from archivey.config import SalvageLimits
@@ -971,9 +970,7 @@ def noting_search_limit(state: SalvageState, error: ArchiveyError) -> ArchiveyEr
         f"{error.raw_message}; salvage stopped there: SalvageLimits.max_search_bytes "
         f"({state.limits.max_search_bytes}) stopped the search"
     )
-    noted.raw_message = raw
-    noted.message = escape_control_chars(raw)
-    noted.args = (noted.message, *error.args[1:])
+    _set_message(noted, raw)
     return noted
 
 

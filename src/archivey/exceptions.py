@@ -42,6 +42,17 @@ if TYPE_CHECKING:
     from archivey.types import ArchiveFormat, MemberType, MissingComponent
 
 
+def _set_message(exc: ArchiveyError | ArchiveyUsageError, raw: str) -> None:
+    """Give ``exc`` the message ``raw``: ``raw_message``, its escaped form in
+    ``message`` and ``args[0]``, and any later ``args`` kept, as the constructors set
+    them. For code that rewrites an error's message (mutating ``exc`` or a copy of it
+    is the caller's choice)."""
+    escaped = escape_control_chars(raw)
+    exc.raw_message = raw
+    exc.message = escaped
+    exc.args = (escaped, *exc.args[1:])
+
+
 def _restore_exception(
     cls: type[BaseException],
     args: tuple[object, ...],

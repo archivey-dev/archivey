@@ -659,13 +659,9 @@ class DiagnosticCollector:
         # Only the raise this emit makes is part of what a replay repeats; one out of
         # the logger or the callback, a KeyboardInterrupt included, is not. It is
         # recorded however delivery ends, so a retried walk still stops here.
-        raised: BaseException | None = None
-        if escalate_as is not None:
-            msg = escalate_message if escalate_message is not None else message
-            kwargs = escalate_kwargs if escalate_kwargs is not None else {}
-            raised = escalate_as(msg, **kwargs)
-        elif raising:
-            raised = DiagnosticRaisedError(message, diagnostic=diagnostic)
+        raised = _escalation(
+            diagnostic, message, raising, escalate_as, escalate_message, escalate_kwargs
+        )
 
         try:
             if not ignored:
@@ -713,12 +709,9 @@ class DiagnosticCollector:
         )
         if checkpoint is not None:
             checkpoint()
-        raised: BaseException | None = None
-        if escalate_as is not None:
-            msg = escalate_message if escalate_message is not None else message
-            raised = escalate_as(msg, **(escalate_kwargs or {}))
-        elif raising:
-            raised = DiagnosticRaisedError(message, diagnostic=diagnostic)
+        raised = _escalation(
+            diagnostic, message, raising, escalate_as, escalate_message, escalate_kwargs
+        )
         if raised is not None and not self._hold(threading.get_ident(), raised):
             raise raised
         return diagnostic
@@ -919,17 +912,41 @@ class DiagnosticCollector:
         # As in ``emit``: inside ``member_ids_from`` the raise names the member as the
         # outer listing numbers it.
         context = self._shift_member_id(context)
-        raised = DiagnosticRaisedError(
-            message,
-            diagnostic=Diagnostic(
+        raised = _escalation(
+            Diagnostic(
                 occurrence_id=new_occurrence_id(),
                 code=code,
                 message=message,
                 context=context,
             ),
+            message,
+            raising=True,
         )
+        assert raised is not None
         if not self._hold(threading.get_ident(), raised):
             raise raised
+
+
+def _escalation(
+    diagnostic: Diagnostic,
+    message: str,
+    raising: bool,
+    escalate_as: type[BaseException] | None = None,
+    escalate_message: str | None = None,
+    escalate_kwargs: dict[str, object] | None = None,
+) -> BaseException | None:
+    """The exception a policy's ``RAISE`` makes for ``diagnostic``, or ``None``.
+
+    An emitter's typed error (``escalate_as``, built from ``escalate_message`` or
+    ``message``, the diagnostic's, and ``escalate_kwargs``) wins over the policy's standard
+    :class:`DiagnosticRaisedError`. Made here only: the callers decide when it is
+    raised, held or recorded for a replay."""
+    if escalate_as is not None:
+        text = escalate_message if escalate_message is not None else message
+        return escalate_as(text, **(escalate_kwargs or {}))
+    if raising:
+        return DiagnosticRaisedError(message, diagnostic=diagnostic)
+    return None
 
 
 def _record_raise(
