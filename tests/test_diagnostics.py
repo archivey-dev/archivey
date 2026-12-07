@@ -1537,8 +1537,10 @@ def test_member_ids_from_shifts_every_member_id_a_context_carries() -> None:
                 member_type="file",
             ),
         )
-    assert diagnostic.context.member_id == 11  # type: ignore[attr-defined]
-    assert diagnostic.context.earlier_member_id == 10  # type: ignore[attr-defined]
+    context = diagnostic.context
+    assert isinstance(context, NameDuplicateContext)
+    assert context.member_id == 11
+    assert context.earlier_member_id == 10
 
 
 def test_every_member_id_field_of_a_context_is_shifted() -> None:
