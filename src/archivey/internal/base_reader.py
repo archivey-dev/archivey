@@ -1042,9 +1042,10 @@ class BaseArchiveReader(ArchiveReader):
     # 0 for the archive the caller opened. Above 0, the outer listing checks the names,
     # except the pairs a reader decides itself (``_nested_name_duplicates``).
     _nested_depth: int = 0
-    # A nested reader whose duplicate-name pairs follow another order than its
-    # listing (``ArchiveMember._name_pairs_from``) records them here, (member,
-    # earlier) in report order, for the outer listing to report by its own copies.
+    # A nested reader that decides its own duplicate-name pairs
+    # (``ArchiveMember._name_pairs_from``), or a nested listing that passes on the
+    # pairs of a reader inside it, records them here, (member, earlier) in report
+    # order. The listing the caller opened reports them, on its listing walk only.
     _nested_name_duplicates: tuple[tuple[ArchiveMember, ArchiveMember], ...] = ()
 
     def __init__(
