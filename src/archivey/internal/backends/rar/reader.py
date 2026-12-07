@@ -134,6 +134,7 @@ from archivey.internal.backends.rar.headers import (
 )
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
 from archivey.internal.backends.rar.passwords import (
+    PasswordCheck,
     RarPasswords,
     _password_as_str,
     _undecodable_with_candidate,
@@ -2413,18 +2414,7 @@ class RarReader(BaseArchiveReader):
         non-solid one the smallest, the cheapest to decode.
         """
         if self._passwords.candidates.has_passwords():
-            member = self._passwords.check_member(
-                lambda: next(
-                    (
-                        candidate
-                        for candidate in self._members
-                        if isinstance(candidate._raw, RarMemberInfo)
-                        and candidate._raw.file_encryption is not None
-                        and _psw_check_usable(candidate._raw.file_encryption)
-                    ),
-                    None,
-                )
-            )
+            member = self._archive_check_member
             if member is not None:
                 raw = member._raw
                 assert isinstance(raw, RarMemberInfo)
@@ -2437,11 +2427,27 @@ class RarReader(BaseArchiveReader):
                 return self._unchecked_data_password(reference, for_archive=True)
         return self._unrar_data_password()
 
+    @functools.cached_property
+    def _archive_check_member(self) -> ArchiveMember | None:
+        """The first member whose PswCheck can judge a candidate, found on first use."""
+        return next(
+            (
+                candidate
+                for candidate in self._members
+                if isinstance(candidate._raw, RarMemberInfo)
+                and candidate._raw.file_encryption is not None
+                and _psw_check_usable(candidate._raw.file_encryption)
+            ),
+            None,
+        )
+
     def _unchecked_reference_member(self) -> ArchiveMember | None:
         """The encrypted member a RAR3/4 candidate list is judged on for the archive."""
-        return self._passwords.reference_member(self._find_unchecked_reference_member)
+        return self._unchecked_reference
 
-    def _find_unchecked_reference_member(self) -> ArchiveMember | None:
+    @functools.cached_property
+    def _unchecked_reference(self) -> ArchiveMember | None:
+        """:meth:`_unchecked_reference_member`, found on first use."""
         encrypted = [
             member
             for member in self._members
@@ -2507,11 +2513,7 @@ class RarReader(BaseArchiveReader):
 
     def _unchecked_password_checks(
         self, member: ArchiveMember
-    ) -> tuple[
-        Callable[[bytes], tuple[bytes, PasswordConfirmVerdict]],
-        Callable[[bytes], tuple[bytes, PasswordConfirmVerdict]] | None,
-        Callable[[], None],
-    ]:
+    ) -> tuple[PasswordCheck, PasswordCheck | None, Callable[[], None]]:
         """The bounded probe and the full check for one encrypted RAR3/4 member,
         and the cleanup to run once the candidate is chosen (or none was).
 
