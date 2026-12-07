@@ -16,6 +16,12 @@ from archivey.cli.format import (
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig, PasswordInput
+from archivey.diagnostics import Diagnostic, DiagnosticCode, SalvageScanContext
+
+# The codes salvage marks a member it found with; the context names the member.
+_FOUND_CODES = frozenset(
+    {DiagnosticCode.MEMBER_FOUND_BY_SCAN, DiagnosticCode.MEMBER_NAME_UNKNOWN}
+)
 
 
 def run_list(
@@ -44,6 +50,19 @@ def run_list(
     if progress is not None:
         # Every stderr line, log lines included, clears the status line first.
         err = progress.guard(err)
+    # The members salvage found (--salvage), by member id, with how it found each.
+    # Taken from the callback, which sees every record: the reader keeps only a
+    # capped number.
+    found: dict[int, str] = {}
+
+    def note_found(diagnostic: Diagnostic) -> None:
+        context = diagnostic.context
+        if (
+            diagnostic.code in _FOUND_CODES
+            and isinstance(context, SalvageScanContext)
+            and context.member_id is not None
+        ):
+            found.setdefault(context.member_id, context.method)
 
     with open_for_cli(
         archive,
@@ -52,6 +71,7 @@ def run_list(
         config=config,
         err=err,
         progress=progress,
+        on_diagnostic=note_found,
     ) as reader:
         try:
             report = reader.members_report()
@@ -63,17 +83,21 @@ def run_list(
         # that ends in damage gives no pattern warning; its error is printed below.
         selected = selection.settle_from(report, err=err)
         if long:
-            for line in format_long_listing(selected, digests=digests, verbose=verbose):
+            for line in format_long_listing(
+                selected, digests=digests, verbose=verbose, found=found
+            ):
                 print(line, file=out)
         for index, member in enumerate(() if long else selected):
             if details:
                 if index:
                     print(file=out)
-                for line in format_member_details(member):
+                for line in format_member_details(member, found=found):
                     print(line, file=out)
             else:
                 print(
-                    format_member_line(member, digests=digests, verbose=verbose),
+                    format_member_line(
+                        member, digests=digests, verbose=verbose, found=found
+                    ),
                     file=out,
                 )
         if report.error is not None:
