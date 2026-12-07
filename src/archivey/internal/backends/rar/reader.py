@@ -16,6 +16,8 @@ Module split:
 - :mod:`.passwords` — the password candidates and what trying them settled
 - :mod:`.spool` — the volume set, the links and copies ``unrar`` and ``unar`` read,
   and the reader's spool budget
+- :mod:`.synthetic_files` — the synthetic archives a reader keeps on disk, and
+  their spool charges
 - :mod:`.copy_sources` — keeps the bytes a solid pass decodes for the RAR5 file
   copies that read them later
 - this module — ``BaseArchiveReader``: list from the parser; member **data** via unrar,
@@ -62,7 +64,6 @@ import functools
 import hashlib
 import os
 import subprocess
-import threading
 import unicodedata
 import zlib
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
@@ -162,6 +163,11 @@ from archivey.internal.backends.rar.synthetic import (
     placeholder_name,
     read_stored_header,
     solid_chain,
+)
+from archivey.internal.backends.rar.synthetic_files import (
+    RarSyntheticFiles,
+    _SolidRead,
+    _SyntheticFile,
 )
 from archivey.internal.backends.rar.unar import (
     REFUSE_NON_ASCII_PASSWORD,
@@ -1353,55 +1359,6 @@ class _UnrarOwnedStream(ProcessOutputStream):
             )
 
 
-class _SyntheticFile:
-    """The synthetic archive one read's ``unrar`` runs share, and its spool charge.
-
-    It holds one member. Made on the first spawn and kept for the respawns
-    after a backward seek, so the bytes are copied once. :meth:`close` removes the
-    file and gives back the charge; the member stream calls it when it closes, and
-    the reader at its own close for any left (a password probe's).
-    """
-
-    def __init__(
-        self,
-        reader: RarReader,
-        members: list[SyntheticMember],
-        charge: int,
-    ) -> None:
-        self._reader = reader
-        self._members = members
-        self._charge = charge
-        # One member: unrar prints it with no mask.
-        self.mask: str | None = None
-        self._file: SyntheticArchive | None = None
-        self._closed = False
-        self._lock = threading.Lock()
-
-    def path(self) -> Path:
-        with self._lock:
-            if self._closed:
-                raise ValueError("synthetic RAR archive is closed")
-            if self._file is None:
-                synthetic = SyntheticArchive(self._reader._archive.version)
-                try:
-                    synthetic.append(self._members)
-                except BaseException:
-                    synthetic.close()
-                    raise
-                self._file = synthetic
-            return self._file.path
-
-    def close(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            synthetic, self._file = self._file, None
-        if synthetic is not None:
-            synthetic.close()
-        self._reader._drop_synthetic(self, self._charge)
-
-
 class _SolidPassPipe(ReadOnlyIOStream):
     """A pass's output from several ``unrar`` runs, read back to back: for a solid
     pass over a stream source, one run per run of whole solid streams
@@ -1572,79 +1529,6 @@ class _CheckedRun(ReadOnlyIOStream):
                 self._inner.close()
         finally:
             super().close()
-
-
-class _SolidStream:
-    """The synthetic archive of one solid stream, kept until the reader closes.
-
-    A stream no read holds is removed earlier, its charge given back, when another
-    copy does not fit the spool limit and removing it makes room
-    (:meth:`RarReader._reserve_synthetic`).
-
-    It holds the stream's members with packed data, from the stream start, as far
-    as reads have reached: a read further in appends the members between, and a
-    read of a member already in it copies nothing. ``unrar`` gets the target's
-    placeholder name as its mask and decodes from the stream start. The reader
-    changes it only under its ``RarSpool.lock``, and appends only while no read
-    holds it (:attr:`readers`): ``unrar`` may still be reading past its target, and
-    on Windows it opens the file with read sharing only.
-
-    A read further in while another read holds the file starts a new generation:
-    a new :class:`_SolidStream` for the same stream start, which later reads
-    extend. The old one is :attr:`retired`, and removed, its charge given back,
-    when its last read closes. So each packed byte is copied once per generation,
-    and again after its file was removed to make room; only reads that each go
-    further in while every earlier one is still open copy the stream's start again
-    each time.
-    """
-
-    def __init__(self, version: int) -> None:
-        self.version = version
-        # Archive indices of the members in the file, in order; position = mask.
-        self.indices: list[int] = []
-        # The spool bytes charged for the file, given back when it is removed.
-        self.charge = 0
-        self.file: SyntheticArchive | None = None
-        self.readers = 0
-        self.retired = False
-
-    def size(self) -> int:
-        return self.file.size if self.file is not None else 0
-
-
-class _SolidRead:
-    """One read's hold on a :class:`_SolidStream`: the file and the mask its
-    ``unrar`` runs use. :meth:`close` lets the stream grow again; the reader removes
-    the file itself, at its own close, or earlier when another copy needs the room
-    and no read holds the stream."""
-
-    def __init__(self, reader: RarReader, stream: _SolidStream, mask: str) -> None:
-        self._reader = reader
-        self._stream = stream
-        self.mask = mask
-        self._closed = False
-
-    def path(self) -> Path:
-        file = self._stream.file
-        if self._closed or file is None:
-            raise ValueError("synthetic RAR archive is closed")
-        return file.path
-
-    def close(self) -> None:
-        stream = self._stream
-        with self._reader._spool.lock:
-            if self._closed:
-                return
-            self._closed = True
-            stream.readers -= 1
-            if not stream.retired or stream.readers:
-                return
-            self._reader._retired_streams.discard(stream)
-            file, stream.file = stream.file, None
-            self._reader._spool.budget(None).release(stream.charge)
-            stream.charge = 0
-        if file is not None:
-            file.close()
 
 
 class _RollingRead:
@@ -1858,15 +1742,6 @@ class RarReader(BaseArchiveReader):
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
         self._rolling_volumes: bool | None = None
         self._volume_count = max(source.volume_count, volume_count)
-        # Synthetic archives made for ``unrar`` reads and not yet removed, so reader
-        # close removes any a member stream left (``_SyntheticFile``).
-        self._synthetic_files: set[_SyntheticFile] = set()
-        # One synthetic archive per solid stream, by the archive index of its first
-        # member with data, least recently read first; removed at reader close, or
-        # earlier to make room (``_reserve_synthetic``).
-        self._solid_streams: dict[int, _SolidStream] = {}
-        # Older generations still held by a read (:class:`_SolidStream`).
-        self._retired_streams: set[_SolidStream] = set()
         self._member_positions: dict[int, int] | None = None
         # The data program, with ``AUTO`` resolved once for the life of this reader.
         # ``RarOptions.unrar_path`` / ``unar_path``: the one binary each program
@@ -1892,6 +1767,9 @@ class RarReader(BaseArchiveReader):
             decompressor=self._decompressor,
             usage=self._usage,
         )
+        # The synthetic archives kept for ``unrar`` reads, charged to the spool and
+        # under its lock.
+        self._synthetics = RarSyntheticFiles(self._spool, self._translated_errors)
         self._open_archive(
             source,
             start_offset=start_offset,
@@ -4131,7 +4009,7 @@ class RarReader(BaseArchiveReader):
                 entries.append(entry)
             charge = SyntheticArchive.overhead(version) + sum(e.size for e in entries)
             with self._spool.lock:
-                self._reserve_synthetic(
+                self._synthetics.reserve(
                     charge,
                     name,
                     "the packed bytes of one run of solid streams",
@@ -5484,7 +5362,7 @@ class RarReader(BaseArchiveReader):
             return _RollingRead(lambda: [entry], None, solid=False)
         charge = SyntheticArchive.overhead(self._archive.version) + entry.size
         with self._spool.lock:
-            if not self._reserve_synthetic(
+            if not self._synthetics.reserve(
                 charge,
                 member.name,
                 "this member's packed bytes",
@@ -5493,9 +5371,7 @@ class RarReader(BaseArchiveReader):
                 if rolling:
                     return _RollingRead(lambda: [entry], None, solid=False)
                 return None
-            synthetic = _SyntheticFile(self, [entry], charge)
-            self._synthetic_files.add(synthetic)
-        return synthetic
+            return self._synthetics.add_file(self._archive.version, [entry], charge)
 
     def _synthetic_entry(
         self, name: str, raw: RarMemberInfo, position: int
@@ -5540,62 +5416,6 @@ class RarReader(BaseArchiveReader):
         shared = self._shared
         return [(shared.view(start, length), length) for start, length in parts]
 
-    def _reserve_synthetic(
-        self,
-        charge: int,
-        name: str,
-        what: str,
-        *,
-        fallback: bool,
-        keep: _SolidStream | None = None,
-    ) -> bool:
-        """Charge a synthetic copy to the spool budget; under ``RarSpool.lock``.
-
-        When the charge does not fit and removing the solid streams no read holds
-        would make room, those streams are removed, least recently read first,
-        until it fits; ``keep`` is the stream the copy extends, never removed. A
-        read of a removed stream later copies it again. Without that, earlier reads
-        would refuse a copy that fits the limit on its own. When removing them all
-        would not make room, nothing is removed.
-
-        ``fallback`` says the caller has another way to read when the charge does
-        not fit (the original archive on disk, rolling volumes), and gets
-        ``False``. Without one the refusal raises ``ResourceLimitError``, naming
-        ``what``, and is not recorded, so a smaller copy later still fits.
-        """
-        # Named only when this copy refuses: a fallback's own copy names itself.
-        budget = self._spool.budget(None)
-        if budget.try_reserve(charge):
-            return True
-        idle = [
-            (start, stream)
-            for start, stream in self._solid_streams.items()
-            if not stream.readers and stream is not keep
-        ]
-        if budget.would_fit(charge, freed=sum(stream.charge for _, stream in idle)):
-            for start, stream in idle:
-                self._drop_solid_stream(start, stream)
-                if budget.try_reserve(charge):
-                    return True
-        if not fallback:
-            budget = self._spool.budget(what)
-            with self._translated_errors(name):
-                # Raises for any charge try_reserve refused.
-                budget.check_fits(charge)
-        return False
-
-    def _drop_solid_stream(self, start: int, stream: _SolidStream) -> None:
-        """Remove ``stream``, which no read holds, and give back its charge; under
-        ``RarSpool.lock``. A retired generation is not in ``_solid_streams``:
-        it is removed when its last read closes."""
-        assert not stream.readers
-        del self._solid_streams[start]
-        file, stream.file = stream.file, None
-        self._spool.budget(None).release(stream.charge)
-        stream.charge = 0
-        if file is not None:
-            file.close()
-
     def _member_position(self, member: ArchiveMember) -> int:
         """``member``'s index in the member list, which is the parsed list's order."""
         positions = self._member_positions
@@ -5632,26 +5452,11 @@ class RarReader(BaseArchiveReader):
         what = "the packed bytes of this member's solid stream up to it"
         mask = placeholder_mask(len(chain) - 1, raw, self._archive.version)
         with self._spool.lock:
-            # Taken out and put back last, so the dict runs from the least
-            # recently read stream to the most, the order _reserve_synthetic
-            # removes idle streams in. A new stream goes in only once its file
-            # is written, so a copy that is refused leaves no empty entry.
-            current = self._solid_streams.pop(chain[0], None)
-            if current is not None:
-                self._solid_streams[chain[0]] = current
-            stream = (
-                current if current is not None else _SolidStream(self._archive.version)
+            current, stream, have = self._synthetics.touch_stream(
+                chain, self._archive.version
             )
-            have = len(stream.indices)
-            assert stream.indices[: len(chain)] == chain[:have]
             if have >= len(chain):
-                stream.readers += 1
-                return _SolidRead(self, stream, mask)
-            if stream.readers:
-                # The held file cannot grow: the chain starts a new generation.
-                # The old one is removed when its last read closes.
-                stream = _SolidStream(self._archive.version)
-                have = 0
+                return self._synthetics.hold_stream(stream, mask)
             entries = []
             for position in range(have, len(chain)):
                 entry = self._synthetic_entry(
@@ -5668,7 +5473,7 @@ class RarReader(BaseArchiveReader):
             # A stream source's chain the spool limit has no room to keep is fed
             # to unrar one volume at a time instead, each read from the stream start.
             rolling = not in_place and self._rolling_ok()
-            if not self._reserve_synthetic(
+            if not self._synthetics.reserve(
                 charge,
                 member.name,
                 what,
@@ -5678,26 +5483,9 @@ class RarReader(BaseArchiveReader):
                 if rolling:
                     return self._rolling_chain(member, chain, mask)
                 return None
-            created = stream.file is None
-            try:
-                if stream.file is None:
-                    stream.file = SyntheticArchive(self._archive.version, solid=True)
-                stream.file.append(entries)
-            except BaseException:
-                self._spool.budget(None).release(charge)
-                if created and stream.file is not None:
-                    # Nothing else holds the new file: remove it with its charge.
-                    stream.file.close()
-                    stream.file = None
-                raise
-            if current is not None and current is not stream:
-                current.retired = True
-                self._retired_streams.add(current)
-            self._solid_streams[chain[0]] = stream
-            stream.indices.extend(chain[have:])
-            stream.charge += charge
-            stream.readers += 1
-            return _SolidRead(self, stream, mask)
+            return self._synthetics.grow_stream(
+                chain[0], current, stream, chain[have:], entries, charge, mask
+            )
 
     def _rolling_ok(self) -> bool:
         """Whether reads may be fed rolling volumes (``rar.rolling``): ``unrar`` is the
@@ -5751,7 +5539,7 @@ class RarReader(BaseArchiveReader):
         version = self._archive.version
         volume_bytes = charge = _rolling_volume_bytes(self._config.spool_limits)
         with self._spool.lock:
-            if not self._reserve_synthetic(charge, name, what, fallback=False):
+            if not self._synthetics.reserve(charge, name, what, fallback=False):
                 raise AssertionError("a refused spool charge check_fits let through")
 
         def release() -> None:
@@ -5792,13 +5580,6 @@ class RarReader(BaseArchiveReader):
             has_verifiable_hash=has_hash,
             encrypted=encrypted,
         )
-
-    def _drop_synthetic(self, synthetic: _SyntheticFile, charge: int) -> None:
-        """Forget a removed synthetic archive and give back its spool charge."""
-        with self._spool.lock:
-            if synthetic in self._synthetic_files:
-                self._synthetic_files.discard(synthetic)
-                self._spool.budget(None).release(charge)
 
     def _read_source_at(self, offset: int, size: int) -> bytes:
         view = self._shared.view(offset, size)
@@ -6252,16 +6033,7 @@ class RarReader(BaseArchiveReader):
 
     @override
     def _close_archive(self) -> None:
-        with self._spool.lock:
-            left = list(self._synthetic_files)
-            streams = [*self._solid_streams.values(), *self._retired_streams]
-            self._solid_streams.clear()
-            self._retired_streams.clear()
-        for synthetic in left:
-            synthetic.close()
-        for stream in streams:
-            if stream.file is not None:
-                stream.file.close()
+        self._synthetics.close()
         with self._spool.lock:
             self._shared.close()
             self._spool.discard_files()

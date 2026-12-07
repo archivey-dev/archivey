@@ -331,7 +331,7 @@ class _ForwardPass:
         self.pipe: Callable[[], SolidBlockReader] | None = None
         archive = reader._archive
         with reader._spool.lock:
-            if not reader._reserve_synthetic(
+            if not reader._synthetics.reserve(
                 self._charge,
                 reader._archive_name or "",
                 "one rolling volume of a RAR archive read from a non-seekable source",
