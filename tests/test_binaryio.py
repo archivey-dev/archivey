@@ -1271,6 +1271,42 @@ def test_one_read_each_refuses_a_non_blocking_none() -> None:
         OneReadEachStream(_NothingYet()).read(4)
 
 
+def test_a_borrowing_buffer_closes_when_the_raw_flush_raises() -> None:
+    """S79-C4: closing the buffer archivey put over a caller's raw stream detaches it
+    without flushing the raw (a read-only buffer has nothing to write), so a raw whose
+    flush raises neither keeps the buffer open nor gets closed."""
+    from archivey.internal.streams.streamtools.binaryio import ensure_bufferedio
+
+    class Raw(io.RawIOBase):
+        fail_flush = True
+
+        def readable(self) -> bool:
+            return True
+
+        def readinto(self, buf: bytearray) -> int:  # type: ignore[override]
+            if not buf:
+                return 0
+            buf[0] = ord("a")
+            return 1
+
+        def flush(self) -> None:
+            if self.fail_flush:
+                raise OSError("flush failed")
+
+    with Raw() as raw:
+        buf = ensure_bufferedio(raw)
+        try:
+            assert buf.read(1) == b"a"
+            buf.close()  # no OSError: the raw's flush is not called
+            assert buf.closed
+            assert not raw.closed
+            with pytest.raises(ValueError):
+                buf.read(1)
+        finally:
+            raw.fail_flush = False
+            buf.close()
+
+
 class _AnswersSize:
     def __init__(self, answer: object) -> None:
         self.answer = answer
