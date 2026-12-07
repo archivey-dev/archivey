@@ -37,8 +37,8 @@
 
 ## 4. CLI (PR 4, after #1715)
 
-- [ ] 4.1 `--salvage` wiring; KEEP_PARTIAL on extract; `list` marks; pipe refusal.
-- [ ] 4.2 CLI spec delta applied; tests.
+- [x] 4.1 `--salvage` wiring; KEEP_PARTIAL on extract; `list` marks; pipe refusal.
+- [x] 4.2 CLI spec delta applied; tests.
 
 ## 5. Close
 

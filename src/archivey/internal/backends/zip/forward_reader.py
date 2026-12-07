@@ -935,10 +935,13 @@ class _PassData:
         whole = self._ends_in(spool, raw)
         failures = _CandidateFailures()
         survivors = 0
+        # Per candidate, the data length a WinZip AES code matched over in the kept
+        # bytes.
+        proven: dict[bytes, int] = {}
 
         def probe(password: bytes) -> tuple[bytes, PasswordConfirmVerdict]:
             nonlocal survivors
-            verdict = self._probe(loc, spool, whole, password, failures)
+            verdict = self._probe(loc, spool, whole, password, failures, proven)
             survivors += 1
             return password, verdict
 
@@ -960,7 +963,14 @@ class _PassData:
         )
         self._check = None if confirmed else "confirm_budget_exhausted"
         self._replay = _Replay(spool, raw)
-        return self._decode_stage(self._stage(loc, self._replay, password), decode)
+        stage = self._stage(loc, self._replay, password)
+        proven_len = proven.get(password) if confirmed else None
+        if proven_len is not None:
+            # The winner's code matched over the data, which ended inside the kept
+            # bytes the stage now reads again: checking it again proves nothing new.
+            assert isinstance(stage, WinZipAesForwardStream)
+            stage.carry_proof(proven_len)
+        return self._decode_stage(stage, decode)
 
     def _ends_in(self, spool: bytes, raw: BinaryIO) -> bool:
         """Whether the member's data ended inside ``spool``, read from ``raw``."""
@@ -979,9 +989,12 @@ class _PassData:
         whole: bool,
         password: bytes,
         failures: _CandidateFailures,
+        proven: dict[bytes, int],
     ) -> PasswordConfirmVerdict:
         """Judge one candidate on the kept bytes; never ``REJECTED``, which raises
-        the error that rejects the candidate instead."""
+        the error that rejects the candidate instead. A bit-3 WinZip AES candidate
+        whose code matched over the kept bytes enters ``proven`` with the data
+        length it covered."""
         view = _SpoolView(spool)
         # The kept bytes stop short of the data's end, or of the stream's.
         partial = not whole and len(spool) == _CONFIRM_SPOOL
@@ -1050,6 +1063,12 @@ class _PassData:
             if probe is not None:
                 probe.close()
             body.close()
+        if (
+            verdict is PasswordConfirmVerdict.CONFIRMED
+            and isinstance(body, WinZipAesForwardStream)
+            and (proven_len := body.proven_length()) is not None
+        ):
+            proven[password] = proven_len
         if verdict is PasswordConfirmVerdict.REJECTED:
             raise failures.failed(ended_early)
         return verdict
