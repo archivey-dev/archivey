@@ -682,9 +682,9 @@ def test_a_read_further_in_while_the_stream_is_held_starts_a_new_generation(
             assert old.exists()
             assert held.read() == expected["file1.txt"][1:]
         assert not old.exists()
-        assert reader._retired_streams == set()
+        assert reader._synthetics.retired_streams == set()
         budget = reader._spool.budget(None)
-        assert budget._written == reader._solid_streams[0].charge
+        assert budget._written == reader._synthetics.solid_streams[0].charge
         # Already in the new file: nothing is copied.
         assert reader.read(last) == expected[last]
         assert len(append_spy.appends) == 3
@@ -713,7 +713,7 @@ def test_a_solid_stream_copy_over_the_spool_limit_is_refused_and_not_recorded() 
             read = reader._synthetic_file(member, member._raw)
             assert read is not None
             read.close()
-            sizes[name] = reader._solid_streams[0].charge
+            sizes[name] = reader._synthetics.solid_streams[0].charge
     limit = sizes["file1.txt"] + 1
     assert limit < sizes["implicit_subdir/file3.txt"]
     assert sizes["file1.txt"] > overhead
@@ -741,7 +741,7 @@ def test_a_solid_member_of_a_large_stream_on_disk_keeps_the_original(
         member = reader.get("file1.txt")
         assert isinstance(member._raw, RarMemberInfo)
         assert reader._synthetic_file(member, member._raw) is None
-        assert 0 not in reader._solid_streams
+        assert 0 not in reader._synthetics.solid_streams
 
 
 def test_the_chain_dictionary_counts_the_stream_alone() -> None:
@@ -880,7 +880,7 @@ def test_idle_streams_go_least_recently_read_first(tmp_path: Path) -> None:
         for name in ["f1.txt", "f3.txt", "f1.txt", "f5.txt"]:
             assert reader.read(name) == expected[name]
         # The streams start at members 0, 2 and 4; f3's (2) was read longest ago.
-        assert list(reader._solid_streams) == [0, 4]
+        assert list(reader._synthetics.solid_streams) == [0, 4]
 
 
 @pytest.mark.usefixtures("no_rolling_volumes")
@@ -907,8 +907,8 @@ def test_a_copy_that_cannot_fit_removes_no_idle_stream(
         else:
             # A plain name: the path source reads f5 in place instead.
             reader.read("f5.txt")
-        assert list(reader._solid_streams) == [0]
-        assert reader._solid_streams[0].file is not None
+        assert list(reader._synthetics.solid_streams) == [0]
+        assert reader._synthetics.solid_streams[0].file is not None
 
 
 @requires_unrar_cli()
@@ -926,7 +926,7 @@ def test_a_refused_budget_removes_no_idle_stream(tmp_path: Path) -> None:
             budget.check_total(10**7)
         with pytest.raises(ResourceLimitError):
             reader.read("f3.txt")
-        assert list(reader._solid_streams) == [0]
+        assert list(reader._synthetics.solid_streams) == [0]
 
 
 @requires_unrar_cli()
@@ -963,7 +963,7 @@ def test_the_stream_a_read_extends_is_not_removed(tmp_path: Path) -> None:
         assert isinstance(reader, RarReader)
         for name in ["f0.txt", "f2.txt", "f1.txt"]:
             assert reader.read(name) == expected[name]
-        assert list(reader._solid_streams) == [0]
+        assert list(reader._synthetics.solid_streams) == [0]
 
 
 class _FailingFirstFile(rs.SyntheticArchive):
@@ -980,7 +980,7 @@ class _FailingFirstFile(rs.SyntheticArchive):
 
 def _charged_beyond_streams(reader: RarReader) -> int:
     """Spool bytes charged to anything but the kept solid stream files."""
-    kept = sum(stream.charge for stream in reader._solid_streams.values())
+    kept = sum(stream.charge for stream in reader._synthetics.solid_streams.values())
     return reader._spool.budget(None)._written - kept
 
 
