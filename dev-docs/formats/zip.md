@@ -1516,7 +1516,9 @@ fixture would skip on every machine that matters and prove nothing about the ref
   and `internal/backends/zip/local_walk.py` (the forward pass) ·
   `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·
   `internal/backends/zip/aes.py` · `internal/backends/zip/extras.py` (extra
-  fields: times, owner, Unicode fields) · `internal/volumes.py` (numbered-part
+  fields: times, owner, Unicode fields) · `internal/backends/zip/methods.py`
+  (method tables, flag bits) · `internal/backends/zip/passwords.py` (which members are
+  encrypted, the password ladder's plans) · `internal/volumes.py` (numbered-part
   discovery and joining, shared with 7z)
 - Investigations: [`archive-format-detection-algorithm.md`](../investigations/archive-format-detection-algorithm.md)
   (tail-tier design, corpus counts) ·

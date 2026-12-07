@@ -63,6 +63,12 @@ from archivey.internal.backends.zip.local_walk import (
     MemberData,
     descriptor_by_crc,
 )
+from archivey.internal.backends.zip.methods import (
+    _WINZIP_AES_METHOD,
+    _ZIP_MASK_COMPRESSED_PATCHED_DATA,
+    _ZIP_MASK_LZMA_EOS_MARKER,
+    _ZIP_MASK_USE_DATA_DESCRIPTOR,
+)
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
     EOCD_SEARCH_WINDOW,
@@ -72,29 +78,27 @@ from archivey.internal.backends.zip.parser import (
     EndRecord,
     written_by_archive_utility,
 )
-from archivey.internal.backends.zip.reader import (
+from archivey.internal.backends.zip.passwords import (
     _STRONG_ENCRYPTION_MSG,
     _UNCONFIRMED_PASSWORD_FAILURE,
-    _WINZIP_AES_METHOD,
     _ZIP_KEYED_SETTINGS_METHODS,
-    _ZIP_MASK_COMPRESSED_PATCHED_DATA,
-    _ZIP_MASK_LZMA_EOS_MARKER,
-    _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_REJECTING_METHODS,
-    ZipReader,
-    _bound_offset,
     _CandidateFailures,
-    _DataBounds,
     _is_candidate_integrity_failure,
     _is_encrypted_entry,
+    _unconfirmed_resource_limit,
+    _zipcrypto_check_byte,
+    encryption_differences,
+)
+from archivey.internal.backends.zip.reader import (
+    ZipReader,
+    _bound_offset,
+    _DataBounds,
     _local_crc_stands_in,
     _local_header_confirms,
     _max_members_error,
     _shifted_bound,
-    _unconfirmed_resource_limit,
-    _zipcrypto_check_byte,
     _ZipLocator,
-    encryption_differences,
 )
 from archivey.internal.backends.zip.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
