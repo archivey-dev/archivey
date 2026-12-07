@@ -6,8 +6,10 @@
   header read from its stored offset when the directory has moved
   (:func:`_shifted_bound`).
 - Salvage: the members a walk over the local headers found (:class:`_WalkedMembers`),
-  past a damaged directory (:class:`_PastDamage`) or with no end record at all
-  (:func:`_central_from_local`).
+  past a damaged directory (:class:`_PastDamage`) or with no end record at all.
+- A directory-entry view of a local header (:func:`_central_from_local`), for a member
+  listed before or without its directory entry: every member of a read from a pipe, a
+  member past a damaged directory, a ZIP with no end record.
 
 ``ZipReader`` (``zip.reader``) owns the reads and the reports; the pipe reader
 (``zip.forward_reader``) shares the checks.
