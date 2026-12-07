@@ -17,7 +17,7 @@ import struct
 import tarfile
 import warnings
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -88,6 +88,9 @@ class BoxesReader(SequentialReader):
     # Whether each box's members list under a ``<box>/`` folder; without it, every
     # box lists into one namespace.
     prefix = True
+    # ``rename(box, place, name)``: the name a box's member at ``place`` lists under,
+    # or ``None`` to drop it from the listing.
+    rename: Callable[[int, int, str], str | None] | None = None
 
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
@@ -101,8 +104,18 @@ class BoxesReader(SequentialReader):
             if not size:
                 return
             kind = _KINDS[stream.read_exact(1)]
-            for span in self._context.open_nested(stream.take(size), kind):
+            for place, span in enumerate(
+                self._context.open_nested(stream.take(size), kind)
+            ):
                 member = span.member
+                rename = type(self).rename
+                if rename is not None:
+                    name = rename(box, place, member.name)
+                    if name is None:
+                        continue
+                    member.name = name
+                    yield span
+                    continue
                 if not self.prefix:
                     yield span
                     continue
@@ -348,6 +361,17 @@ def _zip_directory_reversed(copies: int) -> bytes:
     return raw[:offset] + b"".join(reversed(records)) + raw[offset + size :]
 
 
+def _duplicate_pairs_of(reader: Any) -> list[tuple[int | None, int | None]]:
+    """(earlier_member_id, member_id) of each ``MEMBER_NAME_DUPLICATE`` kept."""
+    pairs: list[tuple[int | None, int | None]] = []
+    for item in reader.diagnostics.retained:
+        if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+            context = item.context
+            assert isinstance(context, NameDuplicateContext)
+            pairs.append((context.earlier_member_id, context.member_id))
+    return pairs
+
+
 def _duplicate_pairs(source: Any, **kwargs: Any) -> list[tuple[int, int]]:
     """(earlier_member_id, member_id) of each ``MEMBER_NAME_DUPLICATE``, in report
     order."""
@@ -456,6 +480,62 @@ def test_a_self_paired_duplicate_two_levels_down_is_reported_on_the_callers_memb
     assert member_id is not None
     attached = listed[member_id][1].diagnostics
     assert [d.code for d in attached] == [DiagnosticCode.MEMBER_NAME_DUPLICATE]
+
+
+def _zip_reversed_with_names(*names: str) -> bytes:
+    """A ZIP of ``names``, its central directory in the opposite order to the data."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for number, name in enumerate(names):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                archive.writestr(name, b"copy %d" % number)
+    raw = data.getvalue()
+    end = raw.rindex(b"PK\x05\x06")
+    size, offset = struct.unpack_from("<II", raw, end + 12)
+    directory = raw[offset : offset + size]
+    records: list[bytes] = []
+    position = 0
+    while position < len(directory):
+        name_len, extra_len, comment_len = struct.unpack_from(
+            "<HHH", directory, position + 28
+        )
+        length = 46 + name_len + extra_len + comment_len
+        records.append(directory[position : position + length])
+        position += length
+    return raw[:offset] + b"".join(reversed(records)) + raw[offset + size :]
+
+
+_RENAMES: dict[str, Callable[[int, int, str], str | None]] = {
+    # Two inner names that list as one: reported, though the ZIP pairs neither.
+    "collide": lambda box, place, name: f"{box}/{name.lstrip('/')}",
+    # Two inner duplicates listed apart: not reported.
+    "apart": lambda box, place, name: f"{box}/{place}-{name}",
+    # The second copy dropped: nothing left to collide with.
+    "drop": lambda box, place, name: None if place else f"{box}/{name}",
+}
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("rename", sorted(_RENAMES))
+def test_a_self_paired_nested_zip_reports_by_the_names_the_listing_lists(
+    monkeypatch: pytest.MonkeyPatch, rename: str
+) -> None:
+    """S79-C16 (proof P4, P5): the duplicates of a nested ZIP whose directory is out
+    of data order are reported exactly when two names the outer listing lists
+    collide, on members it lists: the inner reader's directory order only decides
+    which copy is named as the earlier one."""
+    monkeypatch.setattr(BoxesReader, "rename", staticmethod(_RENAMES[rename]))
+    names = ("/a.txt", "a.txt") if rename == "collide" else ("a.txt", "a.txt")
+    data = _boxes(
+        (b"T", _tar([("f.txt", b"f")])), (b"Z", _zip_reversed_with_names(*names))
+    )
+    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
+        listed = [member.name for member in reader.members()]
+        pairs = _duplicate_pairs_of(reader)
+    collide = len(listed) == 3 and listed[1] == listed[2]
+    assert pairs == ([(2, 1)] if collide else [])
+    assert all(None not in pair for pair in pairs)
 
 
 @pytest.mark.usefixtures("boxes")

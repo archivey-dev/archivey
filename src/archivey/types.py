@@ -1715,7 +1715,7 @@ class ArchiveMember:
     contract."""
     _name_pairs_from: int | None = field(default=None, repr=False, compare=False)
     """Set on a nested reader's member when that reader decides the pairs of its own
-    duplicate names (``BaseArchiveReader._nested_name_duplicates``), because the
+    duplicate names (``BaseArchiveReader._nested_name_orders``), because the
     listing it is in lists them in another order than the pairs follow (a ZIP whose
     directory is out of data order): a number that tells that reader's members from
     every other's. The outer listing reports those pairs by its copies and does not

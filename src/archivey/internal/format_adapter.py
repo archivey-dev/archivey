@@ -1300,24 +1300,28 @@ class _PluginAdapter(BaseArchiveReader):
     def _emit_inner_name_duplicates(
         self, reader: BaseArchiveReader, copies: dict[int, ArchiveMember]
     ) -> None:
-        """Report the duplicate names the inner ``reader`` paired, once it has listed
-        all its members, on this listing's copies, by the ids and names the caller
-        sees: as that reader reports them when it is not nested.
+        """Report the duplicate names among the members of the inner ``reader`` that
+        lists them in another order than its pairs follow, once it has listed all
+        its members: over this listing's copies, in the order the reader records
+        (``_nested_name_orders``), by :meth:`_name_duplicate_pairs`'s rule on the
+        names and ids the caller sees. Only copies this listing registered take
+        part, so a walk that renames or drops members is reported as it lists them.
 
-        A listing that is itself nested reports nothing: it passes the pairs, by its
-        copies, up to the listing outside it (``_nested_name_duplicates``), which
-        takes copies of those under the names the caller sees."""
-        pairs = []
-        for member, earlier in reader._nested_name_duplicates:
-            outer = copies.get(id(member))
-            outer_earlier = copies.get(id(earlier))
-            if outer is not None and outer_earlier is not None:
-                pairs.append((outer, outer_earlier))
+        A listing that is itself nested reports nothing: it passes the orders, by
+        its copies, up to the listing outside it, which takes copies of those under
+        the names the caller sees."""
+        orders = tuple(
+            tuple(copies[id(member)] for member in order if id(member) in copies)
+            for order in reader._nested_name_orders
+        )
         if self._nested_depth:
-            self._nested_name_duplicates += tuple(pairs)
+            self._nested_name_orders += orders
             return
-        for outer, outer_earlier in pairs:
-            self._emit_presentation_shapes(outer, outer_earlier, to_symlink=False)
+        for order in orders:
+            listed = [copy for copy in order if copy._member_id is not None]
+            for member, earlier, _ in self._name_duplicate_pairs(listed):
+                if earlier is not None:
+                    self._emit_presentation_shapes(member, earlier, to_symlink=False)
 
     def _nested_config(self) -> ArchiveyConfig:
         """The configuration of a reader inside this one: this one's, with

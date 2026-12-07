@@ -2320,9 +2320,10 @@ class ZipReader(BaseArchiveReader):
         and extraction, never take a copy the directory supersedes for the current
         one; a lookup by name returns the current copy. ``MEMBER_NAME_DUPLICATE``
         names the copy the directory lists later, so it waits for the whole listing
-        (``_emit_name_duplicates``), as from a pipe. Nested, the pairs are recorded
-        for the outer listing instead (``_nested_name_duplicates``), which lists the
-        members in data order and so cannot decide them by name.
+        (``_emit_name_duplicates``), as from a pipe. Nested, the directory order is
+        recorded instead (``_nested_name_orders``): the outer listing lists the
+        members in data order, and decides the pairs over its own names in this
+        order once all are listed.
 
         The names come from a first, muted build of every member, which reports
         nothing and keeps nothing but the names; each member is then built again
@@ -2373,11 +2374,7 @@ class ZipReader(BaseArchiveReader):
                 raise
         in_directory_order = sorted(self._listed, key=_directory_position)
         if self._nested_depth:
-            self._nested_name_duplicates = tuple(
-                (member, earlier)
-                for member, earlier, _ in self._name_duplicate_pairs(in_directory_order)
-                if earlier is not None
-            )
+            self._nested_name_orders = (tuple(in_directory_order),)
         else:
             self._emit_name_duplicates(in_directory_order)
 

@@ -1040,13 +1040,15 @@ class BaseArchiveReader(ArchiveReader):
     _REVISES_YIELDED_MEMBERS: bool = False
     # How deep inside other archives this reader reads (``ReaderContext.open_nested``):
     # 0 for the archive the caller opened. Above 0, the outer listing checks the names,
-    # except the pairs a reader decides itself (``_nested_name_duplicates``).
+    # in an order a reader records for them (``_nested_name_orders``).
     _nested_depth: int = 0
-    # A nested reader that decides its own duplicate-name pairs
-    # (``ArchiveMember._name_pairs_from``), or a nested listing that passes on the
-    # pairs of a reader inside it, records them here, (member, earlier) in report
-    # order. The listing the caller opened reports them, on its listing walk only.
-    _nested_name_duplicates: tuple[tuple[ArchiveMember, ArchiveMember], ...] = ()
+    # A nested reader whose listing is in another order than its duplicate-name
+    # pairs follow (``ArchiveMember._name_pairs_from``: a ZIP whose directory is out
+    # of data order) records that order here, one tuple of members per such listing;
+    # a nested listing passes on, by its copies, those of a reader inside it. The
+    # listing the caller opened decides the pairs over its own names in that order,
+    # on its listing walk only.
+    _nested_name_orders: tuple[tuple[ArchiveMember, ...], ...] = ()
 
     def __init__(
         self,
@@ -3323,9 +3325,10 @@ class BaseArchiveReader(ArchiveReader):
         leaves its names to this listing, and that copy is a duplicate, not a
         version.
 
-        A nested ZIP whose directory is out of data order pairs its own duplicates
-        (``_name_pairs_from``, ``_nested_name_duplicates``), and the outer listing
-        reports them by its copies: two of its members are not compared here. Its
+        A nested ZIP whose directory is out of data order (``_name_pairs_from``)
+        lists its members in another order than its pairs follow: two of its members
+        are not compared here, but once all are listed, over the listed names, in the
+        order it records (``_nested_name_orders``). Its
         members are listed together, so when the latest earlier member is one of
         them, the first of them listed under the name has already been compared with
         the members from elsewhere.
@@ -3371,8 +3374,8 @@ class BaseArchiveReader(ArchiveReader):
 
         A nested reader reports nothing here: the outer listing checks the names,
         once, as it lists them (``_register_member``, ``_superseded_by_name``). A
-        nested ZIP whose directory is out of data order records its pairs instead
-        (``_nested_name_duplicates``), for the outer listing to report by its copies.
+        nested ZIP whose directory is out of data order records its directory order
+        instead (``_nested_name_orders``), for the outer listing to pair its copies in.
         """
         if self._nested_depth:
             return
