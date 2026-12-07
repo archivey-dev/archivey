@@ -96,6 +96,7 @@ from weakref import WeakMethod, ref
 from archivey.internal.caller_stop import (
     CallerStop,
     as_raised_to_caller,
+    combined,
     raise_collected,
 )
 from archivey.internal.moved_names import caller_stacklevel
@@ -1608,7 +1609,7 @@ class BaseArchiveReader(ArchiveReader):
         """Context manager: library-internal opens are exempt from the live-stream gate."""
         return _InternalMemberOpens(self._state)
 
-    def _maybe_teardown(self, pending: Exception | None = None) -> None:
+    def _maybe_teardown(self, pending: BaseException | None = None) -> None:
         """Run archive teardown outside lifecycle state once the last lease drops.
 
         ``pending`` is a failure from ``close()``'s own steps before teardown: the pass
@@ -1658,9 +1659,10 @@ class BaseArchiveReader(ArchiveReader):
             for hook in self._after_teardown:
                 hook()
         if pending is not None and teardown_exc is not None:
-            raise ExceptionGroup(
+            raise combined(
+                pending,
+                teardown_exc,
                 "close-time cleanup and archive teardown both failed",
-                [pending, teardown_exc],
             )
         if pending is not None:
             raise pending
@@ -6124,7 +6126,7 @@ class BaseArchiveReader(ArchiveReader):
         if self._state.stream_shutdown_done():
             self._closed = True
 
-    def _finish_stream_shutdown_step(self) -> Exception | None:
+    def _finish_stream_shutdown_step(self) -> BaseException | None:
         """Wind a suspended pass down and close member streams, if this call may.
 
         Returns a held ``Exception`` from either, for ``_maybe_teardown()`` to raise.
@@ -6139,7 +6141,7 @@ class BaseArchiveReader(ArchiveReader):
         # owner from a late caller -- and ArchiveStream.close tests `self.closed` outside
         # its lock, so two concurrent close() calls could otherwise both reach
         # inner.close() on the same stream.
-        pending: Exception | None = None
+        pending: BaseException | None = None
         # This call's claim on the step. The claim is the single store of this ticket in
         # the state, and it is taken inside the try below, so an interrupt anywhere
         # after it reaches the except arm, which hands the claim back. Whoever calls
@@ -6162,20 +6164,18 @@ class BaseArchiveReader(ArchiveReader):
                     closer = self._state.take_pass_wind_down()
                     if closer is not None:
                         closer()
-                except Exception as exc:  # noqa: BLE001 - raised by _maybe_teardown
+                # A caller's stop too: the shutdown and teardown still run.
+                except (Exception, CallerStop) as exc:  # noqa: BLE001 - raised by _maybe_teardown
                     pending = exc
                 finally:
                     try:
                         self._close_public_streams()
-                    except Exception as exc:  # noqa: BLE001 - raised by _maybe_teardown
-                        pending = (
-                            exc
-                            if pending is None
-                            else ExceptionGroup(
-                                "winding down the pass and closing member streams "
-                                "both failed",
-                                [pending, exc],
-                            )
+                    except (Exception, CallerStop) as exc:  # noqa: BLE001 - raised by _maybe_teardown
+                        pending = combined(
+                            pending,
+                            exc,
+                            "winding down the pass and closing member streams both "
+                            "failed",
                         )
                 self._state.finish_stream_shutdown(ticket)
         except BaseException:

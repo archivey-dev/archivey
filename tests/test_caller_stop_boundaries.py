@@ -400,3 +400,24 @@ def test_a_consuming_verify_a_stop_ended_raises_the_stop_again() -> None:
                 stream.verify()
             break
     assert again.value is on_source_read.stop
+
+
+def test_a_diagnostic_stop_in_a_read_holds_for_every_later_read() -> None:
+    """Proof pass P6: a diagnostic stop that ends a read raises again on every later
+    read of that stream, as an ``on_source_read`` stop does. The gatherers below drop
+    the read's bytes on a stop, so a later read that returned ``b""`` would hand the
+    caller an empty stream for a member that has data."""
+    import random
+
+    body = random.Random(2).randbytes(5 << 20)
+    on_diagnostic, stop = _stop_on(DiagnosticCode.ARCHIVE_TRAILING_DATA)
+    with open_stream(
+        io.BytesIO(gzip.compress(body, 1) + b"JUNKJUNK" * 10),
+        on_diagnostic=on_diagnostic,
+    ) as stream:
+        with pytest.raises(_CallerStop):
+            stream.read()
+        for _ in range(2):
+            with pytest.raises(_CallerStop) as again:
+                stream.read()
+            assert again.value is stop

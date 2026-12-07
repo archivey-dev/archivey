@@ -40,7 +40,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
 )
-from archivey.internal.caller_stop import is_interrupt
+from archivey.internal.caller_stop import CallerStop, is_interrupt
 from archivey.internal.diagnostics_collector import leave_scope, resolve_collector
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
@@ -356,6 +356,10 @@ class ArchiveStreamImpl(ArchiveStream):
     # The error a failed lazy open raised, kept without its frames (``kept_errors``):
     # a retry raises it again instead of calling ``open_fn`` a second time.
     _open_error: KeptError | None = None
+    _caller_stop: KeptError | None = None
+    """A caller's stop (``CallerStop``) that ended a read, raised again by every later
+    read, as an ``on_source_read`` stop is, a seek between them or not: the layers
+    below may have dropped the bytes that read gathered (``caller_stop``)."""
     # The type of a ``BaseException`` (``KeyboardInterrupt``) that stopped the lazy
     # open. Not the stream's error, so it is not raised again; a retry names it.
     _open_interrupted_by: type[BaseException] | None = None
@@ -1073,6 +1077,8 @@ class ArchiveStreamImpl(ArchiveStream):
             checkpoint()
         if self._consumed_by_verify:
             raise _consumed_by_verify_error()
+        if self._caller_stop is not None:
+            self._caller_stop.raise_again()
         verdict = self._verdict
         if verdict is not None and not self._verdict_rewound:
             self._raise_verdict()
@@ -1089,6 +1095,9 @@ class ArchiveStreamImpl(ArchiveStream):
                     self._note_deferred(verifier.deferred)
             else:
                 data = inner.read(n)
+        except CallerStop as stop:
+            self._caller_stop = KeptError.of(stop)
+            raise
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
             self._fail_unless_closed(e)
         if (
@@ -1140,7 +1149,11 @@ class ArchiveStreamImpl(ArchiveStream):
         # ``read``, and bytes that skipped it would go out unchecked. No codec stream
         # under a reader's buffer has one, so this costs nothing; ``read(n)`` is still
         # right, it only waits for the whole ``n``.
-        if self._verifier is not None or self._verdict is not None:
+        if (
+            self._verifier is not None
+            or self._verdict is not None
+            or self._caller_stop is not None
+        ):
             return self._read(n)
         try:
             # Only a reader's buffer over a codec stream on a source that cannot seek
@@ -1148,6 +1161,9 @@ class ArchiveStreamImpl(ArchiveStream):
             # No member stream with a ratio check held gets here today; ``_data`` is
             # kept so one would still be checked.
             data = cast("DecompressorStream", self._data(inner)).read_ahead(need, n)
+        except CallerStop as stop:
+            self._caller_stop = KeptError.of(stop)
+            raise
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
             self._fail_unless_closed(e)
         if not data and self._uninterrupted:
@@ -1857,6 +1873,7 @@ class ArchiveStreamImpl(ArchiveStream):
             # errors it kept. Their tracebacks refer to this stream, so keeping them
             # would leave the stream for the cycle collector.
             self._open_error = None
+            self._caller_stop = None
             self._verdict = None
             self._verify_failure = None
             on_close = self._on_close

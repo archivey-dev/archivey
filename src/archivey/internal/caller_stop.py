@@ -84,6 +84,22 @@ def is_interrupt(exc: BaseException) -> bool:
     return not isinstance(exc, (Exception, CallerStop))
 
 
+def combined(
+    first: BaseException | None, second: BaseException, message: str
+) -> BaseException:
+    """``second`` added to ``first`` for a later raise: alone when there is no
+    ``first``, a caller's stop alone with the other as a note on what it carries, else
+    an ``ExceptionGroup``. A group would hide the stop from every public boundary."""
+    if first is None:
+        return second
+    for stop, other in ((first, second), (second, first)):
+        if isinstance(stop, CallerStop):
+            shown = as_raised_to_caller(other)
+            stop.error.add_note(f"{message}; also: {type(shown).__name__}: {shown}")
+            return stop
+    return BaseExceptionGroup(message, [first, second])
+
+
 def raise_collected(failures: list[BaseException], message: str) -> None:
     """Raise what a cleanup loop collected, after every step ran: nothing for an empty
     list, the failure itself for one, else a group, unless a caller's stop is among
