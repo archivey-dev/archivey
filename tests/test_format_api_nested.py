@@ -267,6 +267,52 @@ def test_a_duplicate_inside_a_nested_zip_is_reported_once_with_outer_ids(
         assert reader.diagnostics.counts[code] == 1
 
 
+def _zip_with_one_name_patched(*, in_directory: bool) -> bytes:
+    """Members ``aaaaa`` and ``bbbbb``, the second renamed ``aaaaa`` in the central
+    directory only, or in its local header only."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("aaaaa", b"1")
+        archive.writestr("bbbbb", b"2")
+    raw = bytearray(data.getvalue())
+    directory = raw.rfind(b"PK\x01\x02")
+    at = (
+        raw.find(b"bbbbb", directory)
+        if in_directory
+        else raw.find(b"bbbbb", raw.find(b"PK\x03\x04", 4), directory)
+    )
+    raw[at : at + 5] = b"aaaaa"
+    return bytes(raw)
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("in_directory", [True, False], ids=["directory", "local"])
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_nested_duplicate_is_reported_by_the_names_the_listing_lists(
+    pipe: bool, in_directory: bool
+) -> None:
+    """S79-C16 (review K1): the outer listing reports a duplicate exactly when two of
+    the names it lists collide. A nested ZIP read from a pipe lists its local-header
+    names (its central directory comes after the members are handed on, and the
+    outer reader's own renaming of them cannot be redone), so a name the directory
+    alone repeats is not a duplicate there, and one the local headers alone repeat
+    is."""
+    data = _boxes(
+        (b"T", _tar([("first.txt", b"f")])),
+        (b"Z", _zip_with_one_name_patched(in_directory=in_directory)),
+    )
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
+        names = [member.name for member, _ in reader.stream_members()]
+        duplicates = [
+            (item.context.member_name, item.context.member_id)  # type: ignore[attr-defined]
+            for item in reader.diagnostics.retained
+            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
+        ]
+    collide = names[1] == names[2]
+    assert duplicates == ([(names[2], 2)] if collide else [])
+
+
 @pytest.mark.usefixtures("boxes")
 def test_the_walk_resumes_after_the_taken_bytes() -> None:
     """The inner tar ends before its box does: the rest of the box is skipped, and
