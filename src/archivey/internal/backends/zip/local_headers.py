@@ -24,10 +24,10 @@ from typing import TYPE_CHECKING
 
 from archivey.exceptions import ArchiveyError
 from archivey.internal.backends.zip.local_walk import (
-    _FLAG_DATA_DESCRIPTOR,
     DataDescriptor,
     LocalEntry,
 )
+from archivey.internal.backends.zip.methods import _ZIP_MASK_USE_DATA_DESCRIPTOR
 from archivey.internal.backends.zip.parser import (
     MAX_DATA_OFFSET,
     CentralEntry,
@@ -55,7 +55,7 @@ def _local_crc_stands_in(
         central.crc == 0
         and central.file_size > 0
         and local_crc != 0
-        and not local_flags & _FLAG_DATA_DESCRIPTOR
+        and not local_flags & _ZIP_MASK_USE_DATA_DESCRIPTOR
     )
 
 
@@ -69,7 +69,7 @@ def _local_header_confirms(
     same way)."""
     if header.name != loc.name or header.method != loc.method:
         return False
-    deferred = bool((header.flags | loc.flags) & _FLAG_DATA_DESCRIPTOR)
+    deferred = bool((header.flags | loc.flags) & _ZIP_MASK_USE_DATA_DESCRIPTOR)
     if header.crc != loc.crc and not (deferred and header.crc == 0):
         return False
     for local_size, central_size in (
