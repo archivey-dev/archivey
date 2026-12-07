@@ -13,6 +13,7 @@ Module split:
   :mod:`archivey.internal.external.unar`
 - :mod:`.synthetic` — small RAR files holding only the headers and packed bytes
   one read needs, so ``unrar`` neither walks nor copies the whole archive
+- :mod:`.passwords` — the password candidates and what trying them settled
 - :mod:`.spool` — the volume set, the links and copies ``unrar`` and ``unar`` read,
   and the reader's spool budget
 - :mod:`.copy_sources` — keeps the bytes a solid pass decodes for the RAR5 file
@@ -69,7 +70,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, Literal, NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from archivey.config import ArchiveyConfig, RarDecompressor, RarOptions, SpoolLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
@@ -131,6 +132,11 @@ from archivey.internal.backends.rar.headers import (
     walked_members,
 )
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
+from archivey.internal.backends.rar.passwords import (
+    RarPasswords,
+    _password_as_str,
+    _undecodable_with_candidate,
+)
 from archivey.internal.backends.rar.rar3 import decode_rar3_cmt_text
 from archivey.internal.backends.rar.rar5 import (
     _RAR5_XENC_AES256,
@@ -220,7 +226,6 @@ from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
     PasswordConfirmPlan,
     PasswordConfirmVerdict,
-    attempt_with_confirm,
     plan_password_confirm,
     run_password_confirm_plan,
 )
@@ -914,14 +919,6 @@ def _presented_filename(info: RarMemberInfo) -> str:
     return info.filename
 
 
-def _password_as_str(password: bytes | str | None) -> str | None:
-    if password is None or password == b"" or password == "":
-        return None
-    if isinstance(password, bytes):
-        return password.decode("utf-8", errors="surrogateescape")
-    return password
-
-
 def _compression_for(info: RarMemberInfo) -> tuple[CompressionMethod, ...]:
     cached = _COMPRESSION_BY_METHOD.get(info.compress_type)
     if cached is not None:
@@ -929,26 +926,6 @@ def _compression_for(info: RarMemberInfo) -> tuple[CompressionMethod, ...]:
     # Outside M0–M5: UNKNOWN with no level. ``level`` is the M1–M5 method-byte
     # offset (1–5), not ``method - 0x30`` for an arbitrary byte.
     return (CompressionMethod(algo=CompressionAlgorithm.UNKNOWN),)
-
-
-_UNDECODABLE_WITH_CANDIDATE = (
-    "This RAR member did not decode with the password: it may be wrong, or the "
-    "member may be damaged"
-)
-_UNDECODABLE_WITH_ANY_CANDIDATE = (
-    "This RAR member did not decode with any of the passwords: they may all be "
-    "wrong, or the member may be damaged"
-)
-
-
-def _undecodable_with_candidate() -> EncryptionError:
-    """The failure of a RAR3/4 candidate judged by decoding, which cannot tell why.
-
-    RAR3/4 has no password check, so a wrong key and damage the right key decodes
-    into look the same: garbage the decoder refuses, output that ends early, or a CRC
-    mismatch. Not marked as a wrong password, so exhaustion does not claim one.
-    """
-    return EncryptionError(_UNDECODABLE_WITH_CANDIDATE)
 
 
 def _crc_is_tweaked(info: RarMemberInfo) -> bool:
@@ -1866,30 +1843,15 @@ class RarReader(BaseArchiveReader):
         # Applied to RAR 1.5-4 names stored as 8-bit bytes; RAR5 names are UTF-8.
         self._encoding = encoding
         self._source = source
-        self._passwords = passwords or _PasswordCandidates()
-        # The candidate each RAR5 encryption record's PswCheck accepted, keyed by the
-        # record's salt, KDF cost and check. RAR writes one salt per archiving run,
-        # so this is usually one derivation per archive rather than one per member.
-        self._checked_passwords: dict[tuple[bytes, int, bytes], bytes] = {}
-        # Every RAR key this reader derives: the header parse, each PswCheck and each
-        # tweaked-digest HashKey. An ``-hp`` archive's members repeat the header's
-        # salt, so their PswCheck is the header's own derivation.
-        kdf_budget = KeyDerivationBudget(self._config.decoder_limits)
-        self._usage.watch_key_derivation(kdf_budget)
-        self._kdf_cache = RarKdfCache(budget=kdf_budget)
         # The call's ``FormatPolicy._libraries_off``: ``cryptography`` there reads
         # as not installed for this reader.
         self._excluded = self._config.formats._libraries_off
-        # The first member whose PswCheck can judge a candidate, found once on first
-        # use; ``False`` until looked for, ``None`` when there is none.
-        self._archive_check_member: ArchiveMember | None | Literal[False] = False
-        # Likewise :meth:`_unchecked_reference_member`, with the same sentinel.
-        self._unchecked_reference: ArchiveMember | None | Literal[False] = False
-        # The password a RAR3/4 candidate list resolved to, by ``id`` of the member it
-        # was judged on (:meth:`_unchecked_data_password`), and the members it was
-        # confirmed against, whose read then needs no unverified-read report.
-        self._unchecked_passwords: dict[int, bytes] = {}
-        self._unchecked_confirmed: set[int] = set()
+        kdf_budget = KeyDerivationBudget(self._config.decoder_limits)
+        self._usage.watch_key_derivation(kdf_budget)
+        # The candidates, the key-derivation cache, and what trying them settled.
+        self._passwords = RarPasswords(
+            passwords or _PasswordCandidates(), kdf_budget, self._archive_name
+        )
         # The members a mask on the original selects alone (_plain_unrar_masks).
         self._plain_masks: dict[int, str] | None = None
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
@@ -2301,9 +2263,9 @@ class RarReader(BaseArchiveReader):
             try:
                 archive = self._parse_headers(None)
             except EncryptionError:
-                if not self._passwords.has_passwords():
+                if not self._passwords.candidates.has_passwords():
                     raise
-                archive = self._passwords.attempt(None, self._parse_headers)
+                archive = self._passwords.candidates.attempt(None, self._parse_headers)
             # A set whose last volume present says another follows: list what the
             # volumes hold, then raise (``_iter_members``), as for a cut file.
             mark_missing_next_volume(
@@ -2315,14 +2277,14 @@ class RarReader(BaseArchiveReader):
                 ),
                 remedy=remedy,
             )
-            # _first_candidate_str is the first configured candidate when
+            # first_candidate_str is the first configured candidate when
             # headers parsed without a password (data-only encryption; a wrong
             # guess is rejected by PswCheck or unrar exit 11). After
             # attempt(), record_success has moved the working password to
             # the front of _known_good, so the same call is the password that
             # worked. core.py mints a fresh _PasswordCandidates per
             # open_archive, so _known_good is not shared across archives.
-            return archive, self._first_candidate_str()
+            return archive, self._passwords.first_candidate_str()
         except _PasswordCandidatesExhausted as exc:
             message = (
                 exc.last_error.message
@@ -2383,7 +2345,7 @@ class RarReader(BaseArchiveReader):
                 password=password,
                 max_members=self._config.listing_limits.max_members,
                 max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._kdf_cache,
+                kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
                 name_encoding=self._encoding,
@@ -2411,7 +2373,7 @@ class RarReader(BaseArchiveReader):
                 password=password,
                 max_members=self._config.listing_limits.max_members,
                 max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._kdf_cache,
+                kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
                 name_encoding=self._encoding,
@@ -2438,7 +2400,7 @@ class RarReader(BaseArchiveReader):
                     password=password,
                     max_members=max_members,
                     max_metadata_bytes=max_metadata_bytes,
-                    kdf_cache=self._kdf_cache,
+                    kdf_cache=self._passwords.kdf_cache,
                     excluded=self._excluded,
                     salvage=salvage,
                     name_encoding=self._encoding,
@@ -2460,7 +2422,7 @@ class RarReader(BaseArchiveReader):
                     password=password,
                     max_members=max_members,
                     max_metadata_bytes=max_metadata_bytes,
-                    kdf_cache=self._kdf_cache,
+                    kdf_cache=self._passwords.kdf_cache,
                     excluded=self._excluded,
                     salvage=self._salvage_mode,
                     name_encoding=self._encoding,
@@ -2478,7 +2440,7 @@ class RarReader(BaseArchiveReader):
                 password=password,
                 max_members=self._config.listing_limits.max_members,
                 max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._kdf_cache,
+                kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
                 name_encoding=self._encoding,
@@ -2508,10 +2470,10 @@ class RarReader(BaseArchiveReader):
     def _unrar_data_password(self) -> str | None:
         """The password to hand an ``unrar`` spawn, or ``None`` when none is needed.
 
-        ``_first_candidate_str`` returns a configured candidate whenever the caller
-        supplied one, encrypted archive or not. Passing that on made every ``unrar``
-        spawn carry a password the archive has no use for — which is how a password
-        that cannot be handed to ``unrar`` at all (see
+        ``RarPasswords.first_candidate_str`` returns a configured candidate whenever the
+        caller supplied one, encrypted archive or not. Passing that on made every
+        ``unrar`` spawn carry a password the archive has no use for — which is how a
+        password that cannot be handed to ``unrar`` at all (see
         :func:`rar.unrar._password_stdin_bytes`) stopped a plain archive from opening.
 
         The gate is the whole archive rather than the member being read, and
@@ -2521,69 +2483,6 @@ class RarReader(BaseArchiveReader):
         no path at all, which is the case worth cutting.
         """
         return self._unrar_password if self._archive_has_encryption else None
-
-    def _first_candidate_str(self) -> str | None:
-        """Password to hand unrar / ConvertHashToMAC, or ``None``.
-
-        Relies on ``_PasswordCandidates.iter_candidates`` yielding
-        ``_known_good`` first. After a successful ``attempt()``, that front
-        item is the password that worked, not the originally first candidate.
-        """
-        for password in self._passwords.iter_candidates():
-            return _password_as_str(password)
-        return None
-
-    def _checked_password(
-        self,
-        enc: RarEncryptionInfo,
-        member: ArchiveMember | None,
-        *,
-        ask_provider: bool,
-    ) -> bytes | None:
-        """The candidate ``enc``'s PswCheck accepts, found by trying them in order.
-
-        ``enc`` must pass :func:`_psw_check_usable`. With ``ask_provider`` this is the
-        ordinary per-unit attempt (known-good, then the list, then the provider) and
-        exhaustion raises ``_PasswordCandidatesExhausted``. Without it, only the
-        concrete candidates are tried and ``None`` means none matched: a caller that
-        must not prompt (building a digest check for a member nobody read yet) still
-        gets the right password when the caller listed it, just not first.
-        """
-        assert enc.check_value is not None
-        check_value = enc.check_value
-        key = (enc.salt, enc.kdf_count, check_value)
-        found = self._checked_passwords.get(key)
-        if found is not None:
-            return found
-
-        def check(password: bytes) -> bytes:
-            try:
-                _check_rar5_password(
-                    check_value,
-                    enc.kdf_count,
-                    enc.salt,
-                    _password_as_str(password) or "",
-                    kdf_cache=self._kdf_cache,
-                )
-            except (EncryptionError, UnicodeError):
-                raise wrong_password_error(
-                    "Wrong password for this RAR member"
-                ) from None
-            return password
-
-        if ask_provider:
-            found = self._passwords.attempt(member, check)
-        else:
-            for password in self._passwords.iter_candidates():
-                try:
-                    found = check(password)
-                except EncryptionError:
-                    continue
-                break
-            if found is None:
-                return None
-        self._checked_passwords[key] = found
-        return found
 
     def _member_needs_password(self, raw: RarMemberInfo) -> bool:
         """Whether a spawn reading only this member has any use for a password.
@@ -2618,7 +2517,7 @@ class RarReader(BaseArchiveReader):
             return None
         enc = raw.file_encryption
         if enc is not None and _psw_check_usable(enc):
-            return self._checked_data_password(enc, member)
+            return self._passwords.checked_data_password(enc, member)
         if self._archive.is_solid:
             return self._archive_data_password()
         if raw.is_encrypted:
@@ -2634,10 +2533,9 @@ class RarReader(BaseArchiveReader):
         solid archive the first, which the solid stream decodes first anyway; in a
         non-solid one the smallest, the cheapest to decode.
         """
-        if self._passwords.has_passwords():
-            member = self._archive_check_member
-            if member is False:
-                member = next(
+        if self._passwords.candidates.has_passwords():
+            member = self._passwords.check_member(
+                lambda: next(
                     (
                         candidate
                         for candidate in self._members
@@ -2647,12 +2545,14 @@ class RarReader(BaseArchiveReader):
                     ),
                     None,
                 )
-                self._archive_check_member = member
+            )
             if member is not None:
                 raw = member._raw
                 assert isinstance(raw, RarMemberInfo)
                 assert raw.file_encryption is not None
-                return self._checked_data_password(raw.file_encryption, member)
+                return self._passwords.checked_data_password(
+                    raw.file_encryption, member
+                )
             reference = self._unchecked_reference_member()
             if reference is not None:
                 return self._unchecked_data_password(reference, for_archive=True)
@@ -2660,9 +2560,7 @@ class RarReader(BaseArchiveReader):
 
     def _unchecked_reference_member(self) -> ArchiveMember | None:
         """The encrypted member a RAR3/4 candidate list is judged on for the archive."""
-        if self._unchecked_reference is False:
-            self._unchecked_reference = self._find_unchecked_reference_member()
-        return self._unchecked_reference
+        return self._passwords.reference_member(self._find_unchecked_reference_member)
 
     def _find_unchecked_reference_member(self) -> ArchiveMember | None:
         encrypted = [
@@ -2714,45 +2612,18 @@ class RarReader(BaseArchiveReader):
         judged, as before, rather than refusing a read that does not need it.
         """
         if (
-            not self._passwords.has_passwords()
-            or not self._passwords.is_ambiguous()
+            not self._passwords.candidates.has_passwords()
+            or not self._passwords.candidates.is_ambiguous()
             or self._archive.has_header_encryption
         ):
             return self._unrar_data_password()
-        found = self._unchecked_passwords.get(id(reference))
+        found = self._passwords.judged(
+            reference,
+            lambda: self._unchecked_password_checks(reference),
+            for_archive=for_archive,
+        )
         if found is None:
-            try:
-                probe, full_check, cleanup = self._unchecked_password_checks(reference)
-            except UnsupportedFeatureError:
-                if not for_archive:
-                    raise
-                return self._unrar_data_password()
-            try:
-                found, verdict = attempt_with_confirm(
-                    self._passwords, reference, probe, full_check
-                )
-            except _PasswordCandidatesExhausted as exc:
-                undecodable = (
-                    exc.last_error is not None
-                    and raw_message_of(exc.last_error) == _UNDECODABLE_WITH_CANDIDATE
-                )
-                error = EncryptionError(
-                    _UNDECODABLE_WITH_ANY_CANDIDATE
-                    if undecodable
-                    else raw_message_of(exc),
-                    archive_name=self._archive_name,
-                    member_name=reference.name,
-                    source_format=ArchiveFormat.RAR,
-                )
-                if undecodable:
-                    # Wrong password or damage: nothing here can tell which.
-                    mark_unverified_data(error)
-                raise error from exc
-            finally:
-                cleanup()
-            self._unchecked_passwords[id(reference)] = found
-            if verdict is PasswordConfirmVerdict.CONFIRMED:
-                self._unchecked_confirmed.add(id(reference))
+            return self._unrar_data_password()
         return _password_as_str(found)
 
     def _unchecked_password_checks(
@@ -2928,11 +2799,11 @@ class RarReader(BaseArchiveReader):
             enc = raw.file_encryption
             assert enc is not None and enc.iv is not None
             key = rar5_data_key(
-                password, enc.salt, enc.kdf_count, kdf_cache=self._kdf_cache
+                password, enc.salt, enc.kdf_count, kdf_cache=self._passwords.kdf_cache
             )
             return AesParams(key=key, iv=enc.iv)
         assert raw.rar3_salt is not None
-        key, iv = self._kdf_cache.rar3(password, raw.rar3_salt)
+        key, iv = self._passwords.kdf_cache.rar3(password, raw.rar3_salt)
         return AesParams(key=key, iv=iv)
 
     def _stored_natively_checkable(self, raw: RarMemberInfo) -> bool:
@@ -2995,28 +2866,13 @@ class RarReader(BaseArchiveReader):
             crc = convert_crc_to_mac(
                 crc,
                 rar5_hash_key(
-                    password, enc.salt, enc.kdf_count, kdf_cache=self._kdf_cache
+                    password,
+                    enc.salt,
+                    enc.kdf_count,
+                    kdf_cache=self._passwords.kdf_cache,
                 ),
             )
         return crc == raw.crc32 & 0xFFFFFFFF
-
-    def _checked_data_password(
-        self, enc: RarEncryptionInfo, member: ArchiveMember
-    ) -> str | None:
-        if not self._passwords.has_passwords():
-            # Nothing to try: unrar reports the missing password itself, as before.
-            return None
-        try:
-            found = self._checked_password(enc, member, ask_provider=True)
-        except _PasswordCandidatesExhausted as exc:
-            raise EncryptionError(
-                raw_message_of(exc),
-                archive_name=self._archive_name,
-                member_name=member.name,
-                source_format=ArchiveFormat.RAR,
-            ) from exc
-        assert found is not None
-        return _password_as_str(found)
 
     def _unar_path_refusal(self) -> str | None:
         """Why ``unar`` cannot be handed this archive, or ``None`` when it can.
@@ -4574,20 +4430,20 @@ class RarReader(BaseArchiveReader):
             # The candidate the check accepts, not the first one: the first may be
             # another member's password, and its HashKey would fail good data.
             # Never prompts; a provider's answer is here once a read asked for it.
-            checked = self._checked_password(enc, None, ask_provider=False)
+            checked = self._passwords.checked(enc, None, ask_provider=False)
             if checked is None:
                 return None
             hash_key = rar5_hash_key(
                 _password_as_str(checked) or "",
                 enc.salt,
                 enc.kdf_count,
-                kdf_cache=self._kdf_cache,
+                kdf_cache=self._passwords.kdf_cache,
             )
         else:
             password = self._unrar_password
             if password is None:
                 return None
-            hash_key = _tweaked_hash_key(enc, password, self._kdf_cache)
+            hash_key = _tweaked_hash_key(enc, password, self._passwords.kdf_cache)
             if hash_key is None:
                 return None
         expected: dict[HashAlgorithm, bytes] = {}
@@ -5387,7 +5243,7 @@ class RarReader(BaseArchiveReader):
         enc = raw.file_encryption
         password: str | None
         if enc is not None and _psw_check_usable(enc):
-            password = self._checked_data_password(enc, member)
+            password = self._passwords.checked_data_password(enc, member)
         elif self._stored_natively_checkable(raw):
             password = self._unchecked_data_password(member)
         else:
@@ -5968,7 +5824,7 @@ class RarReader(BaseArchiveReader):
                 "RAR archive's crypt header has no password check and its headers "
                 "decrypted with the empty password, which no writer uses"
             )
-        return HeaderKeys(self._kdf_cache, password)
+        return HeaderKeys(self._passwords.kdf_cache, password)
 
     def _synthetic_spawner(
         self, raw: RarMemberInfo, synthetic: _SyntheticRead
@@ -6113,7 +5969,7 @@ class RarReader(BaseArchiveReader):
         enc = raw.file_encryption
         if enc is not None and _psw_check_usable(enc):
             return stream
-        if id(member) in self._unchecked_confirmed:
+        if self._passwords.confirmed(member):
             # The candidate list was settled by this member's own CRC.
             return stream
         return self._watch_unverified_read(

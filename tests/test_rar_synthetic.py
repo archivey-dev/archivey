@@ -98,7 +98,11 @@ def _synthetic_read(
         finally:
             view.close()
 
-    keys = rs.HeaderKeys(reader._kdf_cache, password) if password is not None else None
+    keys = (
+        rs.HeaderKeys(reader._passwords.kdf_cache, password)
+        if password is not None
+        else None
+    )
 
     indices = rs.solid_chain(raws, target) if archive.is_solid else [target]
     chain = [i for i in indices if rs.has_packed_data(raws[i])]

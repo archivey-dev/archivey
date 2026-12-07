@@ -704,9 +704,9 @@ class RarForwardReader(RarReader):
             try:
                 archive = self._start_walk(None)
             except EncryptionError:
-                if not self._passwords.has_passwords():
+                if not self._passwords.candidates.has_passwords():
                     raise
-                archive = self._passwords.attempt(None, self._start_walk)
+                archive = self._passwords.candidates.attempt(None, self._start_walk)
         except _PasswordCandidatesExhausted as exc:
             message = (
                 exc.last_error.message
@@ -714,7 +714,7 @@ class RarForwardReader(RarReader):
                 else "Password required to decrypt RAR headers"
             )
             raise EncryptionError(message) from exc
-        return archive, self._first_candidate_str()
+        return archive, self._passwords.first_candidate_str()
 
     def _start_walk(self, password: bytes | None) -> RarArchive:
         """Open the walk at the archive's start and read up to its first member.
@@ -735,7 +735,7 @@ class RarForwardReader(RarReader):
         _version, walk = open_forward_walk(
             source,
             password=password,
-            kdf_cache=self._kdf_cache,
+            kdf_cache=self._passwords.kdf_cache,
             excluded=self._excluded,
             max_members=self._config.listing_limits.max_members,
             max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
@@ -1194,8 +1194,8 @@ class RarForwardReader(RarReader):
             spawn_password = self._archive_data_password()
             enc = raw.file_encryption
             if enc is not None and _psw_check_usable(enc):
-                needed = self._checked_data_password(enc, member)
-            elif self._passwords.is_ambiguous():
+                needed = self._passwords.checked_data_password(enc, member)
+            elif self._passwords.candidates.is_ambiguous():
                 return UnsupportedFeatureError(
                     f"RAR member {quoted(member.name)} is encrypted with no password "
                     "check value, and a pass from a non-seekable source cannot try "
@@ -1232,10 +1232,10 @@ class RarForwardReader(RarReader):
         if chosen is not False:
             return chosen
         chosen = None
-        if self._passwords.has_passwords():
+        if self._passwords.candidates.has_passwords():
             if (
                 self._archive.has_header_encryption
-                or not self._passwords.is_ambiguous()
+                or not self._passwords.candidates.is_ambiguous()
             ):
                 chosen = self._unrar_password
             else:
@@ -1253,7 +1253,9 @@ class RarForwardReader(RarReader):
                     raw = member._raw
                     assert isinstance(raw, RarMemberInfo)
                     assert raw.file_encryption is not None
-                    chosen = self._checked_data_password(raw.file_encryption, member)
+                    chosen = self._passwords.checked_data_password(
+                        raw.file_encryption, member
+                    )
         self._pass_password = chosen
         return chosen
 
