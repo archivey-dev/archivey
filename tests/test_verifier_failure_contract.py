@@ -1,0 +1,208 @@
+"""What the next call does after a failure, through both member-verifier shapes.
+
+A member's checks run either in a standalone :class:`VerifyingStream` or fused into
+the public :class:`ArchiveStreamImpl` (one I/O layer less). Both must give the same
+answer to "what happens on the next call" after:
+
+- a source error before the inner stream moved: the retry continues where the
+  failed call started, and the checks cover exactly the bytes returned;
+- a source error after the inner stream moved and lost bytes: the retry never
+  finishes cleanly with wrong bytes, so the checks or a refusal catch it;
+- a checksum failure, then a rewind: the reread returns the member and the verdict
+  is raised again at the end;
+- a failed close: the stream is closed anyway and refuses further I/O.
+
+Each case runs through every public read method.
+"""
+
+from __future__ import annotations
+
+import io
+import zlib
+from collections.abc import Callable
+from typing import BinaryIO
+
+import pytest
+
+from archivey import ArchiveyError
+from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from archivey.internal.streams.verify import _SIZED_DRAIN_CHUNK, VerifyingStream
+from archivey.types import HashAlgorithm
+
+_PAYLOAD = bytes(range(256)) * ((2 * _SIZED_DRAIN_CHUNK) // 256 + 7)
+
+
+def _crc(data: bytes) -> bytes:
+    return zlib.crc32(data).to_bytes(4, "big")
+
+
+_GOOD = _crc(_PAYLOAD)
+_BAD = _crc(_PAYLOAD + b"x")
+
+
+class _FailsOnce(io.BytesIO):
+    """A seekable source whose ``fail_at``-th read (from 1) raises once.
+
+    With ``moves``, that read first takes up to ``moves`` bytes and drops them, as a
+    source that fails after its cursor moved; otherwise it raises before moving."""
+
+    def __init__(self, data: bytes, fail_at: int, *, moves: int = 0) -> None:
+        super().__init__(data)
+        self.fail_at = fail_at
+        self.moves = moves
+        self.reads = 0
+
+    def _maybe_fail(self) -> None:
+        self.reads += 1
+        if self.reads == self.fail_at:
+            if self.moves:
+                super().read(self.moves)
+            raise OSError("transient source failure")
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._maybe_fail()
+        return super().read(size)
+
+    def readinto(self, buffer, /) -> int:  # type: ignore[override]
+        self._maybe_fail()
+        return super().readinto(buffer)
+
+
+class _CloseRaises(io.BytesIO):
+    def close(self) -> None:
+        super().close()
+        raise OSError("close failed")
+
+
+def _standalone(inner: BinaryIO, digest: bytes) -> BinaryIO:
+    return VerifyingStream(  # type: ignore[return-value]
+        inner, {HashAlgorithm.CRC32: digest}, expected_size=len(_PAYLOAD)
+    )
+
+
+def _fused(inner: BinaryIO, digest: bytes) -> BinaryIO:
+    return ArchiveStreamImpl(  # type: ignore[return-value]
+        lambda: inner,
+        translate=lambda _exc: None,
+        expected_hashes={HashAlgorithm.CRC32: digest},
+        expected_size=len(_PAYLOAD),
+    )
+
+
+_SHAPES: dict[str, Callable[[BinaryIO, bytes], BinaryIO]] = {
+    "standalone": _standalone,
+    "fused": _fused,
+}
+
+
+def _readinto_once(stream: BinaryIO) -> bytes:
+    buffer = bytearray(65536)
+    n = stream.readinto(buffer)  # type: ignore[attr-defined]
+    return bytes(buffer[:n])
+
+
+# One call of each public read method: ``b""`` at the end.
+_METHODS: dict[str, Callable[[BinaryIO], bytes]] = {
+    "read(n)": lambda stream: stream.read(65536),
+    "read()": lambda stream: stream.read(),
+    "readall()": lambda stream: stream.readall(),  # type: ignore[attr-defined]
+    "readinto": _readinto_once,
+}
+
+
+def _drain_with_retries(
+    stream: BinaryIO, method: Callable[[BinaryIO], bytes], *, exact: bool = True
+) -> tuple[bytes, list[BaseException]]:
+    """Call ``method`` until it returns ``b""``, calling it again after each
+    ``OSError``: the bytes the calls returned, in order, and what the failed calls
+    raised. With ``exact``, a failed call must leave the position where it
+    started."""
+    got = bytearray()
+    raised: list[BaseException] = []
+    for _ in range(1000):
+        start = stream.tell()
+        if exact:
+            assert start == len(got), "the position is not after the bytes returned"
+        try:
+            chunk = method(stream)
+        except OSError as exc:
+            raised.append(exc)
+            if exact:
+                assert stream.tell() == start, "a failed call moved the position"
+            continue
+        if not chunk:
+            return bytes(got), raised
+        got += chunk
+    pytest.fail("the reads never reached the end")
+
+
+@pytest.mark.parametrize("method", sorted(_METHODS))
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+@pytest.mark.parametrize("fail_at", [1, 2, 3])
+def test_a_retry_after_a_source_error_before_the_cursor_moved_returns_the_member(
+    shape: str, method: str, fail_at: int
+) -> None:
+    source = _FailsOnce(_PAYLOAD, fail_at)
+    with _SHAPES[shape](source, _GOOD) as stream:
+        got, raised = _drain_with_retries(stream, _METHODS[method])
+        assert got == _PAYLOAD
+        assert stream.tell() == len(_PAYLOAD)
+        assert stream.read() == b""
+    assert source.reads >= fail_at, "the failure was never reached"
+    assert len(raised) == 1
+
+
+@pytest.mark.parametrize("method", sorted(_METHODS))
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+@pytest.mark.parametrize("fail_at", [1, 2, 3])
+def test_a_retry_after_a_source_error_before_the_cursor_moved_keeps_the_verdict(
+    shape: str, method: str, fail_at: int
+) -> None:
+    source = _FailsOnce(_PAYLOAD, fail_at)
+    with _SHAPES[shape](source, _BAD) as stream, pytest.raises(ArchiveyError):
+        _drain_with_retries(stream, _METHODS[method])
+
+
+@pytest.mark.parametrize("method", sorted(_METHODS))
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+@pytest.mark.parametrize("fail_at", [1, 2, 3])
+def test_a_retry_after_a_source_lost_bytes_never_finishes_cleanly(
+    shape: str, method: str, fail_at: int
+) -> None:
+    """The inner stream moved before it raised, so the bytes it took are gone: the
+    retry must not hand over a member short of them as if it were whole."""
+    source = _FailsOnce(_PAYLOAD, fail_at, moves=1000)
+    with _SHAPES[shape](source, _GOOD) as stream:
+        try:
+            got, _ = _drain_with_retries(stream, _METHODS[method], exact=False)
+        except (ArchiveyError, ValueError):
+            return
+        assert got == _PAYLOAD
+
+
+@pytest.mark.parametrize("method", sorted(_METHODS))
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_a_checksum_failure_then_a_rewind_rereads_and_raises_again(
+    shape: str, method: str
+) -> None:
+    with _SHAPES[shape](io.BytesIO(_PAYLOAD), _BAD) as stream:
+        for _ in range(2):
+            with pytest.raises(ArchiveyError):
+                while _METHODS[method](stream):
+                    pass
+            assert stream.seek(0) == 0
+            # The reread returns the bytes up to the verdict again.
+            assert stream.read(10) == _PAYLOAD[:10]
+            assert stream.seek(0) == 0
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_a_failed_close_closes_and_refuses_further_io(shape: str) -> None:
+    stream = _SHAPES[shape](_CloseRaises(_PAYLOAD), _GOOD)
+    assert stream.read(10) == _PAYLOAD[:10]
+    with pytest.raises(OSError, match="close failed"):
+        stream.close()
+    assert stream.closed
+    with pytest.raises(ValueError):
+        stream.read(1)
+    stream.close()  # a second close is a no-op
