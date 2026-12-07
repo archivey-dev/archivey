@@ -6,7 +6,7 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
-from archivey.cli.sources import http_error_text, redact
+from archivey.cli.sources import http_error_text, redact, remote_error_text
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.terminal import display_path, escape_control_chars
@@ -82,6 +82,12 @@ def format_error_detail(exc: BaseException) -> str:
     """
     if isinstance(exc, (ArchiveyError, ArchiveyUsageError)):
         return redact(str(exc))
+    if isinstance(exc, OSError) and exc.filename is None:
+        # fsspec's ``FileNotFoundError(url)`` for a refused connection: its cause
+        # says why, as at open (:func:`~archivey.cli.sources.remote_error_text`).
+        remote = remote_error_text(exc)
+        if remote is not None:
+            return escape_control_chars(remote)
     http_text = http_error_text(exc)
     if http_text is not None:
         return escape_control_chars(http_text)
@@ -295,6 +301,16 @@ def _format_time_detail(dt: datetime | None) -> str | None:
     return None if dt is None else dt.isoformat(sep=" ")
 
 
+def _utf8_spelling(name: str) -> bytes | None:
+    """``name`` as UTF-8, with a surrogate in U+DC80-U+DCFF standing for the byte it
+    was read from; ``None`` for a name with another lone surrogate (7z, RAR 1.5-4 and
+    Joliet keep one), which has no UTF-8 spelling."""
+    try:
+        return name.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return None
+
+
 def format_member_details(
     member: ArchiveMember, *, found: Mapping[int, str] | None = None
 ) -> list[str]:
@@ -310,9 +326,7 @@ def format_member_details(
     fields: list[tuple[str, object]] = [
         ("name", member.name),
     ]
-    if member.raw_name is not None and member.raw_name != member.name.encode(
-        "utf-8", "surrogateescape"
-    ):
+    if member.raw_name is not None and member.raw_name != _utf8_spelling(member.name):
         fields.append(("raw_name", member.raw_name))
     fields.append(("type", member.type.value))
     if member.is_link and member.link_target is not None:
