@@ -13,6 +13,8 @@ Module split:
   :mod:`archivey.internal.external.unar`
 - :mod:`.synthetic` — small RAR files holding only the headers and packed bytes
   one read needs, so ``unrar`` neither walks nor copies the whole archive
+- :mod:`.spool` — the volume set, the links and copies ``unrar`` and ``unar`` read,
+  and the reader's spool budget
 - :mod:`.copy_sources` — keeps the bytes a solid pass decodes for the RAR5 file
   copies that read them later
 - this module — ``BaseArchiveReader``: list from the parser; member **data** via unrar,
