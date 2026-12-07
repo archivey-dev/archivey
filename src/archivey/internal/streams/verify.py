@@ -957,12 +957,21 @@ class MemberVerifier:
                 pieces: list[bytes] = []
                 end = self._expected_size
                 at = self._pos
-                while at < end:
-                    piece = inner.read(min(_SIZED_DRAIN_CHUNK, end - at))
-                    if not piece:
-                        break
-                    pieces.append(piece)
-                    at += len(piece)
+                try:
+                    while at < end:
+                        piece = inner.read(min(_SIZED_DRAIN_CHUNK, end - at))
+                        if not piece:
+                            break
+                        pieces.append(piece)
+                        at += len(piece)
+                except BaseException as exc:
+                    # As ``_read_sized_all``: the steps already read are the retry's.
+                    taken = b"".join(pieces)
+                    pieces.clear()
+                    self._record_read(taken)
+                    self._hold_unless_verdict(exc, taken)
+                    del taken
+                    raise
                 data = b"".join(pieces)
                 del pieces
             else:

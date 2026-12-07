@@ -891,3 +891,26 @@ def test_a_conclusion_retried_at_the_declared_size_forgets_its_restore_target() 
         assert stream._verifier._conclude_resume is None
         assert stream.seek(2) == 2
         assert stream.tell() == 2
+
+
+def test_a_retry_after_a_source_error_in_a_concluded_drain_returns_the_rest() -> None:
+    """S79-C7 (review K10): a read(-1) after the conclusion drains in bounded steps;
+    when a later step fails on the source, the steps already read are the retry's, so
+    the retry returns the whole rest and the position stays where the read began."""
+    from archivey.internal.streams.verify import _SIZED_DRAIN_CHUNK, VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    payload = os.urandom(3 * _SIZED_DRAIN_CHUNK)
+    src = _NthReadFails(payload, fail_at=0)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(payload)}, expected_size=len(payload)
+    ) as stream:
+        assert stream.read() == payload
+        assert stream.seek(1) == 1
+        src.fail_at = src.reads + 2  # the second step of the next drain
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read()
+        assert stream.tell() == 1
+        assert stream.read() == payload[1:]
+        assert stream.tell() == len(payload)
+        assert stream.read() == b""
