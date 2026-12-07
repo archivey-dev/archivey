@@ -3251,6 +3251,8 @@ class ZipReader(BaseArchiveReader):
         # that same position.
         if decoded_name.fallback_encoding is not None:
             self._report_name_fallback(member, index, decoded_name)
+        # Skips the call for the common clean entry: one test per report in
+        # `_report_dropped_extra_fields`; a report added there is added here.
         if (
             decoded_name.unicode_extra_fault is not None
             or unicode_comment.fault is not None
