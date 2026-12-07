@@ -738,7 +738,10 @@ def _names_the_same_path_anywhere(target: str) -> bool:
     this system, so moving the link does not change what it names. On POSIX only a
     leading ``/``; ``\\a`` is a relative name there."""
     if os.sep == "\\":
-        return _is_absolute_target(target)
+        # Rooted or drive-absolute; a drive-relative ``C:x`` is not absolute.
+        return target[:1] in ("/", "\\") or (
+            target[1:2] == ":" and target[2:3] in ("/", "\\")
+        )
     return target.startswith("/")
 
 
@@ -993,7 +996,10 @@ def maybe_hoist_single_root(
         if in_place:
             # Sole entry named like the wrapper: step the wrapper aside so the entry
             # can take its place. One rename moves a directory whole, with its mode
-            # and times, and a child of its own name inside it cannot collide.
+            # and times, and a child of its own name inside it cannot collide. The
+            # wrapper's name is free between the two renames: an empty directory
+            # another process makes there in that window is replaced (POSIX
+            # ``rename``), as in :func:`_merge_move`; no portable rename refuses it.
             side = _free_name(wrapper, is_dir=True)
             wrapper.rename(side)
             try:

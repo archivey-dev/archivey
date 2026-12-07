@@ -116,7 +116,8 @@ def test_the_hoist_lifts_a_root_that_holds_a_child_of_its_own_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     """``foo.tar`` holding ``foo/a.txt`` and ``foo/foo/__init__.py``, the usual Python
-    package layout: the wrapper ``foo/`` and its root ``foo/`` become one."""
+    package layout: the wrapper ``foo/`` and its root ``foo/`` become one. The dry run
+    predicted this before the fix too; its case keeps the two runs in step."""
     monkeypatch.chdir(tmp_path)
     archive = _tar(
         tmp_path / "foo.tar", [("foo/a.txt", b"a"), ("foo/foo/__init__.py", b"x")]
