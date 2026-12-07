@@ -1639,6 +1639,25 @@ def _tar_with_trailing_junk() -> bytes:
     return data.getvalue() + b"X" * 700
 
 
+def _zip_empty_symlink_then_damaged_directory() -> bytes:
+    """A symlink with an empty target, then a member whose central-directory header
+    has a broken signature: link finalization after the damage reports the link."""
+    import stat
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(link, b"")
+        archive.writestr("b.txt", b"hello")
+    raw = bytearray(data.getvalue())
+    first = raw.find(b"PK\x01\x02")
+    second = raw.find(b"PK\x01\x02", first + 4)
+    raw[second : second + 4] = b"XXXX"
+    return bytes(raw)
+
+
 # Each archive and the diagnostic its listing records: after the walk has
 # registered the member (a duplicate name), or from inside the walk (trailing data).
 _LISTING_STOP_ARCHIVES = {
@@ -1646,6 +1665,11 @@ _LISTING_STOP_ARCHIVES = {
     "tar": (_duplicate_name_tar, "MEMBER_NAME_DUPLICATE"),
     "tar.gz": (lambda: gzip.compress(_duplicate_name_tar()), "MEMBER_NAME_DUPLICATE"),
     "tar-trailing": (_tar_with_trailing_junk, "ARCHIVE_TRAILING_DATA"),
+    # Reported while links are finalized after the directory's damage.
+    "zip-link-after-damage": (
+        _zip_empty_symlink_then_damaged_directory,
+        "SYMLINK_TARGET_UNAVAILABLE",
+    ),
     # Bytes after the compressed stream: met by the scan past the end-of-archive
     # marker, which keeps a tail that fails to decode as an unverified checksum.
     "tar.gz-trailing": (
