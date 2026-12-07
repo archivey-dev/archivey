@@ -93,6 +93,9 @@ OWN_CHECK = "Update the PR dashboard"
 #: Conclusions that say nothing about the code: a cancelled run is usually superseded.
 NEUTRAL = frozenset({"CANCELLED", "SKIPPED", "NEUTRAL", "STALE"})
 UPDATED_PREFIX = "_Updated "
+#: GitHub's refusal once a commit holds its cap of statuses for one context. Nothing a
+#: run can do changes it, so the status is left as it is.
+STATUS_CAP = "maximum number of statuses"
 #: The commit status this script keeps on each pull request's head, which branch
 #: protection can require. `approvals_status` says what it reads.
 STATUS_CONTEXT = "approvals"
@@ -630,14 +633,24 @@ def summarize(
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
     deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
     needed = ["opus", "second model"] if deep else ["opus"]
-    current = next(
-        (
-            (str(c.get("state") or "").lower(), c.get("description") or "")
-            for c in _nodes(rollup, "contexts")
-            if c.get("__typename") == "StatusContext"
-            and c.get("context") == STATUS_CONTEXT
-        ),
-        None,
+    # The commit's own status for `STATUS_CONTEXT`: the rollup lists only its first
+    # 100 contexts, and a head with more check runs hid it, so every run posted again
+    # until GitHub's cap per commit refused (ce05041, 173 check runs, 12-06).
+    own = (
+        (head[0]["commit"].get("status") or {}).get("context") if head else None
+    ) or {}
+    current = (
+        (str(own.get("state") or "").lower(), own.get("description") or "")
+        if own
+        else next(
+            (
+                (str(c.get("state") or "").lower(), c.get("description") or "")
+                for c in _nodes(rollup, "contexts")
+                if c.get("__typename") == "StatusContext"
+                and c.get("context") == STATUS_CONTEXT
+            ),
+            None,
+        )
     )
     row = Row(
         number=pr["number"],
@@ -1019,6 +1032,7 @@ query($owner: String!, $name: String!, $after: String) {
         headCommit: commits(last: 1) {
           nodes {
             commit {
+              status { context(name: "approvals") { state description } }
               statusCheckRollup {
                 contexts(first: 100) {
                   nodes {
@@ -1046,14 +1060,16 @@ query($owner: String!, $name: String!, $after: String) {
 
 
 def _gh(*args: str, stdin: str | None = None) -> str:
-    return subprocess.run(
-        ["gh", *args],
-        input=stdin,
-        capture_output=False,
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-    ).stdout
+    """Run `gh`; on failure its stderr is printed and kept on the exception."""
+    run = subprocess.run(
+        ["gh", *args], input=stdin, capture_output=True, text=True, check=False
+    )
+    if run.returncode:
+        sys.stderr.write(run.stderr)
+        raise subprocess.CalledProcessError(
+            run.returncode, run.args, run.stdout, run.stderr
+        )
+    return run.stdout
 
 
 def fetch(repo: str) -> list[dict]:
@@ -1207,7 +1223,17 @@ def post_statuses(
                 stdin=json.dumps(payload),
             )
         except subprocess.CalledProcessError as exc:
-            errors.append(f"#{row.number}: could not set {STATUS_CONTEXT}: {exc}")
+            if STATUS_CAP in (exc.stderr or ""):
+                # Not a failed run: no run can change it. But the required check now
+                # disagrees with the dashboard, so say what was wanted, loudly.
+                line = (
+                    f"#{row.number}: left at the old status; GitHub's status cap "
+                    f"refused {state} ({description}); push a new head commit"
+                )
+                print(f"::warning::{STATUS_CONTEXT} {line}", file=sys.stderr)
+                done.append(line)
+            else:
+                errors.append(f"#{row.number}: could not set {STATUS_CONTEXT}: {exc}")
             continue
         done.append(f"#{row.number}: {state} ({description})")
     return done, errors

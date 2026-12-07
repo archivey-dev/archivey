@@ -1054,3 +1054,42 @@ def test_a_marker_without_its_label_event_shows_an_unknown_age() -> None:
         ("fixes", None, True)
     ]
     assert "fixes ? ⚠" in dash._line(row)
+
+
+def test_the_current_status_is_read_past_the_rollup_s_first_contexts() -> None:
+    """ce05041 (#1896/#1899) has 173 check runs, so `approvals` was past the rollup's
+    first 100 contexts: every run saw no status, posted one, and hit GitHub's cap of
+    statuses per commit. The commit's own `status.context(name:)` names it."""
+    checks = [check(f"job {i}") for i in range(100)]
+    pr = node(checks=checks)
+    pr["headCommit"]["nodes"][0]["commit"]["status"] = {
+        "context": {"state": "FAILURE", "description": "0/1 approvals; needs opus"}
+    }
+    row = dash.summarize(pr)
+    assert row.status == ("failure", "0/1 approvals; needs opus")
+    assert dash.status_change(row) is None
+    assert 'status { context(name: "approvals") { state description } }' in dash.QUERY
+
+
+def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -> None:
+    """GitHub refuses more statuses on a commit past its cap; nothing this run can do
+    changes that, so it is a note, not a failed run."""
+    import subprocess
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        raise subprocess.CalledProcessError(
+            1,
+            ["gh", *args],
+            stderr="gh: Validation failed: This SHA and context has reached the "
+            "maximum number of statuses. (Validation Failed)",
+        )
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    done, errors = dash.post_statuses("o/r", dash.summarize_all([node(1)]), "x")
+    assert errors == []
+    assert len(done) == 1 and "status cap" in done[0]
+    # The line says what the run wanted and that a new head commit is the way out,
+    # since the required check now disagrees with the dashboard.
+    assert "failure (0/1 approvals; needs opus)" in done[0]
+    assert "push a new head commit" in done[0]
+    assert "::warning::" in capsys.readouterr().err
