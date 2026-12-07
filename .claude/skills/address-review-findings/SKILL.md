@@ -74,8 +74,8 @@ from.
 `python3 scripts/review/pr_activity.py finish <PR> fixes` as the last step of §7, after
 the push and the labels, or when you stop for a maintainer decision. The PR dashboard
 shows `working: fixes` with its age, so the maintainer and other threads can see that
-someone is on it, and flags it after 8 hours as left behind. The script never fails;
-if it cannot set the marker it says so and you go on.
+someone is on it, and flags it after 8 hours as left behind. The script never fails; if
+it cannot set the marker it says so and you go on.
 
 Review feedback on this repo arrives on **four separate channels**, and it is normal for
 a PR to have findings on all four. Reading only the top-level comment is the most common

@@ -1154,12 +1154,23 @@ def sync_labels(
     return applied, errors
 
 
-def post_statuses(repo: str, rows: list[Row], target_url: str) -> list[str]:
-    """Set the `STATUS_CONTEXT` status on each head whose status changed."""
-    done = []
-    for row in rows:
+def post_statuses(
+    repo: str, rows: list[Row], target_url: str
+) -> tuple[list[str], list[str]]:
+    """Set the `STATUS_CONTEXT` status on each head whose status changed: ``(done,
+    errors)``. One failure does not stop the others.
+
+    A status belongs to a commit, so pull requests that share a head (two sweep hubs
+    on one branch) get one, from the lowest-numbered of them. Posting one per pull
+    request flipped it every run until GitHub refused more statuses on that commit."""
+    done, errors = [], []
+    seen: set[str] = set()
+    for row in sorted(rows, key=lambda r: r.number):
+        if not row.head_sha or row.head_sha in seen:
+            continue
+        seen.add(row.head_sha)
         change = status_change(row)
-        if change is None or not row.head_sha:
+        if change is None:
             continue
         state, description = change
         payload = {
@@ -1168,17 +1179,21 @@ def post_statuses(repo: str, rows: list[Row], target_url: str) -> list[str]:
             "description": description[:140],
             "target_url": target_url,
         }
-        _gh(
-            "api",
-            "--method",
-            "POST",
-            f"repos/{repo}/statuses/{row.head_sha}",
-            "--input",
-            "-",
-            stdin=json.dumps(payload),
-        )
+        try:
+            _gh(
+                "api",
+                "--method",
+                "POST",
+                f"repos/{repo}/statuses/{row.head_sha}",
+                "--input",
+                "-",
+                stdin=json.dumps(payload),
+            )
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"#{row.number}: could not set {STATUS_CONTEXT}: {exc}")
+            continue
         done.append(f"#{row.number}: {state} ({description})")
-    return done
+    return done, errors
 
 
 def fetch_runs(repo: str) -> tuple[list[dict], str | None]:
@@ -1239,7 +1254,9 @@ def main(argv: list[str] | None = None) -> int:
     print(result)
     for line in labelled:
         print(f"- label {line}")
-    for line in post_statuses(args.repo, rows, result.split(" ", 1)[1]):
+    posted, failed = post_statuses(args.repo, rows, result.split(" ", 1)[1])
+    errors += failed
+    for line in posted:
         print(f"- {STATUS_CONTEXT} {line}")
     for line in errors:
         print(f"::error::{line}", file=sys.stderr)

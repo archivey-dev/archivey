@@ -351,12 +351,12 @@ A fourth round runs by number (`$cold-review 1917`, or `batch_cold_review.py cod
 1917`), not through the label, which the dashboard and the script both refuse after
 three rounds.
 
-The dashboard also takes a first-read label off a head that is not ready for one,
-with the checks `batch_cold_review.py` applies before it picks a pull request, and
-stricter on the proof pass: the label stays only on a deep pull request with `ok:opus`,
-no sweep, waiver or second model's `ok:` label, and a settled proof pass (Opus approved
-after it, or it read the head and none of its threads is open). #1986 got `cold-review: codex` before its proof pass; that label now comes
-off on the next run.
+The dashboard also takes a first-read label off a head that is not ready for one, with
+the checks `batch_cold_review.py` applies before it picks a pull request, and stricter
+on the proof pass: the label stays only on a deep pull request with `ok:opus`, no sweep,
+waiver or second model's `ok:` label, and a settled proof pass (Opus approved after it,
+or it read the head and none of its threads is open). #1986 got `cold-review: codex`
+before its proof pass; that label now comes off on the next run.
 
 ### The next-step label
 

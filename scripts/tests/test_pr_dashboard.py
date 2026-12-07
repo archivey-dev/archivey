@@ -987,3 +987,43 @@ def test_a_running_review_loop_or_proof_pass_shows_as_working() -> None:
     assert [(w.role, w.minutes) for w in rows[1].working] == [("proof", 5)]
     assert rows[0].next == "opus"
     assert rows[1].next == "proof"
+
+
+# --- posting the approvals status --------------------------------------------------------
+
+
+def test_two_prs_on_one_head_post_one_status(monkeypatch) -> None:
+    """#1896 and #1899 share their head commit. Each wanted a different `approvals`
+    status, so every run posted both, until GitHub refused more statuses on that commit
+    and the run crashed before the pull requests after them got theirs (12-06)."""
+    posted: list[tuple[str, str]] = []
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        posted.append((args[3], stdin or ""))
+        return ""
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    a = node(1, labels=("ok:opus",))
+    b = node(2)  # same commits, so the same head SHA, and no approval
+    rows = dash.summarize_all([a, b])
+    _, errors = dash.post_statuses("o/r", rows, "https://x")
+    assert len(posted) == 1 and errors == []
+    assert '"success"' in posted[0][1]  # the lower number decides
+
+
+def test_a_refused_status_does_not_stop_the_others(monkeypatch) -> None:
+    import subprocess
+
+    calls: list[str] = []
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        calls.append(args[3])
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(1, ["gh", *args])
+        return ""
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    rows = dash.summarize_all([node(1, commits=[SHAS[0]]), node(2, commits=[SHAS[1]])])
+    done, errors = dash.post_statuses("o/r", rows, "https://x")
+    assert len(calls) == 2
+    assert len(done) == 1 and len(errors) == 1
