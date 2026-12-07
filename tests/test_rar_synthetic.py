@@ -830,7 +830,8 @@ def _stream_charges(data: bytes, names: list[str]) -> list[int]:
         with open_archive(BytesIO(data)) as reader:
             assert isinstance(reader, RarReader)
             reader.read(name)
-            charges.append(reader._spool.budget(None)._written)
+            assert reader._spool._budget is not None
+            charges.append(reader._spool._budget._written)
     return charges
 
 
@@ -980,8 +981,9 @@ class _FailingFirstFile(rs.SyntheticArchive):
 
 def _charged_beyond_streams(reader: RarReader) -> int:
     """Spool bytes charged to anything but the kept solid stream files."""
+    assert reader._spool._budget is not None
     kept = sum(stream.charge for stream in reader._solid_streams.values())
-    return reader._spool.budget(None)._written - kept
+    return reader._spool._budget._written - kept
 
 
 @requires_unrar_cli()

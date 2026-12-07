@@ -176,7 +176,6 @@ class RarSpool:
 
     def open_shared(
         self,
-        source: ArchiveSource,
         wrap: Callable[[BinaryIO], BinaryIO] | None,
         origin: int,
     ) -> tuple[SharedSource, int | None]:
@@ -190,7 +189,7 @@ class RarSpool:
         why a discovered multi-volume set zeroes it after copying it to
         :attr:`volume0_parse_origin`.
         """
-        shared, count = self._open_shared(source, wrap)
+        shared, count = self._open_shared(wrap)
         self.shared = shared
         self.origin = origin
         if origin and self.set_size() > 1:
@@ -199,8 +198,9 @@ class RarSpool:
         return shared, count
 
     def _open_shared(
-        self, source: ArchiveSource, wrap: Callable[[BinaryIO], BinaryIO] | None
+        self, wrap: Callable[[BinaryIO], BinaryIO] | None
     ) -> tuple[SharedSource, int | None]:
+        source = self._source
         path = source.path
         if path is not None:
             siblings = (
@@ -472,9 +472,7 @@ class RarSpool:
         if self._budget is None:
             remedy: dict[str, str] = {}
             source = self._source
-            if source is None:
-                pass
-            elif source.path is not None:
+            if source.path is not None:
                 # A file copied for unar: from where a prefixed RAR starts, or because
                 # it could not be linked into unar's private directory. unrar reads
                 # a path where it is.
@@ -523,7 +521,8 @@ class RarSpool:
     def release(self, size: int) -> None:
         """Give back what :meth:`try_reserve` charged; takes :attr:`lock`."""
         with self.lock:
-            self.budget(None).release(size)
+            assert self._budget is not None
+            self._budget.release(size)
 
     def unar_copy_size(self, sfx_offset: int) -> int | None:
         """Bytes :meth:`unar_path` copies from where the RAR starts, if known.
@@ -550,7 +549,6 @@ class RarSpool:
 
     def stream_volume_ranges(self) -> list[tuple[int, int]]:
         """``(start, size)`` per volume in the concatenated space this reader reads."""
-        assert self._source is not None
         joined = self._source.joined
         assert isinstance(joined, ConcatenatedFile), (
             "stream volumes only come from a joined source"

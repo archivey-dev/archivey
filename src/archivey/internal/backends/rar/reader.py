@@ -1928,7 +1928,7 @@ class RarReader(BaseArchiveReader):
         # it to ``RarSpool.volume0_parse_origin`` and reads from 0
         # (:meth:`RarSpool.open_shared`).
         self._shared, count = self._spool.open_shared(
-            source, self._seek_handle_wrapper(), start_offset
+            self._seek_handle_wrapper(), start_offset
         )
         if count is not None:
             self._volume_count = count
