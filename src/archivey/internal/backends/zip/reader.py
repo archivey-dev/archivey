@@ -31,6 +31,7 @@ Who does what:
   plain data. This module builds members from it and owns the handle and its lock.
 - ``zip.extras`` — the extra-field walk and what the fields say about a member: times,
   owner, the Info-ZIP Unicode name and comment.
+- ``zip.methods`` — the compression method tables and the general-purpose flag bits.
 - ``zip.local_headers`` — the overlap guard's bounds, the checks a local header must
   pass against its directory entry, and what a walk over the local headers salvaged.
 - Member **data** — slice the local payload, decrypt it if encrypted, and decode via the
@@ -39,7 +40,9 @@ Who does what:
 - Decrypt stages: ZipCrypto (``internal.backends.zip.zipcrypto``, weak 1-byte check) and
   WinZip AES (method 99, ``internal.backends.zip.aes``, real method from extra field
   ``0x9901``). One password ladder for both: a confirm per candidate when
-  several are possible (a shared CRC pass for STORED ZipCrypto).
+  several are possible (a shared CRC pass for STORED ZipCrypto). The plans and verdicts
+  the ladder shares with the pipe reader are in ``zip.passwords``; the stages and the
+  candidate loops are here.
 - PKWARE Strong Encryption — refused (``UnsupportedFeatureError``).
 
 Multi-volume sets:
@@ -111,13 +114,11 @@ from archivey.exceptions import (
     exception_detail,
     raw_message_of,
 )
-from archivey.internal import kernels
 from archivey.internal.backends.zip.aes import (
     ZIP_WRONG_PASSWORD_MSG,
     WinZipAesCodecEnd,
     WinZipAesDecryptStream,
     WinZipAesInfo,
-    aes_record_differences,
     local_first,
     open_winzip_aes_member,
     parse_winzip_aes_extra,
@@ -130,7 +131,6 @@ from archivey.internal.backends.zip.detect import (
 )
 from archivey.internal.backends.zip.extras import (
     _NO_UNICODE_PATH,
-    _ZIP_EXTRA_STRONG_ENCRYPTION,
     _ZIP_EXTRA_UNICODE_COMMENT,
     _ZIP_EXTRA_UNICODE_PATH,
     _ZIP_EXTRA_ZIP64,
@@ -144,7 +144,6 @@ from archivey.internal.backends.zip.extras import (
     _zip_timestamp_field,
     _zip_timestamps,
     _ZipOwner,
-    iter_extra_fields,
     split_extra_fields,
 )
 from archivey.internal.backends.zip.local_headers import (
@@ -163,6 +162,21 @@ from archivey.internal.backends.zip.local_walk import (
     LocalHeaderWalk,
     local_entry_at,
     missing_end_record_error,
+)
+from archivey.internal.backends.zip.methods import (
+    _METHOD_DEFLATE,
+    _UNKNOWN_COMPRESSION,
+    _WINZIP_AES_METHOD,
+    _ZIP_COMPRESSION_ALGOS,
+    _ZIP_COMPRESSION_TUPLES,
+    _ZIP_EMPTY_BODY_SIZES,
+    _ZIP_MASK_COMPRESSED_PATCHED_DATA,
+    _ZIP_MASK_ENCRYPTED,
+    _ZIP_MASK_IMPLODE_3_TREES,
+    _ZIP_MASK_IMPLODE_8K_WINDOW,
+    _ZIP_MASK_LZMA_EOS_MARKER,
+    _ZIP_MASK_UTF8,
+    _ZIP_METHOD_CODECS,
 )
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
@@ -186,6 +200,23 @@ from archivey.internal.backends.zip.parser import (
     spanned_parts_missing,
     unused_zip64_values,
     written_by_archive_utility,
+)
+from archivey.internal.backends.zip.passwords import (
+    _CANDIDATE_FAILED_MSG,
+    _STRONG_ENCRYPTION_MSG,
+    _UNCONFIRMED_PASSWORD_FAILURE,
+    _ZIP_REJECTING_METHODS,
+    _CandidateFailures,
+    _is_candidate_integrity_failure,
+    _is_encrypted_entry,
+    _member_crc_anchor,
+    _password_confirm_plans,
+    _unconfirmed_resource_limit,
+    _UnconfirmedZipCryptoStream,
+    _uses_strong_encryption,
+    _ZipCipher,
+    _zipcrypto_check_byte,
+    encryption_differences,
 )
 from archivey.internal.backends.zip.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
@@ -222,12 +253,10 @@ from archivey.internal.password import (
 from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_MIN_VERIFIED_BYTES,
     PASSWORD_CONFIRM_PREFIX_BYTES,
-    REJECTING_CODECS,
     PasswordConfirmPlan,
     PasswordConfirmVerdict,
     attempt_with_confirm,
     first_crc_match,
-    plan_password_confirm,
     run_password_confirm_plan,
 )
 from archivey.internal.pe_resources import ProgramResources
@@ -262,7 +291,7 @@ from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
     decode_to,
 )
-from archivey.internal.streams.verify import VerifyingStream, ask_digest_intact
+from archivey.internal.streams.verify import VerifyingStream
 from archivey.internal.trailing_scan import first_nonzero_offset
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.windows_reparse import FILE_ATTRIBUTE_REPARSE_POINT
@@ -292,8 +321,6 @@ _new_tuple = tuple.__new__
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
-    from _typeshed import WriteableBuffer
-
     from archivey.internal.streams.streamtools import ReadableStream
 
 # Decoding of a comment under a set UTF-8 flag its name's bytes do not refute: UTF-8,
@@ -306,100 +333,6 @@ _ZIP_ENCODINGS = ("utf-8", "cp437")
 # The end record (22 bytes) and the longest comment it can carry: where the end-record
 # search looks, so the open hints that span to a remote source.
 _TAIL_HINT = 22 + 0xFFFF
-
-# ZIP general-purpose bit 3: data descriptor follows the member; verification byte is
-# then the high byte of the DOS time rather than of the CRC-32.
-_ZIP_MASK_USE_DATA_DESCRIPTOR = 0x8
-# ZIP general-purpose bit 11: the name and comment are UTF-8.
-_ZIP_MASK_UTF8 = 0x800
-
-# ZIP general-purpose bit 0: the member is encrypted.
-_ZIP_MASK_ENCRYPTED = 0x1
-# ZIP general-purpose bit 1 on an LZMA (method 14) member: the stream ends with an
-# end-of-stream marker. When it is clear there is no marker, and APPNOTE 4.4.4 says the
-# decoder stops at the declared uncompressed size.
-_ZIP_MASK_LZMA_EOS_MARKER = 0x2
-# ZIP general-purpose bits 1 and 2 on an Implode (method 6) member: an 8 KiB window
-# (else 4 KiB), and three Shannon-Fano trees (else two, with literals stored as bytes).
-_ZIP_MASK_IMPLODE_8K_WINDOW = 0x2
-_ZIP_MASK_IMPLODE_3_TREES = 0x4
-# ZIP general-purpose bit 5: the body is PKWARE "compressed patched data", a patch
-# against some other file rather than the file itself. Nothing implements it; stdlib
-# zipfile refuses it too.
-_ZIP_MASK_COMPRESSED_PATCHED_DATA = 0x20
-# PKWARE Strong Encryption (APPNOTE §7): general-purpose bit 6 on an encrypted member
-# (bit 0 is set with it), with the algorithm in extra field 0x0017. Either marks the
-# member; archivey does not implement the algorithm.
-_ZIP_MASK_STRONG_ENCRYPTION = 0x40
-_STRONG_ENCRYPTION_MSG = (
-    "PKWARE Strong Encryption is not supported (only ZipCrypto and WinZip AES are)"
-)
-
-# ZIP compression-method id -> our codec algorithm. Unknown ids map to UNKNOWN rather than
-# raising, matching the open-ended CompressionAlgorithm contract.
-_ZIP_COMPRESSION_ALGOS: dict[int, CompressionAlgorithm] = {
-    0: CompressionAlgorithm.STORED,
-    1: CompressionAlgorithm.SHRINK,
-    2: CompressionAlgorithm.REDUCE,
-    3: CompressionAlgorithm.REDUCE,
-    4: CompressionAlgorithm.REDUCE,
-    5: CompressionAlgorithm.REDUCE,
-    6: CompressionAlgorithm.IMPLODE,
-    8: CompressionAlgorithm.DEFLATE,
-    9: CompressionAlgorithm.DEFLATE64,
-    10: CompressionAlgorithm.DCL_IMPLODE,
-    12: CompressionAlgorithm.BZIP2,
-    14: CompressionAlgorithm.LZMA,
-    # 20: Zstandard's id in APPNOTE 6.3.7, deprecated for 93 in 6.3.8; same data.
-    20: CompressionAlgorithm.ZSTD,
-    93: CompressionAlgorithm.ZSTD,
-    95: CompressionAlgorithm.XZ,
-    98: CompressionAlgorithm.PPMD,
-}
-
-# Shared compression tuples for the common ZIP methods — avoid per-member
-# CompressionMethod construction on the open+list hot path.
-_ZIP_COMPRESSION_TUPLES: dict[int, tuple[CompressionMethod, ...]] = {
-    method_id: (CompressionMethod(algo=algo),)
-    for method_id, algo in _ZIP_COMPRESSION_ALGOS.items()
-}
-# A method id archivey does not know.
-_UNKNOWN_COMPRESSION = (CompressionMethod(algo=CompressionAlgorithm.UNKNOWN),)
-
-# ZIP method id -> shared codec-layer Codec for member decode, after any decrypt stage.
-_ZIP_METHOD_CODECS: dict[int, Codec] = {
-    0: Codec.STORED,
-    1: Codec.SHRINK,
-    2: Codec.REDUCE,  # methods 2 to 5 are compression factors 1 to 4
-    3: Codec.REDUCE,
-    4: Codec.REDUCE,
-    5: Codec.REDUCE,
-    6: Codec.IMPLODE,  # settings from general-purpose bits 1 and 2
-    8: Codec.DEFLATE,
-    9: Codec.DEFLATE64,
-    10: Codec.DCL_IMPLODE,
-    12: Codec.BZIP2,
-    14: Codec.LZMA,  # after peeling the ZIP LZMA header (see _open_codec_member)
-    20: Codec.ZSTD,  # APPNOTE 6.3.7's id, deprecated for 93
-    93: Codec.ZSTD,
-    95: Codec.XZ,
-    98: Codec.PPMD,  # after peeling the ZIP PPMd8 header
-}
-
-# Compressed size of an *empty* body per method, as ``zipfile`` writes one for a
-# directory ``ZipInfo`` given no data (the Java ``jar`` tool deflates every directory's
-# empty body: 2 bytes). ``tests/test_zip.py`` checks the table against ``zipfile``.
-# The sizes are those of a known, unencrypted method: an encrypted entry's body also
-# carries the cipher's framing (12 bytes for ZipCrypto, salt plus verifier plus auth
-# code for WinZip AES, under method 99), and DEFLATE64, zstd and PPMd have no 0-byte
-# empty frame, so a directory entry in either shape errs toward being reported. No
-# writer measured (zip, 7-Zip, zipfile) encrypts or compresses a directory's body.
-_ZIP_EMPTY_BODY_SIZES: dict[int, int] = {
-    0: 0,  # STORED
-    8: 2,  # DEFLATE
-    12: 14,  # bzip2
-    14: 19,  # LZMA
-}
 
 
 def _zip_directory_stores_data(entry: CentralEntry) -> bool:
@@ -449,55 +382,6 @@ _BACKSLASH_SEPARATOR_HOSTS: frozenset[int] = frozenset(
 _CLOSED_ARCHIVE_MESSAGE = "Attempt to use ZIP archive that was already closed"
 
 
-# A password candidate that passed the header check but then failed the member's own
-# checks; shared by the compressed and the STORED confirmation paths.
-_CANDIDATE_FAILED_MSG = (
-    "Password candidate failed integrity validation for this ZIP member"
-)
-
-
-class _CandidateFailures:
-    """What the candidates of one confirm run failed with, for the error raised when
-    none wins (``ZipReader._finish_password_attempt``).
-
-    ``ambiguous`` holds the one failure to report, ``limits`` the first decoder limit a
-    ZipCrypto candidate's decrypted codec settings tripped.
-    """
-
-    def __init__(self) -> None:
-        self.ambiguous: list[EncryptionError] = []
-        self.limits: list[ResourceLimitError] = []
-
-    def failed(self, cause: Exception | None) -> EncryptionError:
-        """The error that rejects one candidate whose data failed its checks."""
-        failure = EncryptionError(_CANDIDATE_FAILED_MSG)
-        if cause is not None:
-            failure.__cause__ = cause
-        if not self.ambiguous:
-            self.ambiguous.append(failure)
-        elif isinstance(cause, TruncatedError) and not isinstance(
-            self.ambiguous[0].__cause__, TruncatedError
-        ):
-            # Prefer a truncation any candidate met over the first failure, so the
-            # verdict does not follow key order. For a STORED member the length is
-            # the ciphertext's and settles it; for a compressed one the decoded
-            # length depends on the key, so this is a heuristic there.
-            self.ambiguous[0] = failure
-        return failure
-
-    def limit_failed(self, exc: ResourceLimitError) -> EncryptionError:
-        """The error that rejects a ZipCrypto candidate whose decrypted codec settings
-        are over a decoder limit: it may be a wrong key that passed the check byte."""
-        if not self.limits:
-            self.limits.append(exc)
-        failure = EncryptionError(
-            "Password candidate decrypted codec settings over a decoder limit for "
-            "this ZIP member"
-        )
-        failure.__cause__ = exc
-        return failure
-
-
 def _closed_archive_error() -> ArchiveyUsageError:
     """The handle under a live reader was closed — a lifecycle fault, not damage.
 
@@ -527,9 +411,6 @@ _LOCAL_HEADER_ERRORS: tuple[type[Exception], ...] = (
 # reads whole at open. Bounds the memory one open member stream holds, and what a
 # member that falls back to the general path reads twice.
 _SPECULATIVE_MAX = 64 * 1024
-#: WinZip AES: the real method sits in the 0x9901 extra field.
-_WINZIP_AES_METHOD = 99
-_METHOD_DEFLATE = 8
 #: The code each ``LocalHeaderContext.field`` reports under.
 _LOCAL_HEADER_CODES: dict[str, DiagnosticCode] = {
     "name": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
@@ -550,278 +431,9 @@ def _decode_with_fallback(data: bytes) -> str:
 
 _T = TypeVar("_T")
 
-# Methods whose decoder rejects random input (the confirm ladder's codec rung, for
-# ZipCrypto and WinZip AES alike): a wrong key dies inside the plaintext prefix, so
-# confirmation stops there rather than walk a large member to its CRC or HMAC. Derived
-# from REJECTING_CODECS, which the tests re-measure; STORED and PPMd are not in it and
-# walk to the CRC or HMAC. The compressed-input half of the budget needs no cap of its
-# own here: DEFLATE, Deflate64, LZMA and Zstandard are stream codecs, and bzip2
-# produces output after one block, whose compressed size its format bounds.
-_ZIP_REJECTING_METHODS = frozenset(
-    method for method, codec in _ZIP_METHOD_CODECS.items() if codec in REJECTING_CODECS
-)
-
-
-def _is_candidate_integrity_failure(
-    exc: BaseException, *, payload_complete: Callable[[], bool]
-) -> bool:
-    """Whether ``exc`` can be caused by a wrong key that passed the cheap check.
-
-    A wrong key decrypts to garbage, which the codec rejects or the CRC check at EOF
-    catches (``CorruptionError``). A decoder that runs out of garbage before the
-    declared size says ``TruncatedError`` too, so that counts when the member's whole
-    payload is in the file (``payload_complete()``, asked only then: it costs a seek);
-    otherwise the file really is short.
-    The local header is not encrypted, so a damaged one is never the key's doing: it
-    raises before decryption starts. Nor is a panic in archivey-speedups' ZipCrypto
-    kernel: every byte string is valid input to the cipher, so the panic is a kernel
-    bug, and it stays a ``CorruptionError`` that names the kernel.
-    """
-    if kernels.caused_by_panic(exc):
-        return False
-    # TruncatedError is a CorruptionError subclass, so it must be tested first.
-    if isinstance(exc, TruncatedError):
-        return payload_complete()
-    return isinstance(exc, CorruptionError)
-
-
-#: A lone ZipCrypto password passed the one-byte check, and the data then failed its
-#: integrity check. Either the password is wrong (one in 256 wrong ones pass that byte)
-#: or the member is damaged; nothing in the archive can tell the two apart.
-_UNCONFIRMED_PASSWORD_FAILURE = (
-    "The data failed its integrity check with this password; the password may be "
-    "wrong (ZipCrypto checks only one byte of it before decrypting), or the encrypted "
-    "member may be corrupt"
-)
-
-
-#: ZIP methods whose codec settings sit inside the member's data: the LZMA properties
-#: (method 14) and the PPMd order and memory (method 98). Under ZipCrypto they are
-#: encrypted, so a wrong password that passes the one-byte check decrypts them to
-#: garbage, and a garbage dictionary or memory size trips ``max_decoder_memory``.
-_ZIP_KEYED_SETTINGS_METHODS = frozenset({14, 98})
-
 # PPMd8 restore method 2 (freeze): 7-Zip says "Unsupported Method". 0 and 1 decode;
 # anything above 2 is a "Data Error".
 _ZIP_PPMD_RESTORE_UNSUPPORTED = 2
-
-_UNCONFIRMED_RESOURCE_LIMIT_NOTE = (
-    "Under ZipCrypto the password may be wrong: it checks only one byte of the "
-    "password before decrypting, and these codec settings are part of the encrypted "
-    "data, so a wrong password decrypts them to an arbitrary size."
-)
-
-
-def _unconfirmed_resource_limit(error: ResourceLimitError) -> ResourceLimitError:
-    """``error``, from codec settings an unconfirmed ZipCrypto key decrypted, with a note.
-
-    Still a ``ResourceLimitError``: when the size is real (the password was right), a
-    caller who raises ``DecoderLimits.max_decoder_memory`` gets a working read.
-    """
-    return ResourceLimitError(
-        f"{raw_message_of(error)} {_UNCONFIRMED_RESOURCE_LIMIT_NOTE}"
-    )
-
-
-@dataclass(frozen=True)
-class _ZipCipher:
-    """An encrypted member's scheme, and the method and codec its plaintext uses.
-
-    ZipCrypto (``is_aes`` False): a one-byte key check, no MAC, and a stage that seeks
-    only by decrypting again from the start. WinZip AES: a two-byte key check and an
-    HMAC over the whole ciphertext, which survives seeks.
-    """
-
-    stage: Callable[[bytes], BinaryIO]
-    method: int
-    codec: Codec
-    #: The CRC-32 a candidate's plaintext must match: the member's CRC-32 digest
-    #: (:func:`_member_crc_anchor`). ``None`` when the member has none, as for AE-2
-    #: (the HMAC is its check) and a directory whose CRC field is 0.
-    crc_anchor: int | None
-    is_aes: bool
-
-    @property
-    def keyed_settings(self) -> bool:
-        """Whether a wrong key can decrypt the codec settings to an arbitrary size."""
-        return not self.is_aes and self.method in _ZIP_KEYED_SETTINGS_METHODS
-
-
-def _password_confirm_plans(
-    cipher: _ZipCipher, size: int
-) -> tuple[PasswordConfirmPlan, bool, PasswordConfirmPlan | None]:
-    """How ``ZipReader._open_encrypted_confirmed`` tests each password candidate.
-
-    Returns ``(per_candidate, reads_to_hmac, full)`` for a member of plaintext
-    ``size``:
-
-    - ``per_candidate`` runs for every candidate. It reads at most the prefix budget
-      when the member fits in it (the CRC-32 decides) or its codec rejects garbage
-      (the codec decides). Otherwise it walks to the member's end, to the CRC-32 or,
-      for WinZip AES, to the HMAC, and ``full`` is then ``None``.
-    - ``reads_to_hmac`` says that a WinZip AES ``per_candidate`` plan reads to the
-      end of the data, where the HMAC is checked.
-    - ``full`` is the walk to the member's end: its CRC, or for WinZip AES the HMAC.
-      It runs for each candidate that passed ``per_candidate`` when several did,
-      since only the end can tell them apart. ``None`` when ``per_candidate``
-      already confirms, or the end has nothing to check.
-    """
-    crc_anchor = cipher.crc_anchor
-    codec_rejects = cipher.method in _ZIP_REJECTING_METHODS
-    # One substream, the member itself: its CRC is the anchor when the member fits
-    # the prefix, and codec rejection decides a larger one.
-    plan = plan_password_confirm(
-        [(size, crc_anchor)],
-        None,
-        budget=PASSWORD_CONFIRM_PREFIX_BYTES,
-        codec_rejects=codec_rejects,
-    )
-    # WinZip AES authenticates the whole ciphertext, so reading a member to its end
-    # confirms the password (an 80-bit HMAC) whether or not it has a CRC. Take that
-    # walk wherever a CRC walk would be taken: the member fits the budget, or its
-    # codec cannot reject a wrong key on its own.
-    reads_to_hmac = (
-        cipher.is_aes
-        and not plan.confirms
-        and (size <= PASSWORD_CONFIRM_PREFIX_BYTES or not codec_rejects)
-    )
-    if reads_to_hmac:
-        plan = PasswordConfirmPlan(
-            ((size, crc_anchor),),
-            None,
-            confirms=True,
-            bounded=size <= PASSWORD_CONFIRM_PREFIX_BYTES,
-        )
-    full_plan: PasswordConfirmPlan | None = None
-    if (
-        not plan.confirms
-        and size > PASSWORD_CONFIRM_PREFIX_BYTES
-        and (crc_anchor is not None or cipher.is_aes)
-    ):
-        full_plan = PasswordConfirmPlan(
-            ((size, crc_anchor),), None, confirms=True, bounded=False
-        )
-    return plan, reads_to_hmac, full_plan
-
-
-class _UnconfirmedZipCryptoStream(DelegatingStream):
-    """A ZipCrypto member opened with one password that only its check byte vouched for.
-
-    A wrong password shows up here as a CRC mismatch at the end of the member, or a
-    decoder error part way into a compressed one. Both would otherwise read as a
-    damaged archive, so they are reported the way the multi-password path reports the
-    same ambiguity: as an ``EncryptionError`` that names both causes. The inner stream
-    is the decoded member with its CRC verifier, so both arrive as ``ArchiveyError``
-    (see :func:`_is_candidate_integrity_failure`).
-
-    ``confirmed_after`` is where the multi-password path's confirm would have stopped
-    and accepted the password: :data:`PASSWORD_CONFIRM_PREFIX_BYTES` for a member
-    over that size whose codec rejects a wrong key, else ``None`` (only the CRC can
-    tell). Once reads from the start have decoded that far without an error, the
-    password is as confirmed as that path's, and a later failure raises as it is:
-    damage, as for an unencrypted member.
-    """
-
-    # Translates errors and changes no byte: the verification level looks through.
-    forwards_verification = True
-
-    def __init__(
-        self,
-        inner: BinaryIO,
-        *,
-        payload_complete: Callable[[], bool],
-        confirmed_after: int | None,
-    ) -> None:
-        self._payload_complete = payload_complete
-        self._confirmed_after = confirmed_after
-        self._pos = 0
-        # How far reads from the start have decoded with no gap: a seek forward may
-        # skip decoding (a seek index), so only bytes a read returned count.
-        self._decoded_from_start = 0
-        super().__init__(inner)
-
-    @override
-    def read(self, n: int = -1, /) -> bytes:
-        self._checkClosed()
-        need = self._to_confirm()
-        if not need or 0 <= n <= need:
-            return self._read_part(n)
-        # Decode up to the confirm point on its own, so a failure further on, in the
-        # same call, is known to come after it.
-        parts: list[bytes] = []
-        while need:
-            part = self._read_part(need)
-            if not part:
-                return b"".join(parts)
-            parts.append(part)
-            need = self._to_confirm()
-        taken = sum(len(part) for part in parts)
-        parts.append(self._read_part(n - taken if n >= 0 else -1))
-        return b"".join(parts)
-
-    def _read_part(self, n: int) -> bytes:
-        try:
-            data = super().read(n)
-        except Exception as exc:  # noqa: BLE001 - classified, then re-raised
-            self._reraise(exc)
-        self._advance(len(data))
-        return data
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        # Overridden too, so the zero-copy passthrough stays on and still translates.
-        self._checkClosed()
-        need = self._to_confirm()
-        view = memoryview(b).cast("B")
-        try:
-            # A short read up to the confirm point, for the reason ``read`` gives.
-            got = super().readinto(view[:need] if 0 < need < len(view) else view)
-        except Exception as exc:  # noqa: BLE001 - classified, then re-raised
-            self._reraise(exc)
-        self._advance(got)
-        return got
-
-    def _to_confirm(self) -> int:
-        """How many more bytes a read from here decodes before the confirm point; 0
-        when there is none, it is passed, or the read would not count."""
-        if self._confirmed_after is None or self._pos != self._decoded_from_start:
-            return 0
-        return max(0, self._confirmed_after - self._decoded_from_start)
-
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        # A seek of a compressed member decodes nothing until the next read, which the
-        # overrides above classify. The seek still raises for a ``SEEK_END`` (finding
-        # the size decodes to the end), a seek of a stored member (decryption), and a
-        # report the collector escalates.
-        self._checkClosed()
-        try:
-            self._pos = super().seek(offset, whence)
-        except Exception as exc:  # noqa: BLE001 - classified, then re-raised
-            self._reraise(exc)
-        return self._pos
-
-    def _advance(self, got: int) -> None:
-        if self._pos <= self._decoded_from_start:
-            self._decoded_from_start = max(self._decoded_from_start, self._pos + got)
-        self._pos += got
-
-    def _password_confirmed(self) -> bool:
-        return (
-            self._confirmed_after is not None
-            and self._decoded_from_start >= self._confirmed_after
-        )
-
-    def _digest_intact(self) -> bool | None:
-        # The password watch above asks after a seek whether the CRC can still run.
-        return ask_digest_intact(self._inner)
-
-    def _reraise(self, exc: Exception) -> NoReturn:
-        if not self._password_confirmed() and _is_candidate_integrity_failure(
-            exc, payload_complete=self._payload_complete
-        ):
-            raise unverified_data_error(_UNCONFIRMED_PASSWORD_FAILURE) from exc
-        raise exc
 
 
 class _ClosesPayload(DelegatingStream):
@@ -4695,64 +4307,6 @@ class ZipReader(BaseArchiveReader):
             fp.close()
 
 
-def _is_encrypted_entry(flags: int, method: int) -> bool:
-    """True when the entry's data is encrypted: bit 0, or method 99 (WinZip AES).
-
-    Writers set bit 0 on WinZip AES members too, but method 99 alone means the data
-    is encrypted, so listing and opening both ask this one predicate.
-    """
-    return bool(flags & _ZIP_MASK_ENCRYPTED) or method == _WINZIP_AES_METHOD
-
-
-def encryption_differences(
-    local_flags: int,
-    local_method: int,
-    local_aes: WinZipAesInfo | None,
-    central_flags: int,
-    central_method: int,
-    central_aes: WinZipAesInfo | None,
-) -> list[str]:
-    """How a member's local header and central directory entry disagree on its
-    encryption: empty when they agree, else one item per difference.
-
-    A file read decrypts by the directory's fields and a read from a pipe by the local
-    header's, so any difference means the two would read different data. A file read
-    refuses the member (``ZipReader._with_local_method``), and the pass refuses it when
-    it gets that far (``_header_disagreements``). The differences: WinZip AES
-    (method 99) on one side only, two AES records that differ
-    (:func:`aes_record_differences`), and data encrypted on one side only
-    (:func:`_is_encrypted_entry`, bit 0 or method 99).
-    """
-    differ: list[str] = []
-    if local_method != central_method and _WINZIP_AES_METHOD in (
-        local_method,
-        central_method,
-    ):
-        differ.append(f"compression method {local_method} against {central_method}")
-    elif local_method == central_method == _WINZIP_AES_METHOD:
-        differ.extend(aes_record_differences(local_aes, central_aes))
-    encrypted = _is_encrypted_entry(local_flags, local_method)
-    if encrypted != _is_encrypted_entry(central_flags, central_method):
-        differ.append(
-            "encrypted in the local header, not in the directory"
-            if encrypted
-            else "encrypted in the directory, not in the local header"
-        )
-    return differ
-
-
-def _uses_strong_encryption(flags: int, extra: bytes) -> bool:
-    """True for a PKWARE Strong Encryption member (APPNOTE §7)."""
-    # The listing tests this bit before calling, to skip the call.
-    if not flags & _ZIP_MASK_ENCRYPTED:
-        return False
-    if flags & _ZIP_MASK_STRONG_ENCRYPTION:
-        return True
-    return any(
-        field.tag == _ZIP_EXTRA_STRONG_ENCRYPTION for field in iter_extra_fields(extra)
-    )
-
-
 def _directory_position(member: ArchiveMember) -> int:
     """Where ``member``'s entry is in the directory (``ZipReader._reordered_members``)."""
     return cast("_ZipLocator", member._raw).index
@@ -4780,30 +4334,6 @@ def _crc_is_digest(
     if member_type is MemberType.DIRECTORY:
         return file_size > 0 and crc != 0
     return member_type in (MemberType.FILE, MemberType.SYMLINK)
-
-
-def _member_crc_anchor(member: ArchiveMember) -> int | None:
-    """The CRC-32 that tells a right password from a wrong one, or ``None``.
-
-    The member's CRC-32 digest, the one its read is checked against, and not the
-    header's CRC field: that field is no digest for an AE-2 member, which stores 0
-    by design, nor for a directory whose field is 0 over declared data
-    (:func:`_crc_is_digest`). Anchoring on it would reject the right password
-    with several candidates where one password reads the member (DR-5).
-    """
-    digest = member.hashes.get(HashAlgorithm.CRC32)
-    return None if digest is None else int.from_bytes(digest, "big")
-
-
-def _zipcrypto_check_byte(loc: _ZipLocator) -> int:
-    """The byte a ZipCrypto header's last plaintext byte must equal.
-
-    The CRC's high byte, or under bit 3 (a data descriptor follows, so the CRC was not
-    known when the header was written) the DOS time's.
-    """
-    if loc.flags & _ZIP_MASK_USE_DATA_DESCRIPTOR:
-        return (loc.dos_time >> 8) & 0xFF
-    return (loc.crc >> 24) & 0xFF
 
 
 def _sequential_accelerator(mode: AcceleratorMode) -> AcceleratorMode:

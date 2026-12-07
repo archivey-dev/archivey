@@ -37,10 +37,8 @@ from archivey.internal.backends.sevenzip.reader import _FolderEndCheck, _ReadAhe
 from archivey.internal.backends.tar_reader import _DecodeThroughSkips
 from archivey.internal.backends.zip.forward_reader import _Replay, _SpoolView
 from archivey.internal.backends.zip.local_walk import _HeldBytes
-from archivey.internal.backends.zip.reader import (
-    _ClosesPayload,
-    _UnconfirmedZipCryptoStream,
-)
+from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream
+from archivey.internal.backends.zip.reader import _ClosesPayload
 from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
 from archivey.internal.format_adapter import _ForwardInput
 from archivey.internal.measurement import ByteCounter, SeekCounter
