@@ -414,15 +414,15 @@ def test_a_nested_zip_out_of_data_order_reports_the_pairs_it_reports_alone(
 def test_a_nested_zip_out_of_data_order_is_compared_with_the_other_members(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """S79-C16 (review K4): the members of a nested ZIP that pairs its own duplicates
-    (its directory out of data order) are still compared by name with the members
-    listed from elsewhere in one namespace: only the pairs inside that ZIP are its
-    reader's. A TAR's ``a.txt``, then the ZIP's two ``a.txt``: the ZIP's current
-    copy (listed first) collides with the TAR's."""
+    """S79-C16 (review K4, proof P8): the members of a nested ZIP whose directory is
+    out of data order are still compared by name with the members listed from
+    elsewhere in one namespace, as if listed in directory order: a TAR's ``a.txt``,
+    then the ZIP's two ``a.txt``: the copy the directory lists first collides with
+    the TAR's, the other with it."""
     monkeypatch.setattr(BoxesReader, "prefix", False)
     data = _boxes((b"T", _tar([("a.txt", b"t")])), (b"Z", _zip_directory_reversed(2)))
     pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
-    assert sorted(pairs) == [(0, 1), (2, 1)]
+    assert sorted(pairs) == [(0, 2), (2, 1)]
 
     # Two such ZIPs: each pairs its own, and the second's first copy collides with
     # the first's last.
@@ -430,7 +430,7 @@ def test_a_nested_zip_out_of_data_order_is_compared_with_the_other_members(
         (b"Z", _zip_directory_reversed(2)), (b"Z", _zip_directory_reversed(2))
     )
     pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
-    assert sorted(pairs) == [(1, 0), (1, 2), (3, 2)]
+    assert sorted(pairs) == [(1, 0), (1, 3), (3, 2)]
 
 
 def _duplicate_reports(reader: Any) -> list[tuple[str, int | None]]:
@@ -484,8 +484,9 @@ def test_a_self_paired_duplicate_two_levels_down_is_reported_on_the_callers_memb
     assert [d.code for d in attached] == [DiagnosticCode.MEMBER_NAME_DUPLICATE]
 
 
-def _zip_reversed_with_names(*names: str) -> bytes:
-    """A ZIP of ``names``, its central directory in the opposite order to the data."""
+def _zip_reversed_with_names(*names: str, order: list[int] | None = None) -> bytes:
+    """A ZIP of ``names``, its central directory in the opposite order to the data,
+    or with ``order``, listing the data's entries in that order."""
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         for number, name in enumerate(names):
@@ -505,7 +506,8 @@ def _zip_reversed_with_names(*names: str) -> bytes:
         length = 46 + name_len + extra_len + comment_len
         records.append(directory[position : position + length])
         position += length
-    return raw[:offset] + b"".join(reversed(records)) + raw[offset + size :]
+    listed = reversed(records) if order is None else [records[i] for i in order]
+    return raw[:offset] + b"".join(listed) + raw[offset + size :]
 
 
 _RENAMES: dict[str, Callable[[int, int, str], str | None]] = {
@@ -617,6 +619,31 @@ def test_a_self_ordered_member_is_compared_by_its_exact_name_with_other_sources(
         assert [d.code for d in members[2].diagnostics] == [
             DiagnosticCode.MEMBER_NAME_DUPLICATE
         ]
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("order", [None, [2, 0, 1]], ids=["in-order", "self-ordered"])
+def test_a_nested_member_has_one_duplicate_report_whatever_its_zips_order(
+    monkeypatch: pytest.MonkeyPatch, order: list[int] | None
+) -> None:
+    """S79-C16 (proof P8): in one namespace, a TAR's file ``a``, then a ZIP holding
+    directory ``a/``, file ``a`` and ``y``, its directory in data order or listing
+    ``y`` first: each member carries one duplicate report, the same pairs."""
+    monkeypatch.setattr(BoxesReader, "prefix", False)
+    names = ("a/", "a", "y")
+    inner = (
+        _zip_reversed_with_names(*names, order=[0, 1, 2])
+        if order is None
+        else _zip_reversed_with_names(*names, order=order)
+    )
+    data = _boxes((b"T", _tar([("a", b"t")])), (b"Z", inner))
+    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
+        members = reader.members()
+        assert sorted(_duplicate_pairs_of(reader)) == [(0, 1), (1, 2)]
+        assert [
+            sum(d.code is DiagnosticCode.MEMBER_NAME_DUPLICATE for d in m.diagnostics)
+            for m in members
+        ] == [0, 1, 1, 0]
 
 
 @pytest.mark.usefixtures("boxes")

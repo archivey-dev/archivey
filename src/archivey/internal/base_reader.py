@@ -3324,13 +3324,22 @@ class BaseArchiveReader(ArchiveReader):
         leaves its names to this listing, and that copy is a duplicate, not a
         version.
 
-        A nested ZIP whose directory is out of data order (``_name_pairs_from``)
-        lists its members in another order than its pairs follow: two of its members
-        are not compared here, but once its walk ends
-        (:meth:`_emit_self_ordered_duplicates`). One of them is compared with the
-        members from elsewhere, unless an earlier one of them has its exact name:
-        that one was compared already.
+        A member of a nested ZIP whose directory is out of data order
+        (``_name_pairs_from``) is not compared here: its walk lists it in another
+        order than its pairs follow, so it is compared once that walk ends
+        (:meth:`_emit_self_ordered_duplicates`). It is still a candidate for the
+        members listed after it.
         """
+        if member._name_pairs_from is not None:
+            return None
+        return self._latest_same_name(member, before=None)
+
+    def _latest_same_name(
+        self, member: ArchiveMember, *, before: int | None
+    ) -> ArchiveMember | None:
+        """:meth:`_earlier_same_name`'s lookup: the latest listed member, with an id
+        below ``before`` when given, under ``member``'s name with or without a final
+        ``/``, by the same rule."""
         if not (member.is_current or member._superseded_by_name):
             return None
         index = self._listed_by_name
@@ -3339,7 +3348,6 @@ class BaseArchiveReader(ArchiveReader):
         other = index.get(name[:-1] if name.endswith("/") else name + "/")
         if held is None and other is None:
             return None
-        nest = member._name_pairs_from
         found: ArchiveMember | None = None
         for entry in (held, other):
             if entry is None:
@@ -3347,9 +3355,9 @@ class BaseArchiveReader(ArchiveReader):
             for candidate in reversed(entry if isinstance(entry, list) else (entry,)):
                 if not (candidate.is_current or candidate._superseded_by_name):
                     continue
-                if nest is not None and candidate._name_pairs_from == nest:
-                    if entry is held:
-                        return None
+                if before is not None and (
+                    candidate._member_id is None or candidate._member_id >= before
+                ):
                     continue
                 if found is None or (candidate._member_id or 0) > (
                     found._member_id or 0
@@ -3363,21 +3371,33 @@ class BaseArchiveReader(ArchiveReader):
         return found
 
     def _emit_self_ordered_duplicates(self, nest: tuple[int, ...]) -> None:
-        """Report the duplicate names among the registered members of each nest under
+        """Report the duplicate names of the registered members of each nest under
         ``nest`` whose listing order is not its pairing order
-        (``ArchiveMember._name_pairs_from``), now that its walk has ended: by
-        :meth:`_name_duplicate_pairs`'s rule over the names this listing lists, in
-        ``_name_order_position`` order, as such a reader reports them when it is not
-        nested. Only the members this listing registered take part, the objects it
-        holds, so a walk that renames or drops members is reported as it lists them,
-        and a walk started over pairs the same objects."""
+        (``ArchiveMember._name_pairs_from``), now that its walk has ended, as if the
+        listing had listed them in ``_name_order_position`` order: each is paired
+        with the latest earlier member of its nest in that order, by
+        :meth:`_name_duplicate_pairs`'s rule on the names this listing lists, or,
+        with none, with the latest member listed before the nest
+        (:meth:`_latest_same_name`). Only the members this listing registered take
+        part, the objects it holds, so a walk that renames or drops members is
+        reported as it lists them, and a walk started over pairs the same objects.
+        Each member gets one report at most."""
         done = [key for key in self._self_ordered if key[: len(nest)] == nest]
         for key in done:
             group = self._self_ordered.pop(key)
+            first = min(group)
             ordered = sorted(
                 group.values(), key=lambda member: member._name_order_position
             )
-            for member, earlier, _ in self._name_duplicate_pairs(ordered):
+            inside = {
+                id(member): earlier
+                for member, earlier, _ in self._name_duplicate_pairs(ordered)
+                if earlier is not None
+            }
+            for member in ordered:
+                earlier = inside.get(id(member))
+                if earlier is None:
+                    earlier = self._latest_same_name(member, before=first)
                 if earlier is not None:
                     self._emit_presentation_shapes(member, earlier, to_symlink=False)
 
