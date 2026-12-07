@@ -2706,8 +2706,10 @@ class BaseArchiveReader(ArchiveReader):
                         self._state.release_child(child)
             else:
                 _resolve()
-        except CorruptionError:
-            if error is None:
+        except CorruptionError as exc:
+            # After damage, a link the damage left unresolvable is a secondary fault;
+            # a caller's own stop (a link diagnostic's delivery raised it) is not.
+            if error is None or from_source_callback(exc):
                 raise
 
     def _report_unreadable_link_target(
