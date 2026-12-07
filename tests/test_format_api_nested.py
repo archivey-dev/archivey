@@ -407,6 +407,57 @@ def test_a_nested_zip_out_of_data_order_is_compared_with_the_other_members(
     assert sorted(pairs) == [(1, 0), (1, 2), (3, 2)]
 
 
+def _duplicate_reports(reader: Any) -> list[tuple[str, int | None]]:
+    """(member_name, member_id) of each ``MEMBER_NAME_DUPLICATE`` ``reader`` kept."""
+    reports: list[tuple[str, int | None]] = []
+    for item in reader.diagnostics.retained:
+        if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+            context = item.context
+            assert isinstance(context, NameDuplicateContext)
+            reports.append((context.member_name, context.member_id))
+    return reports
+
+
+@pytest.mark.usefixtures("boxes")
+def test_a_self_paired_nested_duplicate_is_not_reported_again_by_a_data_walk() -> None:
+    """S79-C16 (proof P2): opening a member listed after a nested ZIP whose directory
+    is out of data order walks the archive again; that walk reports the ZIP's pairs
+    no second time (only the listing walk reports them)."""
+    data = _boxes((b"Z", _zip_directory_reversed(2)), (b"T", _tar([("z.txt", b"z")])))
+    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
+        members = reader.members()
+        for _ in range(2):
+            with reader.open(members[-1]) as stream:
+                assert stream.read() == b"z"
+        reports = _duplicate_reports(reader)
+        assert reports == [("0/a.txt", 0)]
+        assert reader.diagnostics.counts[DiagnosticCode.MEMBER_NAME_DUPLICATE] == 1
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_self_paired_duplicate_two_levels_down_is_reported_on_the_callers_members(
+    monkeypatch: pytest.MonkeyPatch, pipe: bool
+) -> None:
+    """S79-C16 (proof P3): a ZIP whose directory is out of data order, inside an
+    archive that is itself nested: its pairs are reported by the names the caller
+    sees and attached to the members the caller holds, as from one level down."""
+    monkeypatch.setitem(_KINDS, b"B", BoxesHandler.format)
+    middle = _boxes((b"T", _tar([("f.txt", b"f")])), (b"Z", _zip_directory_reversed(2)))
+    data = _boxes((b"T", _tar([("g.txt", b"g")])), (b"B", middle))
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
+        listed = [(member.name, member) for member, _ in reader.stream_members()]
+        reports = _duplicate_reports(reader)
+    assert [name for name, _ in listed][2:] == ["1/1/a.txt", "1/1/a.txt"]
+    assert len(reports) == 1
+    name, member_id = reports[0]
+    assert name == "1/1/a.txt"
+    assert member_id is not None
+    attached = listed[member_id][1].diagnostics
+    assert [d.code for d in attached] == [DiagnosticCode.MEMBER_NAME_DUPLICATE]
+
+
 @pytest.mark.usefixtures("boxes")
 def test_the_walk_resumes_after_the_taken_bytes() -> None:
     """The inner tar ends before its box does: the rest of the box is skipped, and

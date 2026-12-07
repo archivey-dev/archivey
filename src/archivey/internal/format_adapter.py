@@ -1076,6 +1076,7 @@ class _PluginAdapter(BaseArchiveReader):
             first=self._walk_index,
             nest=nest,
             repeat=self._salvage_mode.repeat or self._walk_step != _LISTING,
+            reports_pairs=self._walk_step == _LISTING,
         )
         self._nested_iterators.add(spans)
         return spans
@@ -1158,6 +1159,7 @@ class _PluginAdapter(BaseArchiveReader):
         nest: _Nest | None = None,
         muted: bool = False,
         repeat: bool = False,
+        reports_pairs: bool = False,
     ) -> Iterator[MemberSpan]:
         """The spans of the inner archive ``data``: its members, numbered from
         ``first`` in what it reports, and their decoded data.
@@ -1167,7 +1169,10 @@ class _PluginAdapter(BaseArchiveReader):
         reports while it reads its headers, for a reopen (``_reopen_nested``).
         ``repeat`` builds the inner reader as one that reads again what the listing's
         inner reader reported: it salvages as that one did and records none of the
-        salvage codes (``SalvageRequest.repeat``)."""
+        salvage codes (``SalvageRequest.repeat``). ``reports_pairs``, for the listing
+        walk only, reports the duplicate-name pairs the inner reader decided itself
+        (``_emit_inner_name_duplicates``); a walk started over to reach data, or a
+        reopen, reports them no second time."""
         # A ``take()`` stream over a seekable source becomes a view of it
         # (``_view_of_taken``): the inner reader reads it with random access. The
         # reader does not own its source, so the view is closed here, however the
@@ -1182,6 +1187,7 @@ class _PluginAdapter(BaseArchiveReader):
                 nest=nest,
                 muted=muted,
                 repeat=repeat,
+                reports_pairs=reports_pairs,
             )
         finally:
             if isinstance(data, _TakenView):
@@ -1197,6 +1203,7 @@ class _PluginAdapter(BaseArchiveReader):
         nest: _Nest | None,
         muted: bool,
         repeat: bool,
+        reports_pairs: bool,
     ) -> Iterator[MemberSpan]:
         """:meth:`_nested_spans`, once ``data`` is the stream the inner reader
         reads."""
@@ -1262,8 +1269,9 @@ class _PluginAdapter(BaseArchiveReader):
                 with collector.member_ids_from(first), quiet():
                     pair = next(pairs, None)
                 if pair is None:
-                    with quiet():
-                        self._emit_inner_name_duplicates(reader, copies)
+                    if reports_pairs:
+                        with quiet():
+                            self._emit_inner_name_duplicates(reader, copies)
                     return
                 member, stream = pair
                 outer = _outer_copy(member)
@@ -1294,12 +1302,22 @@ class _PluginAdapter(BaseArchiveReader):
     ) -> None:
         """Report the duplicate names the inner ``reader`` paired, once it has listed
         all its members, on this listing's copies, by the ids and names the caller
-        sees: as that reader reports them when it is not nested."""
+        sees: as that reader reports them when it is not nested.
+
+        A listing that is itself nested reports nothing: it passes the pairs, by its
+        copies, up to the listing outside it (``_nested_name_duplicates``), which
+        takes copies of those under the names the caller sees."""
+        pairs = []
         for member, earlier in reader._nested_name_duplicates:
             outer = copies.get(id(member))
             outer_earlier = copies.get(id(earlier))
             if outer is not None and outer_earlier is not None:
-                self._emit_presentation_shapes(outer, outer_earlier, to_symlink=False)
+                pairs.append((outer, outer_earlier))
+        if self._nested_depth:
+            self._nested_name_duplicates += tuple(pairs)
+            return
+        for outer, outer_earlier in pairs:
+            self._emit_presentation_shapes(outer, outer_earlier, to_symlink=False)
 
     def _nested_config(self) -> ArchiveyConfig:
         """The configuration of a reader inside this one: this one's, with
