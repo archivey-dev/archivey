@@ -497,3 +497,36 @@ def test_a_later_segments_block_checks_raise_its_members_to_checksum(
         assert later
         for member in later:
             assert member.verifiable is Verification.CHECKSUM, member.name
+
+
+def test_raising_later_segment_members_costs_linear_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Many small members in one checked block of a later segment: each listed
+    # member tests only the ranges checked since the last one, not every member
+    # still waiting, so the level checks grow with the member count, not its
+    # square.
+    from archivey.internal.streams.checked_spans import CheckedSpans
+    from archivey.types import Verification
+
+    count = 3000
+    # Block 0 (damaged) holds the large files; every small one is in block 1.
+    head = [(f"h{i:02d}", _text(20_000, i)) for i in range(21)]
+    raw, _offsets = _cpio(head + [(f"s{i:04d}", b"x") for i in range(count)])
+    data, _starts = _xz_damaged(raw, 0, block=400_000)
+    calls = 0
+    covers = CheckedSpans.covers
+
+    def counting(self: CheckedSpans, start: int, end: int) -> bool:
+        nonlocal calls
+        calls += 1
+        return covers(self, start, end)
+
+    monkeypatch.setattr(CheckedSpans, "covers", counting)
+    kwargs = salvage_kwargs({"salvage": True})
+    with open_archive(io.BytesIO(data), format=CPIO_XZ, **kwargs) as reader:  # type: ignore[call-overload]
+        members = reader.members_report().members
+    small = [m for m in members if m.name.startswith("s")]
+    assert len(small) > count // 2
+    assert any(m.verifiable is Verification.CHECKSUM for m in small)
+    assert calls < 6 * count, calls
