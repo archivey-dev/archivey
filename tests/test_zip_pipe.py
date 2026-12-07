@@ -1667,8 +1667,8 @@ def test_a_local_header_report_names_the_member_by_its_id(
 def test_a_walk_started_over_keeps_each_members_reports(
     directory: tuple[int, ...],
 ) -> None:
-    """A callback that raises once ends the first listing part way; the second
-    listing starts the walk over and replays it. Each member still carries the
+    """An interrupt from a callback ends the first listing part way; the second
+    listing starts the walk over and replays it (a caller's stop would hold). Each member still carries the
     reports made while it was typed, whatever the directory's order."""
     hand = _Hand()
     hand.local(b"a.txt", b"one")
@@ -1680,10 +1680,10 @@ def test_a_walk_started_over_keeps_each_members_reports(
     def once(diagnostic: archivey.diagnostics.Diagnostic) -> None:
         if diagnostic.code is DiagnosticCode.MEMBER_NAME_BIDI_CONTROL and not raised:
             raised.append(diagnostic)
-            raise RuntimeError("callback")
+            raise KeyboardInterrupt
 
     with archivey.open_archive(io.BytesIO(data), on_diagnostic=once) as reader:
-        with pytest.raises(RuntimeError, match="callback"):
+        with pytest.raises(KeyboardInterrupt):
             reader.members()
         members = reader.members()
     codes = {
@@ -1737,10 +1737,10 @@ def test_a_walk_started_over_keeps_the_duplicate_reports_of_earlier_copies() -> 
     def once(diagnostic: archivey.diagnostics.Diagnostic) -> None:
         if diagnostic.code is DiagnosticCode.MEMBER_NAME_BIDI_CONTROL and not raised:
             raised.append(diagnostic)
-            raise RuntimeError("callback")
+            raise KeyboardInterrupt
 
     with archivey.open_archive(io.BytesIO(data), on_diagnostic=once) as reader:
-        with pytest.raises(RuntimeError, match="callback"):
+        with pytest.raises(KeyboardInterrupt):
             reader.members()
         members = reader.members()
     second = members[1]

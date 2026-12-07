@@ -14,11 +14,14 @@ the carrier too, so a plugin's recovery leaves the stop alone as well.
 
 Only the outermost public call on the stack unwraps: archivey's own code calls its
 public methods (extraction reads its member streams, a nested listing pulls the
-inner reader), and those calls must pass the carrier on. A callback that opens an
-archive of its own is a caller too: counting starts again at the frame that called
-the callback (:func:`archivey.internal.callback_scope.user_callback`), so a public
-call the callback makes unwraps for the callback's own code. On a thread archivey
-started nothing unwraps: the carrier is handed to the caller's thread.
+inner reader), and those calls must pass the carrier on. Any code of the caller's
+that archivey runs is a caller too: a callback, a ``members=`` selector, the read of
+a source object the caller passed. A public call it makes unwraps for it: counting
+starts again at the first frame of the caller's code above the boundary, told by
+its file (outside archivey, the standard library and installed packages), or at the
+frame that called the callback (:func:`archivey.internal.callback_scope.user_callback`,
+``caller_code``) for caller code that lives in an installed package. On a thread
+archivey started nothing unwraps: the carrier is handed to the caller's thread.
 
 **The rule for an ``except`` arm.** An arm that records damage or keeps an error to
 raise later must not see a stop, and it does not. An arm whose work applies to any
@@ -33,8 +36,12 @@ walking the frames above it, so a call that raises nothing pays for one frame an
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import os
+import site
 import sys
+import sysconfig
 from collections.abc import Callable
 from types import FrameType
 from typing import Any, ParamSpec, TypeVar
@@ -128,10 +135,44 @@ def carried(error: BaseException) -> BaseException:
     return error
 
 
+def _library_dirs() -> tuple[str, ...]:
+    """Where code that is not the caller's lives: archivey itself, the standard
+    library and installed packages."""
+    paths = sysconfig.get_paths()
+    dirs = {os.path.dirname(os.path.abspath(__file__)).rsplit(os.sep, 1)[0]}
+    dirs.update(paths[key] for key in ("stdlib", "platstdlib", "purelib", "platlib"))
+    with contextlib.suppress(AttributeError):
+        dirs.update(site.getsitepackages())
+    with contextlib.suppress(AttributeError):
+        dirs.add(site.getusersitepackages())
+    return tuple(os.path.join(os.path.abspath(d), "") for d in dirs if d)
+
+
+_LIBRARY_DIRS = _library_dirs()
+_caller_files: dict[str, bool] = {}
+
+
+def _is_caller_code(frame: FrameType) -> bool:
+    """Whether ``frame`` runs the caller's own code: a file outside archivey, the
+    standard library and installed packages. Library frames (``shutil``, ``io``,
+    ``logging``) sit inside archivey's own calls and are never an edge."""
+    filename = frame.f_code.co_filename
+    known = _caller_files.get(filename)
+    if known is None:
+        if filename.startswith("<"):
+            known = False  # frozen modules, generated code
+        else:
+            known = not os.path.abspath(filename).startswith(_LIBRARY_DIRS)
+        _caller_files[filename] = known
+    return known
+
+
 def _outermost(boundary: FrameType) -> bool:
     """Whether ``boundary``, a public boundary's frame, is the outermost one since the
-    caller's code last called archivey: no boundary frame above it before the frame
-    that called the innermost running callback, or the thread's first frame."""
+    caller's code last called archivey: no boundary frame above it before a frame of
+    the caller's code (a callback, a selector, a source object, any code of the
+    caller's that archivey runs), the frame that called the innermost running
+    callback, or the thread's first frame."""
     stop_at = dispatcher_frame()
     frame = boundary.f_back
     while frame is not None:
@@ -139,6 +180,8 @@ def _outermost(boundary: FrameType) -> bool:
             return True
         if frame.f_code is _BOUNDARY_CODE:
             return False
+        if _is_caller_code(frame):
+            return True
         frame = frame.f_back
     # The thread's first frame: the caller's, unless archivey started the thread.
     from archivey.internal.read_progress import on_archivey_thread

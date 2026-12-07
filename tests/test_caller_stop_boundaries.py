@@ -9,6 +9,7 @@ would take for archive damage if it ever saw the stop as itself.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import io
 import tarfile
@@ -21,6 +22,7 @@ import pytest
 
 from archivey import (
     ArchiveReader,
+    ArchiveyError,
     CorruptionError,
     DiagnosticCode,
     detect_format,
@@ -329,19 +331,18 @@ def test_a_stop_during_keep_partial_still_names_the_partial_files(
     assert any("a.bin" in note for note in notes), notes
 
 
-def test_a_retried_streaming_listing_after_a_stop_names_the_callers_error() -> None:
-    """Opus round 5 K9: the listing's "previously failed" error after a stop names
-    the caller's exception, and is caused by it, not by the carrier."""
+def test_a_retried_streaming_listing_after_a_stop_raises_the_stop_again() -> None:
+    """Opus round 5 K9, then proof pass P9: a listing retried after a stop raises the
+    caller's stop again, never an error naming or chained from the carrier."""
     on_diagnostic, stop = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE)
     with open_archive(
         io.BytesIO(_tar(duplicate=True)), streaming=True, on_diagnostic=on_diagnostic
     ) as reader:
         with pytest.raises(_CallerStop):
             list(reader.members_report().members)
-        with pytest.raises(Exception) as caught:
+        with pytest.raises(_CallerStop) as caught:
             reader.members_report()
-    assert "(_CallerStop)" in str(caught.value)
-    assert caught.value.__cause__ is stop
+    assert caught.value is stop
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -471,3 +472,67 @@ def test_a_public_call_a_members_iterable_makes_unwraps_for_it(tmp_path: Path) -
     with open_archive(io.BytesIO(_zip())) as reader:
         reader.extract_all(tmp_path / "out", members=names())
     assert seen and isinstance(seen[0], _CallerStop)
+
+
+def _tar_with_trailing_junk() -> bytes:
+    return _tar() + b"\x01junk" * 320
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_listing_stop_holds_for_every_later_listing(streaming: bool) -> None:
+    """Proof pass P9: a stop that ends a listing raises again on every later call
+    that lists, in random access as in streaming, so a retry cannot pass the policy
+    the stop enforced (the logged diagnostic is not delivered twice)."""
+    on_diagnostic, stop = _stop_on(DiagnosticCode.ARCHIVE_TRAILING_DATA)
+    with open_archive(
+        io.BytesIO(_tar_with_trailing_junk()),
+        streaming=streaming,
+        on_diagnostic=on_diagnostic,
+    ) as reader:
+        for _ in range(3):
+            with pytest.raises(_CallerStop) as caught:
+                reader.members_report()
+            assert caught.value is stop
+
+
+def test_a_public_call_a_callers_source_makes_unwraps_for_it() -> None:
+    """Proof pass P8: a caller's source object is caller code too. Its own public
+    call raises its own stop as itself, so its ``except CorruptionError`` catches it,
+    whether the caller or archivey called the source."""
+    on_diagnostic, stop = _stop_on(DiagnosticCode.ARCHIVE_TRAILING_DATA)
+    seen: list[BaseException] = []
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as archive:
+        archive.writestr("x.txt", b"x" * 100)
+    outer_bytes = gzip.compress(inner.getvalue()) + b"JUNKJUNK" * 10
+
+    class Wrapper(io.RawIOBase):
+        def __init__(self, stream: Any) -> None:
+            self.stream = stream
+
+        def readable(self) -> bool:
+            return True
+
+        def readinto(self, b: Any) -> int:
+            try:
+                data = self.stream.read(len(b))
+            except BaseException as exc:
+                seen.append(exc)
+                if isinstance(exc, CorruptionError):
+                    return 0
+                raise
+            b[: len(data)] = data
+            return len(data)
+
+    with open_stream(io.BytesIO(outer_bytes), on_diagnostic=on_diagnostic) as outer:
+        source = io.BufferedReader(Wrapper(outer))
+        # The wrapper turns the stop into the end of its input, so the inner archive
+        # is cut short: its own verdict on that (no format, or a cut ZIP) is expected.
+        with (
+            contextlib.suppress(ArchiveyError),
+            open_archive(source, pipe=True) as reader,
+        ):
+            for _, stream in reader.stream_members():
+                if stream is not None:
+                    stream.read()
+    assert seen and seen[0] is stop

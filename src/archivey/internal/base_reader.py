@@ -248,6 +248,7 @@ from archivey.internal.streams.counting import (
     SeekCountingStream,
 )
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     ReadableStream,
@@ -1232,6 +1233,9 @@ class BaseArchiveReader(ArchiveReader):
         self._walk_failure: BaseException | None = None
         # ``_walk_ahead`` met ``_walk_failure``; the next pull raises it as it is.
         self._walk_failure_unraised: bool = False
+        # A caller's stop that ended the walk: every later pull raises it again, in
+        # both modes (``caller_stop``).
+        self._walk_stop: KeptError | None = None
         self._walk_pulling: bool = False
         # Every pull, every pass cursor step and link finalization hold this lock, so
         # the listing calls a CONCURRENT reader runs side by side share the one walk:
@@ -2807,6 +2811,8 @@ class BaseArchiveReader(ArchiveReader):
         assert count >= 1, count
         if self._walk_done:
             return None
+        if self._walk_stop is not None:
+            self._walk_stop.raise_again()
         if self._walk_failure is not None:
             if self._walk_failure_unraised:
                 self._walk_failure_unraised = False
@@ -3009,7 +3015,12 @@ class BaseArchiveReader(ArchiveReader):
     def _abandon_walk(self, exc: BaseException) -> None:
         """A pull failed without terminal damage: discard the walk, or poison it."""
         self._close_walk()
-        if self._streaming:
+        if isinstance(exc, CallerStop):
+            # The caller's answer to a finding the walk delivered: it holds for every
+            # later pull, in random access too. A walk started over would replay the
+            # logged diagnostic without delivering it, and so list past the stop.
+            self._walk_stop = KeptError.of(exc)
+        if self._streaming or self._walk_stop is not None:
             # The pass has already yielded the prefix, so it cannot be walked again
             # without handing the caller a second object for the same member.
             self._walk_failure = exc
@@ -6277,6 +6288,10 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
 
     @override
     def __next__(self) -> ArchiveMember:
+        stop = self._reader._walk_stop
+        if self._error is not None and stop is not None:
+            # A caller's stop ended the pass: it holds, as for every later pull.
+            stop.raise_again()
         if self._error is not None:
             # The pass previously failed. A plain retry could step past the end of a
             # PARTIAL listing and finalize it as the complete, resolved member cache —

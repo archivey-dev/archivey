@@ -785,7 +785,7 @@ def _offset_jump_tar() -> bytes:
 
 
 def test_a_walk_started_over_lists_what_the_first_walk_listed() -> None:
-    # A walk started over after a discarded failure finds segment 2 mounted already.
+    # A walk started over after an interrupt finds segment 2 mounted already.
     # m.bin's data end is in segment 2's offsets: the chain must still end where
     # segment 1 ends, as it did when segment 2 was not mounted yet.
     data = _offset_jump_tar()
@@ -797,12 +797,12 @@ def test_a_walk_started_over_lists_what_the_first_walk_listed() -> None:
     def stop_once(diagnostic: Diagnostic) -> None:
         if diagnostic.code is DiagnosticCode.MEMBER_FOUND_BY_SCAN and not raised:
             raised.append(diagnostic)
-            raise RuntimeError("stop once")
+            raise KeyboardInterrupt
 
     with _open(
         data, on_diagnostic=stop_once, salvage=True, format=ArchiveFormat.TAR_BZ2
     ) as reader:
-        with pytest.raises(RuntimeError, match="stop once"):
+        with pytest.raises(KeyboardInterrupt):
             reader.members_report()
         report = reader.members_report()
     assert [m.name for m in report.members] == first[0]
@@ -826,8 +826,9 @@ def test_closing_the_reader_closes_every_segment_stream() -> None:
 def _listing_started_over(
     data: bytes, times: int = 1, **kwargs: Any
 ) -> tuple[list[str], ArchiveyError | None]:
-    """The listing of a walk started over ``times`` times: each time a callback
-    raised at the first ``MEMBER_FOUND_BY_SCAN`` and discarded the walk."""
+    """The listing of a walk started over ``times`` times: each time an interrupt
+    (``KeyboardInterrupt`` from a callback) came at the first ``MEMBER_FOUND_BY_SCAN``
+    and discarded the walk. A caller's stop would hold instead (``caller_stop``)."""
     raised: list[Diagnostic] = []
 
     def stop(diagnostic: Diagnostic) -> None:
@@ -836,11 +837,11 @@ def _listing_started_over(
             and len(raised) < times
         ):
             raised.append(diagnostic)
-            raise RuntimeError("stop")
+            raise KeyboardInterrupt
 
     with _open(data, on_diagnostic=stop, **kwargs) as reader:
         for _ in range(times):
-            with pytest.raises(RuntimeError, match="stop"):
+            with pytest.raises(KeyboardInterrupt):
                 reader.members_report()
         report = reader.members_report()
     return [m.name for m in report.members], report.error
