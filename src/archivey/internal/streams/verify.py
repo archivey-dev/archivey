@@ -880,9 +880,17 @@ class MemberVerifier:
         self._failed = None
         try:
             data = self.read(inner, n)
+        except BaseException as exc:
+            if not raised_from_corruption(exc):
+                raise
+            # The kept verdict stands: a read past it may hash bytes the verdict
+            # already refused (an over-run's tail) and find a mismatch of its own.
+            self._failed_rewound = False
+            failed.raise_again()
         finally:
-            if self._failed is None:
-                self._failed = failed
+            self._failed = failed
+            # Any verdict the nested read deferred is replaced by the kept one.
+            self._deferred = None
         if n < 0 or len(data) < n or self._at_end(inner):
             self._failed_rewound = False
             if self.returns_failed_chunk and data:

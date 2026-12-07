@@ -740,3 +740,54 @@ def test_a_standalone_verifier_reads_the_prefix_again_after_a_seek() -> None:
             stream.read(2)
         with pytest.raises(CorruptionError):
             stream.read(2)
+
+
+def test_a_seek_after_an_overrun_verdict_raises_that_verdict_again() -> None:
+    """S79-C8 (review K8): after a seek, the read that reaches the end raises the kept
+    verdict itself, not a digest mismatch made up from the bytes past the size."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = b"0123456789ab"
+    with VerifyingStream(
+        io.BytesIO(body + b"XXXX"),
+        {HashAlgorithm.CRC32: _crc(body)},
+        expected_size=len(body),
+    ) as stream:
+        for _ in range(2):
+            with pytest.raises(CorruptionError, match="exceeds its declared size"):
+                stream.read()
+        assert stream.seek(3) == 3
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read(100)
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read(1)
+
+
+def test_a_raised_seek_that_did_not_move_warns_of_no_rewind() -> None:
+    """S79-C7 (review K9): the rewind check compares the inner's positions, not the
+    caller's position (behind the inner by the held bytes) with the inner's."""
+    payload = os.urandom(200_000)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as writer:
+        writer.writestr("m", payload)
+    data.seek(0)
+    with (
+        open_archive(data, seekable_members=True) as reader,
+        reader.open("m") as stream,
+    ):
+        assert stream.read(150_000) == payload[:150_000]
+        impl = stream
+        inner = impl._data(impl._inner)  # type: ignore[attr-defined]
+        verifier = impl._verifier  # type: ignore[attr-defined]
+        here = inner.tell()
+        # As a read that failed after taking 100,000 bytes leaves it: held for the
+        # retry, with a seek started from where the inner is.
+        verifier._held = payload[50_000:150_000]
+        verifier._seek_from = here
+        warned: list[tuple[int, int]] = []
+        impl._maybe_warn_rewind = lambda before, after: warned.append((before, after))  # type: ignore[attr-defined]
+        impl._rewind_quiet = False  # type: ignore[attr-defined]
+        impl._note_raised_seek(inner, here)  # type: ignore[attr-defined]
+        assert warned == [(here, here)]
+        assert verifier._held
