@@ -741,28 +741,10 @@ def test_the_guides_lzw_adapter_decodes_as_the_twin_does_with_a_real_speedup(
             stream.read()
 
 
-def test_first_speedup_objects_made_at_once_are_all_given_back(
-    monkeypatch: pytest.MonkeyPatch, fake_lzw: None, tmp_path: Path
-) -> None:
+def _two_threads_make_a_first_lzw_object(tmp_path: Path) -> None:
+    """Open a toy archive whose reader makes its first lzw objects from two threads at
+    once, then close it."""
     import threading
-    import types
-    import weakref
-
-    # The lease makes its set of tracked objects at the first object. Two threads that
-    # make their first objects at once both see no set yet unless that step is locked;
-    # the barrier holds each in the set's constructor until the other arrives, so an
-    # unlocked lease makes two sets and forgets what the lost one tracked.
-    barrier = threading.Barrier(2, timeout=1)
-
-    class Racing(weakref.WeakSet[Any]):
-        def __init__(self) -> None:
-            super().__init__()
-            try:
-                barrier.wait()
-            except threading.BrokenBarrierError:
-                pass
-
-    monkeypatch.setattr(kernels, "weakref", types.SimpleNamespace(WeakSet=Racing))
 
     class Reader(ToyReader):
         def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
@@ -788,6 +770,61 @@ def test_first_speedup_objects_made_at_once_are_all_given_back(
         register_format(Handler)
         with open_archive(_toya(tmp_path)) as archive:
             archive.members()
+
+
+def test_a_readers_first_speedup_calls_share_one_lease(
+    monkeypatch: pytest.MonkeyPatch, fake_lzw: None, tmp_path: Path
+) -> None:
+    import threading
+
+    # A lease made on first use would let two threads that ask at once each make one,
+    # and what the lost one tracked would never be given back. The barrier holds each
+    # in a lease's constructor until the other arrives. It waits only off the main
+    # thread: the reader's own lease is made there, before the threads start, so a
+    # passing run never waits on it.
+    barrier = threading.Barrier(2, timeout=1)
+
+    class Racing(kernels.KernelLease):
+        def __init__(self) -> None:
+            super().__init__()
+            if threading.current_thread() is threading.main_thread():
+                return
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+
+    monkeypatch.setattr(kernels, "KernelLease", Racing)
+    _two_threads_make_a_first_lzw_object(tmp_path)
+    assert [c.closed for c in _FakeChild.made] == [1, 1]
+
+
+def test_first_speedup_objects_made_at_once_are_all_given_back(
+    monkeypatch: pytest.MonkeyPatch, fake_lzw: None, tmp_path: Path
+) -> None:
+    import threading
+    import types
+    import weakref
+
+    # The lease makes its set of tracked objects at the first object. Two threads that
+    # make their first objects at once both see no set yet unless that step is locked;
+    # the barrier holds each in the set's constructor until the other arrives, so an
+    # unlocked lease makes two sets and forgets what the lost one tracked. On a locked
+    # lease only one thread makes the set, so the barrier always waits out its timeout
+    # and the test takes about a second: that wait is expected, and a shorter timeout
+    # makes the unlocked run less sure to fail.
+    barrier = threading.Barrier(2, timeout=1)
+
+    class Racing(weakref.WeakSet[Any]):
+        def __init__(self) -> None:
+            super().__init__()
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+
+    monkeypatch.setattr(kernels, "weakref", types.SimpleNamespace(WeakSet=Racing))
+    _two_threads_make_a_first_lzw_object(tmp_path)
     assert [c.closed for c in _FakeChild.made] == [1, 1]
 
 
