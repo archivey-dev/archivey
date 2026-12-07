@@ -656,9 +656,9 @@ it looks for `q.part03.rar`. It took the first match in directory listing order 
 read the stray as volume 2. A set renamed to mixed widths (`q.part1`, `q.part02`, `q.part03`)
 still joins, where unrar stops at "Cannot find volume q.part2.rar". A discovered volume that is
 a symlink is refused (`OpenError`), and `ArchiveyConfig.discover_volumes=False` reads only the
-named file, in `resolve_source` and in the reader's own `_open_shared_source` walk; `unrar`,
-run on volume 1's path, can still open later volumes by name (threat model "Volume discovery
-trusts the folder"). Headers are then read across the volumes
+named file, in `resolve_source` and in the reader's own `RarSpool.open_shared` walk;
+`unrar`, run on volume 1's path, can still open later volumes by name (threat model
+"Volume discovery trusts the folder"). Headers are then read across the volumes
 in order with split members stitched into one logical member.
 `ArchiveInfo.is_multivolume` is `True` and `ArchiveInfo.extra["rar.volume_count"]`
 carries the count. A set whose last volume present says another follows — a lone
@@ -700,12 +700,12 @@ since what `unrar` writes for the gap cannot be verified (DR-1). Measured with
 prints that member's checksum error and "Unexpected end of archive". Before, the same cut read as
 `EncryptionError` (wrong password) or as a digest `CorruptionError`, depending on the
 access mode and on timing. A member past a gap is read by
-pointing `unrar` at the first volume after the gap (`_unrar_path_for`), the way `unrar`
-reads such a set opened there; for that a gapped set is always staged, under names that
-keep each volume's number, and so is `unar`'s private directory. Opened from any volume,
-the listing is the same. Archive data only volume 1 carries — the comment, an SFX stub —
-is absent with it. A lone later volume opened by path is a set missing the rest,
-numbered by its name; opened as a stream it has no name, and stays
+pointing `unrar` at the first volume after the gap (`RarSpool.unrar_path_for`), the way
+`unrar` reads such a set opened there; for that a gapped set is always staged, under
+names that keep each volume's number, and so is `unar`'s private directory. Opened from
+any volume, the listing is the same. Archive data only volume 1 carries — the comment,
+an SFX stub — is absent with it. A lone later volume opened by path is a set missing the
+rest, numbered by its name; opened as a stream it has no name, and stays
 `UnsupportedFeatureError` ("Need first volume"). A later volume is recognised by RAR5
 MAIN's volume number, by the RAR 3.0+ end block's volume number (`EARC_VOLNUMBER`, flag
 `0x0008`), or by a first member that continues an earlier volume; the path case catches
@@ -1176,16 +1176,17 @@ including when only stored members are read and the copy never happens. There is
 no diagnostic. The copy itself is per-member, so a stored member costs nothing and the
 next compressed member in the same archive costs a full copy.
 
-**Explicit stream volumes wait for the same trigger.** `_materialize_stream_volumes()`
-runs from `_ensure_archive_path()` too, so a list of open volume streams is copied on the
-first member read `unrar` has to serve, not at `open()`. The header walk reads the
-originals: `parse_rar_volumes` needs each volume as its own stream positioned at its
-start, which the concatenation cannot be, so the reader mints one bounded `SharedSource`
-view per volume from `ConcatenatedFile.volume_ranges`. A caller who only lists writes
-nothing. When the copy does happen it writes the **whole set**, because `unrar` resolves
-siblings by name; only its timing changed. It used to run from `RarReader.__init__`,
-which cost the two-volume `tinyvol` fixture 1757 bytes at open, 100% of both volumes,
-with no `read()` on the reader.
+**Explicit stream volumes wait for the same trigger.**
+`RarSpool._materialize_stream_volumes()` runs from `RarSpool.ensure_archive_path()` too,
+so a list of open volume streams is copied on the first member read `unrar` has to
+serve, not at `open()`. The header walk reads the originals: `parse_rar_volumes` needs
+each volume as its own stream positioned at its start, which the concatenation cannot
+be, so the reader mints one bounded `SharedSource` view per volume from
+`ConcatenatedFile.volume_ranges`. A caller who only lists writes nothing. When the copy
+does happen it writes the **whole set**, because `unrar` resolves siblings by name; only
+its timing changed. It used to run from `RarReader.__init__`, which cost the two-volume
+`tinyvol` fixture 1757 bytes at open, 100% of both volumes, with no `read()` on the
+reader.
 
 **What crosses back is an exit code and a byte count.** `-inul` suppresses `unrar`'s
 messages and its stderr is discarded, so archivey reconstructs every data error from those
@@ -1585,7 +1586,7 @@ RAR-specific only. General extraction and name hazards are §2.4.
 | A RAR from a pipe or socket needs RARLAB `unrar` 7.00 or later, one volume, and one password for the pass; a RAR5 file copy is refused, and a failed member ends the data of the pass | **archivey** | §2.6: the source is read once, so nothing can be read again; nothing is buffered for you (ADR [0010](../decisions/0010-no-silent-buffer-nonseekable.md)) |
 | A RAR 1.5-4 name stored only as 8-bit bytes can list in the wrong code page | **format** | The header records none. Archivey guesses strict UTF-8, then cp437 for a DOS or Windows host and windows-1252 otherwise; `fallback_encoding` overrides the guess, as in ZIP. Reading is unaffected (§2.2) |
 | A member whose name is not plain raises `UnsupportedFeatureError` on the `unrar` path, and reads with `RarOptions(decompressor='unar')` | **archivey** | Only when no synthetic archive can hold it: a RAR 1.5-4 member split past 4 GiB with no 64-bit sizes, or a solid chain with data out of reach. The original archive is then read through a mask, which is trusted only for a plain name (§2.3) |
-| `unrar` given an archive path in place can open a file other than the one archivey parsed | **library** / **archivey** | Two causes. `unrar` 6.x keeps only a prefix of a long archive path and opens the file that prefix names: on POSIX it cuts at 2047 bytes of the multibyte name (`File::Open`; measured on 6.24), on Windows at 2047 wide units (from the 6.2.12 source, not run). And every version expands `*` and `?` in the archive name, even after `--`, so `rep*.rar` also opens a `rep-a.rar` beside it, or blocks forever on a FIFO of that name. Archivey's answer: on POSIX `unrar` is always started in the archive's directory and given the name alone, so no directory reaches it, and a volume whose name holds `*` or `?` is linked under a fixed name in a private directory (`unrar_needs_staged_name`, `_choose_unrar_volume_paths`). On Windows `unrar` gets the whole path, so a volume path holding a wildcard or longer than 1024 UTF-16 units is staged, and a staged path past what 6.x keeps is refused (§2.2) |
+| `unrar` given an archive path in place can open a file other than the one archivey parsed | **library** / **archivey** | Two causes. `unrar` 6.x keeps only a prefix of a long archive path and opens the file that prefix names: on POSIX it cuts at 2047 bytes of the multibyte name (`File::Open`; measured on 6.24), on Windows at 2047 wide units (from the 6.2.12 source, not run). And every version expands `*` and `?` in the archive name, even after `--`, so `rep*.rar` also opens a `rep-a.rar` beside it, or blocks forever on a FIFO of that name. Archivey's answer: on POSIX `unrar` is always started in the archive's directory and given the name alone, so no directory reaches it, and a volume whose name holds `*` or `?` is linked under a fixed name in a private directory (`unrar_needs_staged_name`, `RarSpool.choose_unrar_paths`). On Windows `unrar` gets the whole path, so a volume path holding a wildcard or longer than 1024 UTF-16 units is staged, and a staged path past what 6.x keeps is refused (§2.2) |
 | Every RAR5 symlink and hard link has no `hashes` entry, where ZIP and 7z have one | **format** | The stored field covers zero bytes, so the only honest answer is no digest (§2.2). RAR3/4 keeps its digest, which is genuine — but note what it covers: the **target string**, not anything the link points at, the same as ZIP's and 7z's (§2.2, §6) |
 | Opening several members of a solid archive at once runs one whole-archive decode **per open**, concurrently | **format** / **archivey** | There are no block boundaries to share (§1), so `concurrent_operations=True` makes overlapping reads correct without making them cheap: measured, three open streams are three live `unrar` processes, each decoding from the start, all reaped on close. `AccessCost.SOLID` is the only signal and it does not scale with the number of open streams. Without the flag the second `open()` is refused with `ArchiveyUsageError` and spawns nothing — the live-stream slot is reserved before the member is opened (#293), where it used to be taken after |
 | A compressed RAR 1.5 / 2.x old-style comment is `None` without RARLAB `unrar` | **archivey** | Listing and stored old-style comments stay native; the proprietary compressed blob is decoded only when the optional binary is available (§2.2) |

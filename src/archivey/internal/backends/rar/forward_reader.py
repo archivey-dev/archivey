@@ -330,7 +330,7 @@ class _ForwardPass:
         self.stream: _RollingUnrarStream | None = None
         self.pipe: Callable[[], SolidBlockReader] | None = None
         archive = reader._archive
-        with reader._materialize_lock:
+        with reader._spool.lock:
             if not reader._reserve_synthetic(
                 self._charge,
                 reader._archive_name or "",
@@ -496,8 +496,8 @@ class _ForwardPass:
             return
         self._released = True
         reader = self._reader
-        with reader._materialize_lock:
-            reader._spool_budget(None).release(self._charge)
+        with reader._spool.lock:
+            reader._spool.budget(None).release(self._charge)
 
     def close(self) -> None:
         """Remove the volumes when ``unrar`` never started: its stream owns them
