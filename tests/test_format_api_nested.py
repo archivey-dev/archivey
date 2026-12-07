@@ -29,6 +29,7 @@ from archivey import (
     ArchiveyUsageError,
     ContainerFormat,
     CorruptionError,
+    DiagnosticPolicy,
     FormatPolicy,
     MemberType,
     ResourceLimitError,
@@ -39,6 +40,7 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.diagnostics import DiagnosticCode, NameDuplicateContext
+from archivey.exceptions import DiagnosticRaisedError
 from archivey.formats import (
     ForwardStream,
     IndexedFormatHandler,
@@ -536,6 +538,85 @@ def test_a_self_paired_nested_zip_reports_by_the_names_the_listing_lists(
     collide = len(listed) == 3 and listed[1] == listed[2]
     assert pairs == ([(2, 1)] if collide else [])
     assert all(None not in pair for pair in pairs)
+
+
+_SELF_ORDERED_THEN_TAR = _boxes(
+    (b"T", _tar([("f", b"f")])),
+    (b"Z", _zip_directory_reversed(2)),
+    (b"T", _tar([("z", b"z")])),
+)
+
+
+@pytest.mark.usefixtures("boxes")
+def test_a_self_ordered_nested_duplicate_refuses_again_on_every_listing() -> None:
+    """S79-C16 (proof P6): a strict policy refuses a nested ZIP's duplicate (its
+    directory out of data order) on every listing, as for a TAR's."""
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(
+            raise_on={DiagnosticCode.MEMBER_NAME_DUPLICATE}
+        )
+    )
+    with open_archive(
+        io.BytesIO(_SELF_ORDERED_THEN_TAR), format=BoxesHandler.format, config=config
+    ) as reader:
+        for _ in range(2):
+            with pytest.raises(DiagnosticRaisedError):
+                reader.members()
+
+
+@pytest.mark.usefixtures("boxes")
+def test_a_self_ordered_nested_duplicate_is_paired_alike_after_a_restarted_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S79-C16 (proof P6): a listing walk started over after a failure while the
+    ZIP's second copy is listed reports the pair the uninterrupted walk reports."""
+    with open_archive(
+        io.BytesIO(_SELF_ORDERED_THEN_TAR), format=BoxesHandler.format
+    ) as reader:
+        reader.members()
+        expected = _duplicate_pairs_of(reader)
+    assert expected == [(2, 1)]
+    failed: list[bool] = []
+
+    def rename(box: int, place: int, name: str) -> str:
+        if box == 1 and place == 1 and not failed:
+            failed.append(True)
+            raise OSError("transient")
+        return f"{box}/{name}"
+
+    monkeypatch.setattr(BoxesReader, "rename", staticmethod(rename))
+    with open_archive(
+        io.BytesIO(_SELF_ORDERED_THEN_TAR), format=BoxesHandler.format
+    ) as reader:
+        with pytest.raises(OSError, match="transient"):
+            reader.members()
+        assert [member.name for member in reader.members()] == [
+            "0/f",
+            "1/a.txt",
+            "1/a.txt",
+            "2/z",
+        ]
+        assert _duplicate_pairs_of(reader) == expected
+
+
+@pytest.mark.usefixtures("boxes")
+def test_a_self_ordered_member_is_compared_by_its_exact_name_with_other_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S79-C16 (proof P7): in one namespace, a TAR's file ``a`` and then a ZIP (its
+    directory out of data order) holding directory ``a/`` and file ``a``: the ZIP's
+    file ``a`` carries a report of its own against the TAR's, as when the ZIP's
+    directory is in data order."""
+    monkeypatch.setattr(BoxesReader, "prefix", False)
+    data = _boxes(
+        (b"T", _tar([("a", b"t")])), (b"Z", _zip_reversed_with_names("a/", "a"))
+    )
+    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
+        members = reader.members()
+        assert [member.name for member in members] == ["a", "a/", "a"]
+        assert [d.code for d in members[2].diagnostics] == [
+            DiagnosticCode.MEMBER_NAME_DUPLICATE
+        ]
 
 
 @pytest.mark.usefixtures("boxes")

@@ -1710,17 +1710,23 @@ class ArchiveMember:
     duplicate name the listing reports), not because the backend keeps it as an older
     version (a RAR file version, an older ISO 9660 version). An outer listing that
     takes this member from a nested reader still compares it by name
-    (``_earlier_same_name``), except with the members of its own reader when that
-    reader pairs its duplicates itself (``_name_pairs_from``). Not part of the public
-    contract."""
-    _name_pairs_from: int | None = field(default=None, repr=False, compare=False)
-    """Set on a nested reader's member when that reader decides the pairs of its own
-    duplicate names (``BaseArchiveReader._nested_name_orders``), because the
-    listing it is in lists them in another order than the pairs follow (a ZIP whose
-    directory is out of data order): a number that tells that reader's members from
-    every other's. The outer listing reports those pairs by its copies and does not
-    compare two members with the same number; it still compares each with the
-    members listed from elsewhere. Not part of the public contract."""
+    (``_earlier_same_name``), and pairs a reader's members whose listing order is
+    not its pairing order once that reader's walk ends (``_name_pairs_from``). Not
+    part of the public contract."""
+    _name_pairs_from: tuple[int, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
+    """Set on a nested reader's member when that reader lists its members in another
+    order than its duplicate-name pairs follow (a ZIP whose directory is out of data
+    order): the position in each enclosing listing where that inner archive's
+    members start, outermost first, so the same nest has the same value in every
+    walk and no other nest has it. The listing the caller opened pairs those members
+    over the names it lists, in ``_name_order_position`` order, once the nest's
+    walk ends; at registration it compares them only with members from elsewhere.
+    Not part of the public contract."""
+    _name_order_position: int = field(default=0, repr=False, compare=False)
+    """Where a member with ``_name_pairs_from`` comes in the order its reader pairs
+    duplicates in (a ZIP's directory position). Not part of the public contract."""
     _name_fallback_reported: bool = field(default=False, repr=False, compare=False)
     """Set once a reader reported ``MEMBER_NAME_FALLBACK_ENCODING`` for this member, so
     a listing that hands the member on (a TAR inside a makeself) adds no second report.

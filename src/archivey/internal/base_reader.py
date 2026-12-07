@@ -1040,15 +1040,8 @@ class BaseArchiveReader(ArchiveReader):
     _REVISES_YIELDED_MEMBERS: bool = False
     # How deep inside other archives this reader reads (``ReaderContext.open_nested``):
     # 0 for the archive the caller opened. Above 0, the outer listing checks the names,
-    # in an order a reader records for them (``_nested_name_orders``).
+    # by the listing the caller opened (``_emit_self_ordered_duplicates``).
     _nested_depth: int = 0
-    # A nested reader whose listing is in another order than its duplicate-name
-    # pairs follow (``ArchiveMember._name_pairs_from``: a ZIP whose directory is out
-    # of data order) records that order here, one tuple of members per such listing;
-    # a nested listing passes on, by its copies, those of a reader inside it. The
-    # listing the caller opened decides the pairs over its own names in that order,
-    # on its listing walk only.
-    _nested_name_orders: tuple[tuple[ArchiveMember, ...], ...] = ()
 
     def __init__(
         self,
@@ -1262,6 +1255,9 @@ class BaseArchiveReader(ArchiveReader):
         # list per name would be one more object per member for the collector to walk.
         # Read it through ``_listed_named`` or ``_last_by_exact_name``.
         self._listed_by_name: dict[str, ArchiveMember | list[ArchiveMember]] = {}
+        # The members registered so far whose duplicates are paired once their nest's
+        # walk ends (``ArchiveMember._name_pairs_from``), by that value, then by id.
+        self._self_ordered: dict[tuple[int, ...], dict[int, ArchiveMember]] = {}
         # The member id of each member the walk yielded and ``_drop_listed`` then took
         # out of the listing; extraction does not place them, and drops what it staged
         # for them (``ExtractionCoordinator._stage_then_place``).
@@ -3011,6 +3007,7 @@ class BaseArchiveReader(ArchiveReader):
         # (``_ProgressivePassIterator._step_locked``), so it gets those same objects.
         self._listed = []
         self._listed_by_name = {}
+        self._self_ordered = {}
         self._walk_position = 0
         self._listing_tracker.reset()
 
@@ -3269,6 +3266,8 @@ class BaseArchiveReader(ArchiveReader):
             member.link_target = normalize_hardlink_target(member.link_target)
         # A nested reader's members are checked again, by name, as the outer
         # listing lists them (``ReaderContext.open_nested``): only once, there.
+        if member._name_pairs_from is not None and not self._nested_depth:
+            self._self_ordered.setdefault(member._name_pairs_from, {})[idx] = member
         if idx >= self._walk_presented and not self._nested_depth:
             # Both lookups read only the members before this one: it is indexed after
             # registration. A hard link is looked up only when it is one, so the
@@ -3327,11 +3326,10 @@ class BaseArchiveReader(ArchiveReader):
 
         A nested ZIP whose directory is out of data order (``_name_pairs_from``)
         lists its members in another order than its pairs follow: two of its members
-        are not compared here, but once all are listed, over the listed names, in the
-        order it records (``_nested_name_orders``). Its
-        members are listed together, so when the latest earlier member is one of
-        them, the first of them listed under the name has already been compared with
-        the members from elsewhere.
+        are not compared here, but once its walk ends
+        (:meth:`_emit_self_ordered_duplicates`). One of them is compared with the
+        members from elsewhere, unless an earlier one of them has its exact name:
+        that one was compared already.
         """
         if not (member.is_current or member._superseded_by_name):
             return None
@@ -3341,27 +3339,47 @@ class BaseArchiveReader(ArchiveReader):
         other = index.get(name[:-1] if name.endswith("/") else name + "/")
         if held is None and other is None:
             return None
+        nest = member._name_pairs_from
         found: ArchiveMember | None = None
         for entry in (held, other):
             if entry is None:
                 continue
             for candidate in reversed(entry if isinstance(entry, list) else (entry,)):
-                if candidate.is_current or candidate._superseded_by_name:
-                    if found is None or (candidate._member_id or 0) > (
-                        found._member_id or 0
-                    ):
-                        found = candidate
-                    break
+                if not (candidate.is_current or candidate._superseded_by_name):
+                    continue
+                if nest is not None and candidate._name_pairs_from == nest:
+                    if entry is held:
+                        return None
+                    continue
+                if found is None or (candidate._member_id or 0) > (
+                    found._member_id or 0
+                ):
+                    found = candidate
+                break
         if found is None or (
             found.type is MemberType.DIRECTORY and member.type is MemberType.DIRECTORY
         ):
             return None
-        if (
-            member._name_pairs_from is not None
-            and found._name_pairs_from == member._name_pairs_from
-        ):
-            return None
         return found
+
+    def _emit_self_ordered_duplicates(self, nest: tuple[int, ...]) -> None:
+        """Report the duplicate names among the registered members of each nest under
+        ``nest`` whose listing order is not its pairing order
+        (``ArchiveMember._name_pairs_from``), now that its walk has ended: by
+        :meth:`_name_duplicate_pairs`'s rule over the names this listing lists, in
+        ``_name_order_position`` order, as such a reader reports them when it is not
+        nested. Only the members this listing registered take part, the objects it
+        holds, so a walk that renames or drops members is reported as it lists them,
+        and a walk started over pairs the same objects."""
+        done = [key for key in self._self_ordered if key[: len(nest)] == nest]
+        for key in done:
+            group = self._self_ordered.pop(key)
+            ordered = sorted(
+                group.values(), key=lambda member: member._name_order_position
+            )
+            for member, earlier, _ in self._name_duplicate_pairs(ordered):
+                if earlier is not None:
+                    self._emit_presentation_shapes(member, earlier, to_symlink=False)
 
     def _emit_name_duplicates(self, members: Sequence[ArchiveMember]) -> None:
         """Report ``MEMBER_NAME_DUPLICATE`` over ``members``, in the archive's index
@@ -3374,8 +3392,8 @@ class BaseArchiveReader(ArchiveReader):
 
         A nested reader reports nothing here: the outer listing checks the names,
         once, as it lists them (``_register_member``, ``_superseded_by_name``). A
-        nested ZIP whose directory is out of data order records its directory order
-        instead (``_nested_name_orders``), for the outer listing to pair its copies in.
+        nested ZIP whose directory is out of data order leaves the pairs to the
+        listing the caller opened as well (``_emit_self_ordered_duplicates``).
         """
         if self._nested_depth:
             return

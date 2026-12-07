@@ -1170,8 +1170,9 @@ class _PluginAdapter(BaseArchiveReader):
         ``repeat`` builds the inner reader as one that reads again what the listing's
         inner reader reported: it salvages as that one did and records none of the
         salvage codes (``SalvageRequest.repeat``). ``reports_pairs``, for the listing
-        walk only, reports the duplicate-name pairs the inner reader decided itself
-        (``_emit_inner_name_duplicates``); a walk started over to reach data, or a
+        walk only, reports the duplicate names among the members of an inner reader
+        whose listing order is not its pairing order once the nest's walk ends
+        (``_emit_self_ordered_duplicates``); a walk started over to reach data, or a
         reopen, reports them no second time."""
         # A ``take()`` stream over a seekable source becomes a view of it
         # (``_view_of_taken``): the inner reader reads it with random access. The
@@ -1262,21 +1263,19 @@ class _PluginAdapter(BaseArchiveReader):
         try:
             pairs = iter(reader.stream_members())
             place = 0
-            # The copies of the members whose duplicate names the inner reader pairs
-            # (``_name_pairs_from``), by the inner object.
-            copies: dict[int, ArchiveMember] = {}
             while True:
                 with collector.member_ids_from(first), quiet():
                     pair = next(pairs, None)
                 if pair is None:
-                    if reports_pairs:
+                    if reports_pairs and not self._nested_depth:
                         with quiet():
-                            self._emit_inner_name_duplicates(reader, copies)
+                            self._emit_self_ordered_duplicates((first,))
                     return
                 member, stream = pair
                 outer = _outer_copy(member)
                 if member._name_pairs_from is not None:
-                    copies[id(member)] = outer
+                    # This nest, wherever it is, by where it starts in each listing.
+                    outer._name_pairs_from = (first, *member._name_pairs_from)
                 if nest is not None:
                     self._nest_spans[id(outer)] = (outer, nest, place)
                 place += 1
@@ -1296,32 +1295,6 @@ class _PluginAdapter(BaseArchiveReader):
         finally:
             with collector.member_ids_from(first), quiet():
                 reader.close()
-
-    def _emit_inner_name_duplicates(
-        self, reader: BaseArchiveReader, copies: dict[int, ArchiveMember]
-    ) -> None:
-        """Report the duplicate names among the members of the inner ``reader`` that
-        lists them in another order than its pairs follow, once it has listed all
-        its members: over this listing's copies, in the order the reader records
-        (``_nested_name_orders``), by :meth:`_name_duplicate_pairs`'s rule on the
-        names and ids the caller sees. Only copies this listing registered take
-        part, so a walk that renames or drops members is reported as it lists them.
-
-        A listing that is itself nested reports nothing: it passes the orders, by
-        its copies, up to the listing outside it, which takes copies of those under
-        the names the caller sees."""
-        orders = tuple(
-            tuple(copies[id(member)] for member in order if id(member) in copies)
-            for order in reader._nested_name_orders
-        )
-        if self._nested_depth:
-            self._nested_name_orders += orders
-            return
-        for order in orders:
-            listed = [copy for copy in order if copy._member_id is not None]
-            for member, earlier, _ in self._name_duplicate_pairs(listed):
-                if earlier is not None:
-                    self._emit_presentation_shapes(member, earlier, to_symlink=False)
 
     def _nested_config(self) -> ArchiveyConfig:
         """The configuration of a reader inside this one: this one's, with
@@ -1907,6 +1880,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
     copy._name_pairs_from = member._name_pairs_from
+    copy._name_order_position = member._name_order_position
     return copy
 
 

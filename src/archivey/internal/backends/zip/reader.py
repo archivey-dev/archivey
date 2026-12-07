@@ -56,7 +56,6 @@ Multi-volume sets:
 from __future__ import annotations
 
 import io
-import itertools
 import lzma
 import stat
 import struct
@@ -2320,10 +2319,10 @@ class ZipReader(BaseArchiveReader):
         and extraction, never take a copy the directory supersedes for the current
         one; a lookup by name returns the current copy. ``MEMBER_NAME_DUPLICATE``
         names the copy the directory lists later, so it waits for the whole listing
-        (``_emit_name_duplicates``), as from a pipe. Nested, the directory order is
-        recorded instead (``_nested_name_orders``): the outer listing lists the
-        members in data order, and decides the pairs over its own names in this
-        order once all are listed.
+        (``_emit_name_duplicates``), as from a pipe. Nested, each member carries its
+        directory position instead (``_name_order_position``): the outer listing
+        lists the members in data order, and pairs them over its own names in the
+        directory's order once all are listed.
 
         The names come from a first, muted build of every member, which reports
         nothing and keeps nothing but the names; each member is then built again
@@ -2348,7 +2347,6 @@ class ZipReader(BaseArchiveReader):
         for member_id in sorted(range(len(names)), key=order.__getitem__):
             last[names[member_id]] = member_id
         self._NAMES_FINAL_AT_REGISTRATION = False
-        pairs_from = next(_NAME_PAIR_SOURCES) if self._nested_depth else None
         members: list[ArchiveMember] = []
         for member_id, slot in enumerate(order):
             try:
@@ -2361,9 +2359,12 @@ class ZipReader(BaseArchiveReader):
             if member_id < len(names) and last[names[member_id]] != member_id:
                 member.is_current = False
                 member._superseded_by_name = True
-            # Nested, the outer listing lists these in data order and cannot redo
-            # the directory's: this reader decides the pairs (below).
-            member._name_pairs_from = pairs_from
+            if self._nested_depth:
+                # The outer listing lists these in data order: it pairs their
+                # duplicates over its own names, in the directory's order, once the
+                # inner walk ends (``_name_pairs_from``, ``_name_order_position``).
+                member._name_pairs_from = ()
+                member._name_order_position = _directory_position(member)
             members.append(member)
             try:
                 yield member
@@ -2372,11 +2373,7 @@ class ZipReader(BaseArchiveReader):
                 # member was listed: it and the members after it are not kept.
                 self._keep_current_in(members[:member_id], names, last)
                 raise
-        in_directory_order = sorted(self._listed, key=_directory_position)
-        if self._nested_depth:
-            self._nested_name_orders = (tuple(in_directory_order),)
-        else:
-            self._emit_name_duplicates(in_directory_order)
+        self._emit_name_duplicates(sorted(self._listed, key=_directory_position))
 
     @staticmethod
     def _keep_current_in(
@@ -5357,11 +5354,6 @@ def _uses_strong_encryption(flags: int, extra: bytes) -> bool:
     return any(
         field.tag == _ZIP_EXTRA_STRONG_ENCRYPTION for field in iter_extra_fields(extra)
     )
-
-
-# Numbers a nested reordered listing's members by the listing that pairs their
-# duplicates (``ArchiveMember._name_pairs_from``): never reused, unlike an id().
-_NAME_PAIR_SOURCES = itertools.count(1)
 
 
 def _directory_position(member: ArchiveMember) -> int:
