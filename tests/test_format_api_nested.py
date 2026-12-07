@@ -93,6 +93,9 @@ class BoxesReader(SequentialReader):
     # ``rename(box, place, name)``: the name a box's member at ``place`` lists under,
     # or ``None`` to drop it from the listing.
     rename: Callable[[int, int, str], str | None] | None = None
+    # ``"first2"``: take each box's first two spans, then close the iterator;
+    # ``"buffer"``: take all of a box's spans before yielding any.
+    consume: str | None = None
 
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
@@ -106,9 +109,14 @@ class BoxesReader(SequentialReader):
             if not size:
                 return
             kind = _KINDS[stream.read_exact(1)]
-            for place, span in enumerate(
+            spans: Iterator[MemberSpan] = iter(
                 self._context.open_nested(stream.take(size), kind)
-            ):
+            )
+            if self.consume == "buffer":
+                spans = iter(list(spans))
+            elif self.consume == "first2":
+                spans = _first_two(spans)
+            for place, span in enumerate(spans):
                 member = span.member
                 rename = type(self).rename
                 if rename is not None:
@@ -127,6 +135,20 @@ class BoxesReader(SequentialReader):
                     member.link_target = f"{box}/{member.link_target}"
                 yield span
             box += 1
+
+
+def _first_two(spans: Iterator[MemberSpan]) -> Iterator[MemberSpan]:
+    """The first two of ``spans``, then ``spans`` closed (``open_nested``: stop
+    early by closing the iterator)."""
+    try:
+        for place, span in enumerate(spans):
+            yield span
+            if place == 1:
+                return
+    finally:
+        close = getattr(spans, "close", None)
+        if close is not None:
+            close()
 
 
 class BoxesHandler(SequentialFormatHandler):
@@ -644,6 +666,24 @@ def test_a_nested_member_has_one_duplicate_report_whatever_its_zips_order(
             sum(d.code is DiagnosticCode.MEMBER_NAME_DUPLICATE for d in m.diagnostics)
             for m in members
         ] == [0, 1, 1, 0]
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("consume", ["first2", "buffer"])
+def test_a_self_ordered_nested_member_is_reported_however_the_walk_takes_spans(
+    monkeypatch: pytest.MonkeyPatch, consume: str
+) -> None:
+    """S79-C16 (proof P9): a member of a nested ZIP whose directory is out of data
+    order is reported against an earlier member of its name when the plugin closes
+    the nest's iterator early, or takes all its spans before yielding them."""
+    monkeypatch.setattr(BoxesReader, "prefix", False)
+    monkeypatch.setattr(BoxesReader, "consume", consume)
+    inner = _zip_reversed_with_names("a.txt", "b", "c", order=[1, 0, 2])
+    data = _boxes((b"T", _tar([("a.txt", b"t")])), (b"Z", inner))
+    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
+        names = [member.name for member in reader.members()]
+        assert names[:2] == ["a.txt", "a.txt"]
+        assert _duplicate_pairs_of(reader) == [(0, 1)]
 
 
 @pytest.mark.usefixtures("boxes")

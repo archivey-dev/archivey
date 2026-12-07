@@ -1258,6 +1258,9 @@ class BaseArchiveReader(ArchiveReader):
         # The members registered so far whose duplicates are paired once their nest's
         # walk ends (``ArchiveMember._name_pairs_from``), by that value, then by id.
         self._self_ordered: dict[tuple[int, ...], dict[int, ArchiveMember]] = {}
+        # What each such nest's pairing reported, kept across a walk started over so
+        # a repeat replays it rather than reporting it twice (``_flush_self_ordered``).
+        self._self_ordered_logs: dict[tuple[int, ...], EmitLog] = {}
         # The member id of each member the walk yielded and ``_drop_listed`` then took
         # out of the listing; extraction does not place them, and drops what it staged
         # for them (``ExtractionCoordinator._stage_then_place``).
@@ -2844,10 +2847,12 @@ class BaseArchiveReader(ArchiveReader):
                         member = self._pull_replayable(position)
                 except StopIteration:
                     self._raise_source_change()
+                    self._flush_self_ordered(list(self._self_ordered))
                     self._end_walk(None)
                     return None
                 except CorruptionError as exc:
                     self._raise_source_change(exc)
+                    self._flush_self_ordered(list(self._self_ordered))
                     self._end_walk(exc)
                     return None
                 self._register_member(position, member)
@@ -3266,6 +3271,14 @@ class BaseArchiveReader(ArchiveReader):
             member.link_target = normalize_hardlink_target(member.link_target)
         # A nested reader's members are checked again, by name, as the outer
         # listing lists them (``ReaderContext.open_nested``): only once, there.
+        if self._self_ordered and not self._nested_depth:
+            # A nest's members are listed together: one from elsewhere means the
+            # nests before it are done, however the plugin took their spans.
+            ended = [
+                key for key in self._self_ordered if key != member._name_pairs_from
+            ]
+            if ended:
+                self._flush_self_ordered(ended)
         if member._name_pairs_from is not None and not self._nested_depth:
             self._self_ordered.setdefault(member._name_pairs_from, {})[idx] = member
         if idx >= self._walk_presented and not self._nested_depth:
@@ -3382,8 +3395,18 @@ class BaseArchiveReader(ArchiveReader):
         part, the objects it holds, so a walk that renames or drops members is
         reported as it lists them, and a walk started over pairs the same objects.
         Each member gets one report at most."""
-        done = [key for key in self._self_ordered if key[: len(nest)] == nest]
-        for key in done:
+        self._flush_self_ordered(
+            [key for key in self._self_ordered if key[: len(nest)] == nest]
+        )
+
+    def _flush_self_ordered(self, keys: list[tuple[int, ...]]) -> None:
+        """Pair the nests ``keys`` names (:meth:`_emit_self_ordered_duplicates`):
+        once the plugin pulls past a nest, once a member from elsewhere is
+        registered, or once the walk ends, whichever comes first, so the report does
+        not depend on how the plugin takes the nest's spans. Each nest's emits go to
+        a log of its own, so a walk started over replays them."""
+        collector = self._diagnostics_collector
+        for key in keys:
             group = self._self_ordered.pop(key)
             first = min(group)
             ordered = sorted(
@@ -3394,12 +3417,16 @@ class BaseArchiveReader(ArchiveReader):
                 for member, earlier, _ in self._name_duplicate_pairs(ordered)
                 if earlier is not None
             }
-            for member in ordered:
-                earlier = inside.get(id(member))
-                if earlier is None:
-                    earlier = self._latest_same_name(member, before=first)
-                if earlier is not None:
-                    self._emit_presentation_shapes(member, earlier, to_symlink=False)
+            log = self._self_ordered_logs.setdefault(key, EmitLog())
+            with collector.replaying(log):
+                for member in ordered:
+                    earlier = inside.get(id(member))
+                    if earlier is None:
+                        earlier = self._latest_same_name(member, before=first)
+                    if earlier is not None:
+                        self._emit_presentation_shapes(
+                            member, earlier, to_symlink=False
+                        )
 
     def _emit_name_duplicates(self, members: Sequence[ArchiveMember]) -> None:
         """Report ``MEMBER_NAME_DUPLICATE`` over ``members``, in the archive's index
