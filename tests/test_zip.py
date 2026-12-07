@@ -2672,7 +2672,7 @@ def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(
     # like Windows', the member still lists its 1901 date and no diagnostic.
     from archivey.diagnostics import DiagnosticCode
     from archivey.internal import timestamps as timestamps_module
-    from archivey.internal.backends.zip import reader as zip_reader_module
+    from archivey.internal.backends.zip import extras as zip_extras_module
 
     class _WindowsLikeDatetime(datetime):
         @classmethod
@@ -2681,7 +2681,7 @@ def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(
                 raise OSError(22, "Invalid argument (simulated Windows gmtime)")
             return datetime.fromtimestamp(ts, tz)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(zip_reader_module, "datetime", _WindowsLikeDatetime)
+    monkeypatch.setattr(zip_extras_module, "datetime", _WindowsLikeDatetime)
     monkeypatch.setattr(timestamps_module, "datetime", _WindowsLikeDatetime)
 
     extra = struct.pack("<HHBi", 0x5455, 5, 0x01, -(2**31))
@@ -2705,7 +2705,10 @@ def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(
 def test_zipcrypto_check_byte_comes_from_the_dos_time_under_a_data_descriptor() -> None:
     # Under bit 3 the CRC was not known when the header was written, so the check byte
     # is the DOS time's high byte; otherwise the CRC's.
-    from archivey.internal.backends.zip import reader as zip_reader
+    from archivey.internal.backends.zip import (
+        passwords as zip_passwords,
+        reader as zip_reader,
+    )
 
     loc = zip_reader._ZipLocator(
         index=0,
@@ -2721,9 +2724,9 @@ def test_zipcrypto_check_byte_comes_from_the_dos_time_under_a_data_descriptor() 
         strong_encryption=False,
         reparse_fallback=None,
     )
-    assert zip_reader._zipcrypto_check_byte(loc) == 0x12
+    assert zip_passwords._zipcrypto_check_byte(loc) == 0x12
     with_descriptor = dataclasses.replace(loc, flags=0x9)
-    assert zip_reader._zipcrypto_check_byte(with_descriptor) == 0xAB
+    assert zip_passwords._zipcrypto_check_byte(with_descriptor) == 0xAB
 
 
 _SPECIAL_FILE_TYPES = [
@@ -3158,7 +3161,7 @@ def test_declared_empty_directory_with_a_body_is_reported(tmp_path: Path) -> Non
 def test_empty_directory_body_sizes_match_zipfile(tmp_path: Path, method: int) -> None:
     """The per-method size of an empty body is what ``zipfile`` writes for a directory
     given no data, and such a directory is not reported."""
-    from archivey.internal.backends.zip.reader import _ZIP_EMPTY_BODY_SIZES
+    from archivey.internal.backends.zip.methods import _ZIP_EMPTY_BODY_SIZES
 
     assert set(_ZIP_EMPTY_BODY_SIZES) == {
         zipfile.ZIP_STORED,

@@ -35,8 +35,8 @@ from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
     ResourceUnavailableError,
+    _set_message,
 )
-from archivey.terminal import escape_control_chars
 
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -227,10 +227,7 @@ def _mark_unconfirmed_message(
             f"{unconfirmed} Decode failed: {detail}. "
             f"Partial output may already have been produced"
         )
-    escaped = escape_control_chars(new_msg)
-    exc.raw_message = new_msg
-    exc.message = escaped
-    exc.args = (escaped,)
+    _set_message(exc, new_msg)
     exc.format_unconfirmed = True
 
 

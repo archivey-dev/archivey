@@ -61,11 +61,16 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.zip.aes import iter_extra_fields
 from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
     LOCAL_HEADER_SIZE,
     validate_zip_local_header,
+)
+from archivey.internal.backends.zip.extras import _ZIP_EXTRA_ZIP64, iter_extra_fields
+from archivey.internal.backends.zip.methods import (
+    _METHOD_STORED,
+    _ZIP_MASK_ENCRYPTED,
+    _ZIP_MASK_USE_DATA_DESCRIPTOR,
 )
 from archivey.internal.backends.zip.parser import (
     ARCHIVE_EXTRA_DATA_SIGNATURE,
@@ -113,10 +118,6 @@ DATA_DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
 # question (rar.forward.KEEP_BYTES; maintainer, 2026-11-21).
 _DAMAGED_HEADER_HOLD = 4 << 20
 
-_FLAG_ENCRYPTED = 0x01
-_FLAG_DATA_DESCRIPTOR = 0x08
-_METHOD_STORED = 0
-_ZIP64_EXTRA_TAG = 0x0001
 _ZIP64_RECORD = "ZIP64 end of central directory record"
 _END_RECORD = "ZIP end of central directory record"
 _U16_MAX = 0xFFFF
@@ -280,7 +281,7 @@ class LocalEntry:
     @property
     def deferred(self) -> bool:
         """Bit 3: the CRC and sizes are in a data descriptor after the data."""
-        return bool(self.header.flags & _FLAG_DATA_DESCRIPTOR)
+        return bool(self.header.flags & _ZIP_MASK_USE_DATA_DESCRIPTOR)
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,7 +299,7 @@ class DataDescriptor:
 
 
 def _has_zip64_extra(extra: bytes) -> bool:
-    return any(field.tag == _ZIP64_EXTRA_TAG for field in iter_extra_fields(extra))
+    return any(field.tag == _ZIP_EXTRA_ZIP64 for field in iter_extra_fields(extra))
 
 
 def match_descriptor(
@@ -1186,7 +1187,7 @@ class LocalHeaderWalk:
 
         if validate_zip_local_header(peek_more, None) is not HitOutcome.VALID:
             return None
-        if struct.unpack_from("<H", fixed, 6)[0] & _FLAG_DATA_DESCRIPTOR:
+        if struct.unpack_from("<H", fixed, 6)[0] & _ZIP_MASK_USE_DATA_DESCRIPTOR:
             return None
         compressed, size = local_zip64_sizes(
             whole[LOCAL_HEADER_SIZE + struct.unpack_from("<H", fixed, 26)[0] :],
@@ -1383,7 +1384,7 @@ class LocalHeaderWalk:
         codec member's end is found by the descriptor scan
         (:meth:`scan_member_data`), as for one nobody read. Returns the data
         descriptor of a bit-3 member, ``None`` for any other."""
-        encrypted = bool(entry.header.flags & _FLAG_ENCRYPTED)
+        encrypted = bool(entry.header.flags & _ZIP_MASK_ENCRYPTED)
         data = self.member_data(entry, encrypted=encrypted)
         if isinstance(data, _CodecData):
             data = self.scan_member_data(data)
