@@ -674,7 +674,6 @@ _CLI_PRINT_ALLOWED = {
     "test_cmd.py: max(members_total - ok - failed, 0)": (
         "_not_tested's return: arithmetic on int counts"
     ),
-    "list_cmd.py: report.error": "an ArchiveyError, which escapes itself",
     "list_cmd.py: line": (
         "a format_long_listing or format_member_details line: every archive value "
         "escaped there, diagnostic messages stored escaped"

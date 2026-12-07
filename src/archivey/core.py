@@ -64,6 +64,7 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     TruncatedError,
     UnsupportedFeatureError,
+    _set_message,
     _UsageTypeError,
     _UsageValueError,
 )
@@ -146,7 +147,7 @@ from archivey.internal.volumes import (
     resolve_source,
 )
 from archivey.reader import ArchiveReader, ArchiveStream, ForwardArchiveReader
-from archivey.terminal import display_path, escape_control_chars
+from archivey.terminal import display_path
 from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
@@ -289,10 +290,7 @@ def _name_makeself(
         "with format=ArchiveFormat.MAKESELF, or with no format=, to read the TARs "
         "after its shell header"
     )
-    escaped = escape_control_chars(message)
-    exc.raw_message = message
-    exc.message = escaped
-    exc.args = (escaped,)
+    _set_message(exc, message)
 
 
 def _format_provenance(

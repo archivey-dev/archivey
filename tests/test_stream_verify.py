@@ -23,7 +23,12 @@ from archivey import (
     open_archive,
     open_stream,
 )
-from archivey.exceptions import ArchiveyUsageError, CorruptionError, EncryptionError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    CorruptionError,
+    EncryptionError,
+    TruncatedError,
+)
 from archivey.types import Verification
 
 _DATA = b"verify me\n" * 20000
@@ -290,6 +295,89 @@ def test_verify_refuses_a_password_only_that_is_not_a_bool(
         assert stream.read() == _DATA
 
 
+class _FailsOnceWhenArmed(io.BytesIO):
+    """A source whose next read raises once, before moving, when armed."""
+
+    armed = False
+
+    def _maybe_fail(self) -> None:
+        if self.armed:
+            self.armed = False
+            raise OSError("transient source failure")
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._maybe_fail()
+        return super().read(size)
+
+    def readinto(self, buffer, /) -> int:  # type: ignore[no-untyped-def, override]
+        self._maybe_fail()
+        return super().readinto(buffer)
+
+
+def test_a_retry_after_a_source_error_still_checks_the_crc() -> None:
+    """S79-C7: an I/O error from the caller's source says nothing about the member's
+    bytes, so it must not turn the CRC off for the retry that reads them."""
+    data = io.BytesIO()
+    payload = b"unique payload"
+    with zipfile.ZipFile(data, "w") as writer:
+        writer.writestr("first", payload + b"a" * 100_000)
+        writer.writestr("second", b"b" * 100_000)
+    src = _FailsOnceWhenArmed(data.getvalue().replace(payload, b"Unique payload", 1))
+    with open_archive(src) as reader, reader.open("first") as stream:
+        src.armed = True
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.tell() == 0
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read()
+
+
+@pytest.mark.parametrize("rewind", [None, 1])
+def test_a_standalone_verifier_raises_its_failed_crc_again(rewind: int | None) -> None:
+    """S79-C8: a second read to the end, or one after a seek that keeps the hash
+    frontier, raises the digest verdict again, as a fresh copy."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    with VerifyingStream(
+        io.BytesIO(b"abc"), {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=3
+    ) as stream:
+        with pytest.raises(CorruptionError) as first:
+            stream.read()
+        if rewind is not None:
+            assert stream.seek(rewind) == rewind
+        with pytest.raises(CorruptionError) as second:
+            stream.read()
+        assert second.value is not first.value
+        assert second.value.args == first.value.args
+
+
+def test_a_standalone_verifier_refuses_a_seek_its_inner_cannot_make() -> None:
+    """S79-C9: a seek on a verifier over a forward-only inner is refused, also when
+    the inner offers a resume point the seek could have been planned from."""
+    from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class ForwardOnly(ReadOnlyIOStream):
+        def __init__(self) -> None:
+            super().__init__()
+            self.source = io.BytesIO(b"abc")
+
+        def read(self, n: int = -1, /) -> bytes:
+            return self.source.read(n)
+
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+    with VerifyingStream(
+        ForwardOnly(), {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=3
+    ) as stream:
+        assert not stream.seekable()
+        with pytest.raises(io.UnsupportedOperation):
+            stream.seek(1)
+
+
 def test_raised_from_corruption_follows_the_cause_chain() -> None:
     from archivey.exceptions import CorruptionError, EncryptionError
     from archivey.internal.streams.verify import raised_from_corruption
@@ -304,3 +392,525 @@ def test_raised_from_corruption_follows_the_cause_chain() -> None:
     looped.__cause__ = other
     other.__cause__ = looped
     assert not raised_from_corruption(looped)
+
+
+class _NthReadFails(io.BytesIO):
+    """A source whose ``fail_at``-th read (counted from 1) raises once, before moving."""
+
+    def __init__(self, data: bytes, fail_at: int) -> None:
+        super().__init__(data)
+        self.fail_at = fail_at
+        self.reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == self.fail_at:
+            raise OSError("transient source failure")
+        return super().read(size)
+
+
+def _crc(data: bytes) -> bytes:
+    import zlib
+
+    return zlib.crc32(data).to_bytes(4, "big")
+
+
+@pytest.mark.parametrize("sized", [False, True])
+def test_a_retry_after_a_source_error_in_the_overrun_probe_still_refuses_the_extra_byte(
+    sized: bool,
+) -> None:
+    """S79-C7 (review K1): an I/O error in the conclusion's over-run probe leaves the
+    check owed, so the retry probes again and refuses the byte past the declared size."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    # Read 1 takes the body, read 2 is the probe.
+    src = _NthReadFails(b"abcX", fail_at=2)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abc")}, expected_size=3
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(3) if sized else stream.read()
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read(1) if sized else stream.read()
+
+
+def test_a_retry_after_a_source_error_in_the_gap_read_still_finds_the_short_body() -> (
+    None
+):
+    """S79-C7 (review K1): an I/O error while the conclusion reads the gap a seek to the
+    declared size skipped leaves the length check owed: the retry still raises
+    TruncatedError instead of handing over byte 0 at position 6."""
+    from archivey.internal.streams.verify import VerifyingStream
+
+    src = _NthReadFails(b"abc", fail_at=1)
+    with VerifyingStream(src, {}, expected_size=6) as stream:
+        assert stream.seek(6) == 6
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        with pytest.raises(TruncatedError, match="3 of 6"):
+            stream.read(1)
+
+
+@pytest.mark.parametrize("sized", [False, True])
+def test_a_digest_error_built_by_the_caller_is_raised_again(sized: bool) -> None:
+    """S79-C8 (review K2): a digest verdict that ``digest_error`` turns into an
+    EncryptionError (raised from the mismatch) is kept like any other digest verdict."""
+    from archivey.internal.streams.verify import MemberVerifier
+    from archivey.types import HashAlgorithm
+
+    verifier = MemberVerifier(
+        {HashAlgorithm.CRC32: b"\0" * 4},
+        expected_size=3,
+        digest_error=lambda mismatch: EncryptionError("wrong password or damage"),
+    )
+    inner = io.BytesIO(b"abc")
+    with pytest.raises(EncryptionError) as first:
+        verifier.read(inner, 3 if sized else -1)
+    with pytest.raises(EncryptionError) as second:
+        verifier.read(inner, 1 if sized else -1)
+    assert second.value is not first.value
+
+
+class _NthSeekFails(io.BytesIO):
+    """A source whose ``fail_at``-th seek (counted once armed) raises once."""
+
+    def __init__(self, data: bytes, fail_at: int) -> None:
+        super().__init__(data)
+        self.fail_at = fail_at
+        self.seeks: int | None = None
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        if self.seeks is not None:
+            self.seeks += 1
+            if self.seeks == self.fail_at:
+                raise OSError("transient seek failure")
+        return super().seek(offset, whence)
+
+
+def test_a_retry_after_the_conclusion_restore_seek_fails_still_checks_the_crc() -> None:
+    """S79-C7 (review K4): the conclusion gives every verdict before it puts the inner
+    back at the caller's position, so a failing restore seek cannot skip the CRC."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthSeekFails(b"abXdef", fail_at=3)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.read(2) == b"ab"
+        src.seeks = 0  # 1: the caller's seek(6), 2: to the gap, 3: the restore
+        assert stream.seek(6) == 6
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read(1)
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read(1)
+
+
+def test_a_seek_after_a_failed_conclusion_replaces_its_restore_target() -> None:
+    """S79-C7 (review K6): the conclusion keeps the caller's position across a retry,
+    but a seek by the caller in between replaces it."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthReadFails(b"abcdef", fail_at=1)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.seek(6) == 6
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.seek(8) == 8
+        assert stream.read(1) == b""
+        assert stream.tell() == 8
+
+
+def test_a_retry_after_a_source_error_mid_drain_returns_the_whole_member() -> None:
+    """S79-C7 (proof P1): bytes a read(-1) took through the hashers and then withheld
+    because the source failed are returned first by the retry, so the caller gets the
+    whole member and the CRC verdict covers what it received."""
+    from archivey.internal.streams.verify import _SIZED_DRAIN_CHUNK, VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    payload = os.urandom(2 * _SIZED_DRAIN_CHUNK + 1000)
+    src = _NthReadFails(payload, fail_at=2)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(payload)}, expected_size=len(payload)
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read()
+        assert stream.tell() == 0
+        assert stream.read() == payload
+        assert stream.tell() == len(payload)
+
+
+@pytest.mark.parametrize("sized", [False, True])
+def test_a_retry_after_a_source_error_in_the_probe_returns_the_withheld_body(
+    sized: bool,
+) -> None:
+    """S79-C7 (proof P1): a reaching read whose over-run probe fails on the source
+    withholds its body; the retry returns it, then the end."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthReadFails(b"abc", fail_at=2)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abc")}, expected_size=3
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(3) if sized else stream.read()
+        assert stream.tell() == 0
+        if sized:
+            assert stream.read(2) == b"ab"
+            assert stream.read(2) == b"c"
+        else:
+            assert stream.read() == b"abc"
+        assert stream.read() == b""
+
+
+def test_tell_after_a_failed_read_through_is_the_seek_target() -> None:
+    """S79-C7 (proof P2): while a read-through stays due after a source error, tell()
+    is the caller's seek target, and the next read returns the bytes there."""
+    data = io.BytesIO()
+    payload = os.urandom(3_000_000)
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as writer:
+        writer.writestr("m", payload)
+    src = _FailsOnceWhenArmed(data.getvalue())
+    with (
+        open_archive(src, seekable_members=True) as reader,
+        reader.open("m") as stream,
+    ):
+        assert stream.read(10) == payload[:10]
+        assert stream.seek(2_500_000) == 2_500_000
+        src.armed = True
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.tell() == 2_500_000
+        assert stream.read(4) == payload[2_500_000:2_500_004]
+
+
+def test_tell_after_a_failed_conclusion_restore_is_the_callers_position() -> None:
+    """S79-C7 (proof P3): when the conclusion's restore seek fails, tell() still
+    reports where the caller seeked."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthSeekFails(b"abcdef", fail_at=3)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.read(2) == b"ab"
+        src.seeks = 0  # 1: the caller's seek(8), 2: to the gap, 3: the restore
+        assert stream.seek(8) == 8
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.read(1)
+        assert stream.tell() == 8
+        assert stream.read(1) == b""
+        assert stream.tell() == 8
+
+
+class _ReadAndSeekFail(io.BytesIO):
+    """A source whose ``read_fails``-th read and ``seek_fails``-th seek each raise once,
+    before moving. Seeks are counted once ``seeks`` is set."""
+
+    def __init__(self, data: bytes, read_fails: int, seek_fails: int) -> None:
+        super().__init__(data)
+        self.read_fails = read_fails
+        self.seek_fails = seek_fails
+        self.reads = 0
+        self.seeks: int | None = None
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == self.read_fails:
+            raise OSError("transient source failure")
+        return super().read(size)
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        if self.seeks is not None:
+            self.seeks += 1
+            if self.seeks == self.seek_fails:
+                raise OSError("transient seek failure")
+        return super().seek(offset, whence)
+
+
+@pytest.mark.parametrize(("offset", "whence"), [(0, 1), (0, 0)])
+def test_a_failed_seek_that_did_not_move_keeps_the_held_bytes(
+    offset: int, whence: int
+) -> None:
+    """S79-C7 (review K7): a seek that raised without moving the source leaves the
+    caller where it was: the bytes held for a retry stay, and are read next."""
+    from archivey.internal.streams.verify import _SIZED_DRAIN_CHUNK, VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    payload = os.urandom(2 * _SIZED_DRAIN_CHUNK + 1000)
+    src = _ReadAndSeekFail(payload, read_fails=2, seek_fails=1)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(payload)}, expected_size=len(payload)
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read()
+        src.seeks = 0
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.seek(offset, whence)
+        assert stream.tell() == 0
+        assert stream.read() == payload
+
+
+def test_a_failed_seek_that_did_not_move_keeps_the_conclusion_target() -> None:
+    """S79-C7 (review K7): after a failed gap read, a seek that raised without moving
+    the source leaves tell() at the caller's position."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _ReadAndSeekFail(b"abcdef", read_fails=2, seek_fails=3)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.read(2) == b"ab"
+        src.seeks = 0  # 1: the caller's seek(6), 2: to the gap, 3: seek(0, SEEK_CUR)
+        assert stream.seek(6) == 6
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.tell() == 6
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.seek(0, 1)
+        assert stream.tell() == 6
+        assert stream.read(1) == b""
+
+
+@pytest.mark.parametrize(("offset", "whence"), [(14, 0), (0, 2)])
+def test_a_seek_past_the_end_after_a_failed_probe_still_refuses_the_overrun(
+    offset: int, whence: int
+) -> None:
+    """S79-C7 (proof P5): the owed over-run probe runs at the declared size, also after
+    a seek past it: the bytes past the size are refused, not handed over."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = b"0123456789ab"
+    src = _NthReadFails(body + b"XX", fail_at=2)  # 1: the body, 2: the probe
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(body)}, expected_size=len(body)
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(12)
+        stream.seek(offset, whence)
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read()
+
+
+def test_a_seek_after_a_crc_verdict_reads_the_prefix_again() -> None:
+    """S79-C8 (proof P4): after a CRC verdict, a seek restarts reading (the prefix
+    reads again), and the verdict comes back at the read that reaches the end."""
+    payload = b"hello world, unique payload"
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as writer:
+        writer.writestr("m", payload)
+    damaged = data.getvalue().replace(payload, b"hello world, Unique payload", 1)
+    with (
+        open_archive(io.BytesIO(damaged), seekable_members=True) as reader,
+        reader.open("m") as stream,
+    ):
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read()
+        assert stream.seek(3) == 3
+        assert stream.read(4) == b"lo w"
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read()
+
+
+def test_a_standalone_verifier_reads_the_prefix_again_after_a_seek() -> None:
+    """S79-C8 (proof P4): the standalone verifier follows the same rule as the member
+    stream: a seek ends the immediate replay, and the read that reaches the end
+    raises the verdict again."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    with VerifyingStream(
+        io.BytesIO(b"abcdef"), {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=6
+    ) as stream:
+        with pytest.raises(CorruptionError):
+            stream.read()
+        with pytest.raises(CorruptionError):
+            stream.read(1)
+        assert stream.seek(2) == 2
+        assert stream.read(2) == b"cd"
+        with pytest.raises(CorruptionError):
+            stream.read(2)
+        with pytest.raises(CorruptionError):
+            stream.read(2)
+
+
+def test_a_seek_after_an_overrun_verdict_raises_that_verdict_again() -> None:
+    """S79-C8 (review K8): after a seek, the read that reaches the end raises the kept
+    verdict itself, not a digest mismatch made up from the bytes past the size."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = b"0123456789ab"
+    with VerifyingStream(
+        io.BytesIO(body + b"XXXX"),
+        {HashAlgorithm.CRC32: _crc(body)},
+        expected_size=len(body),
+    ) as stream:
+        for _ in range(2):
+            with pytest.raises(CorruptionError, match="exceeds its declared size"):
+                stream.read()
+        assert stream.seek(3) == 3
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read(100)
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read(1)
+
+
+def test_a_raised_seek_that_did_not_move_warns_of_no_rewind() -> None:
+    """S79-C7 (review K9): the rewind check compares the inner's positions, not the
+    caller's position (behind the inner by the held bytes) with the inner's."""
+    payload = os.urandom(200_000)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as writer:
+        writer.writestr("m", payload)
+    data.seek(0)
+    with (
+        open_archive(data, seekable_members=True) as reader,
+        reader.open("m") as stream,
+    ):
+        assert stream.read(150_000) == payload[:150_000]
+        impl = stream
+        inner = impl._data(impl._inner)  # type: ignore[attr-defined]
+        verifier = impl._verifier  # type: ignore[attr-defined]
+        here = inner.tell()
+        # As a read that failed after taking 100,000 bytes leaves it: held for the
+        # retry, with a seek started from where the inner is.
+        verifier._held = payload[50_000:150_000]
+        verifier._seek_from = here
+        warned: list[tuple[int, int]] = []
+        impl._maybe_warn_rewind = lambda before, after: warned.append((before, after))  # type: ignore[attr-defined]
+        impl._rewind_quiet = False  # type: ignore[attr-defined]
+        impl._note_raised_seek(inner, here)  # type: ignore[attr-defined]
+        assert warned == [(here, here)]
+        assert verifier._held
+
+
+def test_tell_after_a_failed_final_seek_of_a_read_through_is_the_target() -> None:
+    """S79-C7 (proof P6): the read-through's last step, the seek to the caller's
+    target, keeps the read-through due when it fails, so tell() stays the target."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class Resumable(_NthSeekFails):
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+    src = Resumable(b"abcdefghi", fail_at=1)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(b"abcdefghi")}) as stream:
+        assert stream.read(4) == b"abcd"
+        assert stream.seek(12) == 12
+        src.seeks = 0  # 1: the read-through's seek to the target
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.read(1)
+        assert stream.tell() == 12
+        assert stream.read(1) == b""
+
+
+@pytest.mark.parametrize("keep_chunks", [False, True])
+def test_a_read_after_a_seek_past_an_overrun_verdict_stops_at_the_declared_size(
+    keep_chunks: bool,
+) -> None:
+    """S79-C8 (proof P7): after an over-run verdict and a seek, no read hands over a
+    byte past the declared size, also under returns_failed_chunk."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = b"abcdefg"
+    with VerifyingStream(
+        io.BytesIO(body + b"XXX"),
+        {HashAlgorithm.CRC32: _crc(body)},
+        expected_size=len(body),
+    ) as stream:
+        stream._verifier.returns_failed_chunk = keep_chunks
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read()
+        assert stream.seek(5) == 5
+        if keep_chunks:
+            assert stream.read(5) == b"fg"
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read(5)
+
+
+def test_a_read_to_the_end_after_the_length_verdict_drains_in_bounded_steps() -> None:
+    """S79-C7 (Antigravity A1): after the length verdict, a read to the end reads the
+    declared remainder in bounded steps, not as one read of a header's size: it
+    raises the kept TruncatedError again, not a MemoryError."""
+    from archivey.internal.streams.verify import VerifyingStream
+
+    inner = io.BufferedReader(io.BytesIO(b"hello"))  # type: ignore[arg-type]
+    with VerifyingStream(inner, {}, expected_size=10**12) as stream:
+        with pytest.raises(TruncatedError):
+            stream.read()
+        assert stream.seek(1) == 1
+        with pytest.raises(TruncatedError, match="5 of 1000000000000"):
+            stream.read()
+
+
+def test_held_bytes_of_a_failed_chunk_come_before_its_verdict() -> None:
+    """S79-C7 (Antigravity A2): under returns_failed_chunk, a retry that asks for fewer
+    bytes than were held gets the rest of them before the verdict."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthReadFails(b"abcdef", fail_at=2)  # 1: the body, 2: the probe
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=6
+    ) as stream:
+        stream._verifier.returns_failed_chunk = True
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(6)
+        assert stream.read(2) == b"ab"
+        assert stream.read(2) == b"cd"
+        assert stream.read(2) == b"ef"
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read(2)
+
+
+def test_a_conclusion_retried_at_the_declared_size_forgets_its_restore_target() -> None:
+    """S79-C7 (Antigravity A3): a conclusion that finishes on a retry leaves no restore
+    target behind, also when the retry no longer needed the gap read."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    src = _NthReadFails(b"abcdef", fail_at=2)  # 1: the gap, 2: the probe
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.seek(6) == 6
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(1)
+        assert stream.read(1) == b""
+        assert stream._verifier._conclude_resume is None
+        assert stream.seek(2) == 2
+        assert stream.tell() == 2
+
+
+def test_a_retry_after_a_source_error_in_a_concluded_drain_returns_the_rest() -> None:
+    """S79-C7 (review K10): a read(-1) after the conclusion drains in bounded steps;
+    when a later step fails on the source, the steps already read are the retry's, so
+    the retry returns the whole rest and the position stays where the read began."""
+    from archivey.internal.streams.verify import _SIZED_DRAIN_CHUNK, VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    payload = os.urandom(3 * _SIZED_DRAIN_CHUNK)
+    src = _NthReadFails(payload, fail_at=0)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(payload)}, expected_size=len(payload)
+    ) as stream:
+        assert stream.read() == payload
+        assert stream.seek(1) == 1
+        src.fail_at = src.reads + 2  # the second step of the next drain
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read()
+        assert stream.tell() == 1
+        assert stream.read() == payload[1:]
+        assert stream.tell() == len(payload)
+        assert stream.read() == b""

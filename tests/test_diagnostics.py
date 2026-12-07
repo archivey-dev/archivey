@@ -39,6 +39,7 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import (
     ArchiveyUsageError,
+    CorruptionError,
     DiagnosticRaisedError,
     FilterRejectionError,
 )
@@ -1736,3 +1737,90 @@ def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
     finally:
         logger.removeHandler(handler)
         logger.setLevel(level)
+
+
+def test_a_summary_derives_how_many_occurrences_it_does_not_retain() -> None:
+    """S79-C12: a summary built without ``dropped_count`` counts the occurrences
+    ``retained`` does not hold, and refuses a count that disagrees."""
+    summary = DiagnosticSummary(total_count=1, counts={DiagnosticCode.EMPTY_ARCHIVE: 1})
+    assert summary.dropped_count == 1
+    assert DiagnosticSummary.empty().dropped_count == 0
+    with pytest.raises(ValueError, match="dropped_count"):
+        DiagnosticSummary(
+            total_count=1, counts={DiagnosticCode.EMPTY_ARCHIVE: 1}, dropped_count=2
+        )
+    kept = DiagnosticSummary(total_count=1, counts={DiagnosticCode.EMPTY_ARCHIVE: 1})
+    with pytest.raises(ValueError, match="retains 1 diagnostics"):
+        DiagnosticSummary(total_count=0, counts={}, retained=(_a_diagnostic(),))
+    assert kept.dropped_count == 1
+
+
+def _a_diagnostic():
+    from archivey.diagnostics import Diagnostic, EmptyArchiveContext
+
+    return Diagnostic(
+        occurrence_id="x",
+        code=DiagnosticCode.EMPTY_ARCHIVE,
+        message="empty",
+        context=EmptyArchiveContext(archive_name=None),
+    )
+
+
+def test_the_errors_page_names_every_code_logged_at_info() -> None:
+    """S79-C13: the guide's list of codes logged at INFO is the collector's."""
+    from archivey.diagnostics import _INFO_LOG_CODES
+
+    page = (
+        Path(__file__).parent.parent / "docs" / "errors-and-diagnostics.md"
+    ).read_text(encoding="utf-8")
+    start = page.index("are logged at INFO rather than as a warning")
+    section = page[start : page.index("To see their log lines", start)]
+    named = {code for code in DiagnosticCode if f"`{code.name}`" in section}
+    assert named == set(_INFO_LOG_CODES)
+
+
+def test_set_message_rewrites_the_three_message_fields_together() -> None:
+    """S79-C11: one helper rewrites ``raw_message``, ``message`` and ``args[0]``,
+    escaping as the constructor does and keeping any later ``args``."""
+    from archivey import CorruptionError
+    from archivey.exceptions import _set_message
+
+    error = CorruptionError("old")
+    error.args = (*error.args, "tail")
+    _set_message(error, "new\x1b[31m")
+    assert error.raw_message == "new\x1b[31m"
+    assert error.message == CorruptionError("new\x1b[31m").message
+    assert error.args == (error.message, "tail")
+
+
+@pytest.mark.parametrize(
+    ("tail", "raised"),
+    [
+        (b"\0" * 512 + b"X" * 512, DiagnosticRaisedError),
+        (b"X" * 512 + b"\0" * 1024, CorruptionError),
+    ],
+    ids=["damaged-second-trailer-block", "header-does-not-parse"],
+)
+def test_raise_on_eof_marker_missing_raises_as_its_docstring_says(
+    tail: bytes, raised: type[Exception]
+) -> None:
+    """S79-C14 (review K1): which TAR end ``raise_on`` turns into a typed error."""
+    from archivey import ArchiveyConfig, open_archive
+
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        info = tarfile.TarInfo("a")
+        info.size = 1
+        archive.addfile(info, io.BytesIO(b"a"))
+    body = data.getvalue()[:1024]  # the member's header and data, no trailer
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(
+            raise_on={DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING}
+        )
+    )
+    with (
+        pytest.raises(raised) as caught,
+        open_archive(io.BytesIO(body + tail), config=config) as reader,
+    ):
+        reader.members()
+    assert type(caught.value) is raised
