@@ -296,6 +296,10 @@ class _DeferringBlock:
                 collector._deferred.pop(self._thread_id, None)
 
 
+# The context fields that name a member by its id (``_shift_member_id``).
+_MEMBER_ID_FIELDS = ("member_id", "earlier_member_id")
+
+
 class DiagnosticCollector:
     """One collector per detection / reader / top-level extract / standalone stream."""
 
@@ -713,16 +717,21 @@ class DiagnosticCollector:
         return diagnostic
 
     def _shift_member_id(self, context: DiagnosticContext) -> DiagnosticContext:
-        """``context`` with its ``member_id`` shifted by this thread's
-        :meth:`member_ids_from` offset, so it names the member the caller sees."""
+        """``context`` with every member id it carries (``member_id``,
+        ``earlier_member_id``) shifted by this thread's :meth:`member_ids_from`
+        offset, so each names the member the caller sees."""
         offset = getattr(self._local, "member_id_offset", 0)
         if not offset:
             return context
-        member_id = getattr(context, "member_id", None)
-        if member_id is None:
+        shifted = {
+            field: value + offset
+            for field in _MEMBER_ID_FIELDS
+            if (value := getattr(context, field, None)) is not None
+        }
+        if not shifted:
             return context
-        # Every context with a member_id field is a dataclass.
-        return replace(cast(Any, context), member_id=member_id + offset)
+        # Every context with a member id field is a dataclass.
+        return replace(cast(Any, context), **shifted)
 
     def _repeat_recorded_emit(
         self,
