@@ -351,6 +351,38 @@ A fourth round runs by number (`$cold-review 1917`, or `batch_cold_review.py cod
 1917`), not through the label, which the dashboard and the script both refuse after
 three rounds.
 
+The dashboard also takes a first-read label off a head that is not ready for one,
+with the checks `batch_cold_review.py` applies before it picks a pull request: the
+label stays only on a deep pull request with `ok:opus`, no sweep, waiver or second
+model's `ok:` label, and a settled proof pass (the pass read the head, or Opus approved
+after it). #1986 got `cold-review: codex` before its proof pass; that label now comes
+off on the next run.
+
+### The next-step label
+
+Each open pull request carries one `next:` label that says what it waits for. The PR
+dashboard works it out on every run, from the rules on this page, and keeps exactly
+one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles with
+"never merge" or "do not merge", or the `no-review` label) carry none.
+
+| Label | Waits for |
+| --- | --- |
+| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, or a `merge: maintainer` pull request that is ready |
+| `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
+| `next: opus` | an Opus round: `review` is on, or the implementer adds it (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
+| `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
+| `next: cold-review` | the first cold read: the implementer puts `cold-review: codex` or `cold-review: antigravity` on |
+| `next: codex`, `next: antigravity` | that model's read: its ready label is on, or Opus has approved the fixes for its recheck and the implementer puts the label on |
+| `next: ci` | CI, pending or red, on an approved head |
+| `next: merge` | an agent enables auto-merge |
+
+The checks run in that order, first match wins: the maintainer, a conflict, a queued
+round or pass, the Opus loop, then for a deep pull request without `second-model:
+sweep`, `swept` or `waived` the proof pass, its fixes and the second model, then open
+threads, CI and the merge. "Nothing pushed since" compares the head with the commit the
+review or pass read, so a push of half the fixes already shows `next: opus`.
+`next_step` in `scripts/review/pr_dashboard.py` holds the rules.
+
 ### Running them in a batch
 
 **From the PR dashboard.** Its "Cold review queue" section lists, per model, the pull

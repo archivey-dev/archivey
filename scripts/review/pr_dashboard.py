@@ -37,6 +37,11 @@ not approved after the model's review and before the label went on
 (`ready_label_removals`). The "Cold review queue" section lists the pull requests that
 carry one, per model.
 
+After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
+waits for next (`next_step`; `dev-docs/review-loop.md`, "The next-step label"), and
+shows it in the Next column. A first-read `READY_LABEL` on a head not ready for one
+(no `ok:opus`, the proof pass not settled, a sweep or waiver label) comes off too.
+
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs (`approvals_status`), which branch protection can
 require. It posts only when the status would change.
@@ -106,6 +111,28 @@ COLD_REVIEWERS = ("codex", "antigravity")
 #: comes off and the pull request waits on the maintainer (`batch_cold_review.py`'s
 #: `MAX_ROUNDS`).
 COLD_REVIEW_ROUNDS = 3
+#: The proof pass's closing comment (`proof-pass.yml`), one per head it ran on. A pass
+#: that did not finish posts `archivey-proof-pass-attempt` instead, which is no pass.
+PROOF_MARKER = "<!-- archivey-proof-pass sha="
+#: The prefix of the one label that says what a pull request waits for next
+#: (`next_step`). The dashboard keeps it; nobody puts it on by hand.
+NEXT_PREFIX = "next: "
+#: Each next step, and the description its label carries in the repository.
+NEXT_STEPS = {
+    "opus": "An Opus round of the review loop: queued, or the implementer adds `review`",
+    "proof": "The proof pass: running, or the implementer adds `proof`",
+    "cold-review": "A second model's first read: the implementer puts a "
+    "`cold-review:` label on",
+    "codex": "Codex's cold read or recheck (`cold-review: codex`)",
+    "antigravity": "Antigravity's cold read or recheck (`cold-review: antigravity`)",
+    "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
+    "ci": "CI: pending or red",
+    "maintainer": "The maintainer: a decision, a review, spent rounds or the merge",
+    "merge": "Approved and green: an agent enables auto-merge",
+}
+#: The words in a title that mark a pull request that never merges (sweep hubs, design
+#: drafts), as `batch_cold_review.select_reason` reads them.
+NEVER_MERGE = ("never merge", "do not merge")
 #: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
 REVIEW_WINDOW = 100
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
@@ -168,6 +195,9 @@ class Row:
     sweep: bool = False
     #: The models whose `READY_LABEL` is on: their cold round is queued.
     cold_ready: list[str] = field(default_factory=list)
+    #: What the pull request waits for next, a key of `NEXT_STEPS` (`next_step`), or
+    #: ``None`` for one that never merges.
+    next: str | None = None
 
     @property
     def missing(self) -> list[str]:
@@ -342,6 +372,46 @@ def _opus_approved_at(pr: dict) -> str:
     return last[0] if last and _approves(last[1]) else ""
 
 
+def _proof_pass(pr: dict) -> tuple[str, str] | None:
+    """The latest finished proof pass: ``(createdAt, sha)``, or ``None``."""
+    passes = []
+    for c in _nodes(pr, "comments"):
+        if _login(c) not in WORKFLOW_AUTHORS:
+            continue
+        line = (c.get("body") or "").split("\n", 1)[0]
+        if line.startswith(PROOF_MARKER):
+            sha = dict(_FIELD.findall(line)).get("sha", "")
+            passes.append((c.get("createdAt") or "", sha.rstrip("->")))
+    return max(passes) if passes else None
+
+
+def _is_head(pr: dict, sha: str) -> bool:
+    head = pr.get("headRefOid") or ""
+    return bool(sha) and bool(head) and (head == sha or head.startswith(sha))
+
+
+def proof_settled(pr: dict) -> bool:
+    """Whether the proof pass is done and its fixes approved: the pass read the head
+    (nothing to fix, or fixes not pushed yet), or the loop approved after it."""
+    proof = _proof_pass(pr)
+    if proof is None:
+        return False
+    at, sha = proof
+    return _is_head(pr, sha) or _opus_approved_at(pr) > at
+
+
+def _first_read_unready(pr: dict, labels: set[str]) -> bool:
+    """Whether a first-read `READY_LABEL` came too early: the guards
+    `batch_cold_review.select_reason` applies, so the label cannot queue a pull request
+    the script would refuse (#1986 got `cold-review: codex` before its proof pass)."""
+    return (
+        "ok:opus" not in labels
+        or bool(labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL})
+        or any(f"ok:{m}" in labels for m in SECOND_MODELS)
+        or not proof_settled(pr)
+    )
+
+
 def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     """The `READY_LABEL`s to take off. The label says the head it went on with is
     ready for that model, so it comes off after a commit made since, after the model's
@@ -355,7 +425,11 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
 
     For a recheck (the model has reviewed before), the label also comes off unless the
     loop's last round approved (conditional included) after that review and before the
-    label went on: the recheck label goes on only once Opus has approved the fixes."""
+    label went on: the recheck label goes on only once Opus has approved the fixes.
+
+    It also comes off a pull request that is not deep, and, for a first read, unless
+    the head is ready for one (`_first_read_unready`): `ok:opus` on, the proof pass
+    settled, and no sweep, waiver or second model's `ok:` label."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     on = _label_times(pr, "LabeledEvent")
     last_commit = max(
@@ -363,6 +437,7 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
         default="",
     )
     rounds = _cold_rounds(pr)
+    tier = next((n for n in labels if n.startswith("risk: ")), "")
     changes = []
     for model in COLD_REVIEWERS:
         label = ready_label(model)
@@ -376,6 +451,8 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
             or any(t > at for t, _ in own)
             or len(own) >= COLD_REVIEW_ROUNDS
             or (own and not own[-1][0] < approved <= at)
+            or (tier and tier != "risk: deep")
+            or (not own and _first_read_unready(pr, labels))
         ):
             changes.append(("remove", label))
     return changes
@@ -521,7 +598,93 @@ def summarize(pr: dict) -> Row:
         and not row.conflict
     ):
         row.waits.append("merge")
+    row.next = next_step(pr, row)
     return row
+
+
+def _fixes_or_opus(pr: dict, read_sha: str) -> str:
+    """After a review that asked for changes: ``fixes`` while nothing has been pushed
+    since it read `read_sha`, ``opus`` once something has (the fixes go through the
+    loop next). A push of half the fixes shows ``opus`` too; the implementer's
+    `working:` label says otherwise."""
+    return "fixes" if _is_head(pr, read_sha) else "opus"
+
+
+def next_step(pr: dict, row: Row) -> str | None:
+    """What the pull request waits for next, a key of `NEXT_STEPS`, from the order in
+    `dev-docs/review-loop.md`: the Opus loop until it approves; for a deep pull request
+    with no sweep or waiver label, the proof pass, its fixes approved, then a second
+    model's cold read, its fixes approved and its recheck; then open threads, CI and
+    the merge. What waits on the maintainer, and a conflict, come first. ``None`` for a
+    draft or a pull request that never merges."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    title = row.title.lower()
+    if row.draft or "no-review" in labels or any(w in title for w in NEVER_MERGE):
+        return None
+    if [w for w in row.waits if w != "merge"]:
+        return "maintainer"
+    if row.conflict:
+        return "fixes"
+    if "review" in labels:
+        return "opus"
+    if "proof" in labels:
+        return "proof"
+    if "opus" not in row.approvals:
+        last = _last_round(pr)
+        if last is None or _approves(last[1]):
+            return "opus"
+        return _fixes_or_opus(pr, last[1].get("sha", "").rstrip("->"))
+    if "second model" in row.missing:
+        proof = _proof_pass(pr)
+        if proof is None:
+            return "proof"
+        if not proof_settled(pr):
+            return "opus"
+        if row.open_threads and _is_head(pr, proof[1]):
+            return "fixes"
+        for model in row.cold_ready:
+            return model
+        latest = _latest_cold_review(pr)
+        if latest is None:
+            return "cold-review"
+        model, at, sha = latest
+        if _opus_approved_at(pr) > at:
+            return model
+        return _fixes_or_opus(pr, sha)
+    if row.open_threads:
+        return "fixes"
+    if row.ci in ("failure", "pending"):
+        return "ci"
+    return "maintainer" if row.maintainer_merges else "merge"
+
+
+def _latest_cold_review(pr: dict) -> tuple[str, str, str] | None:
+    """The newest trusted review by a `COLD_REVIEWERS` model: ``(model, submittedAt,
+    commit)``."""
+    latest = None
+    for r in _nodes(pr, "reviews"):
+        if _login(r) not in TRUSTED_REVIEWERS:
+            continue
+        parsed = parse_review(r.get("body") or "")
+        if not parsed or parsed[0] not in COLD_REVIEWERS:
+            continue
+        at = r.get("submittedAt") or ""
+        if latest is None or at >= latest[1]:
+            latest = (parsed[0], at, (r.get("commit") or {}).get("oid") or "")
+    return latest
+
+
+def next_label_changes(pr: dict, row: Row) -> list[tuple[str, str]]:
+    """The `NEXT_PREFIX` labels to take off and put on so that exactly the one for
+    `row.next` is on (none for ``None``)."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    want = f"{NEXT_PREFIX}{row.next}" if row.next else None
+    changes = [
+        ("remove", n) for n in sorted(labels) if n.startswith(NEXT_PREFIX) and n != want
+    ]
+    if want and want not in labels:
+        changes.append(("add", want))
+    return changes
 
 
 def approvals_status(row: Row) -> tuple[str, str]:
@@ -598,6 +761,7 @@ def _line(row: Row) -> str:
     cells = [
         f"[#{row.number}]({row.url})",
         title,
+        f"`{row.next}`" if row.next else "",
         row.tier,
         rounds,
         str(row.open_threads or ""),
@@ -611,9 +775,9 @@ def _line(row: Row) -> str:
 
 
 _HEADER = (
-    "| PR | Title | Tier | Rounds | Open threads | Approvals | CI | Merge | Stacked on "
-    "| Maintainer |\n"
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    "| PR | Title | Next | Tier | Rounds | Open threads | Approvals | CI | Merge "
+    "| Stacked on | Maintainer |\n"
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
 )
 
 
@@ -672,7 +836,10 @@ def render(rows: list[Row], updated: str) -> str:
         f"## Waiting on the maintainer ({len(waiting)})\n\n{_table(waiting)}\n\n"
         f"## Everything else ({len(rest)})\n\n{_table(rest)}\n\n"
         f"{_queue_section(rows)}"
-        "<sub>Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
+        "<sub>Next: the `next:` label this run keeps on the pull request ("
+        + "; ".join(f"`{k}`: {v}" for k, v in NEXT_STEPS.items())
+        + "). "
+        "Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
         f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}` or `{SWEPT_LABEL}`. "
         "Maintainer: decision, review (requested from the maintainer), rounds (a second "
@@ -905,6 +1072,14 @@ def main(argv: list[str] | None = None) -> int:
         apply_label_changes(pr, changes)
         labelled += [f"#{pr['number']}: {a} {lb}" for a, lb in changes]
     rows = summarize_all(prs)
+    for pr, row in zip(prs, rows, strict=True):
+        changes = next_label_changes(pr, row)
+        if not changes:
+            continue
+        if not args.dry_run:
+            changes, failed = sync_labels(args.repo, pr["number"], changes)
+            errors += failed
+        labelled += [f"#{pr['number']}: {a} {lb}" for a, lb in changes]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)
