@@ -32,6 +32,7 @@ from archivey.exceptions import (
     EncryptionError,
     ResourceLimitError,
     TruncatedError,
+    UnsupportedFeatureError,
 )
 from archivey.internal import kernels, password as password_module, password_confirm
 from archivey.internal.backends.zip import (
@@ -1366,3 +1367,61 @@ def test_a_limit_failed_candidate_stays_failed_once_the_kept_bytes_ran_out() -> 
         )
     assert isinstance(raised.value.__cause__, ResourceLimitError)
     assert len(failures.limits) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ResourceLimitError("decoded past max_nest_decoded_bytes"),
+        UnsupportedFeatureError("an unsupported feature in the decoded data"),
+    ],
+    ids=["limit", "unsupported"],
+)
+def test_an_error_no_wrong_key_causes_propagates_once_the_kept_bytes_ran_out(
+    error: ArchiveyError,
+) -> None:
+    """Running out of the pipe's kept bytes can only explain damage the decoder sees
+    (``CorruptionError``, ``TruncatedError``). An error a wrong key cannot cause, raised
+    while judging a candidate, propagates as it does before the kept bytes run out; it
+    never becomes ``INCONCLUSIVE``, which would let the read go on past a limit.
+    """
+
+    def judge(decoded: BinaryIO) -> password_confirm.PasswordConfirmVerdict:
+        raise error
+
+    with pytest.raises(type(error)) as raised:
+        zip_passwords._try_candidate(
+            io.BytesIO(b""),
+            decode=lambda body: body,
+            track=lambda stream: stream,
+            judge=judge,
+            failures=zip_passwords._CandidateFailures(),
+            keyed_settings=False,
+            is_aes=False,
+            size=None,
+            payload_complete=lambda: True,
+            ran_out=lambda: True,
+        )
+    assert raised.value is error
+
+
+def test_damage_past_the_kept_bytes_stays_inconclusive() -> None:
+    """The other side of the ``ran_out`` rule: a ``CorruptionError`` raised once the
+    pipe's kept bytes ran out leaves the candidate ``INCONCLUSIVE``."""
+
+    def judge(decoded: BinaryIO) -> password_confirm.PasswordConfirmVerdict:
+        raise TruncatedError("the kept bytes ended")
+
+    verdict = zip_passwords._try_candidate(
+        io.BytesIO(b""),
+        decode=lambda body: body,
+        track=lambda stream: stream,
+        judge=judge,
+        failures=zip_passwords._CandidateFailures(),
+        keyed_settings=False,
+        is_aes=False,
+        size=None,
+        payload_complete=lambda: True,
+        ran_out=lambda: True,
+    )
+    assert verdict is password_confirm.PasswordConfirmVerdict.INCONCLUSIVE

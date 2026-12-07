@@ -329,8 +329,10 @@ def _try_candidate(
       (``None``: no declared size to hold it to) fails with that ``TruncatedError``
       as its cause, the damage the one-password path reports.
     - An error the key may have caused (:func:`_is_candidate_integrity_failure`)
-      fails the candidate; any other propagates. ``ran_out``: an error raised once
-      the input given ran out is not the key's doing, and leaves it ``INCONCLUSIVE``.
+      fails the candidate; any other propagates. ``ran_out``: damage the decoder
+      reports (a ``CorruptionError`` that is not a kernel panic) once the input given
+      ran out is not the key's doing, and leaves it ``INCONCLUSIVE``. A limit, an
+      unsupported feature or a kernel panic propagates whether or not it ran out.
 
     Closes what it opened over ``body``, not ``body`` itself.
     """
@@ -361,7 +363,15 @@ def _try_candidate(
         # before the ``ran_out`` rule below could make the candidate INCONCLUSIVE.
         raise
     except ArchiveyError as exc:
-        if ran_out is not None and ran_out():
+        # Running out of the pipe's kept bytes explains only damage the decoder sees,
+        # never a limit, an unsupported feature or a kernel panic: those propagate
+        # whether or not the kept bytes ran out.
+        if (
+            ran_out is not None
+            and isinstance(exc, CorruptionError)
+            and not kernels.caused_by_panic(exc)
+            and ran_out()
+        ):
             return PasswordConfirmVerdict.INCONCLUSIVE
         if not _is_candidate_integrity_failure(exc, payload_complete=payload_complete):
             raise
