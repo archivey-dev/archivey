@@ -9,6 +9,7 @@ from archivey.cli.common import open_for_cli
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import (
+    format_error_detail,
     format_long_listing,
     format_member_details,
     format_member_line,
@@ -101,6 +102,6 @@ def run_list(
                     file=out,
                 )
         if report.error is not None:
-            print(f"archivey: {report.error}", file=err)
+            print(f"archivey: {format_error_detail(report.error)}", file=err)
             return EXIT_FAIL
     return EXIT_OK
