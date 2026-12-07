@@ -253,9 +253,13 @@ class MemberVerifier:
     # The error a read deferred under ``returns_failed_chunk``, raised by the next read.
     _deferred: Exception | None = None
     # A length or digest verdict this verifier raised. Every later read that asks for
-    # bytes raises it again, as a fresh copy, until a rewind re-arms the checks: the
-    # member's bytes do not change, so neither does the verdict (``_kept_verdict``).
+    # bytes raises it again, as a fresh copy, until the caller seeks: the member's
+    # bytes do not change, so neither does the verdict (``_kept_verdict``). After a
+    # seek (``_failed_rewound``) reads pass through, as on a member stream (the
+    # compressed-streams content verdict rule), and the read that reaches the end
+    # raises it again. A rewind to 0 re-arms the checks instead.
     _failed: KeptError | None = None
+    _failed_rewound = False
 
     @property
     def deferred(self) -> Exception | None:
@@ -405,6 +409,7 @@ class MemberVerifier:
         self._read_through_due = None
         self._deferred = None
         self._failed = None
+        self._failed_rewound = False
         self._probe_found_end = False
 
     def _note_end_seen(self) -> None:
@@ -664,8 +669,12 @@ class MemberVerifier:
             self._note_end_seen()
         if (
             expected_size is not None
-            and self._furthest_read_pos < expected_size <= self._pos
+            and self._furthest_read_pos <= expected_size <= self._pos
+            and self._furthest_read_pos != self._pos
         ):
+            # The inner is not at the read frontier: a seek jumped to or past the
+            # declared size. Read the gap left (none when every byte was read and
+            # only the probe is owed), so the probe runs at the declared size.
             try:
                 resume = self._conclude_resume
                 if resume is None:
@@ -861,6 +870,41 @@ class MemberVerifier:
             raise
         return b"".join(chunks)
 
+    def _read_toward_kept_verdict(
+        self, inner: BinaryIO, n: int, failed: KeptError
+    ) -> bytes:
+        """Read after a seek that followed a kept verdict: pass the bytes through, and
+        raise the verdict again from the read that reaches the end, withholding its
+        bytes (under :attr:`returns_failed_chunk`, return them, and the next read
+        raises it)."""
+        self._failed = None
+        try:
+            data = self.read(inner, n)
+        finally:
+            if self._failed is None:
+                self._failed = failed
+        if n < 0 or len(data) < n or self._at_end(inner):
+            self._failed_rewound = False
+            if self.returns_failed_chunk and data:
+                return data
+            del data  # withheld: the raise's traceback must not pin it
+            self._failed.raise_again()
+        return data
+
+    def _at_end(self, inner: BinaryIO) -> bool:
+        """Whether the caller's position is at or past the member's known end.
+
+        Asks the inner: after the length verdict a plain read no longer moves
+        ``_pos``. Only after a seek, so the inner can say where it is.
+        """
+        end = self._end()
+        if end is None:
+            return False
+        try:
+            return self.tell(inner) >= end
+        except Exception:  # noqa: BLE001 - the next read reaches the end and says so
+            return False
+
     def read(self, inner: BinaryIO, n: int | None = -1) -> bytes:
         """Read from ``inner``, update digests/bounds, and verify on clean EOF.
 
@@ -879,8 +923,11 @@ class MemberVerifier:
         if deferred is not None:
             self._deferred = None
             raise deferred
-        if self._failed is not None:
-            self._failed.raise_again()
+        failed = self._failed
+        if failed is not None:
+            if not self._failed_rewound:
+                failed.raise_again()
+            return self._read_toward_kept_verdict(inner, n, failed)
         if self._held:
             return self._serve_held(inner, n)
         if self._read_through_due is not None:
@@ -1009,6 +1056,7 @@ class MemberVerifier:
                 self._held = b""
                 self._conclude_resume = None
                 self._seek_from = None
+                self._failed_rewound = self._failed is not None
                 if planned is not None:
                     raise planned
                 return target
@@ -1114,6 +1162,7 @@ class MemberVerifier:
         if result == 0:
             self._rearm()
             return
+        self._failed_rewound = self._failed is not None
         self._pos = result
 
     def finish_on_close(self, inner: BinaryIO) -> None:

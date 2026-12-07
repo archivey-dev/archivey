@@ -677,3 +677,66 @@ def test_a_failed_seek_that_did_not_move_keeps_the_conclusion_target() -> None:
             stream.seek(0, 1)
         assert stream.tell() == 6
         assert stream.read(1) == b""
+
+
+@pytest.mark.parametrize(("offset", "whence"), [(14, 0), (0, 2)])
+def test_a_seek_past_the_end_after_a_failed_probe_still_refuses_the_overrun(
+    offset: int, whence: int
+) -> None:
+    """S79-C7 (proof P5): the owed over-run probe runs at the declared size, also after
+    a seek past it: the bytes past the size are refused, not handed over."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = b"0123456789ab"
+    src = _NthReadFails(body + b"XX", fail_at=2)  # 1: the body, 2: the probe
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(body)}, expected_size=len(body)
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(12)
+        stream.seek(offset, whence)
+        with pytest.raises(CorruptionError, match="exceeds its declared size"):
+            stream.read()
+
+
+def test_a_seek_after_a_crc_verdict_reads_the_prefix_again() -> None:
+    """S79-C8 (proof P4): after a CRC verdict, a seek restarts reading (the prefix
+    reads again), and the verdict comes back at the read that reaches the end."""
+    payload = b"hello world, unique payload"
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as writer:
+        writer.writestr("m", payload)
+    damaged = data.getvalue().replace(payload, b"hello world, Unique payload", 1)
+    with (
+        open_archive(io.BytesIO(damaged), seekable_members=True) as reader,
+        reader.open("m") as stream,
+    ):
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read()
+        assert stream.seek(3) == 3
+        assert stream.read(4) == b"lo w"
+        with pytest.raises(CorruptionError, match="Digest mismatch"):
+            stream.read()
+
+
+def test_a_standalone_verifier_reads_the_prefix_again_after_a_seek() -> None:
+    """S79-C8 (proof P4): the standalone verifier follows the same rule as the member
+    stream: a seek ends the immediate replay, and the read that reaches the end
+    raises the verdict again."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    with VerifyingStream(
+        io.BytesIO(b"abcdef"), {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=6
+    ) as stream:
+        with pytest.raises(CorruptionError):
+            stream.read()
+        with pytest.raises(CorruptionError):
+            stream.read(1)
+        assert stream.seek(2) == 2
+        assert stream.read(2) == b"cd"
+        with pytest.raises(CorruptionError):
+            stream.read(2)
+        with pytest.raises(CorruptionError):
+            stream.read(2)
