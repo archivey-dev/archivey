@@ -316,6 +316,7 @@ cover the layout and how damaged images are handled.
 
 A macOS disk image (`.dmg`, UDIF, as `hdiutil` writes it) needs no extra, unless it is encrypted.
 Archivey lists the files of the volumes inside it, as the Mac shows them once the image is mounted.
+An uncompressed image of an ISO 9660 disk is read as that ISO.
 
 - **Supported:** HFS+, HFSX and APFS volumes, in a GPT, an Apple partition map or no partition
   map. Every compression `hdiutil` writes: zlib (UDZO), bzip2 (UDBZ), LZFSE (ULFO), xz (ULMO), ADC
@@ -323,21 +324,26 @@ Archivey lists the files of the volumes inside it, as the Mac shows them once th
   contents. Images encrypted with a password (`hdiutil create -encryption`), with `password=` and
   the `[recommended]` extra; without a password, opening one raises `EncryptionError`.
 - **Not supported:** a `.dmg` that is a raw disk (`hdiutil` UDRW, which has no UDIF trailer) is not
-  recognised as a disk image. Segmented images, images encrypted before macOS 10.5 or locked by a
-  certificate, HFS+ volumes whose journal still holds changes, APFS volumes encrypted by APFS
-  itself or sealed (macOS system volumes), and APFS Fusion containers raise
-  `UnsupportedFeatureError`. APFS snapshots are not listed: you get the live files.
+  recognised as a disk image; an encrypted one is, and with its password raises
+  `UnsupportedFeatureError`. Segmented images, images encrypted before macOS 10.5 or locked by a
+  certificate, and HFS+ volumes whose journal still holds changes raise `UnsupportedFeatureError`.
+  APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
+  containers, raise it too when nothing else in the image can be read; beside a volume archivey
+  reads, they are left out and reported as `ARCHIVE_UNLISTED_DATA`. APFS snapshots are not listed:
+  you get the live files.
 - **Several volumes:** an image with one volume lists its files at the top. With several, each
   volume's files sit under a folder named after the volume, as macOS names their mount points.
 - **Links and metadata:** symlinks and hard links are listed as links; the second path to a file
-  is a `HARDLINK` to the first. Extended attributes are in `extra["dmg.xattrs"]`, and the volume's
-  name and filesystem in `ArchiveInfo.extra`.
+  is a `HARDLINK` to the first. Extended attributes are in `extra["dmg.xattrs"]`. `ArchiveInfo.extra`
+  has the volume names in `dmg.volumes` (and `dmg.volume_name` when there is one volume) and the
+  filesystem in `dmg.filesystem`.
 - **Source:** a disk image needs a file or another source that can seek, because its tables are at
   its end. From a pipe it isn't recognised, and with `format="dmg"` it raises
   `StreamNotSeekableError`.
-- **Damage:** `verify_all()` checks each partition's CRC-32 as well as reading every file. Damage
-  in one volume's file list stops that volume's listing: the files before it are listed, the other
-  volumes are too, and then the error is raised.
+- **Damage:** `verify_all()` checks each partition's CRC-32 as well as reading every file. On HFS+,
+  damage in a volume's file list stops that volume's listing after the files before it. On APFS,
+  only the files the damaged part held are left out. Either way, the other volumes are listed, and
+  then the error is raised.
 
 The
 [DMG development docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/dmg.md)
