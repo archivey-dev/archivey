@@ -191,7 +191,12 @@ def _outermost(boundary: FrameType) -> bool:
 
 def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     """``fn`` as a public entry point: the outermost one on the stack raises the
-    exception a :class:`CallerStop` carries."""
+    exception a :class:`CallerStop` carries.
+
+    On a generator function the boundary covers only making the generator: the
+    caller's loop runs its steps after the boundary returned. A generator whose steps
+    can meet a stop returns :func:`each_step_public` over its steps instead
+    (``ArchiveyFileSystem.walk``)."""
 
     @functools.wraps(fn)
     def boundary(*args: _P.args, **kwargs: _P.kwargs) -> _R:

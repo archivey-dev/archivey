@@ -774,7 +774,8 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
     @override
     def exists(self, path: str, **kwargs: Any) -> bool:
         """fsspec's ``exists``, whose bare ``except`` would answer False for a
-        caller's stop too: an archivey error still answers False, as there."""
+        caller's stop too. Any other ``Exception`` still answers False, as there;
+        an interrupt (``KeyboardInterrupt``), which fsspec's swallows, propagates."""
         try:
             self.info(path, **kwargs)
         except Exception:  # noqa: BLE001 - fsspec's answer for any failure
