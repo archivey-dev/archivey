@@ -64,6 +64,11 @@ line. How to write the entry: see
   read, with its range), and around each range request for a URL. A reader opened with
   `parent=` reports to its parent's callback, one `nest_level` deeper. Raising from the
   callback stops the read.
+- archivey-speedups, a separate package (`pip install archivey-speedups`), has Rust
+  versions of decoders archivey otherwise runs in Python: LZX, BCJ2, the ARM64 and
+  RISC-V filters, Unix compress, LZO, ZipCrypto, CRC-16, LZFSE and LZVN. archivey uses
+  it whenever it is installed, with the same results and errors
+  ([Install](docs/install.md#faster-decoders-archivey-speedups)).
 - A format or codec plugin can use archivey-speedups' fast decoders:
   `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
   can't run. Their interfaces are in the new `archivey.speedups` module.
