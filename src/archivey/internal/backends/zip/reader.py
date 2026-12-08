@@ -2647,7 +2647,7 @@ class ZipReader(BaseArchiveReader):
 
         Read anyway, by the directory's name: archivey takes every field from the
         directory, so the local copy decides nothing. ``listed_name``: the local
-        header's name, which the listing keeps (a ZIP read from a pipe inside another
+        header's name, which the listing keeps (a ZIP read forward inside another
         archive, whose listing named the member before the directory arrived). Reported
         on the member's first open only, so a password ladder that reads the header once
         per candidate counts it once; a policy that raises on the code raises on every
@@ -2676,8 +2676,9 @@ class ZipReader(BaseArchiveReader):
             message = (
                 f"ZIP member {quoted(listed_name)}: its central directory entry names "
                 f"it {quoted(member.name)}; the local header's name is kept, because "
-                "this ZIP is read from a pipe inside another archive, whose listing "
-                "named the member before the directory arrived."
+                "this ZIP is read forward inside another archive (from a pipe, or from "
+                "data the outer format decodes), whose listing named the member "
+                "before the directory arrived."
             )
         self._emit_local_header_differs(
             member,

@@ -391,6 +391,7 @@ def test_a_nested_zip_reports_the_name_its_listing_keeps(pipe: bool) -> None:
     if pipe:
         assert listed == "bbbbb"
         assert "the local header's name is kept" in reports[0].message
+        assert "read forward inside another archive" in reports[0].message
     else:
         assert listed == "aaaaa"
         assert "the central directory's name is used" in reports[0].message
