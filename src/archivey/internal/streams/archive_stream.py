@@ -379,8 +379,9 @@ class ArchiveStreamImpl(ArchiveStream):
     # (``kept_errors``). Every later read and seek raises it again (see ``_fail``),
     # caused by its first raise, where the damage was found.
     _verdict: KeptError | None = None
-    # Bytes the caller has received since the last seek moved the position there:
-    # ``read`` adds what it returns, ``seek`` sets the new position.
+    # The caller's position as this layer counts it: where the last seek put it, plus
+    # the bytes ``read`` / ``read_ahead`` returned since. Like ``_uninterrupted``, it
+    # assumes the inner starts at 0.
     _delivered: int = 0
     # The caller's position while a raised content verdict stands, until a seek: the
     # bytes the caller received (``_delivered``). The read that raised may have taken
@@ -828,6 +829,10 @@ class ArchiveStreamImpl(ArchiveStream):
                     raise
                 # Without its traceback: the frames it names hold the bytes returned.
                 self._pending_failure = exc.with_traceback(None)
+                if self._tell_after_verdict is not None:
+                    # The verdict's position was taken before this call's chunks,
+                    # which the caller now receives.
+                    self._tell_after_verdict += sum(map(len, chunks))
                 return b"".join(chunks)
             if not chunk:
                 return b"".join(chunks)
