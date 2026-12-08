@@ -89,7 +89,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
 from archivey.internal.arg_checks import raise_if_text_stream
-from archivey.internal.caller_stop import CallerStop
+from archivey.internal.caller_stop import raise_recarried
 from archivey.internal.overrides import override
 from archivey.internal.read_progress import LocalPartsReporter, SourceReadReporter
 
@@ -97,7 +97,6 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # detection workspace, ``volumes``), so :func:`seek_is_expensive` can type-test it here
 # without a lazy import.
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
-from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
     ReadOnlyIOStream,
@@ -1023,8 +1022,8 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
+        self._checkClosed()
         try:
-            self._checkClosed()
             if n is None or n < 0:
                 return self._read_all()
             # The common case, inlined: a sized read of a source whose length is a fact
@@ -1074,9 +1073,7 @@ class ArchiveSource(ReadOnlyIOStream):
                 return head + self._read_source(n - len(head))
             return self._read_source(n)
         except Exception as exc:
-            # The caller's source object let a stop pass (``recarried``).
-            if from_source_callback(exc):
-                raise CallerStop(exc) from None
+            raise_recarried(exc)
             raise
 
     def _take_replayed(self, n: int) -> bytes:
@@ -1146,11 +1143,10 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
+        # The caller already allocated ``b``, so only the clamp matters here, not the
+        # step. A replayed prefix or the gathering strategy goes through ``read``.
+        self._checkClosed()
         try:
-            # The caller already allocated ``b``, so only the clamp matters here, not
-            # the step. A replayed prefix or the gathering strategy goes through
-            # ``read``.
-            self._checkClosed()
             if self._replay or self._gatherer is not None or self._reader is None:
                 return super().readinto(b)
             # A stop holds before any I/O, and at the end too, as in ``read`` (inlined,
@@ -1170,9 +1166,7 @@ class ArchiveSource(ReadOnlyIOStream):
                 with whole[:limit] as view:
                     return self._fill(b, view)
         except Exception as exc:
-            # The caller's source object let a stop pass (``recarried``).
-            if from_source_callback(exc):
-                raise CallerStop(exc) from None
+            raise_recarried(exc)
             raise
 
     def _fill(self, b: WriteableBuffer, view: memoryview) -> int:
@@ -1246,9 +1240,7 @@ class ArchiveSource(ReadOnlyIOStream):
                     self._peek_met_end = True
             return bytes(replay[start:n])
         except Exception as exc:
-            # The caller's source object let a stop pass (``recarried``).
-            if from_source_callback(exc):
-                raise CallerStop(exc) from None
+            raise_recarried(exc)
             raise
 
     def read_arrived(self, n: int) -> bytes:
@@ -1281,9 +1273,7 @@ class ArchiveSource(ReadOnlyIOStream):
                 self._progress.read(self._pos, len(data), at_end=not data)
             return data
         except Exception as exc:
-            # The caller's source object let a stop pass (``recarried``).
-            if from_source_callback(exc):
-                raise CallerStop(exc) from None
+            raise_recarried(exc)
             raise
 
     def arrived_view(self) -> io.RawIOBase:
@@ -1330,9 +1320,7 @@ class ArchiveSource(ReadOnlyIOStream):
                     )
             return bytes(replay[start:n])
         except Exception as exc:
-            # The caller's source object let a stop pass (``recarried``).
-            if from_source_callback(exc):
-                raise CallerStop(exc) from None
+            raise_recarried(exc)
             raise
 
     def held_rest(self) -> bytes | None:
@@ -1348,8 +1336,8 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         try:
-            self._checkClosed()
             if not self._seekable:
                 raise io.UnsupportedOperation("seek")
             pos = self._pos
@@ -1358,9 +1346,7 @@ class ArchiveSource(ReadOnlyIOStream):
             self._pos = self._seek_target = self._stream().seek(offset, whence)
             return self._pos
         except Exception as exc:
-            # The caller's source object let a stop pass (``recarried``).
-            if from_source_callback(exc):
-                raise CallerStop(exc) from None
+            raise_recarried(exc)
             raise
 
     @override

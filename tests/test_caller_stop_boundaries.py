@@ -16,7 +16,7 @@ import tarfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -590,3 +590,73 @@ def test_a_stop_through_a_callers_wrapper_into_another_reader_stays_a_stop(
         ):
             b.verify_all()
     assert caught.value is stop
+
+
+class _RaisingSource(io.RawIOBase):
+    """A caller's source object that lets a stop out of another archive pass on
+    every read and seek: the exception it raises carries the caller-stop mark."""
+
+    def __init__(self, stop: Exception, *, seekable: bool) -> None:
+        self.stop = stop
+        self._seekable = seekable
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return self._seekable
+
+    @override
+    def readinto(self, b: Any) -> int:
+        raise self.stop
+
+    @override
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if offset == 0 and whence == 0:
+            return 0  # the probes at construction
+        raise self.stop
+
+    @override
+    def tell(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("seekable", "call"),
+    [
+        pytest.param(True, lambda s: s.read(10), id="read"),
+        pytest.param(True, lambda s: s.read(), id="read_all"),
+        pytest.param(True, lambda s: s.readinto(bytearray(10)), id="readinto"),
+        pytest.param(True, lambda s: s.seek(5), id="seek"),
+        pytest.param(False, lambda s: s.peek(10), id="peek"),
+        pytest.param(False, lambda s: s.peek_arrived(10), id="peek_arrived"),
+        pytest.param(False, lambda s: s.read_arrived(10), id="read_arrived"),
+    ],
+)
+def test_the_source_carries_again_a_stop_its_caller_object_lets_pass(
+    seekable: bool, call: Callable[[Any], Any]
+) -> None:
+    """Each read and seek of the source carries a marked exception from the caller's
+    object in a new ``CallerStop``, so the reader above it does not take it for
+    damage (one row per guarded method); an unmarked one passes as itself."""
+    from archivey.internal.source import ArchiveSource
+    from archivey.internal.streams.callers_source import mark_diagnostic_delivery
+
+    stop = _CallerStop("caller stop")
+    mark_diagnostic_delivery(stop)
+    source = ArchiveSource.for_stream(
+        cast("BinaryIO", _RaisingSource(stop, seekable=seekable))
+    )
+    with pytest.raises(CallerStop) as caught:
+        call(source)
+    assert caught.value.error is stop
+
+    plain = _CallerStop("source damage")
+    source = ArchiveSource.for_stream(
+        cast("BinaryIO", _RaisingSource(plain, seekable=seekable))
+    )
+    with pytest.raises(_CallerStop) as raised:
+        call(source)
+    assert raised.value is plain
