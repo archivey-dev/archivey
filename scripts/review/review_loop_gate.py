@@ -496,6 +496,13 @@ def finish(event: dict) -> Finish:
     unseen = (
         f"\n\n**Pushed during the round.** The review read `{sha[:8]}`; the branch is "
         f"now at `{live[:8]}`, and nothing reviewed the commits in between."
+        + (
+            " The approval still stands, for the commit the review read. If those "
+            "commits are more than the review's fixes, take `ok:opus` off and add the "
+            f"`{REVIEW_LABEL}` label again (`address-review-findings` §7)."
+            if v.verdict in APPROVING_VERDICTS
+            else ""
+        )
         if sha and live and live != sha
         else ""
     )

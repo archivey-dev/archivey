@@ -367,6 +367,9 @@ def test_a_push_during_an_approving_round_still_puts_the_approval_on(name: str) 
     answer = finish(verdict_file(verdict=name), live_head_sha=LATER)
     assert "Pushed during the round" in answer.comment
     assert answer.approval == "add"
+    # The label stays, so the comment says when to take it off (review K1).
+    assert "take `ok:opus` off" in answer.comment
+    assert "`address-review-findings` §7" in answer.comment
     assert finish(verdict_file(verdict=name), live_head_sha=SHA).approval == "add"
 
 
@@ -415,6 +418,8 @@ def test_a_push_during_the_round_is_named_in_the_closing_comment() -> None:
     assert f"sha={SHA}" in answer.comment.splitlines()[0]
     assert f"`{SHA[:8]}`" in answer.comment
     assert f"`{later[:8]}`" in answer.comment
+    # A round that does not approve takes the label off anyway: nothing to say.
+    assert "take `ok:opus` off" not in answer.comment
     unmoved = finish(verdict_file(verdict="findings"), live_head_sha=SHA)
     assert "Pushed during the round" not in unmoved.comment
     assert "Pushed during the round" not in finish(verdict_file()).comment
