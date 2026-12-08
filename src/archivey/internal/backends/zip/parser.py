@@ -47,10 +47,14 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.backends.zip.aes import iter_extra_fields
 from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
     LOCAL_HEADER_SIZE,
+)
+from archivey.internal.backends.zip.extras import _ZIP_EXTRA_ZIP64, iter_extra_fields
+from archivey.internal.backends.zip.methods import (
+    _ZIP_MASK_ENCRYPTED,
+    _ZIP_MASK_USE_DATA_DESCRIPTOR,
 )
 from archivey.internal.format_provenance import confirm_format
 from archivey.terminal import quoted
@@ -100,7 +104,6 @@ _CENTRAL_DISK = 15
 _CENTRAL_HEADER_OFFSET = 18
 _LOCAL_HEADER = struct.Struct("<4s2B4HL2L2H")
 
-_ZIP64_EXTRA_TAG = 0x0001
 _U32_MAX = 0xFFFF_FFFF
 _U64_MAX = 0xFFFF_FFFF_FFFF_FFFF
 # Classic end-record disk fields use 0xFFFF to mean "see the ZIP64 record", not disk
@@ -915,7 +918,8 @@ def written_by_archive_utility(entry: CentralEntry) -> bool:
     extra = entry.extra
     return (
         entry.version_made_by == ARCHIVE_UTILITY_MADE_BY
-        and entry.flags & 0x09 == 0x08
+        and entry.flags & (_ZIP_MASK_ENCRYPTED | _ZIP_MASK_USE_DATA_DESCRIPTOR)
+        == _ZIP_MASK_USE_DATA_DESCRIPTOR
         and len(extra) >= 4
         and extra[:2] == _INFOZIP_OLD_UNIX_TAG
         and int.from_bytes(extra[2:4], "little") == len(extra) - 4
@@ -1667,7 +1671,7 @@ def _central_entry(
 
 #: The bytes a ZIP64 extra field starts with, a cheap test before the walk over the
 #: blob.
-_ZIP64_EXTRA_HEADER = _ZIP64_EXTRA_TAG.to_bytes(2, "little")
+_ZIP64_EXTRA_HEADER = _ZIP_EXTRA_ZIP64.to_bytes(2, "little")
 
 
 def unused_zip64_values(
@@ -1725,7 +1729,7 @@ def _apply_zip64_extra(
     """
     disk_deferred = disk_start == 0xFFFF
     for field in iter_extra_fields(extra):
-        if field.tag != _ZIP64_EXTRA_TAG:
+        if field.tag != _ZIP_EXTRA_ZIP64:
             continue
         data = field.data
         cursor = 0
@@ -1805,15 +1809,21 @@ def read_local_header(
     if len(fixed) != LOCAL_HEADER_SIZE:
         if fixed and not LOCAL_HEADER_SIGNATURE.startswith(fixed[:4]):
             raise CorruptionError("Bad magic number for file header")
-        raise TruncatedError("Truncated local file header")
+        raise truncated_local_header()
     variable_len = local_header_variable_length(fixed)
     variable = read_at(header_offset + LOCAL_HEADER_SIZE, variable_len)
     if len(variable) != variable_len:
-        raise TruncatedError("Truncated local file header")
+        raise truncated_local_header()
     data_start = header_offset + LOCAL_HEADER_SIZE + variable_len
     if data_start > MAX_DATA_OFFSET:
         raise CorruptionError(f"Absurd local-header data offset: {data_start}")
     return local_header_from(fixed, variable, data_start, zip64_sizes=zip64_sizes)
+
+
+def truncated_local_header() -> TruncatedError:
+    """The error for data that ends inside a local header, in its fixed 30 bytes or
+    its name and extra field: the file read and the pipe walk word it alike."""
+    return TruncatedError("Truncated local file header")
 
 
 def local_header_variable_length(fixed: bytes) -> int:
@@ -1899,7 +1909,7 @@ def local_zip64_sizes(
     if file_size == _U32_MAX:
         size = None
     for field in iter_extra_fields(extra):
-        if field.tag != _ZIP64_EXTRA_TAG:
+        if field.tag != _ZIP_EXTRA_ZIP64:
             continue
         data = field.data
         if len(data) >= 16:

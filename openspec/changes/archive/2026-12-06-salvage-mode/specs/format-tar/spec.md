@@ -35,4 +35,4 @@ SHALL end the walk as today.
 | 64 KiB deleted from the middle | Every member whose header follows the gap, flagged; GNU tar's member set |
 | Damaged size field, salvage off | As today |
 | Outer `.tar` member holding an inner `.tar`, outer header damaged and not followed | The inner members listed, flagged (Q12); the outer member after them listed |
-| Intact archive with data after the end marker | Nothing added in this step |
+| Intact archive with data after the end marker | Nothing added |

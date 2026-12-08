@@ -42,6 +42,7 @@ from archivey.exceptions import (
 from archivey.internal.backends.rar import (
     parser as rar_parser,
     reader as rar_reader,
+    spool as rar_spool,
     unar as rar_unar,
 )
 from archivey.internal.external import cli, unar
@@ -396,13 +397,13 @@ def test_prefixed_stream_copy_for_unar_is_bounded_by_the_spool_limit() -> None:
 def _spy_links(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record the names ``unar``'s private directory is given."""
     names: list[str] = []
-    link = rar_reader._link_file
+    link = rar_spool._link_file
 
     def spy(source: Path, dest: Path) -> None:
         names.append(dest.name)
         link(source, dest)
 
-    monkeypatch.setattr(rar_reader, "_link_file", spy)
+    monkeypatch.setattr(rar_spool, "_link_file", spy)
     return names
 
 
@@ -1153,9 +1154,7 @@ def test_unrar_name_walk_on_an_unencodable_next_name_is_not_found(
     with such a volume. A name that cannot exist on disk is one unrar cannot find.
     """
     paths = [tmp_path / "a.\ud7ff99", tmp_path / "b.rar"]
-    assert not rar_reader._unrar_finds_exactly(
-        paths, is_volume=True, old_numbering=True
-    )
+    assert not rar_spool._unrar_finds_exactly(paths, is_volume=True, old_numbering=True)
 
 
 @pytest.mark.parametrize(
@@ -1182,7 +1181,7 @@ def test_unrar_in_place_check_covers_the_old_scheme_retry(
     if extra is not None:
         (tmp_path / extra).write_bytes(b"")
     assert (
-        rar_reader._unrar_finds_exactly(
+        rar_spool._unrar_finds_exactly(
             paths, is_volume=True, old_numbering=old_numbering
         )
         is in_place

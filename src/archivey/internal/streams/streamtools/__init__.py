@@ -33,7 +33,11 @@ Module map:
 
 When to use which concurrency helper:
 
-- ``LockedStream`` — one shared handle; hold a lock across each seek+read (TAR/ISO).
+- ``LockedStream`` — one shared handle; hold a lock across each call on it (a
+  ``seek``, a ``read``), not across a pair of them: another consumer can move the
+  handle between this one's ``seek`` and ``read``. For a library operation that
+  seeks and reads inside one call (TAR/ISO). A consumer that needs its own
+  position across calls uses a ``SharedView``.
 - ``SharedSource`` + ``SharedView`` — each consumer has its own logical
   position; a read seeks under the lock when the handle is not already there
   (ZIP-style shared file).

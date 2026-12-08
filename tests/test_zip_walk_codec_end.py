@@ -195,7 +195,7 @@ def _params(method: int, data: MemberData) -> CodecParams:
 
 
 def _codec(method: int):
-    from archivey.internal.backends.zip.reader import _ZIP_METHOD_CODECS
+    from archivey.internal.backends.zip.methods import _ZIP_METHOD_CODECS
 
     return _ZIP_METHOD_CODECS[method]
 

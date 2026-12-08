@@ -492,23 +492,6 @@ def test_reserved_verbs(sample_zip: Path) -> None:
     assert main(["convert", str(sample_zip)]) == EXIT_USAGE
 
 
-def test_salvage_reserved(sample_zip: Path) -> None:
-    assert main(["list", str(sample_zip), "--salvage"]) == EXIT_USAGE
-    assert main(["--salvage", "list", str(sample_zip)]) == EXIT_USAGE
-    assert (
-        main(
-            [
-                "extract",
-                str(sample_zip),
-                "--salvage",
-                "-d",
-                str(sample_zip.parent / "o"),
-            ]
-        )
-        == EXIT_USAGE
-    )
-
-
 def test_top_level_errors_share_one_prefix(
     sample_zip: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -516,7 +499,7 @@ def test_top_level_errors_share_one_prefix(
     not_an_archive = tmp_path / "plain.bin"
     not_an_archive.write_bytes(b"not an archive at all\n" * 8)
     runs = {
-        "CliError": ["list", str(sample_zip), "--salvage"],
+        "CliError": ["list", "-"],
         "ArchiveyError": ["list", str(not_an_archive)],
         "OSError": ["list", str(tmp_path / "missing.zip")],
     }
@@ -4347,36 +4330,33 @@ def test_stopped_hoist_names_members_left_in_the_wrapper(
     assert (cwd / "c%02").read_bytes() == b"MINE"
 
 
-def test_flatten_failing_part_way_names_each_entry_where_it_is(
+def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``s/s/a.txt`` moved up to ``s/a.txt`` before the flatten failed on ``b.txt``:
-    each is named where it is, not both inside the directory ``a.txt`` left."""
+    """The in-place hoist moves the root in one rename: when it fails, every entry
+    is still in the wrapper and is named there."""
     from archivey.cli import extract_cmd
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "s" / "s").mkdir(parents=True)
     for name in ("a.txt", "b.txt"):
         (tmp_path / "s" / "s" / name).write_bytes(b"x")
-    real_rename = extract_cmd._rename
-    calls = []
 
-    def rename_once(src: Path, dest: Path) -> None:
-        calls.append(src)
-        if len(calls) > 1:
-            raise OSError(28, "No space left on device")
-        real_rename(src, dest)
+    def rename_fails(src: Path, dest: Path) -> None:
+        raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(extract_cmd, "_rename", rename_once)
+    monkeypatch.setattr(extract_cmd, "_rename", rename_fails)
+    err = io.StringIO()
     result = extract_cmd.maybe_hoist_single_root(
-        Path("s"), overwrite=OverwritePolicy.RENAME, err=io.StringIO()
+        Path("s"), overwrite=OverwritePolicy.RENAME, err=err
     )
     assert not result.ok
-    assert (tmp_path / "s" / "a.txt").exists()
+    assert "files left in s/" in err.getvalue()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["s"]
+    assert (tmp_path / "s" / "s" / "a.txt").exists()
     assert (tmp_path / "s" / "s" / "b.txt").exists()
     target, moves = Path("s"), result.moves
-    assert extract_cmd._relative_name(Path("s/s/a.txt"), target, moves) == "s/a.txt"
-    assert extract_cmd._relative_name(Path("s/s/b.txt"), target, moves) == "s/s/b.txt"
+    assert extract_cmd._relative_name(Path("s/s/a.txt"), target, moves) == "s/s/a.txt"
 
 
 def test_relative_name_falls_back_to_forward_slashes() -> None:

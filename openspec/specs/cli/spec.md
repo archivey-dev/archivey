@@ -205,50 +205,54 @@ merged: `top/l -> e` with the operator's `top/e -> /elsewhere`). Extraction chec
 links against the wrapper, and a path that climbs above the hoisted entry and back down
 through the wrapper's name (`top/k -> ../../.ssh/authorized_keys`, from `.ssh.tar`)
 climbs out of the cwd after the move. The check SHALL follow the path one component at a
-time, through every symlink on the way, so a chain cannot hide a climb; an absolute
-target always blocks. A path that stays inside the entry (`pkg/bin/a -> ../lib/a.so`)
-means the same thing after the move, and does not block it. In each of these cases a
-line says the content was kept in the wrapper and why. When it runs, directories merge
-into existing directories, and under `rename` the hoist SHALL produce the same final
-layout as extracting directly into the cwd. To move a root whose name differs from the
-wrapper's, the hoist first renames the wrapper to an aside name `<wrapper> (N)/`, and
-that aside directory SHALL NOT be the entry at the root's destination: with nothing at
-`./foo`, `foo.tar` holding `foo (1)/` (or `FOO (1)/` on a case-insensitive filesystem)
-lands at `./foo (1)/` (`./FOO (1)/` for that spelling), as a direct extraction puts it,
-and not in the wrapper. The hoist is a convenience, not a guarantee: with no `-d`, the
-operator accepts wherever the content lands, and the hoist SHALL NOT replace or delete
-anything in the cwd under any `--overwrite` value. Before it moves anything, the hoist
-SHALL check the whole merge for a collision the policy does not resolve. The wrapper
-itself is not the operator's data: where the root's destination is the wrapper (`FILE`
-in `file/` on a case-insensitive filesystem), the check SHALL NOT count it, since the
-wrapper moves aside before the merge. Only `rename` resolves a collision, writing the
-archive's entry under the library's `name (N)` spelling; `error`, `skip` and `replace`
-resolve none, so any collision under them keeps the content in the wrapper. When the
-check finds a collision the policy does not resolve, the hoist SHALL move nothing, print
-a line naming the first such path, `kept in <wrapper>/: <path> already exists`, and
-leave the whole root in the wrapper; the run counts as successful (exit `0`) and the
-closing summary names the wrapper. So `replace` and `skip` are not reproduced as a
-direct extraction applies them: the hoist neither replaces the operator's file nor
-throws away the archive's copy. atool's `aunpack` keeps the content in its
-`Unpack-NNNN/` directory the same way. A collision that appears after that check (the
-cwd changed during the move) SHALL stop the hoist, leave the unmoved remainder under the
-wrapper (or under the wrapper's aside name `<wrapper> (N)/` when the wrapper's name
-could not be taken back), and exit nonzero; a filesystem error during the move does the
-same. When the container got the plain stem name, a sole root sharing the wrapper's own
-name, spelled the same (`src.tar.gz` containing `src/`), SHALL be flattened in place,
-not treated as a collision, and the wrapper SHALL then take that root's mode and times.
-A root whose name differs from the wrapper's only in case (`plain.tar` containing
-`PLAIN/`) SHALL be moved like any other root, so it keeps its own spelling (`./PLAIN/`)
-on every platform. When `./<archive-stem>` already existed, the container is
-`./<archive-stem> (N)/`, the sole root no longer shares its name, and the hoist merges
-the root into the existing `./<archive-stem>/` under the overwrite policy like any other
-root. A directory stored without owner write permission (`0o555`) SHALL still be moved:
-the hoist gives it owner read, write and search permission for the move and then puts
-its mode back, as a direct extraction into the cwd would have succeeded. After a hoist,
-the per-member lines (`renamed:`, `name rewritten:`, `not overwritten:`, `kept existing
-directory's mode` and the others) SHALL name each member where it is after the move, as
-a direct extraction into the cwd names it, never a path inside the removed wrapper: a
-member the merge renamed is named under its new name. The lines the merge itself prints
+time, through every symlink on the way, so a chain cannot hide a climb, and SHALL split
+a target only where the operating system does (on POSIX a `\` is part of a name, so
+`a\b/../..` climbs two levels). An absolute target met on the way through another link's
+target always blocks; a link's own target that is absolute on this system (only
+`trusted` writes one) names the same path after the move and does not block. A path that
+stays inside the entry (`pkg/bin/a -> ../lib/a.so`) means the same thing after the move,
+and does not block it. In each of these cases a line says the content was kept in the
+wrapper and why. When it runs, directories merge into existing directories, and under
+`rename` the hoist SHALL produce the same final layout as extracting directly into the
+cwd. To move a root whose name differs from the wrapper's, the hoist first renames the
+wrapper to an aside name `<wrapper> (N)/`, and that aside directory SHALL NOT be the
+entry at the root's destination: with nothing at `./foo`, `foo.tar` holding `foo (1)/`
+(or `FOO (1)/` on a case-insensitive filesystem) lands at `./foo (1)/` (`./FOO (1)/` for
+that spelling), as a direct extraction puts it, and not in the wrapper. The hoist is a
+convenience, not a guarantee: with no `-d`, the operator accepts wherever the content
+lands, and the hoist SHALL NOT replace or delete anything in the cwd under any
+`--overwrite` value. Before it moves anything, the hoist SHALL check the whole merge for
+a collision the policy does not resolve. The wrapper itself is not the operator's data:
+where the root's destination is the wrapper (`FILE` in `file/` on a case-insensitive
+filesystem), the check SHALL NOT count it, since the wrapper moves aside before the
+merge. Only `rename` resolves a collision, writing the archive's entry under the
+library's `name (N)` spelling; `error`, `skip` and `replace` resolve none, so any
+collision under them keeps the content in the wrapper. When the check finds a collision
+the policy does not resolve, the hoist SHALL move nothing, print a line naming the first
+such path, `kept in <wrapper>/: <path> already exists`, and leave the whole root in the
+wrapper; the run counts as successful (exit `0`) and the closing summary names the
+wrapper. So `replace` and `skip` are not reproduced as a direct extraction applies them:
+the hoist neither replaces the operator's file nor throws away the archive's copy.
+atool's `aunpack` keeps the content in its `Unpack-NNNN/` directory the same way. A
+collision that appears after that check (the cwd changed during the move) SHALL stop the
+hoist, leave the unmoved remainder under the wrapper (or under the wrapper's aside name
+`<wrapper> (N)/` when the wrapper's name could not be taken back), and exit nonzero; a
+filesystem error during the move does the same. When the container got the plain stem
+name, a sole root sharing the wrapper's own name, spelled the same (`src.tar.gz`
+containing `src/`), SHALL be flattened in place, not treated as a collision, and the
+wrapper SHALL then take that root's mode and times. A root whose name differs from the
+wrapper's only in case (`plain.tar` containing `PLAIN/`) SHALL be moved like any other
+root, so it keeps its own spelling (`./PLAIN/`) on every platform. When
+`./<archive-stem>` already existed, the container is `./<archive-stem> (N)/`, the sole
+root no longer shares its name, and the hoist merges the root into the existing
+`./<archive-stem>/` under the overwrite policy like any other root. A directory stored
+without owner write permission (`0o555`) SHALL still be moved: the hoist gives it owner
+read, write and search permission for the move and then puts its mode back, as a direct
+extraction into the cwd would have succeeded. After a hoist, the per-member lines
+(`renamed:`, `name rewritten:`, `not overwritten:`, `kept existing directory's mode` and
+the others) SHALL name each member where it is after the move, as a direct extraction
+into the cwd names it, never a path inside the removed wrapper: a member the merge
+renamed is named under its new name. The lines the merge itself prints
 (`renamed:` for its own collisions, and `kept existing directory's mode`) come before
 the per-member lines, where a direct extraction prints every line in member order: the
 hoist prints the same lines, not in the same order. `kept existing directory's mode` is
@@ -447,20 +451,6 @@ install advice.
 | An optional package that is installed but fails to import | Reported as absent: its formats show the lower support level or as slower, and its entry gives the import error and says to reinstall it |
 | Run through `uvx archivey-cli`, `uv tool install`, or `pipx` | A `pip install …` hint is printed as `uvx --with …`, `uv tool install --with …`, or `pipx inject archivey-cli …`; other advice unchanged |
 | Run through `uvx archivey`, `uv tool install archivey`, or `pipx install archivey` (the library alone) | Hints name that tool's `archivey` environment, and one line says the matching `archivey-cli` command installs the same command with the recommended optional packages |
-
-### Requirement: salvage flag reserved without behavior
-
-The system SHALL accept `--salvage` on `list`, `test`, and `extract` (and on
-future `hash` / `convert` when those verbs exist) but MUST NOT implement salvage
-semantics. Passing `--salvage` SHALL fail fast with a clear
-not-implemented message so callers cannot assume best-effort reads.
-
-#### Scenario: salvage reserved
-
-| Case | Expected |
-| --- | --- |
-| `archivey list <archive> --salvage` | Non-zero exit; message indicates salvage is not implemented |
-| `archivey extract <archive> --salvage` | Same |
 
 ### Requirement: reserved verbs do not collide with future write/hash UX
 
@@ -930,3 +920,26 @@ URL the line SHALL also show the range requests so far and the bytes they fetche
 
 - **WHEN** `--hide-progress` is given, or stderr is not a terminal
 - **THEN** no line is shown and no `on_source_read=` is passed
+
+### Requirement: --salvage reads in salvage mode
+
+`--salvage`, before or after the verb, SHALL open the archive of `list`, `test`,
+`extract`, `info` and `cat` with `ArchiveyConfig(salvage=SalvageLimits())`.
+`extract --salvage` SHALL extract with `on_problem="keep_partial"` (with
+`--stop-on-error` it still stops). `list` SHALL mark each member salvage found
+(`MEMBER_FOUND_BY_SCAN` or `MEMBER_NAME_UNKNOWN`): the line ends in
+`(found by salvage)`, and `list --details` adds a `found: by salvage (<method>)` line.
+The exit code SHALL be the one the damage gives without `--salvage`. `--salvage` on
+stdin (`-`) or on a path that can be read only once (a pipe) SHALL fail with a usage
+error that says to save the input to a file first. A reserved verb SHALL refuse as
+reserved.
+
+#### Scenario: salvage flag
+
+| Case | Expected |
+| --- | --- |
+| `archivey list damaged.tar --salvage` | Members past the damage, marked; damage exit code |
+| `archivey extract damaged.tar --salvage` | Found members written; a member whose read failed kept partial |
+| `archivey list intact.tar --salvage` | Same output and exit code as without the flag |
+| `cat x.tar \| archivey list /dev/stdin --salvage` | Usage error |
+| `archivey cat - --salvage` | Usage error |

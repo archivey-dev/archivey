@@ -933,7 +933,7 @@ def test_a_bit3_member_s_read_is_checked_against_its_descriptor_crc() -> None:
 
 
 def test_a_zip_with_no_member_before_the_cut_fails_at_open() -> None:
-    with pytest.raises(TruncatedError, match="inside local header #0"):
+    with pytest.raises(TruncatedError, match="Truncated local file header"):
         open_archive(io.BytesIO(_zip()[:20]), format=ArchiveFormat.ZIP)
 
 

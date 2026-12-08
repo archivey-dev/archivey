@@ -25,10 +25,13 @@ line. How to write the entry: see
   too) and RAR search past damage for the next header and list what they find, flagged
   (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. A `.tar.bz2` or
   `.tar.xz` walk goes on past a damaged block, from the next block that passes its
-  check. 7z repairs a damaged start or end header, reads a cut archive's header from
-  the copy in its packed area, or else lists its packed streams under `__salvaged__/`
-  (`MEMBER_NAME_UNKNOWN`), each member flagged. Other formats read as before and record
-  `SALVAGE_UNAVAILABLE`.
+  check; at the members' own offsets in a `.tar.xz` whose index, or the damaged block's
+  own stored sizes, give where the next block's data starts. 7z repairs a damaged start
+  or end header, reads a cut archive's header from the copy in its packed area, or else
+  lists its packed streams under `__salvaged__/` (`MEMBER_NAME_UNKNOWN`), each member
+  flagged. Other formats read as before and record `SALVAGE_UNAVAILABLE`. The CLI's
+  `--salvage` turns it on: `list` marks what salvage found, and `extract` keeps the bytes
+  of a member whose data fails part-way.
 - `ArchiveyConfig(format_options=[...])` holds the settings of single formats, one
   object per format: `archivey.config.RarOptions` for RAR, and a plugin's format can
   have its own. A reader asks for its own with `ReaderContext.options(cls)`.
@@ -52,9 +55,6 @@ line. How to write the entry: see
 - A format or codec plugin can use archivey-speedups' fast decoders:
   `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
   can't run. Their interfaces are in the new `archivey.speedups` module.
-- A format plugin can check the limits of work it does outside its walk and member
-  streams: `ReaderContext.check_decoder_memory()`, `metadata_limit_error()`,
-  `skip_decoded()` and `mark_checked()`.
 
 ### Experimental
 
@@ -206,13 +206,6 @@ line. How to write the entry: see
 
 - **Breaking:** `ArchiveyConfig.rar_allow_glob_member_concatenation`, deprecated with no
   effect in 0.4.0. Passing it raises `TypeError`; drop the argument.
-
-### Security
-
-- `archivey` (the command): when a URL argument failed while fsspec was still setting it
-  up, an error message that repeated the URL in another spelling (`%2F` decoded) could
-  print its signed query (`?sig=…`) on stderr. Setup errors are now named and redacted
-  like errors during reading.
 
 ## [0.5.1] - 2026-11-20
 

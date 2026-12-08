@@ -556,7 +556,11 @@ def test_a_push_after_the_ready_label_takes_it_off() -> None:
     commits are dated 11-20 to 11-24) makes it stale."""
     stale = node(labels=(CODEX_READY,), labeled=[(CODEX_READY, "2026-11-23T12:00:00Z")])
     assert dash.label_changes(stale) == [("remove", CODEX_READY)]
-    fresh = node(labels=(CODEX_READY,), labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")])
+    fresh = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[4])],
+        labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")],
+    )
     assert dash.label_changes(fresh) == []
 
 
@@ -574,7 +578,8 @@ def test_the_model_s_review_after_the_ready_label_takes_it_off() -> None:
         review("Antigravity", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
     ]
     other = node(
-        labels=(CODEX_READY,),
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[4])],
         reviews=reviews,
         labeled=[(CODEX_READY, "2026-11-25T00:00:00Z")],
     )
@@ -668,3 +673,423 @@ def test_the_query_reads_when_each_round_marker_was_posted() -> None:
         "comments(last: 100) { nodes { author { login } body createdAt } }"
         in dash.QUERY
     )
+
+
+# --- the ready label's prerequisites ---------------------------------------------------
+
+
+def proof_marker(sha: str, at: str = "2026-11-25T06:00:00Z") -> dict:
+    """The proof-pass workflow's closing comment (`proof-pass.yml`)."""
+    return {
+        "author": {"login": "github-actions"},
+        "body": f"<!-- archivey-proof-pass sha={sha} -->\n**Proof pass finished**",
+        "createdAt": at,
+    }
+
+
+def opus_round(n: int, sha: str, verdict: str, at: str) -> dict:
+    return {**marker(n, sha, verdict), "createdAt": at}
+
+
+#: Opus approved the head on 11-25, after the last commit (dated 11-24 by `node`).
+OPUS_OK = opus_round(1, SHAS[4], "approved", "2026-11-25T00:00:00Z")
+
+
+def test_a_first_read_label_before_the_proof_pass_comes_off() -> None:
+    """#1986: `cold-review: codex` went on after Opus approved and before the proof
+    pass, so Codex would have read code the proof pass had not checked."""
+    early = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        comments=[OPUS_OK],
+        labeled=[(CODEX_READY, "2026-11-25T01:00:00Z")],
+    )
+    assert dash.label_changes(early) == [("remove", CODEX_READY)]
+    # A pass that did not finish is not a pass.
+    attempt = {
+        "author": {"login": "github-actions"},
+        "body": f"<!-- archivey-proof-pass-attempt sha={SHAS[4]} -->\nDid not finish",
+        "createdAt": "2026-11-25T00:30:00Z",
+    }
+    early["comments"]["nodes"].append(attempt)
+    assert dash.label_changes(early) == [("remove", CODEX_READY)]
+
+
+def test_a_first_read_label_after_a_clean_proof_pass_stays() -> None:
+    """Nothing pushed since the proof pass read the head: it found nothing to fix."""
+    ready = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[4])],
+        labeled=[(CODEX_READY, "2026-11-25T07:00:00Z")],
+    )
+    assert dash.label_changes(ready) == []
+    # The pass read the head and left a thread open: its findings are not fixed yet.
+    unfixed = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[4])],
+        labeled=[(CODEX_READY, "2026-11-25T07:00:00Z")],
+        threads=(False,),
+    )
+    assert dash.label_changes(unfixed) == [("remove", CODEX_READY)]
+
+
+def test_proof_fixes_need_opus_s_approval_before_the_first_read() -> None:
+    """The proof pass read SHAS[3]; its fixes are SHAS[4]. Only an Opus approval after
+    the pass settles them."""
+    unsettled = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[3], "2026-11-25T06:00:00Z")],
+        labeled=[(CODEX_READY, "2026-11-25T07:00:00Z")],
+    )
+    assert dash.label_changes(unsettled) == [("remove", CODEX_READY)]
+    settled = node(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        comments=[
+            OPUS_OK,
+            proof_marker(SHAS[3], "2026-11-25T06:00:00Z"),
+            opus_round(2, SHAS[4], "approved", "2026-11-25T08:00:00Z"),
+        ],
+        labeled=[(CODEX_READY, "2026-11-25T09:00:00Z")],
+    )
+    assert dash.label_changes(settled) == []
+
+
+def test_a_ready_label_without_ok_opus_or_on_a_sweep_pr_comes_off() -> None:
+    """The same guards `batch_cold_review.select_reason` applies before it picks one."""
+    base = {
+        "comments": [OPUS_OK, proof_marker(SHAS[4])],
+        "labeled": [(CODEX_READY, "2026-11-25T07:00:00Z")],
+    }
+    for labels in [
+        ("risk: deep", CODEX_READY),
+        ("risk: deep", "ok:opus", dash.SWEEP_LABEL, CODEX_READY),
+        ("risk: deep", "ok:opus", dash.SWEPT_LABEL, CODEX_READY),
+        ("risk: deep", "ok:opus", dash.WAIVER_LABEL, CODEX_READY),
+        ("risk: deep", "ok:opus", "ok:antigravity", CODEX_READY),
+        ("risk: standard", "ok:opus", CODEX_READY),
+    ]:
+        assert dash.label_changes(node(labels=labels, **base)) == [
+            ("remove", CODEX_READY)
+        ], labels
+
+
+# --- the next step -------------------------------------------------------------------
+
+
+def next_of(**kw) -> str | None:
+    return dash.summarize(node(**kw)).next
+
+
+def test_next_is_opus_until_the_loop_approves() -> None:
+    # No round yet: the implementer adds `review`.
+    assert next_of(labels=("risk: standard",)) == "opus"
+    # A round is queued.
+    assert next_of(labels=("risk: standard", "review")) == "opus"
+    # The last round asked for changes and nothing was pushed since: fixing.
+    findings = opus_round(1, SHAS[4], "findings", "2026-11-25T00:00:00Z")
+    assert next_of(labels=("risk: standard",), comments=[findings]) == "fixes"
+    # Fixes pushed since the round read SHAS[3]: the next round.
+    findings = opus_round(1, SHAS[3], "findings", "2026-11-25T00:00:00Z")
+    assert next_of(labels=("risk: standard",), comments=[findings]) == "opus"
+    # The implementer took `ok:opus` off after a significant change.
+    assert next_of(labels=("risk: standard",), comments=[OPUS_OK]) == "opus"
+    # The gate refuses an agent's round past its cap: the maintainer decides.
+    spent = [
+        opus_round(n, SHAS[3], "findings", f"2026-11-25T0{n}:00:00Z")
+        for n in range(1, 6)
+    ]
+    assert next_of(labels=("risk: standard",), comments=spent) == "maintainer"
+    assert next_of(labels=("risk: standard",), comments=spent[:4]) == "opus"
+
+
+def test_next_on_a_deep_pr_goes_proof_then_a_second_model() -> None:
+    deep = ("risk: deep", "ok:opus")
+    assert next_of(labels=deep, comments=[OPUS_OK]) == "proof"
+    assert next_of(labels=(*deep, "proof"), comments=[OPUS_OK]) == "proof"
+    # The proof pass read SHAS[3] and its fixes were pushed: Opus reads them.
+    unsettled = [OPUS_OK, proof_marker(SHAS[3])]
+    assert next_of(labels=deep, comments=unsettled) == "opus"
+    # The proof pass read the head and nothing has been pushed: with its threads open
+    # the implementer is fixing them; with none, the first cold read is next.
+    clean = [OPUS_OK, proof_marker(SHAS[4])]
+    assert next_of(labels=deep, comments=clean, threads=(False,)) == "fixes"
+    assert next_of(labels=deep, comments=clean, threads=(True,)) == "cold-review"
+    assert next_of(labels=(*deep, CODEX_READY), comments=clean) == "codex"
+    assert next_of(labels=(*deep, AG_READY), comments=clean) == "antigravity"
+    # Left to the sweep or waived: Opus is enough.
+    assert next_of(labels=(*deep, dash.SWEEP_LABEL), comments=[OPUS_OK]) == "merge"
+
+
+def test_next_after_a_second_model_s_findings() -> None:
+    deep = ("risk: deep", "ok:opus")
+    codex = review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
+    proof = proof_marker(SHAS[4])
+    # Nothing pushed since Codex read the head: fixing.
+    assert next_of(labels=deep, comments=[OPUS_OK, proof], reviews=[codex]) == "fixes"
+    # Codex read SHAS[3], fixes pushed, Opus has not approved them yet.
+    codex3 = review("Codex", "🔄 Request Changes", SHAS[3], "2026-11-26T00:00:00Z")
+    assert next_of(labels=deep, comments=[OPUS_OK, proof], reviews=[codex3]) == "opus"
+    # Opus approved the fixes: Codex's recheck.
+    again = opus_round(2, SHAS[4], "approved", "2026-11-27T00:00:00Z")
+    assert (
+        next_of(labels=deep, comments=[OPUS_OK, proof, again], reviews=[codex3])
+        == "codex"
+    )
+    # Three rounds spent: the maintainer decides.
+    spent = [
+        review("Codex", "🔄 Request Changes", SHAS[4], f"2026-11-2{n}T00:00:00Z")
+        for n in (6, 7, 8)
+    ]
+    assert next_of(labels=deep, comments=[OPUS_OK, proof], reviews=spent) == (
+        "maintainer"
+    )
+
+
+def test_next_once_approved_is_ci_then_merge() -> None:
+    ok = {"labels": ("risk: standard", "ok:opus"), "comments": [OPUS_OK]}
+    assert next_of(**ok) == "merge"
+    assert next_of(**ok, ci="FAILURE") == "ci"
+    assert next_of(**ok, ci="PENDING") == "ci"
+    # Threads left open block the merge: the implementer resolves or answers them.
+    assert next_of(**ok, threads=(False,)) == "fixes"
+    maintainer = {
+        "labels": ("risk: standard", "ok:opus", "merge: maintainer"),
+        "comments": [OPUS_OK],
+    }
+    assert next_of(**maintainer) == "maintainer"
+
+
+def test_next_puts_the_maintainer_and_conflicts_first() -> None:
+    assert next_of(labels=("risk: standard", "needs-decision")) == "maintainer"
+    assert next_of(labels=("risk: standard",), requested=("davitf",)) == "maintainer"
+    assert next_of(labels=("risk: standard", "review"), mergeable="CONFLICTING") == (
+        "fixes"
+    )
+
+
+def test_drafts_hubs_and_never_merge_prs_get_no_next_step() -> None:
+    assert next_of(draft=True) is None
+    assert next_of(labels=("no-review",)) is None
+    pr = node()
+    pr["title"] = "Sweep hub (never merge)"
+    assert dash.summarize(pr).next is None
+
+
+def test_next_label_changes_keep_exactly_one_next_label() -> None:
+    pr = node(labels=("risk: standard", "next: proof", "next: ci"))
+    row = dash.summarize(pr)
+    assert row.next == "opus"
+    assert dash.next_label_changes(pr, row) == [
+        ("remove", "next: ci"),
+        ("remove", "next: proof"),
+        ("add", "next: opus"),
+    ]
+    pr = node(labels=("risk: standard", "next: opus"))
+    assert dash.next_label_changes(pr, dash.summarize(pr)) == []
+    draft = node(labels=("next: opus",), draft=True)
+    assert dash.next_label_changes(draft, dash.summarize(draft)) == [
+        ("remove", "next: opus")
+    ]
+
+
+def test_every_next_step_has_a_label_description() -> None:
+    for step in (
+        "opus",
+        "proof",
+        "cold-review",
+        "codex",
+        "antigravity",
+        "fixes",
+        "ci",
+        "maintainer",
+        "merge",
+    ):
+        assert step in dash.NEXT_STEPS
+
+
+def test_render_shows_the_next_step() -> None:
+    text = dash.render(dash.summarize_all([node(1, labels=("risk: standard",))]), "x")
+    assert "| Next |" in text
+    assert "`opus`" in text
+
+
+# --- who is on it now ------------------------------------------------------------------
+
+NOW = "2026-11-25T12:00:00Z"
+
+
+def test_a_working_label_shows_its_role_and_age() -> None:
+    pr = node(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-25T11:20:00Z")],
+    )
+    row = dash.summarize(pr, now=NOW)
+    assert [(w.role, w.minutes, w.stale) for w in row.working] == [("fixes", 40, False)]
+    assert "fixes 40m" in dash._line(row)
+
+
+def test_a_marker_older_than_its_role_allows_is_stale() -> None:
+    pr = node(
+        labels=("risk: deep", "working: codex"),
+        labeled=[("working: codex", "2026-11-25T08:00:00Z")],
+    )
+    row = dash.summarize(pr, now=NOW)
+    assert row.working[0].stale
+    text = dash.render([row], "x")
+    assert "codex 4h ⚠" in text
+    assert "## Stale markers (1)" in text
+
+
+def test_a_fixes_marker_makes_the_next_step_fixes() -> None:
+    """A push of half the fixes shows `opus` by commits alone; the marker says the
+    implementer is still on it."""
+    half = opus_round(1, SHAS[3], "findings", "2026-11-25T00:00:00Z")
+    pr = node(
+        labels=("risk: standard", "working: fixes"),
+        comments=[half],
+        labeled=[("working: fixes", "2026-11-25T11:00:00Z")],
+    )
+    assert dash.summarize(pr, now=NOW).next == "fixes"
+    # A stale marker no longer speaks for anyone.
+    pr = node(
+        labels=("risk: standard", "working: fixes"),
+        comments=[half],
+        labeled=[("working: fixes", "2026-11-24T00:00:00Z")],
+    )
+    assert dash.summarize(pr, now=NOW).next == "opus"
+
+
+def test_a_running_review_loop_or_proof_pass_shows_as_working() -> None:
+    runs = [
+        {
+            "name": "Review loop",
+            "status": "in_progress",
+            "pull_requests": [{"number": 100}],
+            "run_started_at": "2026-11-25T11:50:00Z",
+        },
+        {
+            "name": "Proof pass",
+            "status": "queued",
+            "pull_requests": [],
+            "head_branch": "other",
+            "run_started_at": "2026-11-25T11:55:00Z",
+        },
+        {
+            "name": "CI",
+            "status": "in_progress",
+            "pull_requests": [{"number": 100}],
+            "run_started_at": "2026-11-25T11:00:00Z",
+        },
+    ]
+    a = node(100, labels=("risk: standard",))
+    b = node(101, labels=("risk: deep", "ok:opus"), head="other")
+    rows = dash.summarize_all([a, b], runs=runs, now=NOW)
+    assert [(w.role, w.minutes) for w in rows[0].working] == [("opus", 10)]
+    assert [(w.role, w.minutes) for w in rows[1].working] == [("proof", 5)]
+    assert rows[0].next == "opus"
+    assert rows[1].next == "proof"
+
+
+# --- posting the approvals status --------------------------------------------------------
+
+
+def test_two_prs_on_one_head_post_one_status(monkeypatch) -> None:
+    """#1896 and #1899 share their head commit. Each wanted a different `approvals`
+    status, so every run posted both, until GitHub refused more statuses on that commit
+    and the run crashed before the pull requests after them got theirs (12-06)."""
+    posted: list[tuple[str, str]] = []
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        posted.append((args[3], stdin or ""))
+        return ""
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    a = node(1, labels=("ok:opus",))
+    b = node(2)  # same commits, so the same head SHA, and no approval
+    rows = dash.summarize_all([a, b])
+    _, errors = dash.post_statuses("o/r", rows, "https://x")
+    assert len(posted) == 1 and errors == []
+    # The most cautious one decides: no pull request borrows another's approval.
+    assert '"failure"' in posted[0][1]
+    # Both approved: success, from the lower number.
+    both = dash.summarize_all(
+        [node(1, labels=("ok:opus",)), node(2, labels=("ok:opus",))]
+    )
+    assert [(r.number, c) for r, c in dash.status_posts(both)] == [
+        (1, ("success", "1/1 approvals: opus"))
+    ]
+
+
+def test_the_dry_run_names_one_status_per_head(monkeypatch, capsys) -> None:
+    prs = [node(1, labels=("ok:opus",)), node(2)]
+    monkeypatch.setattr(dash, "fetch", lambda repo: prs)
+    monkeypatch.setattr(dash, "fetch_runs", lambda repo: ([], None))
+    assert dash.main(["--dry-run", "--repo", "o/r"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("would set approvals") == 1
+
+
+def test_a_refused_status_does_not_stop_the_others(monkeypatch) -> None:
+    import subprocess
+
+    calls: list[str] = []
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        calls.append(args[3])
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(1, ["gh", *args])
+        return ""
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    rows = dash.summarize_all([node(1, commits=[SHAS[0]]), node(2, commits=[SHAS[1]])])
+    done, errors = dash.post_statuses("o/r", rows, "https://x")
+    assert len(calls) == 2
+    assert len(done) == 1 and len(errors) == 1
+
+
+def test_a_marker_without_its_label_event_shows_an_unknown_age() -> None:
+    """Past the query's `LABEL_WINDOW` the label's event is out of sight: stale, and
+    its age unknown, not "0m"."""
+    row = dash.summarize(node(labels=("risk: standard", "working: fixes")), now=NOW)
+    assert [(w.role, w.minutes, w.stale) for w in row.working] == [
+        ("fixes", None, True)
+    ]
+    assert "fixes ? ⚠" in dash._line(row)
+
+
+def test_the_current_status_is_read_past_the_rollup_s_first_contexts() -> None:
+    """ce05041 (#1896/#1899) has 173 check runs, so `approvals` was past the rollup's
+    first 100 contexts: every run saw no status, posted one, and hit GitHub's cap of
+    statuses per commit. The commit's own `status.context(name:)` names it."""
+    checks = [check(f"job {i}") for i in range(100)]
+    pr = node(checks=checks)
+    pr["headCommit"]["nodes"][0]["commit"]["status"] = {
+        "context": {"state": "FAILURE", "description": "0/1 approvals; needs opus"}
+    }
+    row = dash.summarize(pr)
+    assert row.status == ("failure", "0/1 approvals; needs opus")
+    assert dash.status_change(row) is None
+    assert 'status { context(name: "approvals") { state description } }' in dash.QUERY
+
+
+def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -> None:
+    """GitHub refuses more statuses on a commit past its cap; nothing this run can do
+    changes that, so it is a note, not a failed run."""
+    import subprocess
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        raise subprocess.CalledProcessError(
+            1,
+            ["gh", *args],
+            stderr="gh: Validation failed: This SHA and context has reached the "
+            "maximum number of statuses. (Validation Failed)",
+        )
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    done, errors = dash.post_statuses("o/r", dash.summarize_all([node(1)]), "x")
+    assert errors == []
+    assert len(done) == 1 and "status cap" in done[0]
+    # The line says what the run wanted and that a new head commit is the way out,
+    # since the required check now disagrees with the dashboard.
+    assert "failure (0/1 approvals; needs opus)" in done[0]
+    assert "push a new head commit" in done[0]
+    assert "::warning::" in capsys.readouterr().err

@@ -27,6 +27,7 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
+    ask_cheap_size,
     read_blocking,
     readinto_via_read,
     try_readinto,
@@ -266,13 +267,7 @@ class BudgetDrawStream(DelegatingStream):
 
     def try_get_size(self) -> int | None:
         """The inner stream's cheap size, as ``ArchiveStreamImpl.size`` asks it."""
-        inner = self._inner
-        try_get_size = getattr(inner, "try_get_size", None)
-        if callable(try_get_size):
-            result = try_get_size()
-            return result if isinstance(result, int) else None
-        size = getattr(inner, "size", None)
-        return size if isinstance(size, int) and not isinstance(size, bool) else None
+        return ask_cheap_size(self._inner)
 
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)

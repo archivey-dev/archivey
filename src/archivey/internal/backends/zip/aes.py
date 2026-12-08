@@ -16,15 +16,15 @@ import hashlib
 import hmac
 import io
 import struct
-from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import BinaryIO, NamedTuple
+from typing import BinaryIO
 
 from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.backends.zip.extras import iter_extra_fields
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.overrides import override
 from archivey.internal.password import wrong_password_error
@@ -85,67 +85,6 @@ class WinZipAesInfo:
     @property
     def is_ae2(self) -> bool:
         return self.vendor_version == 2
-
-
-_FIELD_HEADER = struct.Struct("<HH")
-_new_tuple = tuple.__new__
-
-
-class ExtraField(NamedTuple):
-    # Also built positionally (split_extra_fields); test_zip_aes pins this order.
-    tag: int
-    data: bytes
-    complete: bool  # False: the declared size ran past the end of the blob
-
-
-def iter_extra_fields(extra: bytes) -> Iterator[ExtraField]:
-    """Yield each field of a ZIP extra-field blob lazily, as
-    :func:`split_extra_fields` returns them.
-
-    For callers that stop at the first match (the ZIP64 and AES probes): a blob can
-    hold 16 000 fields, and splitting all of them to find the first costs thousands of
-    times more. ``test_zip_aes`` checks that the two walks agree.
-    """
-    end_of_blob = len(extra)
-    pos = 0
-    while pos + 4 <= end_of_blob:
-        tag, size = _FIELD_HEADER.unpack_from(extra, pos)
-        start = pos + 4
-        pos = start + size
-        yield ExtraField(tag, extra[start:pos], pos <= end_of_blob)
-
-
-def split_extra_fields(extra: bytes) -> tuple[ExtraField, ...]:
-    """Every field of a ZIP extra-field blob, AES or not.
-
-    It is the walk every ZIP extra-field parser that reads all the fields uses;
-    :func:`iter_extra_fields` is its lazy twin for callers that stop early. Both live
-    here rather than in ``zip.reader`` because ``zip.reader`` imports this module, so
-    the reverse import would be a cycle. The listing splits a member's blob once and
-    reads the fields for its name, times, owner and leftovers.
-
-    A last field whose declared size runs past the blob comes back with the bytes
-    that are there and ``complete`` false; each caller decides what that means (the
-    Unicode Path field reports it as malformed). Trailing bytes too short for a header
-    are ignored.
-    """
-    if not extra:
-        return ()
-    fields: list[ExtraField] = []
-    end_of_blob = len(extra)
-    pos = 0
-    while pos + 4 <= end_of_blob:
-        tag, size = _FIELD_HEADER.unpack_from(extra, pos)
-        start = pos + 4
-        pos = start + size
-        # tuple.__new__ directly: the NamedTuple constructor adds a Python call. The
-        # order is ExtraField's, pinned by test_zip_aes.
-        fields.append(
-            _new_tuple(  # pyrefly: ignore[bad-specialization]  # a NamedTuple is a tuple
-                ExtraField, (tag, extra[start:pos], pos <= end_of_blob)
-            )
-        )
-    return tuple(fields)
 
 
 def aes_record_differences(
@@ -599,6 +538,11 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         self._ended = False
         self._mac_failed = False
         self._mac_matched = False
+        #: The data length (salt to MAC) a matched code covered.
+        self._matched_len: int | None = None
+        #: The data length another stage's code over the same bytes already proved
+        #: (:meth:`carry_proof`): this one hashes nothing and checks no code.
+        self._proven_len: int | None = None
 
     def _pull(self) -> None:
         """Read one chunk from ``source``.
@@ -607,13 +551,14 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         them. A ``hold_back=n`` stream decrypts each chunk as it is read. A
         ``hold_back=None`` stream decrypts bytes as they enter the HMAC, so the MAC
         is never decrypted, and when ``source`` ends it checks the held bytes as the
-        MAC.
+        MAC. After :meth:`carry_proof` nothing is hashed, and the end is checked
+        against the carried length instead of the MAC.
         """
         chunk = self._source.read(FORWARD_READ)
         if not chunk:
             self._ended = True
             if self._ends_with_data:
-                self._check_mac(bytes(self._held))
+                self._end_at(self._header_len + self._read, bytes(self._held))
             return
         self._read += len(chunk)
         if not self._ends_with_data:
@@ -622,10 +567,42 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         held += chunk
         over = len(held) - self._hold_back
         if over > 0:
-            self._hmac.update(held[:over])
+            if self._proven_len is None:
+                self._hmac.update(held[:over])
             if self._ends_with_data:
                 self._buf += self._ctr.process(bytes(held[:over]))
             del held[:over]
+
+    def carry_proof(self, data_len: int) -> None:
+        """Take a code another stage matched over these same bytes, ``data_len`` of
+        them (salt to MAC), instead of checking it again.
+
+        A password confirm (``_PassData._confirm_password``) checks the winner's code
+        over data that ended inside the bytes it kept, then replays those bytes to a
+        fresh stage. Call before the first read. The data must still end at
+        ``data_len``: an end elsewhere contradicts the code that matched there, and
+        raises ``CorruptionError`` as a size the code does not fit does.
+        """
+        self._proven_len = data_len
+
+    def proven_length(self) -> int | None:
+        """The data length (salt to MAC) whose code matched, for :meth:`carry_proof`;
+        ``None`` before a match."""
+        return self._matched_len
+
+    def _end_at(self, data_len: int, mac: bytes) -> None:
+        """Check ``mac`` for data ``data_len`` bytes long, or take the carried proof."""
+        if self._proven_len is None:
+            self._check_mac(mac)
+        elif data_len != self._proven_len:
+            self._mac_failed = True
+            raise CorruptionError(
+                f"WinZip AES member's data ends after {data_len} bytes, not the "
+                f"{self._proven_len} its code was checked over"
+            )
+        else:
+            self._mac_matched = True
+        self._matched_len = data_len
 
     def _check_mac(self, mac: bytes) -> None:
         if not hmac.compare_digest(mac, self._hmac.digest()[:_HMAC_LEN]):
@@ -653,6 +630,8 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         read, which the end's search read instead. Raises ``CorruptionError`` on a
         data length too short for the envelope, one that ends before the bytes the
         codec already read or past the bytes at hand, or a code that does not match.
+        After :meth:`carry_proof` it checks ``data_len`` against the carried length
+        instead of the code.
         """
         assert not self._ends_with_data, (
             "a stream that ends with its data checks itself"
@@ -673,8 +652,11 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
                 "WinZip AES member's recorded size does not match where its data "
                 f"ended ({data_len} bytes recorded)"
             )
-        self._hmac.update(rest[: cipher_len - hashed])
-        self._check_mac(rest[cipher_len - hashed : cipher_len - hashed + _HMAC_LEN])
+        if self._proven_len is None:
+            self._hmac.update(rest[: cipher_len - hashed])
+        self._end_at(
+            data_len, rest[cipher_len - hashed : cipher_len - hashed + _HMAC_LEN]
+        )
 
     @override
     def read(self, size: int | None = -1) -> bytes:

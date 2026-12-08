@@ -88,9 +88,11 @@ class HandleLock:
 class LockedStream(DelegatingStream):
     """Hold ``lock`` across each shared-handle operation on ``inner``.
 
-    Used by TAR/ISO under ``MemberStreams.CONCURRENT`` so library seek-then-read
-    sequences on a shared fileobj cannot interleave. Archivey buffering/error wrappers
-    sit *outside* this layer.
+    Used by TAR/ISO under ``MemberStreams.CONCURRENT`` so a library call that seeks
+    and reads inside it cannot interleave with another on the shared fileobj. The
+    lock is per call: a caller's ``seek`` and the ``read`` after it are two calls, and
+    another consumer can move the handle between them (``SharedView`` keeps its own
+    position instead). Archivey buffering/error wrappers sit *outside* this layer.
     """
 
     def __init__(

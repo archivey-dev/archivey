@@ -46,6 +46,10 @@ from archivey.internal.streams.streamtools.binaryio import (
 )
 from archivey.internal.streams.streamtools.solid import skip_forward
 
+# ``_inner_pos`` after an inner read that raised: matches no stored offset. On a
+# seekable inner the next stored read seeks; on a forward-only one it refuses.
+_POSITION_UNKNOWN = -1
+
 
 class SparseStream(DelegatingStream):
     """The logical bytes of a sparse file of ``size`` bytes.
@@ -224,7 +228,13 @@ class SparseStream(DelegatingStream):
                 # Chunks are in logical order, so a forward-only inner only ever skips
                 # forward: the reader moved past a chunk's start by a seek. Counted as
                 # it goes, so a skip that raises leaves the position true. An inner
-                # already past ``at`` (a skip refused an over-read) cannot go back.
+                # already past ``at`` (a skip refused an over-read) cannot go back,
+                # nor can one whose read raised and left it who knows where.
+                if self._inner_pos == _POSITION_UNKNOWN:
+                    raise ValueError(
+                        "forward-only sparse data lost its position: an earlier read "
+                        "of it raised after the inner may have moved"
+                    )
                 if at < self._inner_pos:
                     raise ValueError(
                         f"forward-only sparse data is past the requested chunk: "
@@ -234,7 +244,15 @@ class SparseStream(DelegatingStream):
         # A full-count inner (ADR 0014): a short read is its end, and the caller gets
         # the bytes before it. An inner that returns nothing at its end, rather than
         # raising its own error, gets this one.
-        data = inner.read(count)
+        try:
+            data = inner.read(count)
+        except BaseException:
+            # A read that raised may have moved the inner all the same: on a seekable
+            # inner the next stored read seeks rather than trust the position. A
+            # forward-only inner has nowhere to go back to, so the next stored read
+            # refuses rather than hand over bytes from wherever it was left.
+            self._inner_pos = _POSITION_UNKNOWN
+            raise
         self._inner_pos += len(data)
         if not data:
             raise EOFError(

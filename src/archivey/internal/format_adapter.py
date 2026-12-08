@@ -1845,7 +1845,11 @@ _PUBLIC_MEMBER_FIELDS = tuple(
 def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     """A nested reader's member as the outer listing takes it: its public fields
     and what was reported on it so far. The inner reader keeps its own object, whose
-    internal state it reads again (TAR's span, at the end of its walk)."""
+    internal state it reads again (TAR's span, at the end of its walk).
+
+    The outer listing checks the names, once, by the names the caller sees: a copy
+    the inner reader superseded under a duplicate name still takes part
+    (``_superseded_by_name``)."""
     copy = ArchiveMember(
         **{
             name: getattr(member, name)
@@ -1860,6 +1864,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     # listing does not look for it in the data, nor report it again.
     copy._link_target_resolved = member._link_target_resolved
     copy._name_fallback_reported = member._name_fallback_reported
+    copy._superseded_by_name = member._superseded_by_name
     return copy
 
 
