@@ -3932,7 +3932,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         # walk(): finish it first, so its own cleanup runs before close() and over an
         # open stream, not later in the collector. It never ran in _iter_members, so
         # the reports its first step held are sent here, as for a walk stopped
-        # part-way: recorded, never raised.
+        # part-way: recorded, never raised. A caller's stop raised by these reports is
+        # dropped too: the caller is closing the reader, so nothing is left to stop.
         try:
             if self._open_walk is not None:
                 close = getattr(self._open_walk[0], "close", None)

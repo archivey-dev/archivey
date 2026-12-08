@@ -1617,8 +1617,9 @@ class BaseArchiveReader(ArchiveReader):
         """Run archive teardown outside lifecycle state once the last lease drops.
 
         ``pending`` is a failure from ``close()``'s own steps before teardown: the pass
-        wind-down, the member-stream close, or both as one ``ExceptionGroup``. It is
-        combined with a teardown failure into an ``ExceptionGroup``. Teardown is
+        wind-down, the member-stream close, or both, combined (``caller_stop.combined``):
+        a caller's stop alone, with the other failure as a note, else one
+        ``ExceptionGroup``. A teardown failure is combined with it the same way. Teardown is
         never retried; the lifecycle is marked complete even when ``_close_archive``
         fails.
         """
@@ -6140,7 +6141,8 @@ class BaseArchiveReader(ArchiveReader):
     def _finish_stream_shutdown_step(self) -> BaseException | None:
         """Wind a suspended pass down and close member streams, if this call may.
 
-        Returns a held ``Exception`` from either, for ``_maybe_teardown()`` to raise.
+        Returns a held failure (an ``Exception`` or a caller's ``CallerStop``) from either,
+        for ``_maybe_teardown()`` to raise.
         Called by ``close()`` and, once the reader is closed, by the ``finally`` of a
         ``stream_members()`` pass: the pass wind-down lease has no other releaser, so
         a pass dropped after an interrupted ``close()`` must still be able to finish
