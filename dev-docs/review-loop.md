@@ -83,21 +83,22 @@ the commit the run checked out (#1930). `OUTCOME_LABELS` in the gate holds the m
 
 **Approvals are labels, and a required status reads them.** An approving round also
 puts `ok:opus` on, and any other finished round takes it off (`APPROVAL_LABEL` in the
-gate), as does an approving round when someone pushed during it, since nothing reviewed
-the new head. A second model's label, `ok:codex`, `ok:antigravity`, `ok:cursor` or
-`ok:fable`, follows its latest review: `pr-dashboard.yml` runs after each review
-(through `review-submitted.yml`) and puts the label on when that review approves,
-conditional included, or takes it off when it does not. A label someone put on or took
-off after the review stays as they left it (`label_changes` in the script;
-`code-review-skill` §6 "The approval label"). `pr-dashboard.yml` keeps an `approvals`
-commit status on each head: success once the labels cover the tier
-(`approvals-merge-queue.yml` passes the same name on the merge queue's commit),
-`ok:opus` for light and standard, plus one second model for deep unless the maintainer
-put `second-model: waived` on it or the implementer put `second-model: sweep` on it
-("Per pull request or at the sweep" below). The implementer takes a label off after a
-significant change, so the approval has to be given again (`address-review-findings`
-§7). Unlike the outcome labels, these are state that the status reads; the gate still
-reads only the markers.
+gate). A push during an approving round does not withhold it: the round marker names the
+commit the reviewer read, and the commits pushed during the round count as made since
+the approval, like fixes pushed after it. A second model's label, `ok:codex`,
+`ok:antigravity`, `ok:cursor` or `ok:fable`, follows its latest review:
+`pr-dashboard.yml` runs after each review (through `review-submitted.yml`) and puts the
+label on when that review approves, conditional included, or takes it off when it does
+not. A label someone put on or took off after the review stays as they left it
+(`label_changes` in the script; `code-review-skill` §6 "The approval label").
+`pr-dashboard.yml` keeps an `approvals` commit status on each head: success once the
+labels cover the tier (`approvals-merge-queue.yml` passes the same name on the merge
+queue's commit), `ok:opus` for light and standard, plus one second model for deep unless
+the maintainer put `second-model: waived` on it or the implementer put
+`second-model: sweep` on it ("Per pull request or at the sweep" below). The implementer
+takes a label off after a significant change, so the approval has to be given again
+(`address-review-findings` §7). Unlike the outcome labels, these are state that the
+status reads; the gate still reads only the markers.
 
 **The risk tier shows as a label too.** `risk-label.yml` labels every pull request
 `risk: light`, `risk: standard` or `risk: deep` when it opens and again on each push,
