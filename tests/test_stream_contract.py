@@ -526,14 +526,6 @@ def _super_close_on_every_path(method: ast.FunctionDef) -> bool:
     is one of these."""
 
     def reaches(body: list[ast.stmt]) -> bool:
-        if (
-            body
-            and isinstance(body[0], ast.If)
-            and ast.unparse(body[0].test) == "self.closed"
-            and [ast.unparse(s) for s in body[0].body] == ["return"]
-            and not body[0].orelse
-        ):
-            body = body[1:]
         while (
             body
             and isinstance(body[0], (ast.Assign, ast.AnnAssign))
@@ -568,6 +560,15 @@ def _super_close_on_every_path(method: ast.FunctionDef) -> bool:
         body
         and isinstance(body[0], ast.Expr)
         and isinstance(body[0].value, ast.Constant)
+    ):
+        body = body[1:]
+    # Only at the top: in a ``finally`` the ``return`` would drop the exception.
+    if (
+        body
+        and isinstance(body[0], ast.If)
+        and ast.unparse(body[0].test) == "self.closed"
+        and [ast.unparse(s) for s in body[0].body] == ["return"]
+        and not body[0].orelse
     ):
         body = body[1:]
     return reaches(body)
@@ -667,6 +668,14 @@ def _super_close_on_every_path(method: ast.FunctionDef) -> bool:
             ),
             True,
         ),
+        # The closed guard belongs at the top only (review K4).
+        (
+            (
+                "def close(self):\n    try:\n        self._x.close()\n    finally:\n"
+                "        if self.closed:\n            return\n        super().close()"
+            ),
+            False,
+        ),
     ],
 )
 def test_the_close_guard_reads_the_shape_exactly(source: str, *, passes: bool) -> None:
@@ -765,7 +774,8 @@ def test_a_program_stream_whose_terminate_raises_is_closed_and_the_program_gone(
         with pytest.raises(KeyboardInterrupt):
             stream.close()
         assert stream.closed
-        assert proc.wait(timeout=10) is not None
+        # Raises TimeoutExpired if close() left the program running (it sleeps 60 s).
+        proc.wait(timeout=10)
     finally:
         if proc.poll() is None:
             proc.kill()
