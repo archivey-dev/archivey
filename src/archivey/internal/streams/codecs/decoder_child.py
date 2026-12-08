@@ -696,7 +696,8 @@ class DecoderChild:
         self._lease.reusable = False
 
     def close(self) -> None:
-        """Give the child back (or end it). Idempotent; never raises."""
+        """Give the child back (or end it). Idempotent; raises only an interrupt (from
+        ``reap``, which kills the child first)."""
         self._finalizer()
 
 

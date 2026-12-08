@@ -392,7 +392,8 @@ class RapidgzipChildPool:
         return True
 
     def close(self) -> None:
-        """End every idle child; later ``give`` calls are refused. Never raises."""
+        """End every idle child; later ``give`` calls are refused. Raises only an
+        interrupt (from ``_reap``)."""
         # Before the lock: a forked process may have inherited it held.
         if not self._owned():
             return

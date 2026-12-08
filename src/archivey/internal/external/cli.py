@@ -523,9 +523,11 @@ class ProcessOutputStream(DelegatingStream):
         finally:
             try:
                 if self._proc.poll() is None:
-                    # terminate_process raised before it reaped the program (a Ctrl-C
-                    # while it waited): the stream is about to be closed, so no later
-                    # close() would stop it. subprocess reaps a killed child it drops.
+                    # terminate_process raised before it started waiting (a Ctrl-C in
+                    # terminate()); an interrupt during the wait already killed the
+                    # program, and a second kill is harmless. The stream is about to be
+                    # closed, so no later close() would stop it. subprocess reaps a
+                    # killed child it drops.
                     self._proc.kill()
             except OSError:
                 pass
