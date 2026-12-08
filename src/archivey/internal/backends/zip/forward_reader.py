@@ -2339,6 +2339,9 @@ class ZipForwardReader(ZipReader):
             match.placed.extend(kept)
             unlisted = []
         for member, central in updates:
+            # Nested, the outer listing keeps the name it copied (``_outer_copy``):
+            # the inner rename below does not reach it.
+            listed_name = member.name if self._nested_depth else None
             self._update_from_directory(member, central)
             stored = match.shifted.get(cast("int", member._member_id))
             if stored is not None:
@@ -2350,7 +2353,10 @@ class ZipForwardReader(ZipReader):
             if local_name is not None:
                 # A file or link only, as from a file (``_report_local_name``).
                 self._report_local_name(
-                    cast("_ZipLocator", member._raw), member, local_name
+                    cast("_ZipLocator", member._raw),
+                    member,
+                    local_name,
+                    listed_name=listed_name,
                 )
             local_method = match.remethoded.get(cast("int", member._member_id))
             if local_method is not None and _WINZIP_AES_METHOD not in (

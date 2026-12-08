@@ -361,6 +361,42 @@ def test_a_nested_duplicate_is_reported_by_the_names_the_listing_lists(
     assert duplicates == ([(names[2], 2)] if collide else [])
 
 
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_nested_zip_reports_the_name_its_listing_keeps(pipe: bool) -> None:
+    """A ZIP whose second member's local header says ``bbbbb`` and its directory
+    ``aaaaa``. From a file the listing takes the directory's name and the report says
+    so. Nested and read from a pipe, the outer listing has already named the member
+    by its local header when the directory arrives, and keeps that name: the report
+    names the member as listed and says the local header's name is kept."""
+    data = _boxes(
+        (b"T", _tar([("first.txt", b"f")])),
+        (b"Z", _zip_with_one_name_patched(in_directory=True)),
+    )
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
+        names = []
+        for member, stream in reader.stream_members():
+            names.append(member.name)
+            if stream is not None:
+                stream.read()
+        reports = [
+            item
+            for item in reader.diagnostics.retained
+            if item.code is DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
+        ]
+    assert len(reports) == 1
+    listed = names[2].removeprefix("1/")
+    assert reports[0].context.to_dict()["member_name"] == listed
+    if pipe:
+        assert listed == "bbbbb"
+        assert "the local header's name is kept" in reports[0].message
+        assert "read forward inside another archive" in reports[0].message
+    else:
+        assert listed == "aaaaa"
+        assert "the central directory's name is used" in reports[0].message
+
+
 def _zip_directory_reversed(copies: int) -> bytes:
     """``copies`` members all named ``a.txt``, the central directory listing them in
     the opposite order to their data."""
