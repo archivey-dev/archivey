@@ -260,12 +260,15 @@ def _reported_error(payload: bytes) -> Exception:
 def _reap(
     proc: subprocess.Popen[bytes], stderr: IO[bytes], *, kill: bool = False
 ) -> None:
-    """End the child and wait for it, then close its stderr file. Never raises."""
-    reap(proc, kill=kill)
+    """End the child and wait for it, then close its stderr file. Raises only an
+    interrupt, and closes the file then too."""
     try:
-        stderr.close()
-    except OSError:
-        pass
+        reap(proc, kill=kill)
+    finally:
+        try:
+            stderr.close()
+        except OSError:
+            pass
 
 
 def _reap_if_owned(pid: int, proc: subprocess.Popen[bytes], stderr: IO[bytes]) -> None:
