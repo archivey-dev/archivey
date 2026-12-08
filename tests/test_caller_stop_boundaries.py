@@ -582,3 +582,30 @@ def test_a_diagnostic_stop_reaches_each_inherited_fsspec_call_as_itself(
     with pytest.raises(error) as caught:
         call(fs)
     assert caught.value is stop
+
+
+def test_no_inherited_fsspec_method_catches_every_exception() -> None:
+    """A base method with a bare ``except:`` or ``except BaseException`` catches the
+    carrier inside its own boundary and turns the caller's stop into an answer, so
+    ``ArchiveyFileSystem`` overrides each one (``exists``; ``isfile`` on fsspec
+    before 2026.9). A new fsspec release adding one fails here."""
+    pytest.importorskip("fsspec")
+    import ast
+    import inspect
+    import textwrap
+
+    from archivey.fsspec import ArchiveyFileSystem
+
+    catching_all = []
+    for name, value in vars(ArchiveyFileSystem).items():
+        base = getattr(value, "__wrapped__", None)
+        if base is None or base.__module__.startswith("archivey"):
+            continue
+        tree = ast.parse(textwrap.dedent(inspect.getsource(base)))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler) and (
+                node.type is None
+                or (isinstance(node.type, ast.Name) and node.type.id == "BaseException")
+            ):
+                catching_all.append(name)
+    assert catching_all == []

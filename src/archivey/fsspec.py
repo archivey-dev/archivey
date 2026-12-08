@@ -782,6 +782,16 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
             return False
         return True
 
+    @override
+    def isfile(self, path: str) -> bool:
+        """fsspec's ``isfile``, whose bare ``except`` (fsspec before 2026.9) would
+        answer False for a caller's stop too. Any other ``Exception`` still answers
+        False, as there."""
+        try:
+            return self.info(path)["type"] == "file"
+        except Exception:  # noqa: BLE001 - fsspec's answer for any failure
+            return False
+
     def _find(self, path: str) -> _Node:
         """The node ``info(path)`` describes, or ``FileNotFoundError``."""
         tree = self._get_tree()
