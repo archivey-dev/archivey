@@ -97,6 +97,7 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # detection workspace, ``volumes``), so :func:`seek_is_expensive` can type-test it here
 # without a lazy import.
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
     ReadOnlyIOStream,
@@ -254,7 +255,7 @@ def _readinto_or_stall(reader: object, view: memoryview) -> int | None:
     """
     if _UNDER_PYPY and len(view):
         return readinto_via_read(cast(BinaryIO, reader), view)
-    got = try_readinto(reader, view)
+    got = try_readinto(reader, view, not_a_refusal=from_source_callback)
     if got != 0 or not len(view):
         return got
     return readinto_via_read(cast(BinaryIO, reader), view)
@@ -1267,7 +1268,7 @@ class ArchiveSource(ReadOnlyIOStream):
                 return b""
             if replay:
                 return self._take_replayed(n)
-            data = read_arrived(self._stream(), n)
+            data = read_arrived(self._stream(), n, not_a_refusal=from_source_callback)
             self._pos += len(data)
             if self._progress is not None:
                 self._progress.read(self._pos, len(data), at_end=not data)
@@ -1310,7 +1311,9 @@ class ArchiveSource(ReadOnlyIOStream):
             self._raise_if_stopped()
             missing = n - len(replay)
             if missing > 0:
-                chunk = read_arrived(self._stream(), missing)
+                chunk = read_arrived(
+                    self._stream(), missing, not_a_refusal=from_source_callback
+                )
                 if not chunk:
                     self._peek_met_end = True
                 replay.extend(chunk)
