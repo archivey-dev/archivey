@@ -129,6 +129,7 @@ from archivey.internal.salvage_segments import SalvageSegments
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs import (
     AnyStreamFormat,
     Codec,
@@ -2835,7 +2836,10 @@ class SequentialReaderAdapter(_PluginAdapter):
             while len(out) < n:
                 try:
                     chunk = read_blocking(view, n - len(out))
-                except CorruptionError:
+                except CorruptionError as exc:
+                    # ``on_source_read``'s own error is the caller's: not damage.
+                    if from_source_callback(exc):
+                        raise
                     break
                 if not chunk:
                     break

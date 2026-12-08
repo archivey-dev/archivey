@@ -530,3 +530,59 @@ def test_raising_later_segment_members_costs_linear_checks(
     assert len(small) > count // 2
     assert any(m.verifiable is Verification.CHECKSUM for m in small)
     assert calls < 6 * count, calls
+
+
+@pytest.mark.parametrize(
+    ("container", "block"),
+    [("cpio", 80_001), ("cpio", 80_002), ("ar", 80_001), ("ar", 80_003)],
+)
+def test_searches_in_a_known_segment_keep_the_decoded_streams_alignment(
+    container: str, block: int
+) -> None:
+    # Blocks whose decoded starts are not a multiple of the format's step: a header
+    # found in a later segment names the alignment in the decoded stream's offsets,
+    # so a later known segment's aligned search still finds its headers. Block 0
+    # is lost from its start, so the first header any search finds is in block 1.
+    from tests.test_salvage_segments_xz import _stream
+
+    raw, offsets = (_cpio if container == "cpio" else _ar)(_files(200))
+    blob, starts = _stream(raw, block=block)
+    out = bytearray(blob)
+    out[starts[0][0] + 20 : starts[0][0] + 36] = bytes(16)
+    middle = (starts[2][0] + starts[3][0]) // 2
+    out[middle : middle + 16] = bytes(16)
+    fmt = CPIO_XZ if container == "cpio" else AR_XZ
+    names, _contexts, error, _contents = _listing(bytes(out), fmt, salvage=True)
+    assert isinstance(error, CorruptionError)
+    short = {n.rsplit("/", 1)[-1] if container == "ar" else n: n for n in names}
+    after = [n for n, at in offsets.items() if at > starts[3][1] + 3200]
+    assert after
+    assert [n for n in after if n not in short] == []
+
+
+def test_a_size_past_the_segment_span_does_not_go_on_in_the_next_segment() -> None:
+    # afio's large header has 64-bit sizes: one that points past the first
+    # segment's span lands in the next segment's offsets. The walk does not go on
+    # at the header there, which would skip the headers before it; the search
+    # runs from that segment's first byte.
+    from tests.test_cpio import _afio_large_member
+    from tests.test_salvage_cpio_ar import _odc
+
+    block = 80_000
+    first = bytearray(_afio_large_member(b"big", b"x" * 10, ino=999, uid=0))
+    out = bytearray(first)
+    offsets = {}
+    for ino, (name, data) in enumerate(_files(120), 1):
+        offsets[name] = len(out)
+        out += _odc(name, data, ino)
+    out += _odc("TRAILER!!!", b"", 0)
+    target = next(at for at in offsets.values() if at > block + 30_000)
+    # Its data ends at ``target``'s place in segment 2, counted from 2**48.
+    size = (1 << 48) + target - block - (len(first) - 10)
+    out[99:115] = b"%016X" % size
+    data, starts = _xz_damaged(bytes(out), 0, block=block)
+    names, _contexts, error, _contents = _listing(data, CPIO_XZ, salvage=True)
+    assert isinstance(error, CorruptionError)
+    second = [n for n, at in offsets.items() if starts[1] <= at < starts[2] - 3200]
+    assert len(second) > 10
+    assert [n for n in second if n not in names] == []

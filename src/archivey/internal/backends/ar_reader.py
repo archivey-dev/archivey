@@ -256,7 +256,12 @@ class ArReader(SequentialReader):
                 if hit is None:
                     raise salvage.ending(damage)
                 offset, entry = hit
-                base = offset % 2
+                # In the decoded stream's offsets: a segment's own offsets count from
+                # its first byte. A header in a segment of unknown decoded start
+                # names no alignment.
+                aligned = salvage.alignment_of(offset)
+                if aligned is not None:
+                    base = aligned % 2
             else:
                 offset = stream.offset
                 try:

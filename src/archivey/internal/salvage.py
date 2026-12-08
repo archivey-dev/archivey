@@ -1173,6 +1173,10 @@ class WalkSalvage:
         lost bytes, and it passes the search's check (design §5, first row). ``None``
         otherwise: the search runs from the segment's first byte, which covers the
         bytes before it."""
+        if expected >= origin:
+            # A size that points past the span of the segment the walk was in: its
+            # offset counts in a later segment's, not where the header would be.
+            return None
         before = segments.segment(expected)[1]
         after = segments.segment(origin)[1]
         if (before is not None and before.decoded_start is None) or (
@@ -1184,7 +1188,9 @@ class WalkSalvage:
         )
         if not origin <= at < segments.end(origin):
             return None
-        window = self._read_at_refused_as_nothing(at, search.max_header_size)
+        # Read forward to it, as every probe past the bytes known to be there does
+        # (:meth:`read_at`), rather than seek to an offset a size field gave.
+        window = self.read_at(at, search.max_header_size)
         if search.find_header(window, 0, 1) != 0:
             return None
         self._went_on_at = at
@@ -1402,6 +1408,21 @@ class WalkSalvage:
             )
             + f"; {how}.",
         )
+
+    def alignment_of(self, at: int) -> int | None:
+        """The offset that names the alignment of later searches for a header at
+        ``at``: ``at`` itself, or over a damaged compressed stream's segments, its
+        offset in the decoded stream when its segment's decoded start is known.
+        ``None`` in a segment whose decoded start is not known: its offsets count from
+        its own first byte, so they say nothing about the decoded stream's alignment,
+        and its searches run at every byte anyway (:meth:`search`)."""
+        segments = self._segments
+        if segments is None:
+            return at
+        segment = segments.segment(at)[1]
+        if segment is not None and segment.decoded_start is None:
+            return None
+        return at - segments.space_origin(at)
 
     def rejected(self, at: int) -> int:
         """Where the search goes on after the walk rejected the header it found at

@@ -446,7 +446,14 @@ class CpioReader(SequentialReader):
             unconfirmed = scan is not None and not scan.confirmed
             if variant is None and not unconfirmed:
                 variant = self._variant = header.variant
-                base = header.offset
+                # In the decoded stream's offsets (``WalkSalvage.alignment_of``).
+                aligned = (
+                    header.offset
+                    if salvage is None
+                    else salvage.alignment_of(header.offset)
+                )
+                if aligned is not None:
+                    base = aligned
             member = self._member(header, raw)
             size = header.file_size
             # A file that shares its inode with another.
