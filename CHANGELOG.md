@@ -259,7 +259,18 @@ line. How to write the entry: see
 
 ### Performance
 
-PENDING: filled in from the benchmark comparison against 0.5.1.
+From a benchmark run on 2026-12-08 at commit `7775479a`, archivey takes 0.95 to 4.0 times
+as long as the standard library or reference reader to read, and 1.6 to 11.8 times as
+long to list; the ratios above 4 are archives that list in under 1.5 ms. Against 0.5.1,
+timed beside it on the same runner, the comparison flagged no case, but most cases moved
+the same way, by 2 to 14%: reading the TAR archive took 14% longer, and reading or
+extracting the ZIP archive 9% longer. The cost is per member, not per byte: a local
+check that alternated the two versions over a TAR of 2,000 1 KiB members measured 136 ms
+for 0.5.1 and 172 ms for 0.6.0, about 18 µs more per member, spread over the bookkeeping
+that keeps a reader to one pass at a time, the salvage hooks and the stream checks this
+release adds. Reading a RAR solid archive in order took 26% less time. On Windows, a RAR
+archive opens about 50 ms faster when `unrar` is not installed, and listing an ISO image
+takes 9 to 18% less time on the test images.
 
 ## [0.5.1] - 2026-11-20
 
