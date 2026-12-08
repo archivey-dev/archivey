@@ -333,8 +333,8 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
   you get the live files.
 - **Several volumes:** an image with one volume lists its files at the top. With several, each
   volume's files sit under a folder named after the volume, as macOS names their mount points.
-- **Links and metadata:** symlinks and hard links are listed as links; the second path to a file
-  is a `HARDLINK` to the first. Extended attributes are in `extra["dmg.xattrs"]`. `ArchiveInfo.extra`
+- **Links and metadata:** symlinks and hard links are listed as links; the second path to a file is
+  a `HARDLINK` to the first. Extended attributes are in `extra["dmg.xattrs"]`. `ArchiveInfo.extra`
   has the volume names in `dmg.volumes` (and `dmg.volume_name` when there is one volume) and the
   filesystem in `dmg.filesystem`.
 - **Source:** a disk image needs a file or another source that can seek, because its tables are at
@@ -345,10 +345,9 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
   only the files the damaged part held are left out. Either way, the other volumes are listed, and
   then the error is raised.
 
-The
-[DMG development docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/dmg.md)
-say how the image is recognised, which damaged images are refused and why, and where archivey
-differs from 7-Zip.
+The [DMG development
+docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/dmg.md) say how the image
+is recognised, which damaged images are refused and why, and where archivey differs from 7-Zip.
 
 ## Packages and installers
 
