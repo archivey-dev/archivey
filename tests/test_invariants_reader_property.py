@@ -624,7 +624,8 @@ class ReaderLifecycle(RuleBasedStateMachine):
     def close_stream(self) -> None:
         """INV-8."""
         assert self.model is not None
-        self.stream.close()  # never raises a verdict; repeat is quiet
+        self.stream.close()  # never raises a verdict
+        self.stream.close()  # a repeat is quiet
         assert self.stream.closed
         with pytest.raises(ValueError):
             self.stream.read(1)

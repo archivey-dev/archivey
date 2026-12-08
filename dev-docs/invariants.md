@@ -29,7 +29,7 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | ID | Invariant | Source | Status |
 | --- | --- | --- | --- |
 | INV-2 | A member whose bytes are delivered without an error has its original bytes, for a format with a per-member checksum (ZIP), wherever a flipped byte or a cut lands | DR-1 | **tested**: `test_access_modes_agree` |
-| INV-3 | Every error from damaged input is an `ArchiveyError`; nothing else escapes (no `struct.error`, `IndexError`, `zlib.error`) | DR-15a | **tested**: both tests (any other exception fails them) |
+| INV-3 | Every error from damaged input is an `ArchiveyError`; nothing else escapes (no `struct.error`, `IndexError`, `zlib.error`) | DR-15a | **tested**: all three tests (any other exception fails them) |
 | INV-5 | A member read start to end with no error gives its original bytes, also after seeks back to 0 | DR-1, compressed-streams "A caller who catches the verdict and seeks back SHALL NOT read the damaged member as complete" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs |
 | INV-10 | An error offset counts from the start of the file, also inside a nested or embedded archive | ruling "error offsets count from file start" | next |
 
