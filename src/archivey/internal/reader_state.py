@@ -553,7 +553,9 @@ class ReaderState:
         A pass that moves on from a callback inside a read of a stream of this
         reader on this thread (an ``on_source_read`` calling ``next()`` on it) raises
         ``ArchiveyUsageError`` before the walk moves: moving on closes the stream it
-        handed out, as its owner, under that read."""
+        handed out, as its owner, under that read. The refusal ends the pass; its
+        wind-down still closes that stream, so the outer read fails as on a closed
+        stream."""
         with self._lock:
             token.suspended = False
             if self.lifecycle is not LifecycleState.OPEN:

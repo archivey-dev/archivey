@@ -5910,8 +5910,9 @@ class BaseArchiveReader(ArchiveReader):
                 if current is not None:
                     # The pass's own close of the stream it handed out: the pass is
                     # running and holds its token, so a close() meanwhile defers
-                    # teardown to it, and no count or callback check is needed
-                    # (``_close_owned``).
+                    # teardown to it, and no count is needed (``_close_owned``). No
+                    # callback check either: a callback cannot get here from inside
+                    # a read of this stream, as ``resume()`` refuses it.
                     current._close_owned()
                     current = None
                 if not pinned:

@@ -1778,7 +1778,9 @@ class ArchiveStreamImpl(ArchiveStream):
         close once the reader is closed. A running pass closes each stream it handed
         out as it moves on, on an open reader too: its running token already makes a
         ``close()`` meanwhile defer the stream shutdown to it, so the close needs no
-        count. A caller with neither must use :meth:`close`."""
+        count, and ``ReaderState.resume`` refuses a pass that a callback moves on
+        from inside a read of that stream. A caller with neither must use
+        :meth:`close`."""
         if self._inner_closed():
             return
         calls = self._calls

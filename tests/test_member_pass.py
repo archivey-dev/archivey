@@ -207,8 +207,10 @@ def test_a_pass_refuses_to_move_on_from_inside_a_read_of_its_stream(
         member, stream = next(members)
         assert member.name == "a" and stream is not None
         state["members"] = members
-        with pytest.raises((ArchiveyUsageError, ValueError)):
+        with pytest.raises(ValueError, match="closed file"):
             while stream.read(16384):
                 pass
+    # The refusal ended the pass, whose wind-down closed the stream under the read.
+    assert list(members) == []
     assert len(refused) == 1
     assert "callback" in str(refused[0])
