@@ -1,12 +1,16 @@
 """Hypothesis tests of reader invariants (``dev-docs/invariants.md``), run on real readers.
 
-Two tests, over small ZIP and TAR archives that Hypothesis builds with the standard
+Three tests, over small ZIP and TAR archives that Hypothesis builds with the standard
 library and then damages (one flipped byte, or a cut):
 
 - ``test_access_modes_agree`` (INV-1, INV-2, INV-3): one archive read five ways gives
   the same members, the same bytes and the same errors; a member whose bytes come back
   without an error has its original bytes (ZIP, which has a CRC per member); and every
   error is an ``ArchiveyError``.
+- ``test_verdict_sequence`` (INV-5, INV-6): on a ZIP member with a flipped data byte,
+  the fixed sequence read to the end, read again, seek to 0, read a prefix, read to
+  the end, close. It runs on every example, so CI does not depend on the state machine
+  happening to build it.
 - ``ReaderLifecycle`` (INV-4 to INV-9): a ``RuleBasedStateMachine`` that drives one
   random-access reader through random sequences of opens, reads, seeks, closes and
   listings, and checks each call against a model: what a stream must return, which
@@ -34,7 +38,7 @@ from typing import Any
 import pytest
 
 try:
-    from hypothesis import HealthCheck, given, settings, strategies as st
+    from hypothesis import HealthCheck, assume, event, given, settings, strategies as st
     from hypothesis.stateful import (
         RuleBasedStateMachine,
         initialize,
@@ -191,9 +195,12 @@ def _write_tar(members: tuple[Member, ...]) -> tuple[bytes, dict[str, tuple[int,
 
 @st.composite
 def _archives(
-    draw: st.DrawFn, damages: tuple[str, ...] = ("none", "flip-data", "flip-any", "cut")
+    draw: st.DrawFn,
+    damages: tuple[str, ...] = ("none", "flip-data", "flip-any", "cut"),
+    fmts: tuple[str, ...] = ("zip", "tar"),
 ) -> Built:
-    fmt = draw(st.sampled_from(["zip", "tar"]))
+    """A repeated entry in ``damages`` or ``fmts`` weights the draw toward it."""
+    fmt = draw(st.sampled_from(fmts))
     members = draw(_specs(fmt))
     clean, spans = (_write_zip if fmt == "zip" else _write_tar)(members)
     damage = draw(st.sampled_from(damages))
@@ -327,6 +334,79 @@ def test_access_modes_agree(built: Built, scratch: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# INV-5, INV-6: the call sequence after a verdict, on every damaged ZIP member
+# ---------------------------------------------------------------------------
+
+
+def _recoverable_prefix(reader: Any, name: str) -> int:
+    """How many bytes one-byte reads deliver from a fresh stream before the verdict."""
+    count = 0
+    with reader.open(name) as fresh:
+        try:
+            while fresh.read(1):
+                count += 1
+        except _VERDICTS:
+            pass
+    return count
+
+
+@_DEEP
+@settings(suppress_health_check=[HealthCheck.too_slow])
+@given(
+    built=_archives(damages=("flip-data",), fmts=("zip",)),
+    first=st.sampled_from([-1, 4096]),
+    again=st.sampled_from([-1, 1, 4096]),
+    prefix=st.integers(1, 3),
+)
+def test_verdict_sequence(built: Built, first: int, again: int, prefix: int) -> None:
+    """The sequence the state machine reaches only by chance, run on every example:
+    read a damaged ZIP member to its end (a verdict), read again (the same verdict, no
+    bytes), seek to 0, read a prefix inside the member, then read to the end (the
+    verdict again, no bytes), then close (quiet). A flip that changes nothing the
+    decoder sees gives the original bytes instead (INV-5)."""
+    assume(len(built.hit) == 1)  # an archive of directories only has no data to flip
+    name = next(iter(built.hit))
+    expected = built.expected(name)
+    assert expected is not None
+    with open_archive(
+        io.BytesIO(built.data), format="zip", seekable_members=True
+    ) as reader:
+        try:
+            # Inside the member, the recoverable prefix reads again after a seek. How
+            # long it is depends on where the damage stops the decoder: count it first.
+            recoverable = _recoverable_prefix(reader, name)
+            stream = reader.open(name)
+        except ArchiveyError:
+            return  # refused at open: nothing for a stream to get wrong
+        got = bytearray()
+        try:
+            while chunk := stream.read(first):
+                got += chunk
+                if first < 0:
+                    break
+        except _VERDICTS as exc:
+            verdict = exc
+        else:
+            assert bytes(got) == expected  # INV-5: no error means the original bytes
+            stream.close()
+            return
+        event("verdict")
+        with pytest.raises(type(verdict)) as info:
+            stream.read(again)
+        assert info.value.args == verdict.args
+        assert stream.seekable()
+        assert stream.seek(0) == 0
+        n = min(prefix, recoverable, max(len(expected) - 1, 0))
+        if n:
+            assert len(stream.read(n)) == n
+            event("prefix after a seek")
+        with pytest.raises(type(verdict)):
+            stream.read(-1)  # reaches the end: the verdict again, no bytes
+        stream.close()
+        stream.close()
+
+
+# ---------------------------------------------------------------------------
 # INV-4..9: one random-access reader driven through random call sequences
 # ---------------------------------------------------------------------------
 
@@ -379,14 +459,26 @@ class ReaderLifecycle(RuleBasedStateMachine):
         self.names: list[str] = []
         self.stream: Any = None
         self.model: _StreamModel | None = None
+        self.steps = 0
 
     # -- setup --------------------------------------------------------------
 
-    @initialize(built=_archives(damages=("none", "flip-data", "cut")))
-    def open_reader(self, built: Built) -> None:
+    # Weighted toward ZIP with damage in member data: the archives whose members
+    # raise a verdict, which the INV-5/INV-6 rules need to run at the CI budget.
+    @initialize(
+        built=_archives(
+            damages=("none", "flip-data", "flip-data", "flip-data", "cut"),
+            fmts=("zip", "zip", "zip", "tar"),
+        ),
+        seekable=st.booleans(),
+    )
+    def open_reader(self, built: Built, seekable: bool) -> None:
+        event(f"archive: {built.fmt}, {built.damage}")
         self.built = built
         try:
-            self.reader = open_archive(io.BytesIO(built.data), format=built.fmt)
+            self.reader = open_archive(
+                io.BytesIO(built.data), format=built.fmt, seekable_members=seekable
+            )
             report = self.reader.members_report()
         except ArchiveyError:
             assert built.damage != "none"
@@ -430,7 +522,11 @@ class ReaderLifecycle(RuleBasedStateMachine):
     @rule(data=st.data())
     def open_member(self, data: st.DataObject) -> None:
         assert self.built is not None
-        name = data.draw(st.sampled_from(self.names))
+        # Open a damaged member most of the time, so the rules behind a verdict
+        # (INV-5's seek back, INV-6) run at the CI budget rather than by chance.
+        damaged = [n for n in self.names if self._damaged(n)]
+        pool = damaged if damaged and data.draw(st.integers(0, 3)) else self.names
+        name = data.draw(st.sampled_from(pool))
         try:
             stream = self.reader.open(name)
         except ArchiveyError:
@@ -438,6 +534,8 @@ class ReaderLifecycle(RuleBasedStateMachine):
             return
         expected = self.built.expected(name)
         assert expected is not None
+        if self._damaged(name):
+            event("opened a damaged member")
         self.stream = stream
         self.model = _StreamModel(name, len(expected), expected)
 
@@ -466,6 +564,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
             with pytest.raises(type(m.verdict)) as info:
                 self.stream.read(n)
             assert info.value.args == m.verdict.args
+            event("read after a verdict re-raised")
             return
         reaches_end = n < 0 or (n > 0 and m.pos + n >= m.size)
         try:
@@ -474,12 +573,15 @@ class ReaderLifecycle(RuleBasedStateMachine):
             assert self._damaged(m.name), (m.name, exc)
             if m.verdict is not None:
                 assert type(exc) is type(m.verdict)
+            event("verdict raised again" if m.verdict is not None else "verdict")
             m.verdict, m.seeked_since_verdict, m.from_start = exc, False, None
             # Open question Q1 in dev-docs/invariants.md: after a read that raised and
             # withheld its bytes, tell() is past them (at the declared size). The spec
             # pins tell() only for the accelerated decoder, so follow what it says.
             m.pos = self.stream.tell()
             return
+        if m.verdict is not None and not reaches_end:
+            event("prefix read after a seek past a verdict")
         if m.verdict is not None and reaches_end:
             # INV-6: a read reaching the end after a verdict raises it again.
             pytest.fail(
@@ -514,6 +616,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
         m.pos = target
         m.from_start = bytearray() if target == 0 else None
         if m.verdict is not None:
+            event("seek after a verdict")
             m.seeked_since_verdict = True
 
     @precondition(lambda self: self.stream is not None)
@@ -557,7 +660,8 @@ class ReaderLifecycle(RuleBasedStateMachine):
         report = self.reader.members_report()
         assert [m.name for m in report.members if m.type.name == "FILE"] == self.names
 
-    @precondition(lambda self: self.reader is not None)
+    # Not in the first steps: closing ends every other rule, and short runs are common.
+    @precondition(lambda self: self.reader is not None and self.steps >= 6)
     @rule()
     def close_reader(self) -> None:
         """INV-9."""
@@ -583,6 +687,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
 
     @invariant()
     def stream_position(self) -> None:
+        self.steps += 1
         if self._has_stream() and not self.reader_closed:
             assert self.model is not None
             assert self.stream.tell() == self.model.pos

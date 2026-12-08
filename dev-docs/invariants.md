@@ -30,7 +30,7 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | --- | --- | --- | --- |
 | INV-2 | A member whose bytes are delivered without an error has its original bytes, for a format with a per-member checksum (ZIP), wherever a flipped byte or a cut lands | DR-1 | **tested**: `test_access_modes_agree` |
 | INV-3 | Every error from damaged input is an `ArchiveyError`; nothing else escapes (no `struct.error`, `IndexError`, `zlib.error`) | DR-15a | **tested**: both tests (any other exception fails them) |
-| INV-5 | A member read start to end with no error gives its original bytes, also after seeks back to 0 | DR-1, compressed-streams "A caller who catches the verdict and seeks back SHALL NOT read the damaged member as complete" | **tested**: `ReaderLifecycle` |
+| INV-5 | A member read start to end with no error gives its original bytes, also after seeks back to 0 | DR-1, compressed-streams "A caller who catches the verdict and seeks back SHALL NOT read the damaged member as complete" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs |
 | INV-10 | An error offset counts from the start of the file, also inside a nested or embedded archive | ruling "error offsets count from file start" | next |
 
 ## Streams and the call after a failure
@@ -38,7 +38,7 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | ID | Invariant | Source | Status |
 | --- | --- | --- | --- |
 | INV-4 | A member stream returns the member's bytes from its position, a bounded read returns `min(n, remaining)` bytes, and `tell()` follows | compressed-streams "full-count" reads | **tested**: `ReaderLifecycle` |
-| INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | compressed-streams "close vs read matrix" | **tested**: `ReaderLifecycle` (see Q1, Q2) |
+| INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | compressed-streams "close vs read matrix" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs (see Q1, Q2) |
 | INV-7 | A second `open()` while a stream is open, without `concurrent_operations=True`, raises `ArchiveyUsageError` and leaves the first stream readable at the same position | error-handling "usage error matrix" | **tested**: `ReaderLifecycle` |
 | INV-8 | `close()` on a stream never raises a verdict and can repeat; a closed stream's `read` raises `ValueError` | compressed-streams, reader-concurrency | **tested**: `ReaderLifecycle` |
 | INV-11 | A stream that failed in `close()` stays closed: repeated `close()` neither retries nor re-raises | error-handling "Close teardown failures preserve state" | next (needs a fault-injecting source) |
@@ -78,10 +78,27 @@ and names the question where it does.
   / `readinto` SHALL raise that verdict again". `io` streams answer `read(0)` with `b""`
   without looking at the stream, so the spec could exempt it.
 
+## What the tests catch
+
+Mutations applied to the code under test, one run each at the CI budget:
+
+| Mutation | Caught by |
+| --- | --- |
+| The digest check never fails | all three tests |
+| A seek to 0 neither re-arms the digest nor raises the verdict again at the end | `test_verdict_sequence` |
+| The stream does not raise a kept verdict again before a seek | not caught: the decoder below raises the same error again |
+| A seek to 0 does not re-arm the digest | not caught: the stream raises the verdict again at the end |
+
+The two that are not caught are each one of two layers that guard the same promise;
+taking out both layers is caught. The state machine reaches a verdict in only a few
+of its 100 CI examples, because a random call sequence rarely opens a damaged member
+and reads it to the end; `test_verdict_sequence` exists so that CI does not depend on
+that draw. A deep run (`ARCHIVEY_FUZZ_EXAMPLES`) reaches it in the state machine too.
+
 ## Running and extending
 
 The tests use the shared `archivey` Hypothesis profile (`tests/conftest.py`): 100
-derandomized examples in CI, about five seconds for both. For a deeper run, set
+derandomized examples in CI, about seven seconds for all three. For a deeper run, set
 `ARCHIVEY_FUZZ_EXAMPLES` (1,500 examples take about two minutes); a deeper run turns
 off the per-test timeout. Long runs go to GitHub CI from a pushed branch.
 
