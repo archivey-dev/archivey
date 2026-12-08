@@ -238,7 +238,7 @@ def test_an_intact_cpio_bz2_lists_the_same_in_salvage_mode() -> None:
 
 
 def test_a_cpio_walk_started_over_lists_what_the_first_walk_listed() -> None:
-    # A callback raises at the first found member and discards the walk: the walk
+    # A callback interrupts at the first found member and discards the walk: the walk
     # started over unmounts the later segments and finds them again.
     from archivey import DiagnosticCode
     from archivey.diagnostics import Diagnostic
@@ -257,14 +257,14 @@ def test_a_cpio_walk_started_over_lists_what_the_first_walk_listed() -> None:
     def stop_once(diagnostic: Diagnostic) -> None:
         if diagnostic.code is DiagnosticCode.MEMBER_FOUND_BY_SCAN and not raised:
             raised.append(diagnostic)
-            raise RuntimeError("stop once")
+            # An interrupt discards the walk; a caller's own error stops the
+            # listing for good.
+            raise KeyboardInterrupt
 
     kwargs = salvage_kwargs({"salvage": True, "on_diagnostic": stop_once})
     with open_archive(io.BytesIO(data), format=CPIO_BZ2, **kwargs) as reader:  # type: ignore[call-overload]
-        try:
+        with pytest.raises(KeyboardInterrupt):
             reader.members_report()
-        except RuntimeError:
-            pass
         report = reader.members_report()
         segments = reader._salvage_segments
         assert segments is not None
