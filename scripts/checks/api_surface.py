@@ -330,6 +330,21 @@ def _bases(cls: type) -> list[object]:
     ]
 
 
+def _from_third_party_base(value: object) -> bool:
+    """Whether ``value`` is a method or property of a base class archivey does not
+    define, set on an archivey class only to wrap it (``public_methods(inherited=
+    True)``): the base's name, not archivey's, and its list changes with that
+    package's version. ``functools.wraps`` keeps the base's ``__module__``."""
+    func = value.fget if isinstance(value, property) else value
+    module = getattr(func, "__module__", None) if inspect.isfunction(func) else None
+    return (
+        module is not None
+        and hasattr(func, "__wrapped__")
+        and module != "archivey"
+        and not module.startswith("archivey.")
+    )
+
+
 def _class_lines(qualname: str, cls: type) -> Iterator[str]:
     bases = ", ".join(_fmt_type(b) for b in _bases(cls))
     yield f"class {qualname}({bases})"
@@ -368,6 +383,8 @@ def _class_lines(qualname: str, cls: type) -> Iterator[str]:
     for c in reversed(own):
         for name, value in vars(c).items():
             if not name.startswith("_") and name not in fields:
+                if _from_third_party_base(value):
+                    continue
                 members[name] = value
     for name, value in sorted(members.items()):
         target = f"{qualname}.{name}"

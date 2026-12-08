@@ -34,7 +34,7 @@ from archivey.diagnostics import DiagnosticCode, OnDiagnostic, PathRefusedContex
 from archivey.exceptions import DiagnosticRaisedError, FilterRejectionError
 from archivey.internal.arg_checks import check_config
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
-from archivey.internal.caller_stop import public_methods
+from archivey.internal.caller_stop import each_step_public, public_methods
 from archivey.internal.config_copy import copy_config_quietly
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.extraction import hardlink_chain_end
@@ -771,6 +771,16 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         path = self._strip_protocol(path)
         return _info(self._find(path), path.rstrip("/"))
 
+    @override
+    def exists(self, path: str, **kwargs: Any) -> bool:
+        """fsspec's ``exists``, whose bare ``except`` would answer False for a
+        caller's stop too: an archivey error still answers False, as there."""
+        try:
+            self.info(path, **kwargs)
+        except Exception:  # noqa: BLE001 - fsspec's answer for any failure
+            return False
+        return True
+
     def _find(self, path: str) -> _Node:
         """The node ``info(path)`` describes, or ``FileNotFoundError``."""
         tree = self._get_tree()
@@ -811,6 +821,19 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         cost the square of its depth. The order, ``maxdepth``, ``topdown`` (a caller
         may prune ``dirs`` in place) and ``on_error`` are fsspec's.
         """
+        # Each step a public call: the caller's loop runs them, after this boundary
+        # returned, and a stop in a step's ``ls`` must not be omitted as an OSError.
+        return each_step_public(self._walk(path, maxdepth, topdown, on_error, **kwargs))
+
+    def _walk(
+        self,
+        path: str,
+        maxdepth: int | None,
+        topdown: bool,
+        on_error: Any,
+        **kwargs: Any,
+    ) -> Iterator[tuple[str, Any, Any]]:
+        """:meth:`walk`'s steps."""
         if maxdepth is not None and maxdepth < 1:
             raise ValueError("maxdepth must be at least 1")
         detail = kwargs.pop("detail", False)
@@ -1112,6 +1135,7 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
     rm_file = rm = _rm = touch = _read_only
 
 
-# fsspec's base methods call these through its own hooks (``_open``, ``ls``): each
-# raises a caller's callback stop as itself (``caller_stop``).
-public_methods(ArchiveyFileSystem, private_too=True)
+# fsspec's base methods call these through its own hooks (``_open``, ``ls``), and
+# answer the caller themselves (``isfile``, ``find``, ``cat``): each raises a caller's
+# callback stop as itself (``caller_stop``), never as False or an omitted path.
+public_methods(ArchiveyFileSystem, private_too=True, inherited=True)

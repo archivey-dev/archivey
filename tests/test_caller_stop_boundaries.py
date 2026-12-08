@@ -540,3 +540,45 @@ def test_a_public_call_a_callers_source_makes_unwraps_for_it() -> None:
                 if stream is not None:
                     stream.read()
     assert seen and seen[0] is stop
+
+
+class _OSErrorStop(TimeoutError):
+    """The caller's own exception: an ``OSError``, which fsspec's ``walk`` omits."""
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda fs: fs.isfile("a.bin"), id="isfile"),
+        pytest.param(lambda fs: fs.exists("a.bin"), id="exists"),
+        pytest.param(lambda fs: fs.lexists("a.bin"), id="lexists"),
+        pytest.param(lambda fs: fs.isdir("a.bin"), id="isdir"),
+        pytest.param(lambda fs: list(fs.walk("")), id="walk"),
+        pytest.param(lambda fs: fs.find(""), id="find"),
+        pytest.param(lambda fs: fs.du(""), id="du"),
+        pytest.param(lambda fs: fs.glob("*.bin"), id="glob"),
+        pytest.param(lambda fs: fs.cat(["a.bin"], on_error="omit"), id="cat_omit"),
+    ],
+)
+@pytest.mark.parametrize("error", [_CallerStop, _OSErrorStop])
+def test_a_diagnostic_stop_reaches_each_inherited_fsspec_call_as_itself(
+    call: Callable[[Any], Any], error: type[Exception]
+) -> None:
+    """The names fsspec's own base class defines (``exists``, ``walk``...) answer a
+    stop as the caller's exception too, though fsspec turns an exception into
+    False or an omitted path there."""
+    pytest.importorskip("fsspec")
+    from archivey.fsspec import ArchiveyFileSystem
+
+    stop = error("caller stop")
+
+    def on_diagnostic(diagnostic: Any) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+            raise stop
+
+    fs = ArchiveyFileSystem(
+        fo=io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
+    )
+    with pytest.raises(error) as caught:
+        call(fs)
+    assert caught.value is stop
