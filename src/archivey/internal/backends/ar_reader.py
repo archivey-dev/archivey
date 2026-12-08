@@ -159,7 +159,12 @@ def _search_at(step: int) -> HeaderSearch:
                 return candidate
             at = end + 1
 
-    return HeaderSearch(find_header, step, HEADER_SIZE)
+    return HeaderSearch(
+        find_header,
+        step,
+        HEADER_SIZE,
+        unaligned=_search_at(1) if step > 1 else None,
+    )
 
 
 # Headers start on 2 bytes, counted from the archive's start; after a lost start
@@ -209,7 +214,17 @@ class ArReader(SequentialReader):
         damage: CorruptionError | None = None
         search_from: int | None = None
         base: int | None = 0
-        magic = stream.read(len(MAGIC))
+        try:
+            magic = stream.read(len(MAGIC))
+        except CorruptionError as err:
+            # Codec damage that ends the first stream segment before the magic: the
+            # walk searches the later segments, at no assumed alignment.
+            if salvage is None or not salvage.ends_segment(err):
+                raise
+            damage = err
+            search_from = 0
+            base = None
+            magic = MAGIC
         if magic == THIN_MAGIC:
             raise UnsupportedFeatureError(
                 "thin ar archive: its members are files stored outside the archive"
@@ -241,10 +256,23 @@ class ArReader(SequentialReader):
                 if hit is None:
                     raise salvage.ending(damage)
                 offset, entry = hit
-                base = offset % 2
+                # In the decoded stream's offsets: a segment's own offsets count from
+                # its first byte. A header in a segment of unknown decoded start
+                # names no alignment.
+                aligned = salvage.alignment_of(offset)
+                if aligned is not None:
+                    base = aligned % 2
             else:
                 offset = stream.offset
-                raw = stream.read(HEADER_SIZE)
+                try:
+                    # Codec damage that ends a stream segment raises here.
+                    raw = stream.read(HEADER_SIZE)
+                except CorruptionError as err:
+                    if salvage is None or not salvage.ends_segment(err):
+                        raise
+                    damage = damage or err
+                    search_from = offset
+                    continue
                 if not raw:
                     if salvage is not None:
                         if damage is not None:
@@ -316,7 +344,16 @@ class ArReader(SequentialReader):
                 # The pad byte; a writer that leaves it off the last member is
                 # harmless. After a member the walk cannot confirm, it moves back
                 # into the data to search on instead.
-                stream.read(entry.size & 1)
+                pad_at = stream.offset
+                try:
+                    stream.read(entry.size & 1)
+                except CorruptionError as err:
+                    # Codec damage in a compressed layer, at the pad: the walk
+                    # searches on from the header it expected after the pad.
+                    if salvage is None or not salvage.ends_segment(err):
+                        raise
+                    damage = damage or err
+                    search_from = pad_at + (entry.size & 1)
 
     def _settle(self, entry: _Entry) -> None:
         """What ``entry``, a header the walk counts, shows about the archive."""
@@ -457,10 +494,10 @@ class ArReader(SequentialReader):
             except CorruptionError as exc:
                 if not salvage.is_damage(exc):
                     raise
-                start = at
+                start = salvage.rejected(at)
                 continue
             if entry is None:
-                start = at
+                start = salvage.rejected(at)
                 continue
             return at, entry
 

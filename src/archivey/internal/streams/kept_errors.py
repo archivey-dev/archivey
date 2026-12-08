@@ -4,11 +4,12 @@ A stream that failed keeps its error, and every later read raises it again: a
 decoder's recorded death (``DecoderChild``), a decompressor's deferred end error
 (``DecompressorStream``), the Adler-32 verdict of the zlib accelerator path
 (``zlib_codec``), a member stream's content verdict and its failed lazy open
-(``ArchiveStreamImpl``). The kept instance must never be the one raised. A raise
-attaches a traceback, whose frames hold the stream, and the stream holds the
-instance: a cycle that only the garbage collector breaks, and until it runs, every
-local of those frames stays alive, a decoder holding a leased child process among
-them. ``f_back`` extends that to the caller's frames.
+(``ArchiveStreamImpl``), a failed stream segment's decode error, raised again for a
+read past where it failed (``SegmentedStream``). The kept instance must never be the
+one raised. A raise attaches a traceback, whose frames hold the stream, and the stream
+holds the instance: a cycle that only the garbage collector breaks, and until it runs,
+every local of those frames stays alive, a decoder holding a leased child process
+among them. ``f_back`` extends that to the caller's frames.
 
 So a stream keeps a :class:`KeptError`: a copy that was never raised, and the first
 raise's traceback as text. Each later raise is a fresh copy whose cause is an

@@ -91,7 +91,12 @@ treated as unknown until PR 2b.
   segment; a member across a gap reads to the hole and raises.
 - [x] 2.4 Verification: per-segment checked spans raise members; later-segment members
   are not failures of `verify_all()` for the whole-stream check alone.
-- [ ] 2.5 CPIO and ar: the same phase rule with their steps. PR 2b.
+- [x] 2.5 CPIO and ar: the same phase rule with their steps. PR 2b: the format API's
+  walk reads the outer codec's layer through the segments
+  (`internal.salvage_segments`, shared with TAR); `WalkSalvage.search` goes on in the
+  next segment at codec damage, searching a segment of unknown offset at every byte
+  (`HeaderSearch.unaligned`) and one of known offset at the step, and goes on at the
+  expected header past the lost bytes (`"stream_segment"`).
 - [x] 2.6 Tests on `.tar.bz2` (PR 1's codec); a deb's `data.tar.bz2` on a plain file
   (segments run). **PR 2b**: a decoded gzip layer with a byte flip that shifts the
   count; the deb read forward only (no segments, one search); a member at a hinted
