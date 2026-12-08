@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import logging
+import lzma
 import os
 import tarfile
 import threading
@@ -48,6 +49,7 @@ from archivey.internal.diagnostics_collector import (
     new_occurrence_id,
 )
 from archivey.types import ArchiveFormat, ExtractionStatus, MemberType
+from tests.caller_stop_util import carried, raises_carried
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
 
@@ -223,7 +225,7 @@ def test_callback_order_and_failure_propagates(
     collector = DiagnosticCollector(on_diagnostic=cb)
     with caplog.at_level(logging.WARNING, logger="archivey.normalization"):
         _emit_norm(collector, message="first")
-        with pytest.raises(RuntimeError, match="callback boom"):
+        with raises_carried(RuntimeError, match="callback boom"):
             _emit_norm(collector, message="second")
     assert order == ["first", "second"]
     assert collector.snapshot().total_count == 2
@@ -252,7 +254,7 @@ def test_deferring_raises_holds_a_callback_exception_but_not_an_interrupt() -> N
     collector = DiagnosticCollector(on_diagnostic=boom)
     with collector.deferring_raises() as pending:
         _emit_norm(collector, message="first")
-        assert isinstance(pending(), RuntimeError)
+        assert isinstance(carried(pending()), RuntimeError)
 
     def interrupt(d: Diagnostic) -> None:
         raise KeyboardInterrupt
@@ -469,7 +471,7 @@ def test_operational_reentrancy_rejected() -> None:
         )
 
     collector = DiagnosticCollector(on_diagnostic=cb)
-    with pytest.raises(ArchiveyUsageError, match="reentrancy"):
+    with raises_carried(ArchiveyUsageError, match="reentrancy"):
         _emit_norm(collector)
 
 
@@ -1387,7 +1389,7 @@ def test_a_held_callback_error_ends_the_emit() -> None:
                 checkpoint=lambda: checkpoints.append(1),
             )
         held = pending()
-    assert isinstance(held, CallbackBoom)
+    assert isinstance(carried(held), CallbackBoom)
     assert checkpoints == []
     # The policy's raise is still recorded, for a replay to repeat (review K1).
     assert log.raised is not None
@@ -1419,7 +1421,7 @@ def test_a_log_handler_error_is_held_like_a_callback_error() -> None:
                 code=DiagnosticCode.EMPTY_ARCHIVE, message="empty", context=ctx
             )
             held = pending()
-        assert isinstance(held, HandlerBoom)
+        assert isinstance(carried(held), HandlerBoom)
         assert called == []
     finally:
         logger.removeHandler(handler)
@@ -1456,7 +1458,7 @@ def test_a_replay_raises_where_the_callback_failed_the_first_run(
         if held is not None:
             raise held
 
-    with pytest.raises(RuntimeError, match="callback"):
+    with raises_carried(RuntimeError, match="callback"):
         run()
     with pytest.raises(DiagnosticRaisedError):
         run()
@@ -1516,6 +1518,226 @@ def test_a_scope_entered_twice_counts_an_emit_once() -> None:
         assert summary.counts == {DiagnosticCode.EMPTY_ARCHIVE: 1}
         assert len(summary.retained) == 1
         assert summary.dropped_count == 0
+
+
+def _stop_on(code, stop):
+    """An ``on_diagnostic`` callback and a log handler that raise ``stop`` on ``code``."""
+    import logging
+
+    def on_diagnostic(diagnostic):
+        if diagnostic.code is code:
+            raise stop
+
+    class StopHandler(logging.Handler):
+        def emit(self, record):
+            if getattr(record, "diagnostic_code", None) is code:
+                raise stop
+
+    return on_diagnostic, StopHandler()
+
+
+@pytest.mark.parametrize("operation", ["extract", "verify", "read"])
+@pytest.mark.parametrize("delivery", ["callback", "logger"])
+def test_an_error_out_of_a_diagnostic_delivery_stops_the_call_unchanged(
+    tmp_path, operation: str, delivery: str
+) -> None:
+    """S79-C15: an ``ArchiveyError`` that ``on_diagnostic`` or a log handler raises
+    while a member's data is decoded stops the call as itself: not one member's
+    failure in a report, and with no archive context stamped on it."""
+    import gzip
+    import io
+    import logging
+    import random
+
+    from archivey import CorruptionError, open_archive
+    from archivey.diagnostics import DiagnosticCode
+
+    payload = gzip.compress(random.Random(8).randbytes(100_000)) + b"trailer"
+    stop = CorruptionError("caller stop")
+    on_diagnostic, handler = _stop_on(DiagnosticCode.ARCHIVE_TRAILING_DATA, stop)
+    logger = logging.getLogger("archivey")
+    if delivery == "logger":
+        logger.addHandler(handler)
+    try:
+        with open_archive(
+            io.BytesIO(payload),
+            on_diagnostic=on_diagnostic if delivery == "callback" else None,
+        ) as reader:
+            with pytest.raises(CorruptionError) as caught:
+                if operation == "extract":
+                    reader.extract_all(tmp_path / "out", on_problem="continue")
+                elif operation == "verify":
+                    reader.verify_all()
+                else:
+                    reader.read(reader.members()[0])
+            assert caught.value is stop
+            assert stop.member_name is None
+            assert stop.source_format is None
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize(
+    ("fixture", "code_name"),
+    [
+        ("rar/wildcard_backslash__.rar", "MEMBER_NAME_NORMALIZED"),
+        ("external/junction/junction_7zip_snl.7z", "SYMLINK_TARGET_UNAVAILABLE"),
+    ],
+)
+@pytest.mark.parametrize("streaming", [False, True], ids=["random-access", "streaming"])
+def test_an_error_out_of_a_diagnostic_delivery_at_open_reaches_the_caller_unchanged(
+    fixture: str, code_name: str, streaming: bool
+) -> None:
+    """S79-C15 (proof P2): a stop raised by a diagnostic delivered while the reader
+    reads its first headers, inside ``open_archive``, reaches the caller as itself,
+    with no format or archive name stamped on it and its message unchanged."""
+    from archivey import CorruptionError, open_archive
+    from archivey.diagnostics import DiagnosticCode
+
+    path = Path(__file__).parent / "fixtures" / fixture
+    if not path.exists():
+        pytest.skip(f"fixture {fixture} not present")
+    stop = CorruptionError("caller stop")
+    on_diagnostic, _ = _stop_on(DiagnosticCode[code_name], stop)
+    with (
+        pytest.raises(CorruptionError) as caught,
+        open_archive(path, streaming=streaming, on_diagnostic=on_diagnostic),
+    ):
+        pass
+    assert caught.value is stop
+    assert stop.source_format is None
+    assert stop.archive_name is None
+    assert str(stop) == "caller stop"
+
+
+def _duplicate_name_zip() -> bytes:
+    import warnings
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("notes.txt", b"one")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            archive.writestr("notes.txt", b"two")
+    return data.getvalue()
+
+
+def _duplicate_name_tar() -> bytes:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for body in (b"one", b"two"):
+            info = tarfile.TarInfo("notes.txt")
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    return data.getvalue()
+
+
+def _tar_with_trailing_junk() -> bytes:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        info = tarfile.TarInfo("notes.txt")
+        info.size = 3
+        archive.addfile(info, io.BytesIO(b"one"))
+    return data.getvalue() + b"X" * 700
+
+
+def _zip_empty_symlink_then_damaged_directory() -> bytes:
+    """A symlink with an empty target, then a member whose central-directory header
+    has a broken signature: link finalization after the damage reports the link."""
+    import stat
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(link, b"")
+        archive.writestr("b.txt", b"hello")
+    raw = bytearray(data.getvalue())
+    first = raw.find(b"PK\x01\x02")
+    second = raw.find(b"PK\x01\x02", first + 4)
+    raw[second : second + 4] = b"XXXX"
+    return bytes(raw)
+
+
+# Each archive and the diagnostic its listing records: after the walk has
+# registered the member (a duplicate name), or from inside the walk (trailing data).
+_LISTING_STOP_ARCHIVES = {
+    "zip": (_duplicate_name_zip, "MEMBER_NAME_DUPLICATE"),
+    "tar": (_duplicate_name_tar, "MEMBER_NAME_DUPLICATE"),
+    "tar.gz": (lambda: gzip.compress(_duplicate_name_tar()), "MEMBER_NAME_DUPLICATE"),
+    "tar-trailing": (_tar_with_trailing_junk, "ARCHIVE_TRAILING_DATA"),
+    # Reported while links are finalized after the directory's damage.
+    "zip-link-after-damage": (
+        _zip_empty_symlink_then_damaged_directory,
+        "SYMLINK_TARGET_UNAVAILABLE",
+    ),
+    # Bytes after the compressed stream: met by the scan past the end-of-archive
+    # marker, which keeps a tail that fails to decode as an unverified checksum.
+    "tar.gz-trailing": (
+        lambda: gzip.compress(_duplicate_name_tar()) + b"appended junk",
+        "ARCHIVE_TRAILING_DATA",
+    ),
+    "tar.xz-trailing": (
+        lambda: lzma.compress(_duplicate_name_tar()) + b"appended junk",
+        "ARCHIVE_TRAILING_DATA",
+    ),
+}
+
+_LISTING_STOP_OPERATIONS = {
+    "verify_all": lambda reader, out: reader.verify_all(),
+    "members_report": lambda reader, out: reader.members_report(),
+    "extract_all": lambda reader, out: reader.extract_all(out, on_problem="continue"),
+    "stream_members": lambda reader, out: [
+        stream.read() for _, stream in reader.stream_members() if stream is not None
+    ],
+}
+
+
+@pytest.mark.parametrize("operation", sorted(_LISTING_STOP_OPERATIONS))
+@pytest.mark.parametrize(
+    "mode", ["random-access", "streaming", "pipe"], ids=lambda mode: mode
+)
+@pytest.mark.parametrize("kind", sorted(_LISTING_STOP_ARCHIVES))
+@pytest.mark.parametrize("delivery", ["callback", "logger"])
+def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
+    tmp_path, kind: str, mode: str, operation: str, delivery: str
+) -> None:
+    """S79-C15: an ``ArchiveyError`` raised by the delivery of a diagnostic the listing
+    records (a duplicate name, or trailing data met inside the walk) stops every
+    whole-archive call as itself, in every mode: not damage that ends the listing
+    (``verify_all()`` once returned ``ok=True``, a streaming ``members_report()``
+    failed an assertion, a random-access one kept the stop as its error) and with no
+    archive context stamped on it."""
+    from archivey import CorruptionError, open_archive
+    from archivey.diagnostics import DiagnosticCode
+
+    build, code_name = _LISTING_STOP_ARCHIVES[kind]
+    stop = CorruptionError("caller stop")
+    on_diagnostic, handler = _stop_on(DiagnosticCode[code_name], stop)
+    logger = logging.getLogger("archivey")
+    level = logger.level
+    if delivery == "logger":
+        # A duplicate name logs at INFO.
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+    try:
+        with (
+            pytest.raises(CorruptionError) as caught,
+            open_archive(
+                io.BytesIO(build()),
+                streaming=mode != "random-access",
+                pipe=mode == "pipe",
+                on_diagnostic=on_diagnostic if delivery == "callback" else None,
+            ) as reader,
+        ):
+            _LISTING_STOP_OPERATIONS[operation](reader, tmp_path / "out")
+        assert caught.value is stop
+        assert stop.member_name is None
+        assert stop.source_format is None
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
 
 
 def test_member_ids_from_shifts_every_member_id_a_context_carries() -> None:
@@ -1646,3 +1868,82 @@ def test_raise_on_eof_marker_missing_raises_as_its_docstring_says(
     ):
         reader.members()
     assert type(caught.value) is raised
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random-access", "streaming"])
+def test_a_checksum_error_out_of_a_listing_diagnostic_delivery_stops_verify_all(
+    streaming: bool,
+) -> None:
+    """S79-C15 (Antigravity A1): a ``StreamChecksumError`` a callback raises (one it
+    met reading another archive) stops ``verify_all()`` as itself: not taken for
+    the archive's own checksum failure (random access once returned ``ok=True``,
+    streaming a ``ReadError``)."""
+    from archivey import open_archive
+    from archivey.internal.streams.decompressor_stream import StreamChecksumError
+
+    stop = StreamChecksumError("caller stop")
+    on_diagnostic, _ = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE, stop)
+    with (
+        pytest.raises(StreamChecksumError) as caught,
+        open_archive(
+            io.BytesIO(_duplicate_name_tar()),
+            streaming=streaming,
+            on_diagnostic=on_diagnostic,
+        ) as reader,
+    ):
+        reader.verify_all()
+    assert caught.value is stop
+
+
+def test_an_error_out_of_a_diagnostic_delivery_inside_a_package_payload_stops() -> None:
+    """S79-C15 (Antigravity A2): a stop raised by a diagnostic reported while a
+    ``.pkg`` payload is listed stops the listing as itself, not taken for a payload
+    that is no CPIO archive (the payload was listed as one opaque member)."""
+    from archivey import CorruptionError, open_archive
+    from tests.pbzx_util import odc_cpio
+    from tests.xar_util import XarFile, write_xar
+
+    payload = gzip.compress(odc_cpio([("a//b.txt", b"x")]))
+    blob = write_xar(
+        [
+            XarFile("Bom", b"BOMStore"),
+            XarFile("PackageInfo", b"<pkg-info/>"),
+            XarFile("Payload", payload, encoding="none"),
+        ]
+    )
+    stop = CorruptionError("caller stop")
+    on_diagnostic, _ = _stop_on(DiagnosticCode.MEMBER_NAME_NORMALIZED, stop)
+    with (
+        pytest.raises(CorruptionError) as caught,
+        open_archive(io.BytesIO(blob), on_diagnostic=on_diagnostic) as reader,
+    ):
+        reader.members()
+    assert caught.value is stop
+
+
+def test_an_error_out_of_a_diagnostic_delivery_is_no_verdict_on_the_stream() -> None:
+    """S79-C15 (Antigravity A3): a stop a callback raises once while a member is
+    read is not kept as the stream's corruption verdict: the next read, with the
+    callback quiet, goes on with the stream's own bytes."""
+    import random
+
+    from archivey import CorruptionError, open_archive
+
+    data = random.Random(8).randbytes(100_000)
+    stop = CorruptionError("caller stop")
+    raised: list[bool] = []
+
+    def on_diagnostic(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.ARCHIVE_TRAILING_DATA and not raised:
+            raised.append(True)
+            raise stop
+
+    with open_archive(
+        io.BytesIO(gzip.compress(data) + b"trailer"), on_diagnostic=on_diagnostic
+    ) as reader:
+        member = reader.members()[0]
+        with reader.open(member) as stream:
+            with pytest.raises(CorruptionError) as caught:
+                stream.read()
+            assert caught.value is stop
+            assert stream._verdict is None  # type: ignore[attr-defined]

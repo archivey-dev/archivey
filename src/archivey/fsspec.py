@@ -34,6 +34,7 @@ from archivey.diagnostics import DiagnosticCode, OnDiagnostic, PathRefusedContex
 from archivey.exceptions import DiagnosticRaisedError, FilterRejectionError
 from archivey.internal.arg_checks import check_config
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
+from archivey.internal.caller_stop import public_methods
 from archivey.internal.config_copy import copy_config_quietly
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.extraction import hardlink_chain_end
@@ -1109,3 +1110,8 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
     mkdir = makedirs = rmdir = _read_only
     pipe_file = put_file = cp_file = mv = _read_only
     rm_file = rm = _rm = touch = _read_only
+
+
+# fsspec's base methods call these through its own hooks (``_open``, ``ls``): each
+# raises a caller's callback stop as itself (``caller_stop``).
+public_methods(ArchiveyFileSystem, private_too=True)

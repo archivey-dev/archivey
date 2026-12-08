@@ -93,6 +93,13 @@ from typing import (
 )
 from weakref import WeakMethod, ref
 
+from archivey.internal.caller_stop import (
+    CallerStop,
+    as_raised_to_caller,
+    combined,
+    raise_collected,
+)
+from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.overrides import override
 from archivey.internal.pe_resources import ProgramResources
 
@@ -241,6 +248,7 @@ from archivey.internal.streams.counting import (
     SeekCountingStream,
 )
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     ReadableStream,
@@ -447,8 +455,8 @@ def _problem_handling(
             "'finish', 'continue' or 'keep_partial'). archivey 0.7.0 removes "
             "on_error=, on_blocked= and abort_on=.",
             DeprecationWarning,
-            # The caller's extract_all() line: this function, then extract_all().
-            stacklevel=3,
+            # The caller's extract_all() line, past archivey's own frames.
+            stacklevel=caller_stacklevel(),
         )
         return (
             coerce_enum(
@@ -1225,6 +1233,9 @@ class BaseArchiveReader(ArchiveReader):
         self._walk_failure: BaseException | None = None
         # ``_walk_ahead`` met ``_walk_failure``; the next pull raises it as it is.
         self._walk_failure_unraised: bool = False
+        # A caller's stop that ended the walk: every later pull raises it again, in
+        # both modes (``caller_stop``).
+        self._walk_stop: KeptError | None = None
         self._walk_pulling: bool = False
         # Every pull, every pass cursor step and link finalization hold this lock, so
         # the listing calls a CONCURRENT reader runs side by side share the one walk:
@@ -1575,7 +1586,10 @@ class BaseArchiveReader(ArchiveReader):
         propagating = (
             None
             if in_flight is entry_exc or isinstance(in_flight, GeneratorExit)
-            else in_flight
+            # A caller's callback stop: the note goes on what the caller sees.
+            else None
+            if in_flight is None
+            else as_raised_to_caller(in_flight)
         )
         try:
             # What close() deferred while this call ran: the pass wind-down and the
@@ -1599,12 +1613,13 @@ class BaseArchiveReader(ArchiveReader):
         """Context manager: library-internal opens are exempt from the live-stream gate."""
         return _InternalMemberOpens(self._state)
 
-    def _maybe_teardown(self, pending: Exception | None = None) -> None:
+    def _maybe_teardown(self, pending: BaseException | None = None) -> None:
         """Run archive teardown outside lifecycle state once the last lease drops.
 
         ``pending`` is a failure from ``close()``'s own steps before teardown: the pass
-        wind-down, the member-stream close, or both as one ``ExceptionGroup``. It is
-        combined with a teardown failure into an ``ExceptionGroup``. Teardown is
+        wind-down, the member-stream close, or both, combined (``caller_stop.combined``):
+        a caller's stop alone, with the other failure as a note, else one
+        ``ExceptionGroup``. A teardown failure is combined with it the same way. Teardown is
         never retried; the lifecycle is marked complete even when ``_close_archive``
         fails.
         """
@@ -1649,9 +1664,10 @@ class BaseArchiveReader(ArchiveReader):
             for hook in self._after_teardown:
                 hook()
         if pending is not None and teardown_exc is not None:
-            raise ExceptionGroup(
+            raise combined(
+                pending,
+                teardown_exc,
                 "close-time cleanup and archive teardown both failed",
-                [pending, teardown_exc],
             )
         if pending is not None:
             raise pending
@@ -1828,6 +1844,8 @@ class BaseArchiveReader(ArchiveReader):
         try:
             self._read_link_target_on_request(member)
         except UNREADABLE_LINK_TARGET_ERRORS as exc:
+            if from_source_callback(exc):
+                raise
             self._report_unreadable_link_target(member, exc)
 
     def _check_member_method(self, member: ArchiveMember) -> None:
@@ -2705,8 +2723,10 @@ class BaseArchiveReader(ArchiveReader):
                         self._state.release_child(child)
             else:
                 _resolve()
-        except CorruptionError:
-            if error is None:
+        except CorruptionError as exc:
+            # After damage, a link the damage left unresolvable is a secondary fault;
+            # a caller's own stop (a link diagnostic's delivery raised it) is not.
+            if error is None or from_source_callback(exc):
                 raise
 
     def _report_unreadable_link_target(
@@ -2792,15 +2812,18 @@ class BaseArchiveReader(ArchiveReader):
         assert count >= 1, count
         if self._walk_done:
             return None
+        if self._walk_stop is not None:
+            self._walk_stop.raise_again()
         if self._walk_failure is not None:
             if self._walk_failure_unraised:
                 self._walk_failure_unraised = False
                 raise self._walk_failure
+            failure = as_raised_to_caller(self._walk_failure)
             raise ReadError(
                 "The archive scan previously failed "
-                f"({type(self._walk_failure).__name__}); the member list is incomplete "
+                f"({type(failure).__name__}); the member list is incomplete "
                 "and cannot be resumed. Reopen the archive to retry."
-            ) from self._walk_failure
+            ) from failure
         if self._walk_pulling:
             # A diagnostic callback fired while the backend was typing a member, and it
             # called back into this reader for a listing. The generator is suspended
@@ -2843,6 +2866,11 @@ class BaseArchiveReader(ArchiveReader):
                     self._end_walk(None)
                     return None
                 except CorruptionError as exc:
+                    if from_source_callback(exc):
+                        # The caller's own stop (a diagnostic's delivery raised it
+                        # inside the walk): not damage that ends the listing, so it is
+                        # neither stamped nor kept. The walk is abandoned below.
+                        raise
                     self._raise_source_change(exc)
                     self._end_walk(exc)
                     return None
@@ -2988,7 +3016,12 @@ class BaseArchiveReader(ArchiveReader):
     def _abandon_walk(self, exc: BaseException) -> None:
         """A pull failed without terminal damage: discard the walk, or poison it."""
         self._close_walk()
-        if self._streaming:
+        if isinstance(exc, CallerStop):
+            # The caller's answer to a finding the walk delivered: it holds for every
+            # later pull, in random access too. A walk started over would replay the
+            # logged diagnostic without delivering it, and so list past the stop.
+            self._walk_stop = KeptError.of(exc)
+        if self._streaming or self._walk_stop is not None:
             # The pass has already yielded the prefix, so it cannot be walked again
             # without handing the caller a second object for the same member.
             self._walk_failure = exc
@@ -3039,7 +3072,7 @@ class BaseArchiveReader(ArchiveReader):
             return
         try:
             self._drain_walk()
-        except Exception as exc:
+        except (Exception, CallerStop) as exc:
             if exc is not self._walk_failure:
                 raise
             self._walk_failure_unraised = True
@@ -5036,7 +5069,11 @@ class BaseArchiveReader(ArchiveReader):
                 next(gen)
             except StopIteration:
                 break
-            except CorruptionError:
+            except CorruptionError as exc:
+                if from_source_callback(exc):
+                    # The caller's own stop (a diagnostic's delivery raised it), not
+                    # damage that ends the listing.
+                    raise
                 assert self._materialized is not None
                 break
         published = self._published_within_limits()
@@ -5575,7 +5612,11 @@ class BaseArchiveReader(ArchiveReader):
                     ]
                     failures.extend(earlier.values())
                     break
-                except CorruptionError:
+                except CorruptionError as e:
+                    if from_source_callback(e):
+                        # The caller's own stop (a diagnostic's delivery raised it),
+                        # not damage that stops the listing.
+                        raise
                     # Damage that stops the listing: members_report().error holds it.
                     break
                 if stream is None:
@@ -6097,10 +6138,11 @@ class BaseArchiveReader(ArchiveReader):
         if self._state.stream_shutdown_done():
             self._closed = True
 
-    def _finish_stream_shutdown_step(self) -> Exception | None:
+    def _finish_stream_shutdown_step(self) -> BaseException | None:
         """Wind a suspended pass down and close member streams, if this call may.
 
-        Returns a held ``Exception`` from either, for ``_maybe_teardown()`` to raise.
+        Returns a held failure (an ``Exception`` or a caller's ``CallerStop``) from either,
+        for ``_maybe_teardown()`` to raise.
         Called by ``close()`` and, once the reader is closed, by the ``finally`` of a
         ``stream_members()`` pass: the pass wind-down lease has no other releaser, so
         a pass dropped after an interrupted ``close()`` must still be able to finish
@@ -6112,7 +6154,7 @@ class BaseArchiveReader(ArchiveReader):
         # owner from a late caller -- and ArchiveStream.close tests `self.closed` outside
         # its lock, so two concurrent close() calls could otherwise both reach
         # inner.close() on the same stream.
-        pending: Exception | None = None
+        pending: BaseException | None = None
         # This call's claim on the step. The claim is the single store of this ticket in
         # the state, and it is taken inside the try below, so an interrupt anywhere
         # after it reaches the except arm, which hands the claim back. Whoever calls
@@ -6135,20 +6177,18 @@ class BaseArchiveReader(ArchiveReader):
                     closer = self._state.take_pass_wind_down()
                     if closer is not None:
                         closer()
-                except Exception as exc:  # noqa: BLE001 - raised by _maybe_teardown
+                # A caller's stop too: the shutdown and teardown still run.
+                except (Exception, CallerStop) as exc:  # noqa: BLE001 - raised by _maybe_teardown
                     pending = exc
                 finally:
                     try:
                         self._close_public_streams()
-                    except Exception as exc:  # noqa: BLE001 - raised by _maybe_teardown
-                        pending = (
-                            exc
-                            if pending is None
-                            else ExceptionGroup(
-                                "winding down the pass and closing member streams "
-                                "both failed",
-                                [pending, exc],
-                            )
+                    except (Exception, CallerStop) as exc:  # noqa: BLE001 - raised by _maybe_teardown
+                        pending = combined(
+                            pending,
+                            exc,
+                            "winding down the pass and closing member streams both "
+                            "failed",
                         )
                 self._state.finish_stream_shutdown(ticket)
         except BaseException:
@@ -6175,12 +6215,7 @@ class BaseArchiveReader(ArchiveReader):
                 stream._close_owned()
             except BaseException as exc:  # noqa: BLE001 - report every failure, not the first
                 failures.append(exc)
-        if len(failures) == 1:
-            raise failures[0]
-        if failures:
-            raise BaseExceptionGroup(
-                "closing member streams during reader close failed", failures
-            )
+        raise_collected(failures, "closing member streams during reader close failed")
 
     @override
     def __enter__(self) -> Self:
@@ -6255,17 +6290,22 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
 
     @override
     def __next__(self) -> ArchiveMember:
+        stop = self._reader._walk_stop
+        if self._error is not None and stop is not None:
+            # A caller's stop ended the pass: it holds, as for every later pull.
+            stop.raise_again()
         if self._error is not None:
             # The pass previously failed. A plain retry could step past the end of a
             # PARTIAL listing and finalize it as the complete, resolved member cache —
             # members_report() would then silently return a truncated listing after the
             # caller caught the original error. Fail loud and keep the cache unpublished.
+            failure = as_raised_to_caller(self._error)
             err = ReadError(
                 "The archive scan previously failed "
-                f"({type(self._error).__name__}); the member list is incomplete and "
+                f"({type(failure).__name__}); the member list is incomplete and "
                 "cannot be resumed. Reopen the archive to retry."
             )
-            raise err from self._error
+            raise err from failure
         if self._finished:
             raise StopIteration
         reader = self._reader

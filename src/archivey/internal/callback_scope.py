@@ -23,8 +23,9 @@ attribute hook of its type, so a caller's exception propagates as itself.
 
 from __future__ import annotations
 
+import sys
 import threading
-from types import TracebackType
+from types import FrameType, TracebackType
 from typing import TypeVar
 
 _local = threading.local()
@@ -94,9 +95,40 @@ def is_own_refusal(exc: BaseException, owner: object) -> bool:
     )
 
 
+def dispatcher_frame() -> FrameType | None:
+    """The frame that called the innermost callback this thread is running, or
+    ``None`` outside any (see :mod:`archivey.internal.caller_stop`)."""
+    frames = getattr(_local, "frames", None)
+    return frames[-1] if frames else None
+
+
 def callback_depth() -> int:
     """How many caller's callbacks this thread is running, nested."""
     return getattr(_local, "depth", 0)
+
+
+class caller_code:
+    """Context manager: the body runs caller code that is not a callback, such as a
+    ``members=`` predicate or the caller's iterable of members. Only the frame that
+    calls it is recorded (:func:`dispatcher_frame`), so a public call the caller's code
+    makes raises its own stops as themselves (``caller_stop``). The re-entry gate is
+    untouched: such code may use the reader it selects for, as before."""
+
+    __slots__ = ()
+
+    def __enter__(self) -> None:
+        frames = getattr(_local, "frames", None)
+        if frames is None:
+            frames = _local.frames = []
+        frames.append(sys._getframe(1))
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        _local.frames.pop()
 
 
 class user_callback:
@@ -106,6 +138,11 @@ class user_callback:
 
     def __enter__(self) -> None:
         _local.depth = getattr(_local, "depth", 0) + 1
+        frames = getattr(_local, "frames", None)
+        if frames is None:
+            frames = _local.frames = []
+        # The frame running the ``with`` statement: the callback's caller.
+        frames.append(sys._getframe(1))
 
     def __exit__(
         self,
@@ -114,6 +151,7 @@ class user_callback:
         tb: TracebackType | None,
     ) -> None:
         _local.depth -= 1
+        _local.frames.pop()
         if exc is not None:
             # Whatever it is, the caller's callback raised it, and an exception out
             # of a callback stops the operation (``on_diagnostic`` in the errors

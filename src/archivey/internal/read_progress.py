@@ -39,6 +39,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from archivey.internal.callback_scope import user_callback
+from archivey.internal.caller_stop import carried
 from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.types import SourceProgress
 
@@ -120,7 +121,7 @@ class SourceReadReporter:
                 nest_level=self.nest_level,
             )
             self._reported_at = total
-            if _on_archivey_thread():
+            if on_archivey_thread():
                 self._deferred = snapshot
                 return
             self._deferred = None
@@ -180,7 +181,7 @@ class SourceReadReporter:
         """Deliver a report that came due on archivey's own thread, on a caller's
         thread. Called by a stream whose source only archivey's thread reads (the
         RAR volume feeder), each time the caller reads that stream."""
-        if _on_archivey_thread():
+        if on_archivey_thread():
             return
         self.raise_if_stopped()
         with self._lock:
@@ -189,7 +190,7 @@ class SourceReadReporter:
             self._call(snapshot)
 
     def _report_or_defer(self, snapshot: SourceProgress) -> None:
-        if _on_archivey_thread():
+        if on_archivey_thread():
             # Only the latest is kept: a caller sees the totals, not every request.
             with self._lock:
                 self._deferred = snapshot
@@ -202,12 +203,16 @@ class SourceReadReporter:
         try:
             with user_callback():
                 self.callback(progress)
-        except BaseException as exc:
-            # The caller's own exception: every error boundary passes it on as itself.
+        except BaseException as exc:  # noqa: BLE001 - carried, raised below
+            # The caller's own exception: carried past every recovery to the public
+            # call (``caller_stop``).
             mark_source_callback(exc)
             self._stopped = exc
             self._stopped_traceback = exc.__traceback__
-            raise
+            stop = carried(exc)
+        else:
+            return
+        raise stop
 
     def raise_if_stopped(self) -> None:
         """Raise again what the callback raised, on a caller's thread.
@@ -219,10 +224,10 @@ class SourceReadReporter:
         the read there is counted, and the caller's next read raises.
         """
         stopped = self._stopped
-        if stopped is not None and not _on_archivey_thread():
+        if stopped is not None and not on_archivey_thread():
             # The traceback it had when the callback raised: a raise adds its frames
             # to the one on the instance, which would grow with every retry.
-            raise stopped.with_traceback(self._stopped_traceback)
+            raise carried(stopped.with_traceback(self._stopped_traceback))
 
     def _remote_progress(
         self, start: int, end: int, received: int, *, done: bool, position: int
@@ -283,6 +288,6 @@ class LocalPartsReporter:
         self._reporter.raise_if_stopped()
 
 
-def _on_archivey_thread() -> bool:
+def on_archivey_thread() -> bool:
     """Whether this thread is one archivey started: caller code never runs there."""
     return getattr(_OWN_THREAD, "marked", False)

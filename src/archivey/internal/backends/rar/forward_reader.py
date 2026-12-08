@@ -86,6 +86,7 @@ from archivey.internal.backends.rar.rolling import (
 from archivey.internal.backends.rar.synthetic import SyntheticMember, has_packed_data
 from archivey.internal.backends.rar.unar import uses_no_dictionary
 from archivey.internal.backends.rar.unrar import open_unrar_p
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.naming import resolve_link_target_name
@@ -396,7 +397,7 @@ class _ForwardPass:
                         found = reader._next_found()
                 else:
                     found = reader._next_found()
-        except Exception as exc:  # noqa: BLE001 - handed to the listing
+        except (Exception, CallerStop) as exc:  # noqa: BLE001 - handed to the listing
             # The volume being written ends here, so the members already in it are
             # still decoded; the listing raises this after them, and so does the
             # read of the member the walk held, whose data it was reading.
@@ -629,7 +630,7 @@ class RarForwardReader(RarReader):
         # Why the members from here on are not in the volumes, once one stopped them.
         self._data_end: str | None = None
         # What stopped the walk, set before the member it held is listed.
-        self._fwalk_error: Exception | None = None
+        self._fwalk_error: BaseException | None = None
         # Per-pass state, filled as members are listed (``_list_member``).
         self._pass_costs: dict[int, _DictionaryCost] = {}
         self._window = self._decoded = 0
@@ -1063,7 +1064,7 @@ class RarForwardReader(RarReader):
     ) -> int | Callable[[], BinaryIO] | None:
         """Where ``member``'s output is in the pass, or the refusal its read raises."""
 
-        def refuse(error: Exception) -> Callable[[], BinaryIO]:
+        def refuse(error: BaseException) -> Callable[[], BinaryIO]:
             def _refused() -> BinaryIO:
                 raise error
 

@@ -3040,14 +3040,20 @@ class TarReader(BaseArchiveReader):
                 # also check a short further member whose output this read has not
                 # returned yet; that is attributed to the members too.)
                 raise
-            except TruncatedError:
+            except TruncatedError as exc:
+                if from_source_callback(exc):
+                    # The caller's own stop (a diagnostic's delivery, a read
+                    # callback), not damage to the tail.
+                    raise
                 # The compressed stream ends before its footer, so the checksum it
                 # would carry over the members already read was never reached.
                 self._emit_stream_checksum_unverified(
                     reason="trailing_stream_truncated"
                 )
                 return
-            except ReadError:
+            except ReadError as exc:
+                if from_source_callback(exc):
+                    raise
                 # In the members' stream or a further one: whether the checksum over
                 # the members passed cannot be told.
                 self._emit_stream_checksum_unverified(reason="trailing_decode_failed")

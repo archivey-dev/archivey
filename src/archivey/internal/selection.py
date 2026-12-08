@@ -17,14 +17,17 @@ listing, a stop) reports nothing: the members after the damage were never offere
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Iterable, Iterator
+from typing import TYPE_CHECKING, TypeVar
 
 from archivey.diagnostics import DiagnosticCode, SelectorUnmatchedContext
 from archivey.exceptions import _UsageTypeError
 from archivey.internal.arg_checks import describe_value
+from archivey.internal.callback_scope import caller_code
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember
+
+_T = TypeVar("_T")
 
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -161,6 +164,31 @@ class CollectionSelector:
             )
 
 
+def _as_caller_code(
+    predicate: Callable[[ArchiveMember], bool],
+) -> Callable[[ArchiveMember], bool]:
+    """The caller's predicate, each call run as caller code (``caller_code``)."""
+
+    def selected(member: ArchiveMember) -> bool:
+        with caller_code():
+            return predicate(member)
+
+    return selected
+
+
+def _iterated_as_caller_code(entries: Iterable[_T]) -> Iterator[_T]:
+    """The caller's iterable, each step run as caller code (a generator's body is)."""
+    with caller_code():
+        iterator = iter(entries)
+    while True:
+        with caller_code():
+            try:
+                entry = next(iterator)
+            except StopIteration:
+                return
+        yield entry
+
+
 def normalize_member_selector(
     members: Iterable[str | ArchiveMember] | Callable[[ArchiveMember], bool] | None,
 ) -> Callable[[ArchiveMember], bool] | None:
@@ -217,9 +245,9 @@ def normalize_member_selector(
                 f"members= takes a collection of names or members, a predicate, or "
                 f"None, but got {describe_value(members)}."
             )
-        return members
+        return _as_caller_code(members)
     entries: list[str | ArchiveMember] = []
-    for entry in members:
+    for entry in _iterated_as_caller_code(members):
         if isinstance(entry, (str, ArchiveMember)):
             entries.append(entry)
         else:
