@@ -27,7 +27,10 @@
   codec table naming the handler and loading it on the first decode
   (`codecs/core_handler.py`, the codec side of 0.3a's registration); raw LZO1X uses it
   with no restart points (a SquashFS LZO image and a direct block decode that ends at
-  end of input; the size check before any allocation; a short last block)
+  end of input; the size check before any allocation; a short last block). pbzx is
+  done: `PbzxHandler`, its module on the list of 0.1, each xz chunk from
+  `CodecCall.core_decompressor(StreamFormat.XZ)` (capped, isolated, noted, errors
+  translated), and core's codec table naming the handler
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the
