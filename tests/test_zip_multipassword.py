@@ -30,7 +30,9 @@ from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     EncryptionError,
+    ResourceLimitError,
     TruncatedError,
+    UnsupportedFeatureError,
 )
 from archivey.internal import kernels, password as password_module, password_confirm
 from archivey.internal.backends.zip import (
@@ -1335,3 +1337,109 @@ def test_a_walked_directory_with_data_is_checked_against_its_crc(
         assert member.hashes == {
             HashAlgorithm.CRC32: zlib.crc32(data).to_bytes(4, "big")
         }
+
+
+def test_a_limit_failed_candidate_stays_failed_once_the_kept_bytes_ran_out() -> None:
+    """The candidate failure a decoder limit builds propagates as is from the shared
+    trial, even when the pipe's kept bytes have run out: the ``ran_out`` rule, which
+    leaves an error raised past them ``INCONCLUSIVE``, must not swallow it.
+
+    Mutation check: deleting ``except EncryptionError: raise`` in
+    ``_try_candidate`` makes this return ``INCONCLUSIVE``.
+    """
+    failures = zip_passwords._CandidateFailures()
+
+    def decode(body: BinaryIO) -> BinaryIO:
+        raise ResourceLimitError("LZMA dictionary over max_decoder_memory")
+
+    with pytest.raises(EncryptionError) as raised:
+        zip_passwords._try_candidate(
+            io.BytesIO(b""),
+            decode=decode,
+            track=lambda stream: stream,
+            judge=lambda decoded: password_confirm.PasswordConfirmVerdict.CONFIRMED,
+            failures=failures,
+            keyed_settings=True,
+            is_aes=False,
+            size=None,
+            payload_complete=lambda: True,
+            ran_out=lambda: True,
+        )
+    assert isinstance(raised.value.__cause__, ResourceLimitError)
+    assert len(failures.limits) == 1
+
+
+class _PanicException(BaseException):
+    """Stands in for PyO3's ``pyo3_runtime.PanicException``."""
+
+
+_PanicException.__name__ = "PanicException"
+_PanicException.__module__ = "pyo3_runtime"
+
+
+def _kernel_panic_corruption() -> CorruptionError:
+    """A ``CorruptionError`` with a speedups kernel panic as its cause: a kernel bug,
+    never damage, so the ``ran_out`` rule must not make it ``INCONCLUSIVE``."""
+    error = CorruptionError("the ZipCrypto kernel panicked")
+    error.__cause__ = _PanicException("index out of bounds")
+    assert kernels.caused_by_panic(error)
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ResourceLimitError("decoded past max_nest_decoded_bytes"),
+        UnsupportedFeatureError("an unsupported feature in the decoded data"),
+        _kernel_panic_corruption(),
+    ],
+    ids=["limit", "unsupported", "kernel-panic"],
+)
+def test_an_error_no_wrong_key_causes_propagates_once_the_kept_bytes_ran_out(
+    error: ArchiveyError,
+) -> None:
+    """Running out of the pipe's kept bytes can only explain damage the decoder sees
+    (``CorruptionError``, ``TruncatedError``). An error a wrong key cannot cause, raised
+    while judging a candidate, propagates as it does before the kept bytes run out; it
+    never becomes ``INCONCLUSIVE``, which would let the read go on past a limit.
+    """
+
+    def judge(decoded: BinaryIO) -> password_confirm.PasswordConfirmVerdict:
+        raise error
+
+    with pytest.raises(type(error)) as raised:
+        zip_passwords._try_candidate(
+            io.BytesIO(b""),
+            decode=lambda body: body,
+            track=lambda stream: stream,
+            judge=judge,
+            failures=zip_passwords._CandidateFailures(),
+            keyed_settings=False,
+            is_aes=False,
+            size=None,
+            payload_complete=lambda: True,
+            ran_out=lambda: True,
+        )
+    assert raised.value is error
+
+
+def test_damage_past_the_kept_bytes_stays_inconclusive() -> None:
+    """The other side of the ``ran_out`` rule: a ``CorruptionError`` raised once the
+    pipe's kept bytes ran out leaves the candidate ``INCONCLUSIVE``."""
+
+    def judge(decoded: BinaryIO) -> password_confirm.PasswordConfirmVerdict:
+        raise TruncatedError("the kept bytes ended")
+
+    verdict = zip_passwords._try_candidate(
+        io.BytesIO(b""),
+        decode=lambda body: body,
+        track=lambda stream: stream,
+        judge=judge,
+        failures=zip_passwords._CandidateFailures(),
+        keyed_settings=False,
+        is_aes=False,
+        size=None,
+        payload_complete=lambda: True,
+        ran_out=lambda: True,
+    )
+    assert verdict is password_confirm.PasswordConfirmVerdict.INCONCLUSIVE
