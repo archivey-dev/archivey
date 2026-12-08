@@ -89,6 +89,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
 from archivey.internal.arg_checks import raise_if_text_stream
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.overrides import override
 from archivey.internal.read_progress import LocalPartsReporter, SourceReadReporter
 
@@ -96,6 +97,7 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # detection workspace, ``volumes``), so :func:`seek_is_expensive` can type-test it here
 # without a lazy import.
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
     ReadOnlyIOStream,
@@ -1021,55 +1023,61 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
-        self._checkClosed()
-        if n is None or n < 0:
-            return self._read_all()
-        # The common case, inlined: a sized read of a source whose length is a fact —
-        # which proves there is nothing to replay and no gathering (the class
-        # docstring's table). This is ``read_within_reach``'s clamp branch; every read
-        # of an archive pays for this method's frames, so the rest of the dispatch is
-        # kept off it.
-        reader = self._reader
-        length = self._length
-        if length is not None and reader is not None:
-            # A fact length skips replay and gathering. It does not promise the
-            # inner's ``read`` returns bytes: ``None`` is still a stall. Nothing left,
-            # or nothing asked, is answered without I/O. A short return is taken as
-            # final with no re-ask: a fact length comes only from a regular file, a
-            # memory buffer or a joined set (``source_size_fact``, ``for_volumes``),
-            # each full-count by construction, so a short here is the inner breaking
-            # its own contract, not a stall.
-            reporter = self._reporter
-            if reporter is not None:
-                # A stop ``on_source_read`` raised holds before any I/O, and at the
-                # end too, where the read that took the last bytes lost them.
-                reporter.raise_if_stopped()
-            avail = min(n, length - self._pos)
-            if avail <= 0:
+        try:
+            self._checkClosed()
+            if n is None or n < 0:
+                return self._read_all()
+            # The common case, inlined: a sized read of a source whose length is a fact
+            # — which proves there is nothing to replay and no gathering (the class
+            # docstring's table). This is ``read_within_reach``'s clamp branch; every
+            # read of an archive pays for this method's frames, so the rest of the
+            # dispatch is kept off it.
+            reader = self._reader
+            length = self._length
+            if length is not None and reader is not None:
+                # A fact length skips replay and gathering. It does not promise the
+                # inner's ``read`` returns bytes: ``None`` is still a stall. Nothing
+                # left, or nothing asked, is answered without I/O. A short return is
+                # taken as final with no re-ask: a fact length comes only from a regular
+                # file, a memory buffer or a joined set (``source_size_fact``,
+                # ``for_volumes``), each full-count by construction, so a short here is
+                # the inner breaking its own contract, not a stall.
+                reporter = self._reporter
+                if reporter is not None:
+                    # A stop ``on_source_read`` raised holds before any I/O, and at the
+                    # end too, where the read that took the last bytes lost them.
+                    reporter.raise_if_stopped()
+                avail = min(n, length - self._pos)
+                if avail <= 0:
+                    return b""
+                data = read_blocking(reader, avail)
+                if len(data) > avail:
+                    # The excess is already consumed and cannot be given back, so this
+                    # refuses rather than clamps, as the gathering reader does. Measured
+                    # in this method on a ``BytesIO``: 3-10 ns a read (1-2% at 64 B and
+                    # 4 KiB), inside run-to-run noise.
+                    raise ValueError(
+                        f"inner returned {len(data)} bytes for read({avail}): {reader!r}"
+                    )
+                self._pos += len(data)
+                if self._progress is not None and data:
+                    self._progress.read(self._pos, len(data))
+                return data
+            if n == 0:
+                # As on the fast path: a stop holds for an empty read too.
+                self._raise_if_stopped()
                 return b""
-            data = read_blocking(reader, avail)
-            if len(data) > avail:
-                # The excess is already consumed and cannot be given back, so this
-                # refuses rather than clamps, as the gathering reader does. Measured
-                # in this method on a ``BytesIO``: 3-10 ns a read (1-2% at 64 B and
-                # 4 KiB), inside run-to-run noise.
-                raise ValueError(
-                    f"inner returned {len(data)} bytes for read({avail}): {reader!r}"
-                )
-            self._pos += len(data)
-            if self._progress is not None and data:
-                self._progress.read(self._pos, len(data))
-            return data
-        if n == 0:
-            # As on the fast path: a stop holds for an empty read too.
-            self._raise_if_stopped()
-            return b""
-        if self._replay:
-            head = self._take_replayed(n)
-            if len(head) == n:
-                return head
-            return head + self._read_source(n - len(head))
-        return self._read_source(n)
+            if self._replay:
+                head = self._take_replayed(n)
+                if len(head) == n:
+                    return head
+                return head + self._read_source(n - len(head))
+            return self._read_source(n)
+        except Exception as exc:
+            # The caller's source object let a stop pass (``recarried``).
+            if from_source_callback(exc):
+                raise CallerStop(exc) from None
+            raise
 
     def _take_replayed(self, n: int) -> bytes:
         """Consume up to ``n`` bytes of the replay prefix; non-seekable only.
@@ -1138,26 +1146,34 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
-        # The caller already allocated ``b``, so only the clamp matters here, not the
-        # step. A replayed prefix or the gathering strategy goes through ``read``.
-        self._checkClosed()
-        if self._replay or self._gatherer is not None or self._reader is None:
-            return super().readinto(b)
-        # A stop holds before any I/O, and at the end too, as in ``read`` (inlined,
-        # as there: every read of an archive pays for this method's calls).
-        reporter = self._reporter
-        if reporter is not None:
-            reporter.raise_if_stopped()
-        # Views released on return: see try_readinto.
-        with memoryview(b) as outer, outer.cast("B") as whole:
-            limit = len(whole)
-            if self._length is not None:
-                limit = min(limit, max(self._length - self._pos, 0))
-            if not limit:
-                # Nothing asked, or nothing left: answered without I/O, as ``read`` is.
-                return 0
-            with whole[:limit] as view:
-                return self._fill(b, view)
+        try:
+            # The caller already allocated ``b``, so only the clamp matters here, not
+            # the step. A replayed prefix or the gathering strategy goes through
+            # ``read``.
+            self._checkClosed()
+            if self._replay or self._gatherer is not None or self._reader is None:
+                return super().readinto(b)
+            # A stop holds before any I/O, and at the end too, as in ``read`` (inlined,
+            # as there: every read of an archive pays for this method's calls).
+            reporter = self._reporter
+            if reporter is not None:
+                reporter.raise_if_stopped()
+            # Views released on return: see try_readinto.
+            with memoryview(b) as outer, outer.cast("B") as whole:
+                limit = len(whole)
+                if self._length is not None:
+                    limit = min(limit, max(self._length - self._pos, 0))
+                if not limit:
+                    # Nothing asked, or nothing left: answered without I/O, as ``read``
+                    # is.
+                    return 0
+                with whole[:limit] as view:
+                    return self._fill(b, view)
+        except Exception as exc:
+            # The caller's source object let a stop pass (``recarried``).
+            if from_source_callback(exc):
+                raise CallerStop(exc) from None
+            raise
 
     def _fill(self, b: WriteableBuffer, view: memoryview) -> int:
         """:meth:`readinto` of ``view``, the part of ``b`` the length leaves."""
@@ -1207,27 +1223,33 @@ class ArchiveSource(ReadOnlyIOStream):
         seekable source is rewound instead of replayed, so this refuses there rather
         than growing a buffer nobody drains.
         """
-        _check_peek_range(n, start)
-        replay = self._replay
-        if replay is None:
-            raise io.UnsupportedOperation("peek: the source is seekable; rewind it")
-        # A stop holds for bytes the prefix already holds, as in ``_take_replayed``.
-        self._raise_if_stopped()
-        missing = n - len(replay)
-        if missing > 0:
-            # One full-count read: a short return is EOF. ``None`` is a stall, so
-            # it raises instead of leaving this prefix short or empty. Not bounded
-            # by the step — ``n`` is detection's own window, never a number read
-            # out of the archive.
-            chunk = self._full_count_reader().read(missing)
-            replay.extend(chunk)
-            if self._progress is not None:
-                self._progress.read(
-                    self._pos + len(replay), len(chunk), at_end=len(chunk) < missing
-                )
-            if len(chunk) < missing:
-                self._peek_met_end = True
-        return bytes(replay[start:n])
+        try:
+            _check_peek_range(n, start)
+            replay = self._replay
+            if replay is None:
+                raise io.UnsupportedOperation("peek: the source is seekable; rewind it")
+            # A stop holds for bytes the prefix already holds, as in ``_take_replayed``.
+            self._raise_if_stopped()
+            missing = n - len(replay)
+            if missing > 0:
+                # One full-count read: a short return is EOF. ``None`` is a stall, so
+                # it raises instead of leaving this prefix short or empty. Not bounded
+                # by the step — ``n`` is detection's own window, never a number read
+                # out of the archive.
+                chunk = self._full_count_reader().read(missing)
+                replay.extend(chunk)
+                if self._progress is not None:
+                    self._progress.read(
+                        self._pos + len(replay), len(chunk), at_end=len(chunk) < missing
+                    )
+                if len(chunk) < missing:
+                    self._peek_met_end = True
+            return bytes(replay[start:n])
+        except Exception as exc:
+            # The caller's source object let a stop pass (``recarried``).
+            if from_source_callback(exc):
+                raise CallerStop(exc) from None
+            raise
 
     def read_arrived(self, n: int) -> bytes:
         """Up to ``n`` bytes of what has arrived; ``b""`` only at the end. Non-seekable only.
@@ -1240,23 +1262,29 @@ class ArchiveSource(ReadOnlyIOStream):
         writer that keeps a pipe open. ``None`` from the source raises
         ``BlockingIOError``, as :meth:`read` does.
         """
-        if n < 0:
-            raise ValueError("read size must be non-negative")
-        replay = self._replay
-        if replay is None:
-            raise io.UnsupportedOperation(
-                "read_arrived: the source is seekable; read() is already complete"
-            )
-        self._raise_if_stopped()
-        if n == 0:
-            return b""
-        if replay:
-            return self._take_replayed(n)
-        data = read_arrived(self._stream(), n)
-        self._pos += len(data)
-        if self._progress is not None:
-            self._progress.read(self._pos, len(data), at_end=not data)
-        return data
+        try:
+            if n < 0:
+                raise ValueError("read size must be non-negative")
+            replay = self._replay
+            if replay is None:
+                raise io.UnsupportedOperation(
+                    "read_arrived: the source is seekable; read() is already complete"
+                )
+            self._raise_if_stopped()
+            if n == 0:
+                return b""
+            if replay:
+                return self._take_replayed(n)
+            data = read_arrived(self._stream(), n)
+            self._pos += len(data)
+            if self._progress is not None:
+                self._progress.read(self._pos, len(data), at_end=not data)
+            return data
+        except Exception as exc:
+            # The caller's source object let a stop pass (``recarried``).
+            if from_source_callback(exc):
+                raise CallerStop(exc) from None
+            raise
 
     def arrived_view(self) -> io.RawIOBase:
         """A raw stream over :meth:`read_arrived`, for a ``BufferedReader`` to fill from.
@@ -1284,22 +1312,28 @@ class ArchiveSource(ReadOnlyIOStream):
         already held: past it the answer is empty, and a caller cannot tell that from
         the end of the source.
         """
-        _check_peek_range(n, start)
-        replay = self._replay
-        if replay is None:
-            raise io.UnsupportedOperation("peek: the source is seekable; rewind it")
-        self._raise_if_stopped()
-        missing = n - len(replay)
-        if missing > 0:
-            chunk = read_arrived(self._stream(), missing)
-            if not chunk:
-                self._peek_met_end = True
-            replay.extend(chunk)
-            if self._progress is not None:
-                self._progress.read(
-                    self._pos + len(replay), len(chunk), at_end=not chunk
-                )
-        return bytes(replay[start:n])
+        try:
+            _check_peek_range(n, start)
+            replay = self._replay
+            if replay is None:
+                raise io.UnsupportedOperation("peek: the source is seekable; rewind it")
+            self._raise_if_stopped()
+            missing = n - len(replay)
+            if missing > 0:
+                chunk = read_arrived(self._stream(), missing)
+                if not chunk:
+                    self._peek_met_end = True
+                replay.extend(chunk)
+                if self._progress is not None:
+                    self._progress.read(
+                        self._pos + len(replay), len(chunk), at_end=not chunk
+                    )
+            return bytes(replay[start:n])
+        except Exception as exc:
+            # The caller's source object let a stop pass (``recarried``).
+            if from_source_callback(exc):
+                raise CallerStop(exc) from None
+            raise
 
     def held_rest(self) -> bytes | None:
         """Every byte of a non-seekable source not yet read, when a peek already holds them.
@@ -1314,14 +1348,20 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        self._checkClosed()
-        if not self._seekable:
-            raise io.UnsupportedOperation("seek")
-        pos = self._pos
-        if pos != self._seek_target:
-            self._reached = max(self._reached, pos)
-        self._pos = self._seek_target = self._stream().seek(offset, whence)
-        return self._pos
+        try:
+            self._checkClosed()
+            if not self._seekable:
+                raise io.UnsupportedOperation("seek")
+            pos = self._pos
+            if pos != self._seek_target:
+                self._reached = max(self._reached, pos)
+            self._pos = self._seek_target = self._stream().seek(offset, whence)
+            return self._pos
+        except Exception as exc:
+            # The caller's source object let a stop pass (``recarried``).
+            if from_source_callback(exc):
+                raise CallerStop(exc) from None
+            raise
 
     @override
     def tell(self, /) -> int:

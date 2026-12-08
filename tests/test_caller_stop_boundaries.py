@@ -31,6 +31,7 @@ from archivey import (
 )
 from archivey.internal.caller_stop import CallerStop
 from archivey.internal.overrides import override
+from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.types import SourceProgress
 
 _BODY = bytes(range(256)) * 512  # 128 KiB: reading it takes source reads of its own
@@ -57,6 +58,10 @@ def _tar(*, duplicate: bool = False) -> bytes:
             info.size = len(_BODY)
             archive.addfile(info, io.BytesIO(_BODY))
     return data.getvalue()
+
+
+class _ChecksumStop(StreamChecksumError):
+    """The caller's own exception: a ``StreamChecksumError`` it met elsewhere."""
 
 
 class _ArmedStop:
@@ -540,3 +545,48 @@ def test_a_public_call_a_callers_source_makes_unwraps_for_it() -> None:
                 if stream is not None:
                     stream.read()
     assert seen and seen[0] is stop
+
+
+class _Forwarding(io.RawIOBase):
+    """A caller's own source object: forwards every read to ``stream`` and lets
+    whatever it raises pass, as most wrappers do."""
+
+    def __init__(self, stream: Any) -> None:
+        self.stream = stream
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def readinto(self, b: Any) -> int:
+        data = self.stream.read(len(b))
+        b[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "caller_wrapper"])
+def test_a_stop_through_a_callers_wrapper_into_another_reader_stays_a_stop(
+    wrapped: bool,
+) -> None:
+    """A stop out of stream A, read by reader B through a source object of the
+    caller's that lets it pass, reaches B's caller as itself. A's public read unwraps
+    it for the wrapper (caller code), so B meets it as a plain exception from its
+    source: B must carry it again, not take a ``StreamChecksumError`` stop for its
+    own checksum failure."""
+    stop = _ChecksumStop("caller stop")
+
+    def on_trailing(diagnostic: Any) -> None:
+        if diagnostic.code is DiagnosticCode.ARCHIVE_TRAILING_DATA:
+            raise stop
+
+    outer_bytes = gzip.compress(_tar()) + b"JUNKJUNK" * 10
+
+    with open_stream(io.BytesIO(outer_bytes), on_diagnostic=on_trailing) as member:
+        source: Any = _Forwarding(member) if wrapped else member
+        with (
+            pytest.raises(StreamChecksumError) as caught,
+            open_archive(source, pipe=True) as b,
+        ):
+            b.verify_all()
+    assert caught.value is stop

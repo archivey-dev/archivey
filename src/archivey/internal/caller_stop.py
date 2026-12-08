@@ -23,6 +23,13 @@ frame that called the callback (:func:`archivey.internal.callback_scope.user_cal
 ``caller_code``) for caller code that lives in an installed package. On a thread
 archivey started nothing unwraps: the carrier is handed to the caller's thread.
 
+Caller code that lets such a stop pass returns it into archivey's own work as
+itself. Where that code is a source object (a wrapper the caller wrote around
+another archive's member stream), ``ArchiveSource`` carries it again: the stop
+keeps its mark (``from_source_callback``), and the source's reads and seeks raise a
+marked exception in a new :class:`CallerStop`, so the reader reading that source
+does not take it for damage of its own.
+
 **The rule for an ``except`` arm.** An arm that records damage or keeps an error to
 raise later must not see a stop, and it does not. An arm whose work applies to any
 exit (a note on the exception, a rewind, a seek back, closing the rest of a list)
