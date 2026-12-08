@@ -243,6 +243,10 @@ def test_a_core_xz_decompressor_decodes_one_stream() -> None:
     assert _decode_all(decompressor, xz + b"tail") == b"abc" * 100
     assert decompressor.eof
     assert decompressor.unused_data == b"tail"
+    # As liblzma's own decoder: any call after the end raises, so a caller looping
+    # on ``needs_input`` alone cannot spin.
+    with pytest.raises(EOFError):
+        decompressor.decompress(b"")
 
 
 def test_a_core_xz_decompressor_raises_archiveys_own_errors() -> None:

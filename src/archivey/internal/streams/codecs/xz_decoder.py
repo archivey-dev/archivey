@@ -727,9 +727,8 @@ class XzStreamDecompressor:
         if inner is None:
             if not self._ended:
                 raise ValueError("decompress() on a closed xz stream decoder")
-            if data:
-                raise EOFError("Already at end of stream")
-            return b""
+            # As liblzma's decoder: any call after the end raises, empty input too.
+            raise EOFError("Already at end of stream")
         try:
             out = inner.decompress(data, max_length)
         except lzma.LZMAError as exc:
