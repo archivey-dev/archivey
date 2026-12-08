@@ -1771,9 +1771,14 @@ class ArchiveStreamImpl(ArchiveStream):
             calls.exit_stream_call(entry)
 
     def _close_owned(self) -> None:
-        """Close the stream for the reader's shutdown or its pass's wind-down, which
-        own the inner close once the reader is closed: no count, no refusal. A close
-        that another call already claimed is left to it."""
+        """Close the stream as its owner: no count, no refusal. A close that another
+        call already claimed is left to it.
+
+        Two owners call it. The reader's shutdown and a pass's wind-down own the inner
+        close once the reader is closed. A running pass closes each stream it handed
+        out as it moves on, on an open reader too: its running token already makes a
+        ``close()`` meanwhile defer the stream shutdown to it, so the close needs no
+        count. A caller with neither must use :meth:`close`."""
         if self._inner_closed():
             return
         calls = self._calls

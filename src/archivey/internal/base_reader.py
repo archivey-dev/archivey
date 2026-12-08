@@ -1694,8 +1694,8 @@ class BaseArchiveReader(ArchiveReader):
 
         The driver **always** closes the last still-open stream in its ``finally``
         before running ``cleanup`` — never tear down a solid block / pipe under a live
-        member wrapper. Double-close with ``stream_members``'s ``finally`` is fine:
-        ``ArchiveStream.close`` is idempotent.
+        member wrapper. It closes as the stream's owner (``_close_owned``), whose close
+        claim makes a second close, such as the pass's wind-down, a no-op.
         """
         previous: ArchiveStreamImpl | None = None
         try:

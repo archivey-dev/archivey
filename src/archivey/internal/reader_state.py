@@ -747,9 +747,10 @@ class ReaderState:
         decoder under that call or waiting on the shared handle lock the call may
         hold: a stream call (an ``on_source_read`` inside a read of this stream or of
         a sibling), or, from inside a caller's callback, any other call (``open()``,
-        a listing, ``info``, a pass). The pass's own closes of its streams come from
-        no callback. ``finalizing``: the collector's close of a dropped stream,
-        which may run on any thread inside any call, and is never refused.
+        a listing, ``info``, a pass). The pass's own closes of its streams do not come
+        here (``ArchiveStreamImpl._close_owned``). ``finalizing``: the collector's close
+        of a dropped stream, which may run on any thread inside any call, and is never
+        refused.
         """
         with self._lock:
             ident = threading.get_ident()
