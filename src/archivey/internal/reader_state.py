@@ -78,6 +78,8 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 _P = ParamSpec("_P")
+# Bound once: the stream-call counting runs on every read of a member stream.
+_get_ident = threading.get_ident
 
 # A dropped pass or member stream releases what it held here only when it is freed.
 # CPython usually frees it at once, when its last reference goes (the end of a ``for``
@@ -538,7 +540,8 @@ class ReaderState:
         out another member, and its own ``finally`` winds it down. Unsuspending never
         raises (it runs on the way out of a yield that raised)."""
         with self._lock:
-            if suspended:
+            if suspended and self.lifecycle is not LifecycleState.OPEN:
+                # The name only for the error: a pass suspends once per member.
                 self._require_lifecycle_open_locked(_call_name(token))
             token.suspended = suspended
 
@@ -548,7 +551,10 @@ class ReaderState:
         a pass runs this once per member."""
         with self._lock:
             token.suspended = False
-            self._require_admissible_locked(_call_name(token) if token.parent else op)
+            if self.lifecycle is not LifecycleState.OPEN:
+                self._require_admissible_locked(
+                    _call_name(token) if token.parent else op
+                )
 
     def set_pass_closer(
         self, token: OperationToken, closer: Callable[[], None] | None
@@ -723,7 +729,7 @@ class ReaderState:
         with self._lock:
             if self.lifecycle is not LifecycleState.OPEN:
                 return REFUSED
-            ident = threading.get_ident()
+            ident = _get_ident()
             calls = self._stream_calls
             calls[ident] = calls.get(ident, 0) + 1
         return sys.exception()
@@ -875,15 +881,20 @@ class ReaderState:
         ``close()`` runs the teardown hook: the deferred stream closes, the pass
         wind-down, then teardown."""
         with self._lock:
-            ident = threading.get_ident()
+            ident = _get_ident()
             calls = self._stream_calls
             depth = calls[ident] - 1
             if depth:
                 calls[ident] = depth
             else:
                 del calls[ident]
-            due = self._cleanup_due_locked()
-        self._drain_implicit_closes()
+            # Each test first inline: this runs on every read of a member stream.
+            due = (
+                self.lifecycle is LifecycleState.READER_CLOSED
+                and self._cleanup_due_locked()
+            )
+        if self._implicit_closes:
+            self._drain_implicit_closes()
         if due:
             self._run_hook(entry_exc)
 

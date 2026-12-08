@@ -2299,7 +2299,9 @@ class TarWalker:
         is trusted, an error included.
         """
         chain = _Chain(self._pos)
-        self.chain_records = self.global_records()
+        self.chain_records = GlobalRecords(
+            self._global, self._global_view, self._global_binary
+        )
         try:
             result = self._read_chain(budget, chain)
         except ArchiveyError:

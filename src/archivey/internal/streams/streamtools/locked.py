@@ -29,6 +29,8 @@ from archivey.internal.streams.streamtools.binaryio import (
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+_get_ident = threading.get_ident
+
 
 class HandleLock:
     """A reader's shared-handle lock: a non-reentrant lock that knows its holder.
@@ -47,7 +49,7 @@ class HandleLock:
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         acquired = self._lock.acquire(blocking, timeout)
         if acquired:
-            self._owner = threading.get_ident()
+            self._owner = _get_ident()
         return acquired
 
     def release(self) -> None:
@@ -68,17 +70,25 @@ class HandleLock:
             with contextlib.suppress(Exception):
                 close()
 
+    # ``with`` is the hot path (every read through the shared handle): its own
+    # copies of acquire() and release(), one call each instead of two.
     def __enter__(self) -> bool:
-        return self.acquire()
+        self._lock.acquire()
+        self._owner = _get_ident()
+        return True
 
     def __exit__(self, *_exc: object) -> None:
-        self.release()
+        if self._deferred:
+            self.release()
+            return
+        self._owner = None
+        self._lock.release()
 
     def locked(self) -> bool:
         return self._lock.locked()
 
     def held_by_current_thread(self) -> bool:
-        return self._owner == threading.get_ident()
+        return self._owner == _get_ident()
 
     def defer(self, close: Callable[[], None]) -> None:
         """Keep ``close`` for the release of the lock this thread holds."""

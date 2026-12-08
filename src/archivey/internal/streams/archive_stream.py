@@ -1788,10 +1788,12 @@ class ArchiveStreamImpl(ArchiveStream):
         # After reader.close() ``closed`` is True, so the base finalizer would skip
         # the close: the stream's own check (``_inner_closed``) decides instead, as
         # the cycle collector may have hidden the stream from the reader's shutdown.
+        if self._inner_closed():
+            # Nothing for the base finalizer to do either: it closes an open stream.
+            return
         self._finalizing = True
         try:
-            if not self._inner_closed():
-                self.close()
+            self.close()
         finally:
             super().__del__()
 
@@ -1868,7 +1870,9 @@ class ArchiveStreamImpl(ArchiveStream):
             # Never-opened lazy handle: skip verify (solid unread members must not
             # probe / force positioning).
         finally:
-            super().close()
+            # The io base's close itself: ArchiveStream.close only documents it, and
+            # its public boundary is for the caller's call, which came in above.
+            io.RawIOBase.close(self)
             # A closed stream raises the closed-file error before it looks at the
             # errors it kept. Their tracebacks refer to this stream, so keeping them
             # would leave the stream for the cycle collector.
