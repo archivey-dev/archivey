@@ -260,12 +260,15 @@ def _reported_error(payload: bytes) -> Exception:
 def _reap(
     proc: subprocess.Popen[bytes], stderr: IO[bytes], *, kill: bool = False
 ) -> None:
-    """End the child and wait for it, then close its stderr file. Never raises."""
-    reap(proc, kill=kill)
+    """End the child and wait for it, then close its stderr file. Raises only an
+    interrupt, and closes the file then too."""
     try:
-        stderr.close()
-    except OSError:
-        pass
+        reap(proc, kill=kill)
+    finally:
+        try:
+            stderr.close()
+        except OSError:
+            pass
 
 
 def _reap_if_owned(pid: int, proc: subprocess.Popen[bytes], stderr: IO[bytes]) -> None:
@@ -389,7 +392,8 @@ class RapidgzipChildPool:
         return True
 
     def close(self) -> None:
-        """End every idle child; later ``give`` calls are refused. Never raises."""
+        """End every idle child; later ``give`` calls are refused. Raises only an
+        interrupt (from ``_reap``)."""
         # Before the lock: a forked process may have inherited it held.
         if not self._owned():
             return
@@ -1357,12 +1361,16 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         if self.closed:
             return
         try:
-            released = self._release_to_pool()
-        except BaseException:
-            self._stop(kill=True)
-            raise
-        if not released:
-            self._stop()
-        self._source = None
-        self._drop_buffer()
-        super().close()
+            try:
+                released = self._release_to_pool()
+            except BaseException:
+                self._stop(kill=True)
+                raise
+            if not released:
+                self._stop()
+        finally:
+            self._source = None
+            try:
+                super().close()
+            finally:
+                self._drop_buffer()

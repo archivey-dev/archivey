@@ -1445,41 +1445,47 @@ class ArchiveSource(ReadOnlyIOStream):
         if self.closed:
             return
         callbacks, self._close_callbacks = self._close_callbacks, ()
-        for callback in callbacks:
-            callback()
         try:
-            buffer = self._buffer
-            self._buffer = None
-            if buffer is not None:
-                # A ``_NonClosingBufferedReader``: it detaches, so the caller's raw
-                # stays open. Before the owned stream closes, as detaching a buffer
-                # whose raw is closed raises.
-                buffer.close()
+            # Inside the try: a callback that raises (it must not) still leaves the
+            # source closed, with its readers dropped.
+            for callback in callbacks:
+                callback()
         finally:
             try:
-                try:
-                    owned = self._owned
-                    self._owned = None
-                    if owned is not None:
-                        owned.close()
-                finally:
-                    beneath = self._owned_beneath
-                    self._owned_beneath = None
-                    if beneath is not None:
-                        beneath.close()
+                buffer = self._buffer
+                self._buffer = None
+                if buffer is not None:
+                    # A ``_NonClosingBufferedReader``: it detaches, so the caller's raw
+                    # stays open. Before the owned stream closes, as detaching a buffer
+                    # whose raw is closed raises.
+                    buffer.close()
             finally:
-                if self._replay is not None:
-                    self._replay.clear()
-                # ``read``, ``readinto``, ``seek`` and ``tell`` check ``closed``
-                # first (about 50 ns a call), so a closed ``read(0)`` raises as any
-                # ``io`` stream does. Dropping the readers still refuses the paths without that
-                # check (``peek``, ``peek_arrived``): they reach ``_stream()``, which
-                # checks ``closed``. A borrowed caller stream would otherwise go on
-                # serving bytes to whatever still holds this source.
-                self._reader = None
-                self._gatherer = None
-                self._full_count = None
-                super().close()
+                try:
+                    try:
+                        owned = self._owned
+                        self._owned = None
+                        if owned is not None:
+                            owned.close()
+                    finally:
+                        beneath = self._owned_beneath
+                        self._owned_beneath = None
+                        if beneath is not None:
+                            beneath.close()
+                finally:
+                    # ``read``, ``readinto``, ``seek`` and ``tell`` check ``closed``
+                    # first (about 50 ns a call), so a closed ``read(0)`` raises as any
+                    # ``io`` stream does. Dropping the readers still refuses the paths without that
+                    # check (``peek``, ``peek_arrived``): they reach ``_stream()``, which
+                    # checks ``closed``. A borrowed caller stream would otherwise go on
+                    # serving bytes to whatever still holds this source.
+                    self._reader = None
+                    self._gatherer = None
+                    self._full_count = None
+                    try:
+                        super().close()
+                    finally:
+                        if self._replay is not None:
+                            self._replay.clear()
 
     @override
     def __repr__(self) -> str:

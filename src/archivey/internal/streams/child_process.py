@@ -102,16 +102,29 @@ def spawn(
 
 
 def wait_or_kill(proc: subprocess.Popen[bytes]) -> None:
-    """Wait for the child to exit; kill it after ``REAP_TIMEOUT`` seconds."""
+    """Wait for the child to exit; kill it after ``REAP_TIMEOUT`` seconds.
+
+    An interrupt during the wait kills the child before it propagates: the caller is
+    tearing the child down and will not wait for it again. ``subprocess`` reaps a
+    killed child it no longer holds.
+    """
     try:
         proc.wait(timeout=REAP_TIMEOUT)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+    except BaseException:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError:
+            pass
+        raise
 
 
 def reap(proc: subprocess.Popen[bytes], *, kill: bool = False) -> None:
-    """End a child that talks on its pipes, and wait for it. Never raises.
+    """End a child that talks on its pipes, and wait for it. Raises only an interrupt,
+    after killing the child (:func:`wait_or_kill`).
 
     ``kill`` kills it first; otherwise closing the pipes ends it.
     """
