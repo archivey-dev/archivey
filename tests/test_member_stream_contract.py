@@ -22,6 +22,7 @@ import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -29,7 +30,7 @@ from archivey import ArchiveStream, ArchiveyConfig, ArchiveyUsageError, open_arc
 from archivey.config import AcceleratorMode
 from archivey.core import list_known_formats
 from archivey.cost import StreamCapability
-from archivey.exceptions import StreamNotSeekableError, TruncatedError
+from archivey.exceptions import CorruptionError, StreamNotSeekableError, TruncatedError
 from archivey.types import (
     ArchiveFormat,
     CompressionAlgorithm,
@@ -359,6 +360,48 @@ def test_a_seek_to_the_reported_position_after_a_verdict_is_no_rewind() -> None:
             stream.seek(0)
         assert info.value.diagnostic.context.from_offset == got
         stream.close()
+
+
+def test_tell_after_a_verdict_follows_a_seek_that_moved_and_raised() -> None:
+    """A seek that moves the inner and then raises a source error (not a verdict)
+    leaves the caller where the inner stopped. A later verdict keeps ``tell()`` there
+    plus the bytes read since, not where the last successful seek put it (cold review
+    A1 on the tell() fix: it jumped back to 110)."""
+    from archivey import open_stream
+
+    payload = os.urandom(1 << 21)
+    blob = bytearray(gzip.compress(payload, compresslevel=1))
+    blob[-8] ^= 0x01  # the CRC-32 in the gzip trailer
+
+    class Flaky(io.BytesIO):
+        fail_at: int | None = None
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.fail_at is not None and self.tell() >= self.fail_at:
+                self.fail_at = None
+                raise OSError("transient")
+            return super().read(n)
+
+        def readinto(self, b: Any, /) -> int:
+            data = self.read(len(b))
+            b[: len(data)] = data
+            return len(data)
+
+    source = Flaky(bytes(blob))
+    stream = open_stream(source, format="gz", seekable=True)
+    assert len(stream.read(100)) == 100
+    source.fail_at = len(blob) // 2
+    with pytest.raises(OSError, match="transient"):
+        stream.seek(0, io.SEEK_END)
+    moved_to = stream.tell()
+    assert moved_to > 100
+    assert stream.read(10) == payload[moved_to : moved_to + 10]
+    assert stream.tell() == moved_to + 10
+    with pytest.raises(CorruptionError):
+        stream.read()
+    assert stream.tell() == moved_to + 10
+    assert stream.seek(0, io.SEEK_CUR) == moved_to + 10
+    stream.close()
 
 
 def test_a_cut_tar_gz_member_keeps_raising_after_a_seek_back(tmp_path: Path) -> None:
