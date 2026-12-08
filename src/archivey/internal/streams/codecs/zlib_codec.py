@@ -232,6 +232,7 @@ class _ZlibAdlerCheckStream(DelegatingStream):
 
     @override
     def read(self, size: int = -1, /) -> bytes:
+        self._checkClosed()
         if size == 0:
             return b""
         start = self._pos
@@ -259,6 +260,7 @@ class _ZlibAdlerCheckStream(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         if whence == io.SEEK_CUR:
             # Absolute before any read-through moves the position it is relative to.
             offset, whence = self._pos + offset, io.SEEK_SET
@@ -272,6 +274,7 @@ class _ZlibAdlerCheckStream(DelegatingStream):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
         return self._pos
 
     def nearest_resume_offset(self, target: int) -> int | None:
@@ -500,6 +503,7 @@ class _DeflateEndCheckStream(DelegatingStream):
 
     @override
     def read(self, size: int = -1, /) -> bytes:
+        self._checkClosed()
         if size == 0:
             return b""
         data = self._inner.read(size)

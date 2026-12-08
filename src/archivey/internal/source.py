@@ -1021,6 +1021,7 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
+        self._checkClosed()
         if n is None or n < 0:
             return self._read_all()
         # The common case, inlined: a sized read of a source whose length is a fact —
@@ -1139,6 +1140,7 @@ class ArchiveSource(ReadOnlyIOStream):
     def readinto(self, b: WriteableBuffer, /) -> int:
         # The caller already allocated ``b``, so only the clamp matters here, not the
         # step. A replayed prefix or the gathering strategy goes through ``read``.
+        self._checkClosed()
         if self._replay or self._gatherer is not None or self._reader is None:
             return super().readinto(b)
         # A stop holds before any I/O, and at the end too, as in ``read`` (inlined,
@@ -1312,6 +1314,7 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         if not self._seekable:
             raise io.UnsupportedOperation("seek")
         pos = self._pos
@@ -1467,12 +1470,12 @@ class ArchiveSource(ReadOnlyIOStream):
             finally:
                 if self._replay is not None:
                     self._replay.clear()
-                # Dropping the readers is what refuses a read after close, at no cost
-                # to the read path: every read that would touch the stream then reaches
-                # ``_stream()``, which checks ``closed`` (``read(0)`` and an empty
-                # ``readinto`` return first, as nothing is read). A borrowed caller
-                # stream would otherwise go on serving bytes to whatever still holds
-                # this source.
+                # ``read``, ``readinto``, ``seek`` and ``tell`` check ``closed``
+                # first (about 50 ns a call), so a closed ``read(0)`` raises as any
+                # ``io`` stream does. Dropping the readers still refuses the paths without that
+                # check (``peek``, ``peek_arrived``): they reach ``_stream()``, which
+                # checks ``closed``. A borrowed caller stream would otherwise go on
+                # serving bytes to whatever still holds this source.
                 self._reader = None
                 self._gatherer = None
                 self._full_count = None

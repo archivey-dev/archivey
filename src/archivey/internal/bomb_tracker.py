@@ -629,6 +629,25 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
         self._key = key
         self._nest = nest
 
+    # ``_RatioCheck`` is not a stream and knows nothing of ``closed``: the stream
+    # refuses a closed call here, before the checks run. The ty ignore: ty reports
+    # this ``read`` as an invalid override of a writable attribute; both bases define
+    # ``read`` as a method with this signature, and pyright and Pyrefly accept it.
+    @override
+    def read(self, n: int = -1, /) -> bytes:  # ty: ignore[invalid-mutable-override]
+        self._checkClosed()
+        return super().read(n)
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
+        return super().seek(offset, whence)
+
+    @override
+    def tell(self, /) -> int:
+        self._checkClosed()
+        return super().tell()
+
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
 
