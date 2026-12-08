@@ -33,6 +33,7 @@ from typing import (
 )
 
 from archivey.internal.overrides import override
+from archivey.internal.streams.callers_source import from_source_callback
 
 # The ``streamtools`` subpackage is deliberately free of any archivey dependency — pure
 # stdlib binary-stream plumbing — so it could one day be lifted out as a standalone library.
@@ -229,7 +230,11 @@ def try_readinto(stream: object, b: WriteableBuffer) -> int | None:
         return None
     try:
         n = readinto(b)
-    except (NotImplementedError, io.UnsupportedOperation):
+    except (NotImplementedError, io.UnsupportedOperation) as exc:
+        if from_source_callback(exc):
+            # A caller's stop of a refusal type, let pass by its object: not a
+            # missing method, and no fallback read after it.
+            raise
         # See docstring: raise-before-write is a contract, not something this
         # except can verify.
         return None
@@ -275,7 +280,9 @@ def read_arrived(stream: ReadableStream, n: int) -> bytes:
     if isinstance(stream, io.BufferedIOBase):
         try:
             data = stream.read1(n)
-        except io.UnsupportedOperation:
+        except io.UnsupportedOperation as exc:
+            if from_source_callback(exc):
+                raise  # a caller's stop, as in try_readinto
             data = read_blocking(stream, n)
         else:
             if not data:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import gzip
 import io
+import random
 import tarfile
 import zipfile
 from collections.abc import Callable
@@ -25,6 +26,8 @@ from archivey import (
     ArchiveyError,
     CorruptionError,
     DiagnosticCode,
+    ResourceLimitError,
+    UnsupportedFeatureError,
     detect_format,
     open_archive,
     open_stream,
@@ -660,3 +663,156 @@ def test_the_source_carries_again_a_stop_its_caller_object_lets_pass(
     with pytest.raises(_CallerStop) as raised:
         call(source)
     assert raised.value is plain
+
+
+class _OneShotStop(io.BufferedIOBase):
+    """A caller's buffered source object that lets one marked stop pass from the
+    named method, then serves ``data``. Records each call, so a fallback read after
+    the stop shows."""
+
+    def __init__(self, stop: Exception, method: str, data: bytes = b"") -> None:
+        self.stop: Exception | None = stop
+        self.method = method
+        self.calls: list[str] = []
+        self._data = io.BytesIO(data)
+
+    def _maybe_stop(self, name: str) -> None:
+        self.calls.append(name)
+        if name == self.method and self.stop is not None:
+            stop, self.stop = self.stop, None
+            raise stop
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return False
+
+    @override
+    def read(self, size: int | None = -1) -> bytes:
+        self._maybe_stop("read")
+        return self._data.read(size)
+
+    @override
+    def read1(self, size: int = -1) -> bytes:
+        self._maybe_stop("read1")
+        return self._data.read1(size)
+
+    @override
+    def readinto(self, b: Any) -> int:
+        self._maybe_stop("readinto")
+        return self._data.readinto(b)
+
+
+@pytest.mark.parametrize(
+    ("error", "method", "call"),
+    [
+        pytest.param(
+            NotImplementedError,
+            "readinto",
+            lambda s: s.readinto(bytearray(10)),
+            id="readinto-NotImplementedError",
+        ),
+        pytest.param(
+            io.UnsupportedOperation,
+            "readinto",
+            lambda s: s.readinto(bytearray(10)),
+            id="readinto-UnsupportedOperation",
+        ),
+        pytest.param(
+            io.UnsupportedOperation,
+            "read1",
+            lambda s: s.read_arrived(10),
+            id="read_arrived-UnsupportedOperation",
+        ),
+        pytest.param(
+            io.UnsupportedOperation,
+            "read1",
+            lambda s: s.peek_arrived(10),
+            id="peek_arrived-UnsupportedOperation",
+        ),
+    ],
+)
+def test_a_stop_of_a_refusal_type_is_not_taken_for_a_missing_method(
+    error: type[Exception], method: str, call: Callable[[Any], Any]
+) -> None:
+    """A marked stop whose type also means "no such method" (``NotImplementedError``
+    from ``readinto``, ``io.UnsupportedOperation`` from ``readinto`` or ``read1``)
+    reaches the caller as a stop, with no fallback read of the caller's object."""
+    from archivey.internal.source import ArchiveSource
+    from archivey.internal.streams.callers_source import mark_diagnostic_delivery
+
+    stop = error("caller stop")
+    mark_diagnostic_delivery(stop)
+    caller = _OneShotStop(stop, method, data=b"0123456789")
+    source = ArchiveSource.for_stream(cast("BinaryIO", caller))
+    with pytest.raises(CallerStop) as caught:
+        call(source)
+    assert caught.value.error is stop
+    assert caller.calls == [method]
+
+
+class _StopOnSecondRead(io.RawIOBase):
+    """A caller's seekable source object over ``data`` that lets a marked stop pass
+    on its second read."""
+
+    def __init__(self, data: bytes, stop: Exception) -> None:
+        self._data = io.BytesIO(data)
+        self.stop = stop
+        self.reads = 0
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._data.seek(offset, whence)
+
+    @override
+    def tell(self) -> int:
+        return self._data.tell()
+
+    @override
+    def readinto(self, b: Any) -> int:
+        self.reads += 1
+        if self.reads == 2:
+            raise self.stop
+        return self._data.readinto(b)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ResourceLimitError, UnsupportedFeatureError, MemoryError],
+    ids=lambda e: e.__name__,
+)
+def test_detect_format_raises_a_stop_its_probes_would_take_for_cant_tell(
+    error: type[Exception],
+) -> None:
+    """``detect_format`` of a caller's stream raises a marked stop out of the
+    inner-container probe's read as itself, not as the probe's "can't tell" (the
+    answer GZ). The stream is not wrapped in an ``ArchiveSource`` there, so the
+    probe's own arms must carry it."""
+    from archivey.internal.streams.callers_source import mark_diagnostic_delivery
+
+    # Incompressible, so the gzip outgrows detection's first read and the probe
+    # reads the stream again.
+    payload = random.Random(0).randbytes(300_000)
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as tf:
+        info = tarfile.TarInfo("a.bin")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    stop = error("caller stop")
+    mark_diagnostic_delivery(stop)
+    with pytest.raises(error) as caught:
+        detect_format(
+            cast("BinaryIO", _StopOnSecondRead(gzip.compress(tar.getvalue()), stop))
+        )
+    assert caught.value is stop

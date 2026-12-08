@@ -121,7 +121,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     require_source,
 )
-from archivey.internal.caller_stop import public_boundary
+from archivey.internal.caller_stop import public_boundary, raise_recarried
 from archivey.internal.config_copy import config_with_callbacks
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
 from archivey.internal.detection_workspace import (
@@ -167,7 +167,6 @@ from archivey.internal.sfx import (
     pe_layout,
 )
 from archivey.internal.source import ArchiveSource
-from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.brotli_framing import (
     BrotliBlock,
     parse_metablock,
@@ -784,6 +783,7 @@ def _decode_inner_head(
         ) as stream:
             head = stream.read(INNER_CONTAINER_PROBE_BYTES)
     except ResourceLimitError as exc:
+        raise_recarried(exc)  # a caller's stop its stream object let pass
         # The decoder is over the caller's ``max_decoder_memory`` (or a probe ceiling),
         # or its child could not run: "can't tell". Reported, since the open that
         # follows reads the source as the bare compressed stream, and a caller who
@@ -797,17 +797,18 @@ def _decode_inner_head(
             "as the bare compressed stream; pass format= to name the container)",
             exc,
         )
-    except (UnsupportedFeatureError, MemoryError):
+    except (UnsupportedFeatureError, MemoryError) as exc:
+        raise_recarried(exc)
         # The decoder could not be built within the probe's reservation: a zstd window
         # over the probe's limit, an xz filter chain it cannot decode raw, or an
         # allocation refused. "Can't tell", and the receipt says so.
         unavailable = True
     except (ArchiveyError, OSError, ValueError) as exc:
-        if from_source_callback(exc):
-            raise  # the caller's ``on_source_read`` stopped the read
+        raise_recarried(exc)  # the caller's ``on_source_read`` stopped the read
         # Not decodable as this codec, or truncated before a full block: no inner
         # container.
-    except Exception:
+    except Exception as exc:
+        raise_recarried(exc)
         # A plugin decoder that raises what its translate_exception does not map is no
         # inner container, as a plugin probe that raises is no match
         # (``format_adapter.prefix_probe``): one plugin must not change how input
@@ -1014,6 +1015,7 @@ def _probe_completes(
             decoder_limits=workspace.decoder_limits,
         )
     except ResourceLimitError as exc:
+        raise_recarried(exc)  # a caller's stop its stream object let pass
         # The whole-source decode reads up to 64 KiB, so a probe's clamped LZMA
         # dictionary is larger here than for the window, and a cap between the two
         # refuses only this decode. The hit stands on the window alone, as when the
@@ -2508,6 +2510,7 @@ def _content_probes(
                 decoder_limits=workspace.decoder_limits,
             )
         except ResourceLimitError as exc:
+            raise_recarried(exc)  # a caller's stop its stream object let pass
             # Its decoder is over the caller's ``max_decoder_memory``, or its child
             # could not run: "can't tell", not "not this format". The next probe
             # still runs.
