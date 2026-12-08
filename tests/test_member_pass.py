@@ -173,3 +173,42 @@ def test_a_pass_closes_the_streams_it_hands_out_without_a_counted_stream_call(
             streams.append(stream)
         assert all(s.closed for s in streams)
     assert counted == []
+
+
+def test_a_pass_refuses_to_move_on_from_inside_a_read_of_its_stream(
+    tmp_path: pytest.TempPathFactory,
+) -> None:
+    """A callback inside a read of the pass's current stream that advances the pass
+    is refused with ``ArchiveyUsageError`` before the walk moves on: moving on
+    closes that stream, whose read is still running under the callback."""
+    import tarfile
+
+    path = f"{tmp_path}/three.tar"
+    data = bytes(range(256)) * 1024  # 256 KiB: several source reads per member
+    with tarfile.open(path, "w") as tf:
+        for name in "abc":
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    state: dict[str, object] = {}
+    refused: list[BaseException] = []
+
+    def on_read(_progress: object) -> None:
+        members = state.pop("members", None)
+        if members is None:
+            return
+        try:
+            next(members)  # type: ignore[call-overload]
+        except ArchiveyUsageError as exc:
+            refused.append(exc)
+
+    with open_archive(path, on_source_read=on_read, source_read_step=0) as reader:
+        members = reader.stream_members()
+        member, stream = next(members)
+        assert member.name == "a" and stream is not None
+        state["members"] = members
+        with pytest.raises((ArchiveyUsageError, ValueError)):
+            while stream.read(16384):
+                pass
+    assert len(refused) == 1
+    assert "callback" in str(refused[0])

@@ -548,12 +548,23 @@ class ReaderState:
     def resume(self, token: OperationToken, op: str) -> None:
         """A pass is running again after its yield, and the reader must still be open:
         ``set_suspended(token, False)`` and ``require_open(op)`` under one lock, since
-        a pass runs this once per member."""
+        a pass runs this once per member.
+
+        A pass that moves on from a callback inside a read of a stream of this
+        reader on this thread (an ``on_source_read`` calling ``next()`` on it) raises
+        ``ArchiveyUsageError`` before the walk moves: moving on closes the stream it
+        handed out, as its owner, under that read."""
         with self._lock:
             token.suspended = False
             if self.lifecycle is not LifecycleState.OPEN:
                 self._require_admissible_locked(
                     _call_name(token) if token.parent else op
+                )
+            if self._stream_calls and _get_ident() in self._stream_calls:
+                raise ArchiveyUsageError(
+                    "A member pass cannot move on from a callback that runs inside a "
+                    "read of a member stream of the same reader: moving on closes the "
+                    "stream that read uses. To stop the pass, close the reader."
                 )
 
     def set_pass_closer(
