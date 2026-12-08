@@ -15,6 +15,15 @@ line. How to write the entry: see
 
 ### Added
 
+- archivey reads macOS disk images (`.dmg`, UDIF): HFS+ and APFS volumes, with a GPT, an
+  Apple partition map or none, runs compressed with zlib, bzip2, xz, LZFSE, LZVN or ADC,
+  and images encrypted with a password. `verify_all()` checks each partition's CRC-32.
+  0.5 recognised a `.dmg` and refused it. `CompressionAlgorithm` has `LZFSE`, `LZVN` and
+  `ADC` for the runs.
+- `archivey --version -v` shows which formats the install can read, and which packages
+  would make one faster; `FormatAvailability.faster_with` lists those packages.
+- The CLI shows how far it has read the archive's file, and for a URL how many requests
+  it made, while `list`, `info`, `test`, `extract` and `cat` work.
 - A plugin codec whose stream is a run of blocks can let a seek start at a block, not at
   the stream's start: `CodecHandler.restart_points`, `RestartableDecompressor` with its
   `block_starts()`, `BlockStart` and `CodecCall.restart`, in `archivey.formats`.
@@ -66,6 +75,20 @@ line. How to write the entry: see
 
 ### Changed
 
+- **Breaking:** `open_archive` reads a source that can't seek (a pipe, a socket, an HTTP
+  response, a `stream_members()` stream) only with the new `pipe=True`, which also reads
+  a seekable source the way a pipe is read, so a call gives the same result on both.
+  `streaming=True` alone now raises `StreamNotSeekableError` for such a source: open a
+  new source with `pipe=True`. The CLI opens a piped stdin this way by itself.
+- **Breaking:** `ArchiveyConfig.recover_partial_data` takes a `PartialDataRecovery`:
+  `True` is now `BEFORE_DAMAGE` and `False` is `OFF`.
+- ISO images are read by archivey's own ISO 9660, Joliet and Rock Ridge parser, and
+  pycdlib is no longer installed or used.
+- A damaged member header no longer ends the listing of a RAR or TAR archive, or of a
+  ZIP read from a pipe: when the header's sizes lead to an intact header, archivey goes
+  on from there, as `unrar` does, and lists the damaged member. Reading that member
+  reports the new `MEMBER_HEADER_DAMAGED`, which `DiagnosticPolicy.STRICT` refuses. The
+  pass still ends in `CorruptionError`, naming each damaged header it went past.
 - A ZIP file whose central directory lists its entries out of file order now lists
   its members in the order of their data in the file, as a read from a pipe does, in
   `members()`, `members_report()` and `stream_members()`; member ids follow that order.
@@ -204,11 +227,34 @@ line. How to write the entry: see
   `ArchiveyFileSystem` (also as a chained URL's option). A reader opened with `parent=`
   reports to its parent's callback unless its call passes another, also when it has a
   `config=` of its own. 0.7.0 removes the field.
+- `OptionalLibrary.PYCDLIB` in a `FormatPolicy` has no effect and warns, since reading ISO
+  needs no optional package. 0.7.0 removes it.
 
 ### Removed
 
 - **Breaking:** `ArchiveyConfig.rar_allow_glob_member_concatenation`, deprecated with no
   effect in 0.4.0. Passing it raises `TypeError`; drop the argument.
+
+### Security
+
+- Extracting into the current directory (`"."` or `"./"`), a member whose path went
+  through a one-character symlink that the same extraction created was written through
+  it, where any other destination refused it. It is refused there too.
+- On Windows, where `a.` and `a` name the same file, a symlink whose target went through
+  `a.` was not checked again when a later member made `a` a symlink, so it could lead
+  out of the destination. It is checked again now.
+
+### Fixed
+
+- Many other bugs, most found by sweeps of the ZIP, extraction, stream and CLI code:
+  among them a ZIP member whose two headers disagree on encryption, read from a file,
+  now fails as it does from a pipe, an empty ZIP member read from a pipe has its
+  checksum checked, and a dry run under `overwrite="rename"` predicts the numbered name
+  the real run picks.
+
+### Performance
+
+PENDING: filled in from the benchmark comparison against 0.5.1.
 
 ## [0.5.1] - 2026-11-20
 
