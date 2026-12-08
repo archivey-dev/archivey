@@ -37,7 +37,6 @@ from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
     ResourceLimitError,
-    ResourceUnavailableError,
     TruncatedError,
     UnsupportedFeatureError,
 )
@@ -54,6 +53,13 @@ from archivey.internal.backends.zip.aes import (
     open_winzip_aes_member,
     parse_winzip_aes_extra,
 )
+from archivey.internal.backends.zip.local_headers import (
+    _bound_offset,
+    _DataBounds,
+    _local_crc_stands_in,
+    _local_header_confirms,
+    _shifted_bound,
+)
 from archivey.internal.backends.zip.local_walk import (
     _CODEC_RETAIN,
     DataDescriptor,
@@ -62,6 +68,12 @@ from archivey.internal.backends.zip.local_walk import (
     LocalHeaderWalk,
     MemberData,
     descriptor_by_crc,
+)
+from archivey.internal.backends.zip.methods import (
+    _WINZIP_AES_METHOD,
+    _ZIP_MASK_COMPRESSED_PATCHED_DATA,
+    _ZIP_MASK_LZMA_EOS_MARKER,
+    _ZIP_MASK_USE_DATA_DESCRIPTOR,
 )
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
@@ -72,29 +84,24 @@ from archivey.internal.backends.zip.parser import (
     EndRecord,
     written_by_archive_utility,
 )
-from archivey.internal.backends.zip.reader import (
+from archivey.internal.backends.zip.passwords import (
     _STRONG_ENCRYPTION_MSG,
     _UNCONFIRMED_PASSWORD_FAILURE,
-    _WINZIP_AES_METHOD,
     _ZIP_KEYED_SETTINGS_METHODS,
-    _ZIP_MASK_COMPRESSED_PATCHED_DATA,
-    _ZIP_MASK_LZMA_EOS_MARKER,
-    _ZIP_MASK_USE_DATA_DESCRIPTOR,
-    _ZIP_REJECTING_METHODS,
-    ZipReader,
-    _bound_offset,
     _CandidateFailures,
-    _DataBounds,
     _is_candidate_integrity_failure,
     _is_encrypted_entry,
-    _local_crc_stands_in,
-    _local_header_confirms,
-    _max_members_error,
-    _shifted_bound,
+    _judge_by_plan,
+    _password_confirm_plans,
+    _try_candidate,
     _unconfirmed_resource_limit,
     _zipcrypto_check_byte,
-    _ZipLocator,
     encryption_differences,
+)
+from archivey.internal.backends.zip.reader import (
+    ZipReader,
+    _max_members_error,
+    _ZipLocator,
 )
 from archivey.internal.backends.zip.zipcrypto import (
     ZIPCRYPTO_HEADER_LEN,
@@ -118,11 +125,8 @@ from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_MAX_INPUT_BYTES,
     PASSWORD_CONFIRM_MIN_VERIFIED_BYTES,
     PASSWORD_CONFIRM_PREFIX_BYTES,
-    PasswordConfirmPlan,
     PasswordConfirmVerdict,
     attempt_with_confirm,
-    plan_password_confirm,
-    run_password_confirm_plan,
 )
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
@@ -1006,62 +1010,36 @@ class _PassData:
 
         aes = loc.aes
         keyed = aes is None and self._method() in _ZIP_KEYED_SETTINGS_METHODS
-        # A wrong key raises its EncryptionError from the stage, before anything
-        # below can mistake a damaged header for garbage.
+        deferred = self._deferred()
+        # A wrong key raises its EncryptionError from the stage, before the trial can
+        # mistake a damaged header for garbage.
         body = self._stage(loc, view, password, probe=True, ends_with_data=whole)
-        probe: BinaryIO | None = None
-        decoded: BinaryIO | None = None
-        ended_early: TruncatedError | None = None
+
+        def judge(decoded: BinaryIO) -> PasswordConfirmVerdict:
+            if deferred:
+                return self._judge_deferred(decoded, body, view, spool, whole, ran_out)
+            return self._judge_sized(decoded, aes, ran_out)
+
         try:
-            try:
-                probe = self._decode(loc, body, keyed=keyed, note_limit=False)
-            except ResourceUnavailableError:
-                # A shortage, not what the decrypted settings asked for: it must not
-                # become a candidate failure below.
-                raise
-            except ResourceLimitError as exc:
-                if not keyed:
-                    raise
-                raise failures.limit_failed(exc) from exc
-            # A trial decode counts and draws like the caller's stream, as the file
-            # read's does: the measurement counter, the nest's and the listing's
-            # decoded caps.
-            decoded = self._reader._track_decompressed(probe)
-            if self._deferred():
-                verdict = self._judge_deferred(
-                    decoded, body, view, spool, whole, ran_out
-                )
-            else:
-                verdict = self._judge_sized(decoded, aes, ran_out)
-                if verdict is PasswordConfirmVerdict.REJECTED and aes is not None:
-                    # As the file read says it: a WinZip AES member's data ending
-                    # before its declared size is the damage the one-password path
-                    # reports as TruncatedError.
-                    got = probe.tell()
-                    size = self.entry.header.file_size
-                    if got < size and not decoded.read(1):
-                        ended_early = TruncatedError(
-                            f"Decompressed content ended after {got} of {size} "
-                            "expected bytes."
-                        )
-        except EncryptionError:
-            raise
-        except ArchiveyError as exc:
-            if ran_out():
-                return PasswordConfirmVerdict.INCONCLUSIVE
-            # As the member's own read judges it: a stream cut inside the data is
-            # damage, whichever key read it.
-            if not _is_candidate_integrity_failure(
-                exc, payload_complete=lambda: not self._cut_short
-            ):
-                raise
-            raise failures.failed(exc) from exc
+            verdict = _try_candidate(
+                body,
+                decode=lambda stage: self._decode(
+                    loc, stage, keyed=keyed, note_limit=False
+                ),
+                track=self._reader._track_decompressed,
+                judge=judge,
+                failures=failures,
+                keyed_settings=keyed,
+                is_aes=aes is not None,
+                # A bit-3 member's local header declares no size to hold it to.
+                size=None if deferred else self.entry.header.file_size,
+                # As the member's own read judges it: a stream cut inside the data
+                # is damage, whichever key read it.
+                payload_complete=lambda: not self._cut_short,
+                ran_out=ran_out,
+            )
         finally:
-            # The trial's decoder, then the stage it borrows.
-            if decoded is not None:
-                decoded.close()
-            if probe is not None:
-                probe.close()
+            # The stage the trial's decoder borrowed.
             body.close()
         if (
             verdict is PasswordConfirmVerdict.CONFIRMED
@@ -1069,8 +1047,6 @@ class _PassData:
             and (proven_len := body.proven_length()) is not None
         ):
             proven[password] = proven_len
-        if verdict is PasswordConfirmVerdict.REJECTED:
-            raise failures.failed(ended_early)
         return verdict
 
     def _judge_sized(
@@ -1079,9 +1055,10 @@ class _PassData:
         aes: WinZipAesInfo | None,
         ran_out: Callable[[], bool],
     ) -> PasswordConfirmVerdict:
-        """The file read's plan for a member whose local header states its size and
-        CRC: the CRC when it is within the budget, else the codec's rejection; under
-        WinZip AES the code at the end when the plan would walk there anyway."""
+        """The file read's plan (:func:`_password_confirm_plans`) for a member whose
+        local header states its size and CRC: the CRC when it is within the budget,
+        else the codec's rejection; under WinZip AES the code at the end when the plan
+        would walk there anyway."""
         header = self.entry.header
         size = header.file_size
         if aes is None and self._method() == 0:
@@ -1093,27 +1070,10 @@ class _PassData:
         anchor = (
             header.crc if self._crc_is_digest(header.crc, header.file_size) else None
         )
-        rejects = self._method() in _ZIP_REJECTING_METHODS
-        plan = plan_password_confirm(
-            [(size, anchor)],
-            None,
-            budget=PASSWORD_CONFIRM_PREFIX_BYTES,
-            codec_rejects=rejects,
+        plan, to_hmac, _full = _password_confirm_plans(
+            size, method=self._method(), crc_anchor=anchor, is_aes=aes is not None
         )
-        to_hmac = (
-            aes is not None
-            and not plan.confirms
-            and (size <= PASSWORD_CONFIRM_PREFIX_BYTES or not rejects)
-        )
-        if to_hmac:
-            plan = PasswordConfirmPlan(
-                ((size, anchor),), None, confirms=True, bounded=False
-            )
-        verdict = run_password_confirm_plan(decoded, plan, input_exhausted=ran_out)
-        if to_hmac and verdict is PasswordConfirmVerdict.CONFIRMED and decoded.read(1):
-            # The read that finds the end is the one that checks the code.
-            return PasswordConfirmVerdict.REJECTED
-        return verdict
+        return _judge_by_plan(decoded, plan, to_hmac=to_hmac, input_exhausted=ran_out)
 
     def _judge_deferred(
         self,
@@ -1927,6 +1887,7 @@ class _CutShortWatch(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         try:
             chunk = self._data.read(n)
         except TruncatedError:
@@ -2420,8 +2381,12 @@ class ZipForwardReader(ZipReader):
         self._failed_at_end = [(member, error) for _, member, error in failed]
         self._keep_link_data_only(updates)
         self._report_unlisted(unlisted)
-        # The names are the directory's now, and the unlisted members are gone.
-        self._emit_name_duplicates(order)
+        # The names are the directory's now, and the unlisted members are gone. The
+        # duplicates pair in listing order, as from a file: the directory decides
+        # only which copy is current.
+        self._emit_name_duplicates(
+            sorted(order, key=lambda member: member._member_id or 0)
+        )
         for finding in () if damage is not None else walk.findings:
             self._emit_walk_finding(finding)
         # Scanned from the end of the end record and its declared comment, which

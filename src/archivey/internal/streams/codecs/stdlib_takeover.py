@@ -269,6 +269,7 @@ class _StdlibOnAcceleratorError(DelegatingStream):
 
     @override
     def read(self, size: int = -1, /) -> bytes:
+        self._checkClosed()
         with self._typed_after_switch():
             try:
                 data = self._restarting(lambda: self._inner.read(size))
@@ -325,6 +326,7 @@ class _StdlibOnAcceleratorError(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         inner_seek = functools.partial(super().seek, offset, whence)
         with self._typed_after_switch():
             try:

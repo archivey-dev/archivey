@@ -64,6 +64,7 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     TruncatedError,
     UnsupportedFeatureError,
+    _set_message,
     _UsageTypeError,
     _UsageValueError,
 )
@@ -87,6 +88,7 @@ from archivey.internal.backends.zip.detect import (
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
 )
+from archivey.internal.caller_stop import public_boundary
 from archivey.internal.config import stream_config_from_archivey
 from archivey.internal.config_copy import config_with_callbacks, copy_config_quietly
 from archivey.internal.detection import (
@@ -103,6 +105,7 @@ from archivey.internal.format_args import (
     outer_stream_format,
 )
 from archivey.internal.format_provenance import FormatProvenance, stamp_error_context
+from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.nesting import joining
 from archivey.internal.open_site import OpenSite, capture_open_site
 from archivey.internal.password import _PasswordCandidates
@@ -146,7 +149,7 @@ from archivey.internal.volumes import (
     resolve_source,
 )
 from archivey.reader import ArchiveReader, ArchiveStream, ForwardArchiveReader
-from archivey.terminal import display_path, escape_control_chars
+from archivey.terminal import display_path
 from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
@@ -265,11 +268,13 @@ def _name_makeself(
     ``format=TAR_GZ`` fails at byte 0 and does not look for them: the same file must
     not list one way when its format is named and another when detected. The error
     names the format that reads it instead. Only a source that can seek is looked
-    at again; a stream's first bytes are gone.
+    at again; a stream's first bytes are gone. The caller's own exception, raised
+    out of a diagnostic's delivery or a read callback, is left as raised.
     """
     if (
         format.container is ContainerFormat.MAKESELF
         or not isinstance(exc, CorruptionError)
+        or from_source_callback(exc)
         or not archive_source.seekable()
     ):
         return
@@ -287,10 +292,7 @@ def _name_makeself(
         "with format=ArchiveFormat.MAKESELF, or with no format=, to read the TARs "
         "after its shell header"
     )
-    escaped = escape_control_chars(message)
-    exc.raw_message = message
-    exc.message = escaped
-    exc.args = (escaped,)
+    _set_message(exc, message)
 
 
 def _format_provenance(
@@ -480,6 +482,7 @@ def open_archive(
 ) -> ForwardArchiveReader: ...
 
 
+@public_boundary
 def open_archive(
     source: OpenSourceInput,
     *,
@@ -648,7 +651,7 @@ def open_archive(
             "config=ArchiveyConfig(fallback_encoding=...), which nested opens inherit. "
             "archivey 0.7.0 removes it.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=caller_stacklevel(),
         )
 
     if (streaming or pipe) and concurrent_operations:
@@ -794,9 +797,9 @@ def _source_reads(
 
 def _start_may_be_lost(detected: FormatInfo | None) -> bool:
     """Whether the archive's start may be lost, for salvage mode's lost start
-    (decision 9 of ``openspec/changes/salvage-mode/design.md``): the format came
-    from ``format=`` (``detected`` is ``None``) or from the source name's extension,
-    not from the archive's own bytes.
+    (decision 9 of ``openspec/changes/archive/2026-12-06-salvage-mode/design.md``): the
+    format came from ``format=`` (``detected`` is ``None``) or from the source name's
+    extension, not from the archive's own bytes.
 
     Detection already falls back to the extension when no signature matches, and
     ``format=`` skips it, so either one picks the reader. ``SalvageState.lost_start``
@@ -1419,8 +1422,9 @@ def _open_resolved(
     # reports where the payload starts and the backend opens there. Handed over as an
     # explicit argument rather than by slicing here, so a path source stays a path:
     # RAR needs one to hand `unrar`, and turning it into a stream would spill the whole
-    # archive to a temp file for every compressed member (`_ensure_archive_path`). The
-    # argument carries the same promise a slice would — see `ReadBackend.open_read`.
+    # archive to a temp file for every compressed member
+    # (`RarSpool.ensure_archive_path`). The argument carries the same promise a slice
+    # would — see `ReadBackend.open_read`.
     payload_offset = detected.payload_offset if detected is not None else 0
     # Where the archive's region ends: a signed executable's certificate table follows
     # it. Passed beside the start, with the same promise (``ReadBackend.open_read``).
@@ -1520,6 +1524,7 @@ def _open_resolved(
     return reader
 
 
+@public_boundary
 def open_stream(
     source: SourceItem,
     *,

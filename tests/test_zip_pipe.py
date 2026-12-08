@@ -28,6 +28,7 @@ from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticPolicy,
+    NameDuplicateContext,
     SymlinkTargetContext,
     UnlistedDataContext,
 )
@@ -1569,6 +1570,32 @@ def _open_as(data: bytes, read: str) -> archivey.ArchiveReader:
 
 
 @pytest.mark.parametrize("read", _READS)
+def test_a_duplicate_name_is_paired_in_listing_order_whatever_the_directory_order(
+    read: str,
+) -> None:
+    """S79-C16 (one rule for duplicate names): a duplicate name names as its earlier
+    member the copy listed before it, in data order, however the directory orders
+    the copies; the directory decides only which copy is current."""
+    hand = _Hand()
+    hand.local(b"dup.txt", b"first")
+    hand.local(b"x.txt", b"x")
+    hand.local(b"dup.txt", b"second")
+    hand.local(b"dup.txt", b"third")
+    data = hand.directory(3, 1, 2, 0)
+    with _open_as(data, read) as reader:
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+        pairs = []
+        for item in reader.diagnostics.retained:
+            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+                context = item.context
+                assert isinstance(context, NameDuplicateContext)
+                pairs.append((context.earlier_member_id, context.member_id))
+    assert sorted(pairs) == [(0, 2), (2, 3)]
+
+
+@pytest.mark.parametrize("read", _READS)
 def test_members_list_in_data_order_whatever_the_directory_order(read: str) -> None:
     """A directory that lists its entries out of file order: every read lists the
     members in the order their data is in the file, as a pipe meets them, with ids
@@ -1640,9 +1667,10 @@ def test_a_local_header_report_names_the_member_by_its_id(
 def test_a_walk_started_over_keeps_each_members_reports(
     directory: tuple[int, ...],
 ) -> None:
-    """A callback that raises once ends the first listing part way; the second
-    listing starts the walk over and replays it. Each member still carries the
-    reports made while it was typed, whatever the directory's order."""
+    """An interrupt from a callback ends the first listing part way; the second
+    listing starts the walk over and replays it (a caller's stop would hold). Each
+    member still carries the reports made while it was typed, whatever the
+    directory's order."""
     hand = _Hand()
     hand.local(b"a.txt", b"one")
     hand.local("b\u202e.txt".encode(), b"two")
@@ -1653,10 +1681,10 @@ def test_a_walk_started_over_keeps_each_members_reports(
     def once(diagnostic: archivey.diagnostics.Diagnostic) -> None:
         if diagnostic.code is DiagnosticCode.MEMBER_NAME_BIDI_CONTROL and not raised:
             raised.append(diagnostic)
-            raise RuntimeError("callback")
+            raise KeyboardInterrupt
 
     with archivey.open_archive(io.BytesIO(data), on_diagnostic=once) as reader:
-        with pytest.raises(RuntimeError, match="callback"):
+        with pytest.raises(KeyboardInterrupt):
             reader.members()
         members = reader.members()
     codes = {
@@ -1696,9 +1724,9 @@ def test_a_build_that_fails_keeps_the_kept_copy_current(
 
 def test_a_walk_started_over_keeps_the_duplicate_reports_of_earlier_copies() -> None:
     """The directory lists ``x\u202e`` first and the copies of ``dup`` out of data
-    order. The first listing stops at ``x\u202e``, after the first copy was listed;
-    the second listing replays that copy, whose duplicate report the end of the walk
-    makes, so it must still carry MEMBER_NAME_DUPLICATE."""
+    order. The first listing stops at ``x\u202e``, after the first two copies were
+    listed; the second listing replays the second copy, whose duplicate report its
+    registration made, so it must still carry MEMBER_NAME_DUPLICATE."""
     hand = _Hand()
     hand.local(b"dup", b"one")
     hand.local(b"dup", b"two")
@@ -1710,15 +1738,15 @@ def test_a_walk_started_over_keeps_the_duplicate_reports_of_earlier_copies() -> 
     def once(diagnostic: archivey.diagnostics.Diagnostic) -> None:
         if diagnostic.code is DiagnosticCode.MEMBER_NAME_BIDI_CONTROL and not raised:
             raised.append(diagnostic)
-            raise RuntimeError("callback")
+            raise KeyboardInterrupt
 
     with archivey.open_archive(io.BytesIO(data), on_diagnostic=once) as reader:
-        with pytest.raises(RuntimeError, match="callback"):
+        with pytest.raises(KeyboardInterrupt):
             reader.members()
         members = reader.members()
-    first = members[0]
-    assert (first.name, first.is_current) == ("dup", False)
-    codes = [d.code for d in first._diagnostics]  # type: ignore[attr-defined]
+    second = members[1]
+    assert (second.name, second.is_current) == ("dup", False)
+    codes = [d.code for d in second._diagnostics]  # type: ignore[attr-defined]
     assert DiagnosticCode.MEMBER_NAME_DUPLICATE in codes
 
 
@@ -1846,8 +1874,8 @@ def test_a_symlink_to_a_repeated_name_reads_the_current_copy() -> None:
 def test_the_directory_decides_which_copy_is_current_in_data_order(read: str) -> None:
     """Two copies of one name that the directory lists in reverse file order: the
     members come in file order and the copy the directory lists last is current, the
-    first one, in every read. The duplicate is reported once, on that copy, naming
-    the other."""
+    first one, in every read. The duplicate is reported once, in listing order: on
+    the copy listed later, naming the first."""
     hand = _Hand()
     hand.local(b"dup.txt", b"first")
     hand.local(b"other.txt", b"x")
@@ -1869,7 +1897,7 @@ def test_the_directory_decides_which_copy_is_current_in_data_order(read: str) ->
         for d in report.diagnostics.retained
         if d.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
     ]
-    assert duplicates == [(0, 2)]
+    assert duplicates == [(2, 0)]
 
 
 def _planted_prefix_zip() -> tuple[bytes, bytes]:

@@ -131,6 +131,10 @@ class SlicingStream(ReadOnlyIOStream):
     underlying path would mislead libraries that reopen or stat by ``stream.name``.
     """
 
+    # A view that cannot seek whose inner read raised: it cannot vouch for where the
+    # inner is, so every later read refuses.
+    _lost_position = False
+
     def __init__(
         self,
         stream: BinaryIO,
@@ -270,6 +274,11 @@ class SlicingStream(ReadOnlyIOStream):
             # Recheck under the lock: another thread may have closed the source
             # (or this view) after the outer check and before we I/O.
             self._raise_if_closed()
+            if self._lost_position:
+                raise ValueError(
+                    "forward-only view lost its position: an earlier read of it "
+                    "raised after the inner may have moved"
+                )
             # Re-seek mode: reposition to this view's absolute offset so interleaved
             # views never clobber each other. Single-consumer: the first I/O seeks
             # to start (construction left the handle where the caller had it); later
@@ -288,10 +297,21 @@ class SlicingStream(ReadOnlyIOStream):
                 if self._unpositioned or not _already_at(self._stream, target):
                     self._stream.seek(target)
                 self._unpositioned = False
-            if drain and self._declared_length is not None:
-                data = read_exact(self._stream, n)
-            else:
-                data = self._stream.read(n)
+            try:
+                if drain and self._declared_length is not None:
+                    data = read_exact(self._stream, n)
+                else:
+                    data = self._stream.read(n)
+            except BaseException:
+                # A read that raised may have moved the handle all the same: the next
+                # read seeks back to this view's position rather than trust it. A
+                # view that cannot seek has no position to go back to, so its next
+                # read refuses rather than hand over bytes from wherever it was left.
+                if self._start is not None:
+                    self._unpositioned = True
+                else:
+                    self._lost_position = True
+                raise
             self._pos += len(data)
             return data
 

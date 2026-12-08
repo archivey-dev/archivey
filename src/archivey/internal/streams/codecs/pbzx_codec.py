@@ -14,39 +14,37 @@ but the last decodes to ``C`` bytes, so a chunk shorter than ``C`` ends the stre
 anything after it is trailing data; the tools stop there too. A stream whose size is a
 multiple of ``C`` ends with the input. Apple writes ``C`` = 16 MiB.
 
-xz decodes each chunk under ``DecoderLimits.max_decoder_memory``
-(:func:`~archivey.internal.streams.codecs.xz_decoder.new_capped_decompressor`), and the
-dictionary each chunk's first block declares is noted to the usage record
-(``declared_memory.noting``), as plain xz notes its own. Nothing
+Each xz chunk is decoded by archivey's own xz decoder, which
+:meth:`~archivey.formats.CodecCall.core_decompressor` gives: under
+``DecoderLimits.max_decoder_memory``, under the caller's process isolation, and with the
+dictionary each chunk's first block declares counted as plain xz counts its own. Nothing
 is held whole: a stored chunk passes through as it arrives, and an xz chunk is fed to
 liblzma as it arrives, so a chunk size the header declares allocates nothing.
+
+This module uses public archivey names only, as a codec outside archivey would: it
+leaves core with xar and pkg (``openspec/changes/plugin-platform``). Until the manifest
+exists, core's codec table names :class:`PbzxHandler` and loads it on the first decode
+(``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
 
 import functools
-import lzma
 import struct
+import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from archivey.exceptions import ArchiveyError, CorruptionError
-from archivey.internal.config import DecoderLimits, StreamConfig
-from archivey.internal.overrides import override
-from archivey.internal.streams.archive_stream import ExceptionTranslator
-from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
-from archivey.internal.streams.codecs.declared_memory import noting
-from archivey.internal.streams.codecs.xz_decoder import (
-    BLOCK_HEADER_MAX,
-    STREAM_HEADER_SIZE,
-    first_block_dictionary,
-    lzma_error_to_archivey,
-    new_capped_decompressor,
-)
-from archivey.types import ArchiveFormat, MagicSignature, StreamFormat
+from archivey.exceptions import CorruptionError
+from archivey.formats import CodecCall, CodecHandler, Decompressor, Magic
+from archivey.types import StreamFormat
 
+# ``typing.override`` (Python 3.12) where there is one. A codec written outside
+# archivey carries the same lines, so the module imports no internal name for it.
 if TYPE_CHECKING:
-    from archivey.formats import Decompressor
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 PBZX_MAGIC = b"pbzx"
 _U64 = struct.Struct(">Q")
@@ -219,51 +217,21 @@ class PbzxDecompressor:
         raise EOFError("pbzx stream ends inside a chunk")
 
 
-def _chunk_dictionary(head: bytes) -> int | None:
-    """The LZMA2 dictionary the first block header of the xz chunk ``head`` starts
-    declares, or ``None`` when ``head`` does not hold that header whole yet, or it
-    declares none."""
-    return first_block_dictionary(head[STREAM_HEADER_SIZE:])[1]
-
-
-def _new_chunk_decompressor(config: StreamConfig) -> Decompressor:
-    """A decoder for one xz chunk, under ``max_decoder_memory``, noting the dictionary
-    its first block declares to ``config.usage`` as plain xz notes it."""
-    return noting(
-        new_capped_decompressor(config.decoder_limits, natives=config.natives),
-        config.usage,
-        header_size=STREAM_HEADER_SIZE + BLOCK_HEADER_MAX,
-        declared=_chunk_dictionary,
-        what="a pbzx chunk's LZMA2 dictionary",
-    )
-
-
-def _translate(
-    exc: Exception, limits: DecoderLimits | None = None
-) -> ArchiveyError | None:
-    if isinstance(exc, lzma.LZMAError):
-        return lzma_error_to_archivey(exc, "Error reading pbzx chunk", limits)
-    return None
-
-
-class PbzxCodec(StreamCodec):
+class PbzxHandler(CodecHandler):
     """Apple's pbzx streams: xz chunks, or stored ones, behind a chunk size."""
 
-    codec = Codec.PBZX
-    stream_format = StreamFormat.PBZX
-    magic = (MagicSignature(0, PBZX_MAGIC, ArchiveFormat.PBZX),)
+    # No ``stream_format``: pbzx keeps the built-in ``StreamFormat.PBZX``, which a
+    # handler cannot declare and ``register_codec`` would refuse. Core's table gives
+    # it (``core_handler``).
+    magic = (Magic(0, PBZX_MAGIC),)
     # The stream ends at its short chunk, or with the input: nothing continues it.
     concatenated = False
 
     @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        del params
-        return PbzxDecompressor(functools.partial(_new_chunk_decompressor, config))
+    def decompressor(self, call: CodecCall) -> PbzxDecompressor:
+        return PbzxDecompressor(
+            functools.partial(call.core_decompressor, StreamFormat.XZ)
+        )
 
-    @override
-    def translate(self, exc: Exception) -> ArchiveyError | None:
-        return _translate(exc)
 
-    @override
-    def translator(self, config: StreamConfig) -> ExceptionTranslator:
-        return functools.partial(_translate, limits=config.decoder_limits)
+__all__ = ["PbzxDecompressor", "PbzxHandler"]

@@ -88,6 +88,7 @@ from archivey.internal.bomb_tracker import (
     BombTracker,
 )
 from archivey.internal.callback_scope import user_callback
+from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.dry_run import DryRun, scratch_for
 from archivey.internal.file_copy_pass import FileCopyPass
@@ -1258,8 +1259,9 @@ class ExtractionCoordinator:
             # in any case.
             self._note_kept_partials(abort.error)
             raise abort.error from None
-        except Exception as exc:
-            self._note_kept_partials(exc)
+        # A caller's stop too: it is one way a keep-partial run ends with no report.
+        except (Exception, CallerStop) as exc:
+            self._note_kept_partials(as_raised_to_caller(exc))
             raise
         finally:
             # Also when the run stops early; first, while the destination root is

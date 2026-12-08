@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import NoReturn, TypeVar
 
+from archivey.internal.caller_stop import CallerStop, carried
 from archivey.internal.streams.callers_source import (
     from_callers_source,
     from_source_callback,
@@ -101,12 +102,17 @@ class KeptError:
         The caller's marks are read off ``raised`` here, not off the copy: a type whose
         ``__copy__`` builds a fresh instance drops them.
         """
+        carrier = isinstance(raised, CallerStop)
+        if carrier:
+            # A caller's callback stop, on its way to the public call: kept as the
+            # stop it carries, and carried again on every raise.
+            raised = raised.error
         first_raise = "".join(traceback.format_exception(raised))
-        callback = from_source_callback(raised)
+        callback = carrier or from_source_callback(raised)
         return cls(
             unraised(raised),
             first_raise,
-            callers_source=from_callers_source(raised),
+            callers_source=callback or from_callers_source(raised),
             source_callback=callback,
             stop=raised if callback else None,
             stop_traceback=raised.__traceback__ if callback else None,
@@ -125,7 +131,7 @@ class KeptError:
         reporter raises it.
         """
         if self.stop is not None:
-            raise self.stop.with_traceback(self.stop_traceback)
+            raise carried(self.stop.with_traceback(self.stop_traceback))
         again = unraised(self.error)
         again.__traceback__ = None
         # Each copy carries the caller's marks again, so every boundary above raises

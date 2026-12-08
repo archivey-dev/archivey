@@ -66,8 +66,8 @@ showed a v7 header.
 - **v7 TAR headers** (2026-11-26): the search takes v7 and ustar headers everywhere,
   whatever the walk listed before, when a block is a plausible v7 header. This replaces
   the v7 sentence of "Also ruled" above. Source:
-  [`salvage-mode/design.md`](../../openspec/changes/salvage-mode/design.md), "The search
-  takes v7 and ustar headers everywhere".
+  [`salvage-mode/design.md`](../../openspec/changes/archive/2026-12-06-salvage-mode/design.md),
+  "The search takes v7 and ustar headers everywhere".
 - **7z, an exception to Q16** (2026-12-01): at offset 32, a chain that the cut ends
   inside its first chunk, an uncompressed (`01`) one, is not listed, because its plain
   bytes have nothing to check. Source: [`7z.md`](../formats/7z.md) (salvage walk) and

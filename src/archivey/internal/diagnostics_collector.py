@@ -48,6 +48,8 @@ from archivey.diagnostics import (
 from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal import logs
 from archivey.internal.callback_scope import user_callback
+from archivey.internal.caller_stop import CallerStop
+from archivey.internal.streams.callers_source import mark_diagnostic_delivery
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
@@ -259,7 +261,7 @@ def _restore_replay(
         replays[thread_id] = outer
 
 
-def nothing_held() -> Exception | None:
+def nothing_held() -> BaseException | None:
     """The pending-raise getter of a block that never holds anything."""
     return None
 
@@ -271,11 +273,11 @@ class _DeferringBlock:
 
     def __init__(self, collector: DiagnosticCollector) -> None:
         self._collector = collector
-        self._held: list[Exception] = []
+        self._held: list[BaseException] = []
         self._nested = True
         self._thread_id = 0
 
-    def __enter__(self) -> Callable[[], Exception | None]:
+    def __enter__(self) -> Callable[[], BaseException | None]:
         collector = self._collector
         self._thread_id = thread_id = threading.get_ident()
         with collector._lock:
@@ -285,7 +287,7 @@ class _DeferringBlock:
             return nothing_held
         return self._first_held
 
-    def _first_held(self) -> Exception | None:
+    def _first_held(self) -> BaseException | None:
         held = self._held
         return held[0] if held else None
 
@@ -294,6 +296,10 @@ class _DeferringBlock:
             collector = self._collector
             with collector._lock:
                 collector._deferred.pop(self._thread_id, None)
+
+
+# The context fields that name a member by its id (``_shift_member_id``).
+_MEMBER_ID_FIELDS = ("member_id", "earlier_member_id")
 
 
 class DiagnosticCollector:
@@ -331,7 +337,7 @@ class DiagnosticCollector:
         # every one of those accesses takes.
         self._replays: dict[int, _Replay] = {}
         # Per thread, the raises a ``deferring_raises()`` block is holding back.
-        self._deferred: dict[int, list[Exception]] = {}
+        self._deferred: dict[int, list[BaseException]] = {}
         # Per thread, the scopes entered on it, outermost first (``scope_stack``). A
         # ``threading.local`` and not a locked dict: a member stream enters its scope on
         # every read, and each thread touches only its own list.
@@ -486,7 +492,7 @@ class DiagnosticCollector:
 
     def _hold(self, thread_id: int, exc: BaseException) -> bool:
         """Hold ``exc`` for this thread's ``deferring_raises`` block, if one is open."""
-        if not isinstance(exc, Exception):
+        if not isinstance(exc, (Exception, CallerStop)):
             return False
         with self._lock:
             held = self._deferred.get(thread_id)
@@ -655,13 +661,9 @@ class DiagnosticCollector:
         # Only the raise this emit makes is part of what a replay repeats; one out of
         # the logger or the callback, a KeyboardInterrupt included, is not. It is
         # recorded however delivery ends, so a retried walk still stops here.
-        raised: BaseException | None = None
-        if escalate_as is not None:
-            msg = escalate_message if escalate_message is not None else message
-            kwargs = escalate_kwargs if escalate_kwargs is not None else {}
-            raised = escalate_as(msg, **kwargs)
-        elif raising:
-            raised = DiagnosticRaisedError(message, diagnostic=diagnostic)
+        raised = _escalation(
+            diagnostic, message, raising, escalate_as, escalate_message, escalate_kwargs
+        )
 
         try:
             if not ignored:
@@ -709,27 +711,29 @@ class DiagnosticCollector:
         )
         if checkpoint is not None:
             checkpoint()
-        raised: BaseException | None = None
-        if escalate_as is not None:
-            msg = escalate_message if escalate_message is not None else message
-            raised = escalate_as(msg, **(escalate_kwargs or {}))
-        elif raising:
-            raised = DiagnosticRaisedError(message, diagnostic=diagnostic)
+        raised = _escalation(
+            diagnostic, message, raising, escalate_as, escalate_message, escalate_kwargs
+        )
         if raised is not None and not self._hold(threading.get_ident(), raised):
             raise raised
         return diagnostic
 
     def _shift_member_id(self, context: DiagnosticContext) -> DiagnosticContext:
-        """``context`` with its ``member_id`` shifted by this thread's
-        :meth:`member_ids_from` offset, so it names the member the caller sees."""
+        """``context`` with every member id it carries (``member_id``,
+        ``earlier_member_id``) shifted by this thread's :meth:`member_ids_from`
+        offset, so each names the member the caller sees."""
         offset = getattr(self._local, "member_id_offset", 0)
         if not offset:
             return context
-        member_id = getattr(context, "member_id", None)
-        if member_id is None:
+        shifted = {
+            field: value + offset
+            for field in _MEMBER_ID_FIELDS
+            if (value := getattr(context, field, None)) is not None
+        }
+        if not shifted:
             return context
-        # Every context with a member_id field is a dataclass.
-        return replace(cast(Any, context), member_id=member_id + offset)
+        # Every context with a member id field is a dataclass.
+        return replace(cast(Any, context), **shifted)
 
     def _repeat_recorded_emit(
         self,
@@ -849,33 +853,42 @@ class DiagnosticCollector:
         """Log ``diagnostic`` and pass it to ``on_diagnostic``. True when an error
         was held.
 
-        An ``Exception`` out of a log handler or the callback is held for an open
+        An ``Exception`` out of a log handler or the callback is marked as the caller's
+        own (``mark_diagnostic_delivery``), then held for an open
         :meth:`deferring_raises` block, or raised. After a log handler's error the
         callback is not called, as when that error propagates.
         """
         code = diagnostic.code
         level = logging.INFO if code in _INFO_LOG_CODES else logging.WARNING
         try:
-            log.log(
-                level,
-                "%s",
-                diagnostic.message,
-                extra={
-                    "diagnostic_code": code,
-                    "diagnostic_occurrence_id": diagnostic.occurrence_id,
-                },
-                # The record names ``emit``, the collector's entry point, not this
-                # helper.
-                stacklevel=2,
-            )
+            # A log handler is the caller's code too: a public call it makes raises
+            # its own stops as themselves (``caller_stop``).
+            with user_callback():
+                log.log(
+                    level,
+                    "%s",
+                    diagnostic.message,
+                    extra={
+                        "diagnostic_code": code,
+                        "diagnostic_occurrence_id": diagnostic.occurrence_id,
+                    },
+                    # The record names ``emit``, the collector's entry point, not
+                    # this helper (``user_callback.__enter__`` adds no frame here).
+                    stacklevel=2,
+                )
             if self._on_diagnostic is not None:
                 with user_callback():
                     self._on_diagnostic(diagnostic)
-        except Exception as exc:
-            if not self._hold(thread_id, exc):
-                raise
-            return True
-        return False
+        except Exception as exc:  # noqa: BLE001 - carried, raised below
+            # The caller's own stop: carried past every recovery to the public call
+            # (``caller_stop``, S79-C15).
+            mark_diagnostic_delivery(exc)
+            stop = CallerStop(exc)
+        else:
+            return False
+        if not self._hold(thread_id, stop):
+            raise stop
+        return True
 
     def escalate_only(
         self,
@@ -910,17 +923,41 @@ class DiagnosticCollector:
         # As in ``emit``: inside ``member_ids_from`` the raise names the member as the
         # outer listing numbers it.
         context = self._shift_member_id(context)
-        raised = DiagnosticRaisedError(
-            message,
-            diagnostic=Diagnostic(
+        raised = _escalation(
+            Diagnostic(
                 occurrence_id=new_occurrence_id(),
                 code=code,
                 message=message,
                 context=context,
             ),
+            message,
+            raising=True,
         )
+        assert raised is not None
         if not self._hold(threading.get_ident(), raised):
             raise raised
+
+
+def _escalation(
+    diagnostic: Diagnostic,
+    message: str,
+    raising: bool,
+    escalate_as: type[BaseException] | None = None,
+    escalate_message: str | None = None,
+    escalate_kwargs: dict[str, object] | None = None,
+) -> BaseException | None:
+    """The exception a policy's ``RAISE`` makes for ``diagnostic``, or ``None``.
+
+    An emitter's typed error (``escalate_as``, built from ``escalate_message`` or
+    ``message``, the diagnostic's, and ``escalate_kwargs``) wins over the policy's standard
+    :class:`DiagnosticRaisedError`. Made here only: the callers decide when it is
+    raised, held or recorded for a replay."""
+    if escalate_as is not None:
+        text = escalate_message if escalate_message is not None else message
+        return escalate_as(text, **(escalate_kwargs or {}))
+    if raising:
+        return DiagnosticRaisedError(message, diagnostic=diagnostic)
+    return None
 
 
 def _record_raise(

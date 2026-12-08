@@ -38,7 +38,7 @@ __all__ = [
 ]
 
 # Inside ``ask_seek_resume_offset``: the reports held for the planning caller.
-_PLANNING_SEEK: ContextVar[list[Exception] | None] = ContextVar(
+_PLANNING_SEEK: ContextVar[list[BaseException] | None] = ContextVar(
     "archivey_planning_seek", default=None
 )
 
@@ -68,7 +68,7 @@ def restarts_follow_decoding(stream: object | None) -> bool:
 
 def ask_seek_resume_offset(
     inner: object | None, target: int
-) -> tuple[int | None, Exception | None]:
+) -> tuple[int | None, BaseException | None]:
     """``ask_resume_offset`` for a caller about to seek ``inner`` to ``target``.
 
     The plain query reads each seek-point table as it stands, so a diagnostic never
@@ -83,7 +83,7 @@ def ask_seek_resume_offset(
     that seek has moved, as the stream's own seek would have (or drops it with the
     plan). Nothing is left on the stream for an unrelated later call to raise.
     """
-    held: list[Exception] = []
+    held: list[BaseException] = []
     token = _PLANNING_SEEK.set(held)
     try:
         resume = ask_resume_offset(inner, target)
@@ -97,7 +97,7 @@ def planning_seek() -> bool:
     return _PLANNING_SEEK.get() is not None
 
 
-def hold_for_planned_seek(report: Exception) -> None:
+def hold_for_planned_seek(report: BaseException) -> None:
     """Hand a report escalated while planning a seek to the planning caller.
 
     Only valid inside :func:`ask_seek_resume_offset` (:func:`planning_seek` is true).

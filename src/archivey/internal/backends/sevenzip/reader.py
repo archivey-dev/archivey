@@ -751,6 +751,7 @@ class _FolderChecks(DelegatingStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         try:
             if self._gap_target is not None and n != 0:
                 self._settle_gap()
@@ -842,11 +843,12 @@ class _FolderChecks(DelegatingStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
         offset, whence = check_seek_args(offset, whence)
         due = self._gap_target
         here = due if due is not None else self._pos
         target: int | None = None
-        planned: Exception | None = None
+        planned: BaseException | None = None
         if whence == io.SEEK_SET:
             target = offset
         elif whence == io.SEEK_CUR and here is not None:
@@ -882,6 +884,7 @@ class _FolderChecks(DelegatingStream):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
         target = self._gap_target
         return self._inner.tell() if target is None else target
 

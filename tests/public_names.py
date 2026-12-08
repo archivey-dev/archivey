@@ -70,7 +70,7 @@ def assert_only_public_archivey(
             continue
         if module == "archivey.internal.salvage":
             # The salvage search, which plugins get later through a hook of their
-            # own (openspec/changes/salvage-mode, design decision 4).
+            # own (openspec/changes/archive/2026-12-06-salvage-mode, design decision 4).
             assert name in ("HeaderSearch", "WalkSalvage", "walk_salvage"), name
             continue
         if module == "archivey.internal.sfx":

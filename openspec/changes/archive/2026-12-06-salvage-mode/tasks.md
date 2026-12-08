@@ -3,7 +3,8 @@
 ## 0. Design
 
 - [x] 0.1 Rulings carried from the salvage design §0 (2026-11-20), dated.
-- [ ] 0.2 Maintainer review of this change (with the switch PR).
+- [x] 0.2 Maintainer review of this change (with the switch PR; the config fold of
+  2026-11-28 and the archive PR).
 
 ## 1. Switch (PR 1, davi merges)
 
@@ -42,4 +43,4 @@
 
 ## 5. Close
 
-- [ ] 5.1 Sync specs, archive the change.
+- [x] 5.1 Sync specs, archive the change.

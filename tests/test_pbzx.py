@@ -26,14 +26,19 @@ from archivey import (
     open_archive,
     open_stream,
 )
-from archivey.config import DecoderLimits
+from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
     TruncatedError,
 )
+from archivey.formats import CodecCall, CodecHandler, Decompressor
+from archivey.internal.streams.codecs import decoder_child
+from archivey.internal.streams.codecs.pbzx_codec import PbzxHandler
+from archivey.internal.streams.codecs.registry import single_file_codec
 from tests.pbzx_util import make_pbzx, odc_cpio
 
 _CHUNK = 1 << 12
@@ -142,7 +147,7 @@ _DAMAGE = {
     "a chunk that is not xz": (
         _header() + _chunk(3, b"not xz at all"),
         CorruptionError,
-        "pbzx chunk: Input format not supported",
+        "xz stream: Input format not supported",
     ),
     "cut inside the header": (_header()[:7], TruncatedError, "inside its header"),
     "cut inside a chunk head": (
@@ -206,3 +211,111 @@ def test_an_xz_chunk_notes_its_declared_dictionary() -> None:
     with open_archive(io.BytesIO(blob)) as reader:
         reader.members()
         assert reader._resource_usage().decoder_memory == 8 << 20  # xz preset 6
+
+
+def test_the_core_entry_declares_what_the_handler_does() -> None:
+    """Core's entry holds the handler's declarations, so detection needs no import of
+    the handler: they must agree."""
+    entry = single_file_codec(StreamFormat.PBZX)
+    assert entry is not None
+    assert issubclass(PbzxHandler, CodecHandler)
+    assert entry.stream_format is StreamFormat.PBZX
+    assert [(m.offset, m.magic) for m in entry.magic] == [
+        (m.offset, m.data) for m in PbzxHandler.magic
+    ]
+    assert entry.concatenated is PbzxHandler.concatenated
+    assert entry.restart_points is PbzxHandler.restart_points
+    assert entry.holds_back_errors is PbzxHandler.holds_back_errors
+
+
+def _decode_all(decompressor: Decompressor, data: bytes) -> bytes:
+    out = decompressor.decompress(data)
+    while not decompressor.eof and not decompressor.needs_input:
+        out += decompressor.decompress(b"")
+    return out
+
+
+def test_a_core_xz_decompressor_decodes_one_stream() -> None:
+    """A call built by hand, as a plugin's own tests build one, gives core's xz
+    decoder: one stream, with bytes after it in ``unused_data``."""
+    xz = lzma.compress(b"abc" * 100, format=lzma.FORMAT_XZ)
+    decompressor = CodecCall().core_decompressor(StreamFormat.XZ)
+    assert _decode_all(decompressor, xz + b"tail") == b"abc" * 100
+    assert decompressor.eof
+    assert decompressor.unused_data == b"tail"
+    # As liblzma's own decoder: any call after the end raises, so a caller looping
+    # on ``needs_input`` alone cannot spin.
+    with pytest.raises(EOFError):
+        decompressor.decompress(b"")
+
+
+def test_a_core_xz_decompressor_raises_archiveys_own_errors() -> None:
+    """Damage is ``CorruptionError``, not liblzma's ``LZMAError``, so a handler's
+    ``translate_exception`` need not know liblzma."""
+    decompressor = CodecCall().core_decompressor(StreamFormat.XZ)
+    with pytest.raises(CorruptionError, match="xz stream: Input format not supported"):
+        decompressor.decompress(b"not xz at all")
+
+
+def test_a_core_xz_decompressor_keeps_to_the_calls_limits() -> None:
+    """A dictionary over the call's ``max_decoder_memory`` is refused, naming the cap."""
+    big_dictionary = _declare_dictionary(lzma.compress(b"abc", format=lzma.FORMAT_XZ))
+    call = CodecCall(limits=DecoderLimits(max_decoder_memory=8 << 20))
+    decompressor = call.core_decompressor(StreamFormat.XZ)
+    with pytest.raises(ResourceLimitError, match="max_decoder_memory=8388608"):
+        _decode_all(decompressor, big_dictionary)
+
+
+@pytest.mark.parametrize("fmt", [StreamFormat.GZIP, StreamFormat.PBZX])
+def test_a_core_decompressor_serves_xz_only(fmt: StreamFormat) -> None:
+    with pytest.raises(ArchiveyUsageError, match="StreamFormat.XZ only"):
+        CodecCall().core_decompressor(fmt)
+
+
+def test_a_chunk_decoder_child_is_given_back_with_the_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under ``NATIVE_DECODERS`` each xz chunk decodes in a child. A stream closed
+    part-way gives the child back then, not when the collector frees it: each child is
+    kept referenced here, as PyPy keeps a dropped one until a collection."""
+    made: list[decoder_child.DecoderChild] = []
+    init = decoder_child.DecoderChild.__init__
+
+    def keep(self: decoder_child.DecoderChild, *args: object, **kwargs: object) -> None:
+        made.append(self)
+        init(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(decoder_child.DecoderChild, "__init__", keep)
+    blob = make_pbzx(_sample(3 * _CHUNK + 5), chunk=_CHUNK, store=False)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with open_stream(io.BytesIO(blob), config=config) as stream:
+        stream.read(10)
+        assert any(child._lease.process is not None for child in made)
+    assert made
+    assert all(child._lease.process is None for child in made)
+
+
+def test_a_finished_chunk_gives_its_child_back_before_the_next_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chunk's xz decoder gives its child back when the chunk ends, not when the
+    collector frees it: each child is kept referenced here, as PyPy keeps a dropped
+    one until a collection, so at most the chunk decoding now holds one."""
+    made: list[decoder_child.DecoderChild] = []
+    init = decoder_child.DecoderChild.__init__
+
+    def keep(self: decoder_child.DecoderChild, *args: object, **kwargs: object) -> None:
+        made.append(self)
+        init(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(decoder_child.DecoderChild, "__init__", keep)
+    data = _sample(5 * _CHUNK)
+    blob = make_pbzx(data, chunk=_CHUNK, store=False)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with open_stream(io.BytesIO(blob), config=config) as stream:
+        out = b""
+        while piece := stream.read(_CHUNK // 2):
+            out += piece
+            assert sum(c._lease.process is not None for c in made) <= 1
+        assert out == data
+    assert len(made) >= 2

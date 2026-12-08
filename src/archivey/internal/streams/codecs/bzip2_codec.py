@@ -299,6 +299,7 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
 
     @override
     def read(self, size: int = -1, /) -> bytes:
+        self._checkClosed()
         if size == 0:
             return b""  # an explicit read(0) is not EOF; it must not trip the check
         takeover = self._takeover()

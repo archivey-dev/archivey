@@ -8,6 +8,7 @@ from random import Random
 import pytest
 
 from archivey.internal.streams.readahead import ReadAheadStream
+from tests.caller_stop_util import raises_carried
 
 
 class _DeferredCut(io.RawIOBase):
@@ -234,7 +235,7 @@ def test_rewind_oversize_reads_the_request_once() -> None:
 
 
 def test_a_stop_raised_during_read_arrived_holds_for_later_reads() -> None:
-    from archivey.internal.streams.callers_source import mark_source_callback
+    from archivey.internal.caller_stop import CallerStop
 
     class _StopsOnFirstReadAhead(io.BytesIO):
         def __init__(self) -> None:
@@ -244,16 +245,15 @@ def test_a_stop_raised_during_read_arrived_holds_for_later_reads() -> None:
         def read_ahead(self, need: int, n: int, /) -> bytes:
             self.calls += 1
             if self.calls == 1:
-                stop = RuntimeError("user stop")
-                mark_source_callback(stop)
-                raise stop
+                # ``on_source_read`` raises its stop carried.
+                raise CallerStop(RuntimeError("user stop"))
             return self.read(n)
 
     stream = ReadAheadStream(_StopsOnFirstReadAhead(), 16, fill_arrived=True)
     try:
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             stream.read_arrived(4)
-        with pytest.raises(RuntimeError, match="user stop"):
+        with raises_carried(RuntimeError, match="user stop"):
             stream.read(4)
     finally:
         stream.close()

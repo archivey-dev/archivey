@@ -121,6 +121,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     require_source,
 )
+from archivey.internal.caller_stop import public_boundary
 from archivey.internal.config_copy import config_with_callbacks
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
 from archivey.internal.detection_workspace import (
@@ -295,10 +296,18 @@ class _BoundedPeekReader(ReadOnlyIOStream):
 
     @override
     def tell(self, /) -> int:
+        self._checkClosed()
+        return self._offset
+
+    @property
+    def consumed(self) -> int:
+        """The read offset, also once closed: a codec that owns this reader closes
+        it, and the probe charges what it read afterwards."""
         return self._offset
 
     @override
     def seek(self, offset: int, whence: int = 0, /) -> int:
+        self._checkClosed()
         if whence == 0:  # SEEK_SET
             new_pos = offset
         elif whence == 1:  # SEEK_CUR
@@ -315,6 +324,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
         past_limit = n < 0 or self._offset + n > self._limit
         end = self._limit if n < 0 else min(self._offset + n, self._limit)
         if end > len(self._buf):
@@ -571,7 +581,7 @@ def _probe_inner_container(
     if workspace is not None:
         # Charged on every path: a decode that ran and then failed did the work too.
         workspace.charge_decode(
-            input_bytes=source.tell(),
+            input_bytes=source.consumed,
             output_bytes=len(head),
         )
         if unavailable:
@@ -1685,6 +1695,7 @@ def directory_format_info() -> FormatInfo:
     )
 
 
+@public_boundary
 def detect_format(
     source: SourceItem,
     *,

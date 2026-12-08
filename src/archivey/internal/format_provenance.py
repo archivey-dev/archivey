@@ -35,8 +35,9 @@ from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
     ResourceUnavailableError,
+    _set_message,
 )
-from archivey.terminal import escape_control_chars
+from archivey.internal.streams.callers_source import from_source_callback
 
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -175,7 +176,12 @@ def stamp_error_context(
     the diagnostic is one per reader however many errors it stamps. Without it, every
     call emits. An exception whose bytes confirmed the format (:func:`confirm_format`)
     is not marked.
+
+    The caller's own exception, raised out of a diagnostic's delivery or a read
+    callback (``from_source_callback``), is left as the caller raised it.
     """
+    if from_source_callback(exc):
+        return
     if exc.source_format is None:
         exc.source_format = archive_format
     if exc.archive_name is None:
@@ -227,10 +233,7 @@ def _mark_unconfirmed_message(
             f"{unconfirmed} Decode failed: {detail}. "
             f"Partial output may already have been produced"
         )
-    escaped = escape_control_chars(new_msg)
-    exc.raw_message = new_msg
-    exc.message = escaped
-    exc.args = (escaped,)
+    _set_message(exc, new_msg)
     exc.format_unconfirmed = True
 
 

@@ -15,13 +15,17 @@ caller's stream enters archivey, so no inner layer ever sees one.
 
 ``test_every_stream_class_is_in_the_matrix_or_says_why_not`` keeps the table honest:
 a new subclass must get a factory here or a line in ``_NOT_BUILT`` naming what it
-needs that a plain inner stream cannot give. A class in ``_NOT_BUILT`` is not held to
-these rules by this file.
+needs that a plain inner stream cannot give. A class in ``_NOT_BUILT`` is held to the
+closed rule by reading its source instead
+(``test_a_stream_not_built_here_checks_closed_first``).
 """
 
 from __future__ import annotations
 
+import ast
+import inspect
 import io
+import textwrap
 import threading
 from collections.abc import Callable, Mapping, Set as AbstractSet
 from typing import BinaryIO, cast
@@ -29,6 +33,7 @@ from typing import BinaryIO, cast
 import pytest
 from _pytest.mark import ParameterSet
 
+from archivey.config import DecoderLimits
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.rar.forward import ForwardSource
 from archivey.internal.backends.rar.forward_reader import _ForwardMemberStream
@@ -37,11 +42,10 @@ from archivey.internal.backends.sevenzip.reader import _FolderEndCheck, _ReadAhe
 from archivey.internal.backends.tar_reader import _DecodeThroughSkips
 from archivey.internal.backends.zip.forward_reader import _Replay, _SpoolView
 from archivey.internal.backends.zip.local_walk import _HeldBytes
-from archivey.internal.backends.zip.reader import (
-    _ClosesPayload,
-    _UnconfirmedZipCryptoStream,
-)
+from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream
+from archivey.internal.backends.zip.reader import _ClosesPayload
 from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
+from archivey.internal.bomb_tracker import DecodeRatioGuard
 from archivey.internal.format_adapter import _ForwardInput
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
@@ -93,6 +97,9 @@ _FACTORIES: dict[type, Factory] = {
     ),
     BlockStream: _blocks,
     CountingReader: CountingReader,
+    DecodeRatioGuard: lambda inner: DecodeRatioGuard(
+        inner, limits=DecoderLimits(), static_size=None, consumed=None
+    ),
     DecompressorStream: lambda inner: DecompressorStream(
         inner,
         make_decoder=lambda _point, _inner: _ScalingDecoder(1, honour_max_length=True),
@@ -171,7 +178,6 @@ _NOT_BUILT: dict[str, str] = {
     "_CodecData": "a ZIP local-header walk",
     "_ScannedData": "a ZIP local-header walk",
     "_SizedData": "a ZIP local-header walk",
-    "DecodeRatioGuard": "decoder limits and a ratio tally",
     "_BoundedPeekReader": "a detection candidate view",
     "ProcessOutputStream": "abstract: a running external process",
     "UnarOutputStream": "a running unar process",
@@ -310,3 +316,201 @@ def test_a_stream_that_says_it_cannot_seek_refuses_seek(
             stream.seek(0)
     finally:
         stream.close()
+
+
+_IO_METHODS = frozenset({"read", "readinto", "readall", "seek", "tell"})
+
+
+def _is_self_call(node: ast.expr, names: frozenset[str]) -> bool:
+    """Whether ``node`` is ``self.<one of names>()``."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in names
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "self"
+    )
+
+
+def _is_super_call(node: ast.expr | None, name: str) -> bool:
+    """Whether ``node`` is ``super().<name>(...)``."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == name
+        and isinstance(node.func.value, ast.Call)
+        and isinstance(node.func.value.func, ast.Name)
+        and node.func.value.func.id == "super"
+    )
+
+
+_CLOSED_CHECKS = frozenset({"_checkClosed", "_raise_if_closed"})
+
+
+def _checks_closed_first(method: ast.FunctionDef) -> bool:
+    """Whether ``method`` refuses a closed stream before it does anything else. Its
+    first statement (after a docstring) is one of: ``self._checkClosed()`` or
+    ``self._raise_if_closed()``; ``if self.closed:`` whose body only raises; or a
+    call of the same method on ``super()`` (whose own check then runs), alone or
+    returned or assigned. An abstract body (only a docstring, or a ``raise
+    NotImplementedError``) passes."""
+    body = method.body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+    ):
+        body = body[1:]
+    if not body:
+        return True
+    first = body[0]
+    if isinstance(first, ast.Raise):
+        return "NotImplementedError" in ast.unparse(first)
+    if isinstance(first, ast.Expr):
+        return _is_self_call(first.value, _CLOSED_CHECKS) or _is_super_call(
+            first.value, method.name
+        )
+    if isinstance(first, ast.If):
+        test = first.test
+        return (
+            isinstance(test, ast.Attribute)
+            and test.attr == "closed"
+            and isinstance(test.value, ast.Name)
+            and test.value.id == "self"
+            and len(first.body) == 1
+            and isinstance(first.body[0], ast.Raise)
+            and not first.orelse
+        )
+    if isinstance(first, (ast.Return, ast.Assign)):
+        return _is_super_call(first.value, method.name)
+    return False
+
+
+@pytest.mark.parametrize(
+    ("source", "passes"),
+    [
+        ("def read(self, n=-1):\n    self._checkClosed()\n    return b''", True),
+        ("def read(self, n=-1):\n    self._raise_if_closed()\n    return b''", True),
+        (
+            "def read(self, n=-1):\n    if self.closed:\n        raise ValueError()",
+            True,
+        ),
+        ("def read(self, n=-1):\n    return super().read(n)", True),
+        ('def tell(self):\n    """Doc."""\n    raise NotImplementedError', True),
+        # Each of these lets a closed stream through.
+        ("def read(self, n=-1):\n    if not self.closed:\n        pass\n", False),
+        ("def read(self, n=-1):\n    if self.closed:\n        return b''\n", False),
+        ("def read(self, n=-1):\n    self._inner._checkClosed()\n", False),
+        ("def read(self, n=-1):\n    x = 1\n    self._checkClosed()\n", False),
+        ("def read(self, n=-1):\n    return super().seek(n)", False),
+    ],
+)
+def test_the_closed_first_guard_reads_the_first_statement_exactly(
+    source: str, *, passes: bool
+) -> None:
+    method = ast.parse(source).body[0]
+    assert isinstance(method, ast.FunctionDef)
+    assert _checks_closed_first(method) is passes
+
+
+def _method_ast(function: object) -> ast.FunctionDef:
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]  # type: ignore[arg-type]
+    assert isinstance(tree, ast.FunctionDef)
+    return tree
+
+
+def _passes_to_super(method: ast.FunctionDef) -> bool:
+    """Whether ``method`` passes its closed check on to ``super()``: its first
+    statement (after a docstring) calls the same method there."""
+    body = method.body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+    ):
+        body = body[1:]
+    if not body:
+        return False
+    first = body[0]
+    value = (
+        first.value if isinstance(first, (ast.Expr, ast.Return, ast.Assign)) else None
+    )
+    return _is_super_call(value, method.name)
+
+
+def _unchecked_io_methods(
+    cls: type, *, left_to_matrix: Callable[[type], bool]
+) -> set[str]:
+    """The I/O methods of ``cls`` that can serve a closed stream: each name in
+    ``_IO_METHODS`` is followed along ``cls.__mro__``, through every ``super()`` pass,
+    until a method that checks ``closed`` itself or a class ``left_to_matrix``."""
+    missing = set()
+    for name in _IO_METHODS:
+        for base in cls.__mro__:
+            if name not in vars(base):
+                continue
+            if left_to_matrix(base):
+                break
+            method = _method_ast(vars(base)[name])
+            if not _checks_closed_first(method):
+                missing.add(f"{base.__qualname__}.{name}")
+                break
+            if not _passes_to_super(method):
+                break
+    return missing
+
+
+class _MixinWithoutCheck:
+    def read(self, n: int = -1, /) -> bytes:
+        return b""
+
+
+def test_the_closed_first_walk_follows_super_into_a_mixin() -> None:
+    from archivey.internal.streams.streamtools.base import (
+        DelegatingStream,
+        ReadOnlyIOStream,
+    )
+
+    class _PassesOn(_MixinWithoutCheck, DelegatingStream):
+        def read(self, n: int = -1, /) -> bytes:
+            return super().read(n)
+
+    class _Checks(_MixinWithoutCheck, DelegatingStream):
+        def read(self, n: int = -1, /) -> bytes:
+            self._checkClosed()
+            return super().read(n)
+
+    def left_to_matrix(base: type) -> bool:
+        return base in {ReadOnlyIOStream, DelegatingStream} or base.__module__ in {
+            "io",
+            "_io",
+        }
+
+    assert _unchecked_io_methods(_PassesOn, left_to_matrix=left_to_matrix) == {
+        "_MixinWithoutCheck.read"
+    }
+    assert _unchecked_io_methods(_Checks, left_to_matrix=left_to_matrix) == set()
+
+
+def test_a_stream_not_built_here_checks_closed_first() -> None:
+    """The closed rule for the classes the matrix cannot build, read from source: each
+    ``read``, ``readinto``, ``readall``, ``seek`` and ``tell`` such a class has, its own
+    or inherited (from a mixin too, and through ``super()``), refuses a closed stream
+    before anything else, as the built ones are shown to. The shared bases' own
+    methods are left to the matrix, which builds them."""
+    _import_all_archivey_modules()
+    from archivey.internal.streams.streamtools.base import (
+        DelegatingStream,
+        ReadOnlyIOStream,
+    )
+
+    shared_bases = {ReadOnlyIOStream, DelegatingStream}
+
+    def left_to_matrix(base: type) -> bool:
+        return base in shared_bases or not base.__module__.startswith("archivey")
+
+    missing = set()
+    for cls in _readonly_stream_subclasses():
+        if cls.__qualname__ in _NOT_BUILT:
+            missing |= _unchecked_io_methods(cls, left_to_matrix=left_to_matrix)
+    assert not missing, f"start each with self._checkClosed(): {sorted(missing)}"

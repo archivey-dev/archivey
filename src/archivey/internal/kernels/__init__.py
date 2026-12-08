@@ -23,10 +23,11 @@ Design: openspec change ``rust-codecs-package``, D4 and D5.
 from __future__ import annotations
 
 import functools
+import threading
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
 from archivey.internal.kernels._select import (
     caused_by_panic,
@@ -46,6 +47,9 @@ from archivey.speedups import (
     SpeedupName,
 )
 from archivey.types import OptionalLibrary
+
+if TYPE_CHECKING:
+    from archivey.internal.resource_usage import ResourceUsageRecorder
 
 __all__ = [
     "AppleLz",
@@ -372,6 +376,10 @@ def _apple_lz(
 # ── The plugin helper ─────────────────────────────────────────────────────────────────
 
 
+# Held only while a lease makes its set at its first object; see KernelLease.
+_FIRST_OBJECT_LOCK = threading.Lock()
+
+
 class KernelLease:
     """The kernel objects one plugin call site was handed (``ReaderContext.speedup``,
     ``CodecCall.speedup``), so that :meth:`release` gives back their decoder children
@@ -380,7 +388,9 @@ class KernelLease:
     It keeps weak references: an object the plugin drops is freed, and its child given
     back, as before. Every object made is kept, wherever it runs: :meth:`release` closes
     it, which gives back a decoder child and does nothing to an object in this process.
-    The set is made at the first object, so a call site that makes none costs nothing.
+    The set is made at the first object, so a call site that makes none costs nothing;
+    a lock shared by every lease makes it once when two threads make their first
+    objects at once, so neither one's object is lost.
     """
 
     __slots__ = ("__weakref__", "_made")
@@ -394,9 +404,13 @@ class KernelLease:
         @functools.wraps(factory)
         def make(*args: Any, **kwargs: Any) -> Any:
             made = factory(*args, **kwargs)
-            if self._made is None:
-                self._made = weakref.WeakSet()
-            self._made.add(made)
+            tracked = self._made
+            if tracked is None:
+                with _FIRST_OBJECT_LOCK:
+                    if self._made is None:
+                        self._made = weakref.WeakSet()
+                    tracked = self._made
+            tracked.add(made)
             return made
 
         return make
@@ -411,23 +425,33 @@ class KernelLease:
 
 
 class CallSpeedups:
-    """What :meth:`archivey.formats.CodecCall.speedup` needs for one
-    ``decompressor(call)``: the caller's excluded libraries and isolation, and the
-    lease of what it hands out. archivey passes it to the call it builds as the
+    """What :meth:`archivey.formats.CodecCall.speedup` and
+    :meth:`~archivey.formats.CodecCall.core_decompressor` need for one
+    ``decompressor(call)``: the caller's excluded libraries and isolation, the usage
+    record core's decoders note what they declare to, and the lease of what it hands
+    out. archivey passes it to the call it builds as the
     init-only argument ``CodecCall._speedups``, which ``__post_init__`` keeps on the
     instance, so a ``dataclasses.replace`` copy keeps the caller's policy and lease;
     :meth:`__reduce__` keeps the record picklable."""
 
-    __slots__ = ("excluded", "isolated", "lease")
+    __slots__ = ("excluded", "isolated", "lease", "usage")
 
-    def __init__(self, excluded: frozenset[OptionalLibrary], *, isolated: bool) -> None:
+    def __init__(
+        self,
+        excluded: frozenset[OptionalLibrary],
+        *,
+        isolated: bool,
+        usage: ResourceUsageRecorder | None = None,
+    ) -> None:
         self.excluded = excluded
         self.isolated = isolated
+        self.usage = usage
         self.lease = KernelLease()
 
     @override
     def __reduce__(self) -> tuple[Any, ...]:
-        # A copy asks with the same policy and owns what it hands out itself.
+        # A copy asks with the same policy and owns what it hands out itself. It
+        # notes to no reader's usage record: the record is the stream's, not a value.
         return (_call_speedups, (self.excluded, self.isolated))
 
 
@@ -435,6 +459,17 @@ def _call_speedups(
     excluded: frozenset[OptionalLibrary], isolated: bool
 ) -> CallSpeedups:
     return CallSpeedups(excluded, isolated=isolated)
+
+
+def speedups_of(call: object) -> CallSpeedups:
+    """The :class:`CallSpeedups` of a :class:`~archivey.formats.CodecCall`. A call
+    built by hand, as a plugin's own tests build one, gets the defaults, kept on it so
+    its later asks share one lease."""
+    state = call.__dict__.get("_speedups")  # set by ``CodecCall.__post_init__``
+    if not isinstance(state, CallSpeedups):
+        state = CallSpeedups(frozenset(), isolated=False)
+        object.__setattr__(call, "_speedups", state)
+    return state
 
 
 def for_plugin(

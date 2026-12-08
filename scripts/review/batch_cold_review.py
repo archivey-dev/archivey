@@ -639,6 +639,20 @@ def remove_ready_label(number: int, reviewer: Reviewer) -> None:
     )
 
 
+#: Puts the `working: <model>` marker the PR dashboard shows on and off.
+PR_ACTIVITY = Path(__file__).with_name("pr_activity.py")
+
+
+def mark_activity(action: str, number: int, role: str) -> None:
+    """`pr_activity.py start|finish`: the dashboard shows the review as in progress
+    while the marker is on. It never fails the run; with no `gh` it only says so."""
+    subprocess.run(
+        [sys.executable, str(PR_ACTIVITY), action, str(number), role, "--repo", REPO],
+        check=False,
+        stdout=subprocess.DEVNULL,
+    )
+
+
 def post_review(number: int, review: dict) -> None:
     subprocess.run(
         [
@@ -897,6 +911,15 @@ def review_one(number: int, reviewer: Reviewer, args: argparse.Namespace) -> boo
     print(f"#{number}: {note}", flush=True)
     if job is None:
         return True
+    mark_activity("start", number, reviewer.key)
+    try:
+        return _run_and_publish(job, reviewer, args)
+    finally:
+        mark_activity("finish", number, reviewer.key)
+
+
+def _run_and_publish(job: Job, reviewer: Reviewer, args: argparse.Namespace) -> bool:
+    number = job.number
     work = Path(job.work)
     prompt = prompt_for(job, reviewer, RESULT_PATH, "You are in")
     cmd = agent_command(reviewer, prompt, args)
@@ -1013,6 +1036,7 @@ def next_job(
     result = state.with_name(f"{reviewer.key}-result-{job.number}.json")
     result.unlink(missing_ok=True)
     state.write_text(json.dumps(job.__dict__))
+    mark_activity("start", job.number, reviewer.key)
     where = f"Work in `{job.work}`, which is"
     print(prompt_for(job, reviewer, str(result), where))
     print(
@@ -1048,7 +1072,14 @@ def post_job(reviewer: Reviewer, model: str | None, no_post: bool) -> int:
     # tool.
     publish(job, reviewer, result, model, no_post or shutil.which("gh") is None)
     state.unlink()
+    mark_activity("finish", job.number, reviewer.key)
     return 0
+
+
+def _say_skipped(pr: dict, reason: str) -> None:
+    """Quiet (`--next`) still says why a pull request that carries the ready label is
+    skipped: otherwise the run only prints "nothing to review"."""
+    print(f"#{pr['number']}: {reason} · {pr['title'][:70]}", file=sys.stderr)
 
 
 def auto_select(model: str, *, quiet: bool = False) -> list[int]:
@@ -1061,11 +1092,15 @@ def auto_select(model: str, *, quiet: bool = False) -> list[int]:
             reason = "draft" if pr.get("draft") else f"no {ready_label(model)} label"
             if not quiet:
                 print(f"#{pr['number']}: {reason} · {pr['title'][:70]}")
+            elif ready_label(model) in labels:
+                _say_skipped(pr, reason)
             continue
         reviews = trusted(gh_pages(f"repos/{REPO}/pulls/{pr['number']}/reviews"))
         reason = select_reason(pr, reviews, model, *recheck_times(pr["number"], model))
         if not quiet:
             print(f"#{pr['number']}: {reason or 'to review'} · {pr['title'][:70]}")
+        elif reason is not None:
+            _say_skipped(pr, reason)
         if reason is None:
             picked.append(pr["number"])
     return picked

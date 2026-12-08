@@ -48,7 +48,11 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
+from archivey.internal.backends.rar import (
+    reader as rar_reader,
+    spool as rar_spool,
+    unrar as rar_unrar,
+)
 from archivey.internal.backends.rar.headers import (
     RAR5_ID,
     RAR5_QO_UNMATCHED_COPIES,
@@ -1730,14 +1734,14 @@ def test_multi_volume_stream_materialization() -> None:
 def _rar_volume_temp_dirs(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Record every temp directory the stream-volume copy creates."""
     created: list[Path] = []
-    real = rar_reader.tempfile.mkdtemp
+    real = rar_spool.tempfile.mkdtemp
 
     def spy(*args: object, **kwargs: object) -> str:
         made = real(*args, **kwargs)  # type: ignore[arg-type]
         created.append(Path(made))
         return made
 
-    monkeypatch.setattr(rar_reader.tempfile, "mkdtemp", spy)
+    monkeypatch.setattr(rar_spool.tempfile, "mkdtemp", spy)
     return created
 
 
@@ -1751,9 +1755,9 @@ def _rar_temp_artifacts(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     calls from every backend module.
     """
     created: list[Path] = []
-    real_mkdtemp = rar_reader.tempfile.mkdtemp
-    real_mkstemp = rar_reader.tempfile.mkstemp
-    real_temporary_file = rar_reader.tempfile.TemporaryFile
+    real_mkdtemp = rar_spool.tempfile.mkdtemp
+    real_mkstemp = rar_spool.tempfile.mkstemp
+    real_temporary_file = rar_spool.tempfile.TemporaryFile
 
     def spy_mkdtemp(*args: object, **kwargs: object) -> str:
         made = real_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
@@ -1771,9 +1775,9 @@ def _rar_temp_artifacts(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
         created.append(Path(tempfile.gettempdir(), f"<TemporaryFile {made.name}>"))
         return made
 
-    monkeypatch.setattr(rar_reader.tempfile, "mkdtemp", spy_mkdtemp)
-    monkeypatch.setattr(rar_reader.tempfile, "mkstemp", spy_mkstemp)
-    monkeypatch.setattr(rar_reader.tempfile, "TemporaryFile", spy_temporary_file)
+    monkeypatch.setattr(rar_spool.tempfile, "mkdtemp", spy_mkdtemp)
+    monkeypatch.setattr(rar_spool.tempfile, "mkstemp", spy_mkstemp)
+    monkeypatch.setattr(rar_spool.tempfile, "TemporaryFile", spy_temporary_file)
     return created
 
 
@@ -1848,7 +1852,7 @@ def test_concurrent_stream_materialize_writes_once_and_cleans_up(
 ) -> None:
     """Two overlapping compressed opens must share one temp copy.
 
-    ``_ensure_archive_path`` used to check-then-write with no lock. Under
+    ``RarSpool.ensure_archive_path`` used to check-then-write with no lock. Under
     ``concurrent_operations=True`` both threads copied, and close only removed
     the winner's path, leaking the other into ``/tmp``.
     """
@@ -1862,10 +1866,10 @@ def test_concurrent_stream_materialize_writes_once_and_cleans_up(
         return delayed
 
     monkeypatch.setattr(
-        rar_reader.tempfile, "mkstemp", _delay(rar_reader.tempfile.mkstemp)
+        rar_spool.tempfile, "mkstemp", _delay(rar_spool.tempfile.mkstemp)
     )
     monkeypatch.setattr(
-        rar_reader.tempfile, "mkdtemp", _delay(rar_reader.tempfile.mkdtemp)
+        rar_spool.tempfile, "mkdtemp", _delay(rar_spool.tempfile.mkdtemp)
     )
 
     source = source_factory()

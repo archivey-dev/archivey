@@ -24,7 +24,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     ResourceLimitError,
 )
-from archivey.internal.backends.rar import reader as rar_reader
+from archivey.internal.backends.rar import reader as rar_reader, spool as rar_spool
 from archivey.internal.spool import SpoolBudget
 from archivey.types import ArchiveFormat
 from tests.conftest import requires_binary
@@ -66,8 +66,8 @@ def _volume_total() -> int:
 def temp_artifacts(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Every temp file and directory the RAR reader creates."""
     created: list[Path] = []
-    real_mkdtemp = rar_reader.tempfile.mkdtemp
-    real_mkstemp = rar_reader.tempfile.mkstemp
+    real_mkdtemp = rar_spool.tempfile.mkdtemp
+    real_mkstemp = rar_spool.tempfile.mkstemp
 
     def spy_mkdtemp(*args: object, **kwargs: object) -> str:
         made = real_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
@@ -79,8 +79,8 @@ def temp_artifacts(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
         created.append(Path(made))
         return fd, made
 
-    monkeypatch.setattr(rar_reader.tempfile, "mkdtemp", spy_mkdtemp)
-    monkeypatch.setattr(rar_reader.tempfile, "mkstemp", spy_mkstemp)
+    monkeypatch.setattr(rar_spool.tempfile, "mkdtemp", spy_mkdtemp)
+    monkeypatch.setattr(rar_spool.tempfile, "mkstemp", spy_mkstemp)
     return created
 
 
@@ -575,14 +575,14 @@ def _spread_volumes(tmp_path: Path) -> list[Path]:
 
 
 def _refuse_to_link_the_second(monkeypatch: pytest.MonkeyPatch) -> None:
-    link = rar_reader._link_file
+    link = rar_spool._link_file
 
     def refuse_the_second(source: Path, dest: Path) -> None:
         if source.name == _VOLUMES[1].name:
             raise OSError("this volume will not link")
         link(source, dest)
 
-    monkeypatch.setattr(rar_reader, "_link_file", refuse_the_second)
+    monkeypatch.setattr(rar_spool, "_link_file", refuse_the_second)
 
 
 @requires_binary("unrar")

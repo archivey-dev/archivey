@@ -64,7 +64,7 @@ context SHALL be `json.dumps`-safe without a custom encoder.
 | `ARCHIVE_OFFSET_WRAPPED` | `OffsetWrapContext`: `kind="offset_wrap"`, `archive_name`, `format`, `member_name`, `member_id` (empty and `None` for the directory), `record` ∈ `{"local_header","central_directory"}`, `stored_offset`, `corrected_offset` |
 | `MEMBER_SIZE_WRAPPED` | `SizeWrapContext`: `kind="size_wrap"`, `archive_name`, `format`, `member_name`, `member_id`, `stored_compressed_size`, `compressed_size`, `stored_size`, `size` (`None` when only a read can tell) |
 | `MEMBER_TYPE_UNKNOWN` | `UnknownMemberTypeContext`: `kind="unknown_member_type"`, `archive_name`, `member_name`, `member_id`, `stored_type` (the format's own spelling of the type: for TAR the typeflag byte as a one-character string, the byte read as Latin-1; for a RAR5 redirect, the type number in decimal; for a plugin format, the value its reader reports), `size` (the member's `size`; `None` for an `OTHER` member) |
-| `MEMBER_NAME_DUPLICATE` | `NameDuplicateContext`: `kind="name_duplicate"`, `archive_name`, `member_name`, `member_id`, `earlier_member_id` (the latest earlier member under the name, or under it with or without a final `/`), `earlier_type` and `member_type` (`MemberType` values). Emitted at listing, in every format, when a current member has the name of an earlier current one and the two are not both directories. Names are compared as the listing presents them: a ZIP read from a pipe compares the central directory's names, once it has read the directory |
+| `MEMBER_NAME_DUPLICATE` | `NameDuplicateContext`: `kind="name_duplicate"`, `archive_name`, `member_name`, `member_id`, `earlier_member_id` (the latest member listed before it under the name, or under it with or without a final `/`: listing order, whatever order the archive's own index keeps), `earlier_type` and `member_type` (`MemberType` values). Emitted at listing, in every format, when a member has the name of a member listed before it and the two are not both directories. Both take part whether current or superseded by a later copy of the same name; a backend's kept older versions (a RAR file version, an ISO 9660 version) do not. Names are compared as the listing presents them: a ZIP read from a pipe compares the central directory's names, once it has read the directory |
 | `MEMBER_NAME_DUPLICATE_UNEXPECTED` | `UnexpectedNameDuplicateContext`: `kind="name_duplicate_unexpected"`, `archive_name`, `member_name`, `member_id`, `format` (the format whose layout has no way to repeat a name, `"cab"`). Emitted at listing by a format with no append, update or file versions, when a member has the name, normalized, of an earlier one; the same member also reports `MEMBER_NAME_DUPLICATE`. CAB emits it; another format with no way to repeat a name may adopt it |
 | `MEMBER_READERS_DISAGREE` | `ReaderDisagreementContext`: `kind="reader_disagreement"`, `archive_name`, `member_name`, `member_id`, `shape` (`"file_named_as_directory"`, `"link_name_on_file"` (the header's field or a PAX `linkpath` on a regular file), `"star_prefix"` or `"gnu_prefix_bytes"` for a TAR header; `"hardlink_to_symlink"` in every format with hard links; `"nul_in_name"` in every format; `"directory_attribute_without_slash"` for a ZIP entry; `"file_only_in_joliet"`, `"file_only_in_iso9660"` or `"file_only_in_udf"` for a file an ISO image's Joliet, plain ISO 9660 or UDF tree holds and its listed tree does not, with `member_name` its path in that tree and `member_id` `None`) |
 | `ENCRYPTED_MEMBER_UNVERIFIED` | `EncryptedVerificationContext`: `kind="encrypted_verification"`, `archive_name`, `member_name`, `member_id`, `check`, `reason` |
@@ -890,3 +890,26 @@ disk offset and `compressed_size` its length. A partition whose type holds no fi
 | A newest APFS checkpoint with a missing checkpoint-map block | `structure="apfs_checkpoint"`; the older complete checkpoint is read |
 | An APFS hard-linked file with one sibling-link record for two links | `structure="link_count"`; both names are listed |
 | `DiagnosticPolicy.STRICT` and any of the above | The read raises |
+
+### Requirement: Salvage diagnostics
+
+Salvage mode SHALL report with three codes, none of them in `ARCHIVE_INTEGRITY_CODES`,
+so that `DiagnosticPolicy.STRICT` does not stop a salvage listing:
+
+| Code | Context | Emitted | Default delivery |
+| --- | --- | --- | --- |
+| `MEMBER_FOUND_BY_SCAN` | `SalvageScanContext`: `kind="salvage_scan"`, `archive_name`, `member_name`, `member_id`, `format`, `method` (`"header_search"`, or `"held_link"` for a CPIO hard link held before the damage), `offset` (of the member's header in its layer), `confirmed` (bool), `unchecked` (tuple of field names; always holds `"position"`) | once per found member, at listing | warning |
+| `ARCHIVE_REGION_SKIPPED` | `RegionSkippedContext`: `kind="region_skipped"`, `archive_name`, `format`, `layer` (`"archive"` or a codec name), `offset`, `length` (`None` when unknown), `reason` ∈ `{"no_header","search_limit","report_limit"}` | once per range the search stepped over, at listing | warning |
+| `SALVAGE_UNAVAILABLE` | `SalvageUnavailableContext`: `kind="salvage_unavailable"`, `archive_name`, `format`, `reason` ∈ `{"no_salvage_search","forward_only_reader"}` | once at open, salvage on, on a format without salvage support (`"no_salvage_search"`) or on a forward-only nested reader its search cannot run on (`"forward_only_reader"`) | info |
+
+`DiagnosticCodeStr` SHALL list the three codes. None SHALL be emitted with
+salvage off.
+
+#### Scenario: salvage diagnostics
+
+| Case | Expected |
+| --- | --- |
+| Damaged TAR, salvage on, `STRICT` | Listing completes with the found members; the pass ends in the damage error |
+| Found member whose next header passes | `MEMBER_FOUND_BY_SCAN` with `confirmed=True` |
+| Found member whose next header fails | `confirmed=False`; the search continues inside its data |
+| Any reader, salvage off | None of the three codes |

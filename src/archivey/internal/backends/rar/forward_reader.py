@@ -86,6 +86,7 @@ from archivey.internal.backends.rar.rolling import (
 from archivey.internal.backends.rar.synthetic import SyntheticMember, has_packed_data
 from archivey.internal.backends.rar.unar import uses_no_dictionary
 from archivey.internal.backends.rar.unrar import open_unrar_p
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.naming import resolve_link_target_name
@@ -330,8 +331,8 @@ class _ForwardPass:
         self.stream: _RollingUnrarStream | None = None
         self.pipe: Callable[[], SolidBlockReader] | None = None
         archive = reader._archive
-        with reader._materialize_lock:
-            if not reader._reserve_synthetic(
+        with reader._spool.lock:
+            if not reader._synthetics.reserve(
                 self._charge,
                 reader._archive_name or "",
                 "one rolling volume of a RAR archive read from a non-seekable source",
@@ -396,7 +397,7 @@ class _ForwardPass:
                         found = reader._next_found()
                 else:
                     found = reader._next_found()
-        except Exception as exc:  # noqa: BLE001 - handed to the listing
+        except (Exception, CallerStop) as exc:  # noqa: BLE001 - handed to the listing
             # The volume being written ends here, so the members already in it are
             # still decoded; the listing raises this after them, and so does the
             # read of the member the walk held, whose data it was reading.
@@ -496,8 +497,8 @@ class _ForwardPass:
             return
         self._released = True
         reader = self._reader
-        with reader._materialize_lock:
-            reader._spool_budget(None).release(self._charge)
+        with reader._spool.lock:
+            reader._spool.budget(None).release(self._charge)
 
     def close(self) -> None:
         """Remove the volumes when ``unrar`` never started: its stream owns them
@@ -629,7 +630,7 @@ class RarForwardReader(RarReader):
         # Why the members from here on are not in the volumes, once one stopped them.
         self._data_end: str | None = None
         # What stopped the walk, set before the member it held is listed.
-        self._fwalk_error: Exception | None = None
+        self._fwalk_error: BaseException | None = None
         # Per-pass state, filled as members are listed (``_list_member``).
         self._pass_costs: dict[int, _DictionaryCost] = {}
         self._window = self._decoded = 0
@@ -704,9 +705,9 @@ class RarForwardReader(RarReader):
             try:
                 archive = self._start_walk(None)
             except EncryptionError:
-                if not self._passwords.has_passwords():
+                if not self._passwords.candidates.has_passwords():
                     raise
-                archive = self._passwords.attempt(None, self._start_walk)
+                archive = self._passwords.candidates.attempt(None, self._start_walk)
         except _PasswordCandidatesExhausted as exc:
             message = (
                 exc.last_error.message
@@ -714,7 +715,7 @@ class RarForwardReader(RarReader):
                 else "Password required to decrypt RAR headers"
             )
             raise EncryptionError(message) from exc
-        return archive, self._first_candidate_str()
+        return archive, self._passwords.first_candidate_str()
 
     def _start_walk(self, password: bytes | None) -> RarArchive:
         """Open the walk at the archive's start and read up to its first member.
@@ -735,7 +736,7 @@ class RarForwardReader(RarReader):
         _version, walk = open_forward_walk(
             source,
             password=password,
-            kdf_cache=self._kdf_cache,
+            kdf_cache=self._passwords.kdf_cache,
             excluded=self._excluded,
             max_members=self._config.listing_limits.max_members,
             max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
@@ -1063,7 +1064,7 @@ class RarForwardReader(RarReader):
     ) -> int | Callable[[], BinaryIO] | None:
         """Where ``member``'s output is in the pass, or the refusal its read raises."""
 
-        def refuse(error: Exception) -> Callable[[], BinaryIO]:
+        def refuse(error: BaseException) -> Callable[[], BinaryIO]:
             def _refused() -> BinaryIO:
                 raise error
 
@@ -1194,8 +1195,8 @@ class RarForwardReader(RarReader):
             spawn_password = self._archive_data_password()
             enc = raw.file_encryption
             if enc is not None and _psw_check_usable(enc):
-                needed = self._checked_data_password(enc, member)
-            elif self._passwords.is_ambiguous():
+                needed = self._passwords.checked_data_password(enc, member)
+            elif self._passwords.candidates.is_ambiguous():
                 return UnsupportedFeatureError(
                     f"RAR member {quoted(member.name)} is encrypted with no password "
                     "check value, and a pass from a non-seekable source cannot try "
@@ -1232,10 +1233,10 @@ class RarForwardReader(RarReader):
         if chosen is not False:
             return chosen
         chosen = None
-        if self._passwords.has_passwords():
+        if self._passwords.candidates.has_passwords():
             if (
                 self._archive.has_header_encryption
-                or not self._passwords.is_ambiguous()
+                or not self._passwords.candidates.is_ambiguous()
             ):
                 chosen = self._unrar_password
             else:
@@ -1253,7 +1254,9 @@ class RarForwardReader(RarReader):
                     raw = member._raw
                     assert isinstance(raw, RarMemberInfo)
                     assert raw.file_encryption is not None
-                    chosen = self._checked_data_password(raw.file_encryption, member)
+                    chosen = self._passwords.checked_data_password(
+                        raw.file_encryption, member
+                    )
         self._pass_password = chosen
         return chosen
 

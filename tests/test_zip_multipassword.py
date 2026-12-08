@@ -30,10 +30,16 @@ from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     EncryptionError,
+    ResourceLimitError,
     TruncatedError,
+    UnsupportedFeatureError,
 )
 from archivey.internal import kernels, password as password_module, password_confirm
-from archivey.internal.backends.zip import reader as zip_reader, zipcrypto
+from archivey.internal.backends.zip import (
+    passwords as zip_passwords,
+    reader as zip_reader,
+    zipcrypto,
+)
 from archivey.internal.password import is_wrong_password
 from archivey.internal.password_confirm import PASSWORD_CONFIRM_PREFIX_BYTES
 from archivey.types import HashAlgorithm
@@ -259,7 +265,7 @@ def test_unconfirmed_stream_translates_integrity_failures(
     error: Exception, payload_complete: bool, call: str
 ) -> None:
     """Each entry point, ``readinto``'s zero-copy path included, names both causes."""
-    stream = zip_reader._UnconfirmedZipCryptoStream(
+    stream = zip_passwords._UnconfirmedZipCryptoStream(
         cast(Any, _FailingInner(error)),
         payload_complete=lambda: payload_complete,
         confirmed_after=None,
@@ -286,7 +292,7 @@ def test_unconfirmed_stream_passes_other_failures_through(
     A payload the file cuts short, an I/O failure or a lifecycle fault stays itself,
     so the ordinary translator still reports it.
     """
-    stream = zip_reader._UnconfirmedZipCryptoStream(
+    stream = zip_passwords._UnconfirmedZipCryptoStream(
         cast(Any, _FailingInner(error)),
         payload_complete=lambda: False,
         confirmed_after=None,
@@ -699,6 +705,7 @@ def test_wrong_key_rejected_within_tight_prefix_bound(
     """Even a 4 KiB confirmation bound rejects colliding wrong keys (≪ 64 KiB)."""
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4 * 1024)
     monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4 * 1024)
+    monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4 * 1024)
     blob = build_zipcrypto_zip(RIGHT, NAME.encode(), DATA * 64, compression=compression)
     collider = find_check_byte_collision(blob, NAME, RIGHT)
     assert _read_member(blob, [collider, RIGHT]) == DATA * 64
@@ -849,6 +856,7 @@ def test_corruption_beyond_prefix_fails_caller_read_as_corruption(
     # Tight bound so confirmation only sees the good prefix.
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
 
     with open_archive(io.BytesIO(bytes(blob)), password=[RIGHT, b"also-wrong"]) as ar:
         stream = ar.open(NAME)
@@ -879,6 +887,7 @@ def test_a_seek_past_the_prefix_leaves_a_lone_zipcrypto_password_unconfirmed(
     confirmed at open and raises what the codec raises."""
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     blob = _damaged_zipcrypto(zipfile.ZIP_DEFLATED, "late")
     for password, expected in (
         (RIGHT, EncryptionError),
@@ -926,6 +935,7 @@ def test_a_damaged_zipcrypto_member_raises_by_what_was_decoded_not_by_password_c
     the same type."""
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     blob = _damaged_zipcrypto(compression, where)
     password: bytes | list[bytes] = passwords[0] if len(passwords) == 1 else passwords
     with (
@@ -972,7 +982,7 @@ class _BreaksAt(io.RawIOBase):
 
 
 def _confirmed_after_100(fail_at: int) -> Any:
-    return zip_reader._UnconfirmedZipCryptoStream(
+    return zip_passwords._UnconfirmedZipCryptoStream(
         cast(Any, _BreaksAt(fail_at)),
         payload_complete=lambda: True,
         confirmed_after=100,
@@ -1063,13 +1073,13 @@ def test_zipcrypto_zstd_confirm_is_bounded(monkeypatch: pytest.MonkeyPatch) -> N
         RIGHT, NAME.encode(), payload, compression=93, compressed=compressed
     )
     plans: list[password_confirm.PasswordConfirmPlan] = []
-    real_plan = zip_reader.plan_password_confirm
+    real_plan = zip_passwords.plan_password_confirm
 
     def spy(*args: Any, **kwargs: Any) -> password_confirm.PasswordConfirmPlan:
         plans.append(real_plan(*args, **kwargs))
         return plans[-1]
 
-    monkeypatch.setattr(zip_reader, "plan_password_confirm", spy)
+    monkeypatch.setattr(zip_passwords, "plan_password_confirm", spy)
     assert _read_member(blob, [b"wrong", RIGHT]) == payload
     assert [plan.read_bytes for plan in plans] == [PASSWORD_CONFIRM_PREFIX_BYTES]
 
@@ -1095,13 +1105,13 @@ def test_zipcrypto_xz_confirm_is_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
         RIGHT, NAME.encode(), payload, compression=95, compressed=lzma.compress(payload)
     )
     plans: list[password_confirm.PasswordConfirmPlan] = []
-    real_plan = zip_reader.plan_password_confirm
+    real_plan = zip_passwords.plan_password_confirm
 
     def spy(*args: Any, **kwargs: Any) -> password_confirm.PasswordConfirmPlan:
         plans.append(real_plan(*args, **kwargs))
         return plans[-1]
 
-    monkeypatch.setattr(zip_reader, "plan_password_confirm", spy)
+    monkeypatch.setattr(zip_passwords, "plan_password_confirm", spy)
     assert _read_member(blob, [b"wrong", RIGHT]) == payload
     assert [plan.read_bytes for plan in plans] == [PASSWORD_CONFIRM_PREFIX_BYTES]
 
@@ -1327,3 +1337,109 @@ def test_a_walked_directory_with_data_is_checked_against_its_crc(
         assert member.hashes == {
             HashAlgorithm.CRC32: zlib.crc32(data).to_bytes(4, "big")
         }
+
+
+def test_a_limit_failed_candidate_stays_failed_once_the_kept_bytes_ran_out() -> None:
+    """The candidate failure a decoder limit builds propagates as is from the shared
+    trial, even when the pipe's kept bytes have run out: the ``ran_out`` rule, which
+    leaves an error raised past them ``INCONCLUSIVE``, must not swallow it.
+
+    Mutation check: deleting ``except EncryptionError: raise`` in
+    ``_try_candidate`` makes this return ``INCONCLUSIVE``.
+    """
+    failures = zip_passwords._CandidateFailures()
+
+    def decode(body: BinaryIO) -> BinaryIO:
+        raise ResourceLimitError("LZMA dictionary over max_decoder_memory")
+
+    with pytest.raises(EncryptionError) as raised:
+        zip_passwords._try_candidate(
+            io.BytesIO(b""),
+            decode=decode,
+            track=lambda stream: stream,
+            judge=lambda decoded: password_confirm.PasswordConfirmVerdict.CONFIRMED,
+            failures=failures,
+            keyed_settings=True,
+            is_aes=False,
+            size=None,
+            payload_complete=lambda: True,
+            ran_out=lambda: True,
+        )
+    assert isinstance(raised.value.__cause__, ResourceLimitError)
+    assert len(failures.limits) == 1
+
+
+class _PanicException(BaseException):
+    """Stands in for PyO3's ``pyo3_runtime.PanicException``."""
+
+
+_PanicException.__name__ = "PanicException"
+_PanicException.__module__ = "pyo3_runtime"
+
+
+def _kernel_panic_corruption() -> CorruptionError:
+    """A ``CorruptionError`` with a speedups kernel panic as its cause: a kernel bug,
+    never damage, so the ``ran_out`` rule must not make it ``INCONCLUSIVE``."""
+    error = CorruptionError("the ZipCrypto kernel panicked")
+    error.__cause__ = _PanicException("index out of bounds")
+    assert kernels.caused_by_panic(error)
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ResourceLimitError("decoded past max_nest_decoded_bytes"),
+        UnsupportedFeatureError("an unsupported feature in the decoded data"),
+        _kernel_panic_corruption(),
+    ],
+    ids=["limit", "unsupported", "kernel-panic"],
+)
+def test_an_error_no_wrong_key_causes_propagates_once_the_kept_bytes_ran_out(
+    error: ArchiveyError,
+) -> None:
+    """Running out of the pipe's kept bytes can only explain damage the decoder sees
+    (``CorruptionError``, ``TruncatedError``). An error a wrong key cannot cause, raised
+    while judging a candidate, propagates as it does before the kept bytes run out; it
+    never becomes ``INCONCLUSIVE``, which would let the read go on past a limit.
+    """
+
+    def judge(decoded: BinaryIO) -> password_confirm.PasswordConfirmVerdict:
+        raise error
+
+    with pytest.raises(type(error)) as raised:
+        zip_passwords._try_candidate(
+            io.BytesIO(b""),
+            decode=lambda body: body,
+            track=lambda stream: stream,
+            judge=judge,
+            failures=zip_passwords._CandidateFailures(),
+            keyed_settings=False,
+            is_aes=False,
+            size=None,
+            payload_complete=lambda: True,
+            ran_out=lambda: True,
+        )
+    assert raised.value is error
+
+
+def test_damage_past_the_kept_bytes_stays_inconclusive() -> None:
+    """The other side of the ``ran_out`` rule: a ``CorruptionError`` raised once the
+    pipe's kept bytes ran out leaves the candidate ``INCONCLUSIVE``."""
+
+    def judge(decoded: BinaryIO) -> password_confirm.PasswordConfirmVerdict:
+        raise TruncatedError("the kept bytes ended")
+
+    verdict = zip_passwords._try_candidate(
+        io.BytesIO(b""),
+        decode=lambda body: body,
+        track=lambda stream: stream,
+        judge=judge,
+        failures=zip_passwords._CandidateFailures(),
+        keyed_settings=False,
+        is_aes=False,
+        size=None,
+        payload_complete=lambda: True,
+        ran_out=lambda: True,
+    )
+    assert verdict is password_confirm.PasswordConfirmVerdict.INCONCLUSIVE
