@@ -382,6 +382,10 @@ leaves the stream at or past the member's declared size; a full-length
 `read(member.size)` after `seek(0)` is one. A caller who catches the verdict and seeks
 back SHALL NOT read the damaged member as complete, clean data. `tell()`, `seekable()`
 and `close()` are not gated by the verdict, and `close()` still does not raise it.
+After a read that raised a content verdict, and until a seek, `tell()` SHALL be the
+position the caller's received bytes reach, on every stream: a read that raised
+returned nothing, so bytes it took from the inner and withheld do not count, and a
+`seek(offset, SEEK_CUR)` counts from that position.
 Opening the member again gives a fresh stream.
 
 An accelerated decoder (the rapidgzip decoder process, for the DEFLATE family and bzip2)
@@ -433,6 +437,7 @@ fresh stream.
 | Same, then `seek(0)` and a read that reaches the end | Raises the verdict again; that call returns no bytes |
 | Same, retried many times | Traceback does not grow per call |
 | Same, `tell()` or `close()` | Not gated; `close()` does not raise the verdict |
+| Same, then `tell()` or `seek(0, SEEK_CUR)` | The bytes the caller received; not the declared size the withheld read went past |
 | Accelerated decoder; a read raises and the decoder moves back | `tell()` equals the bytes delivered; the stream stays usable |
 | Accelerated decoder; a read raises and the decoder cannot be moved back | That read raises its own error; every later `read` / `readinto` / `seek` / `tell()` raises `ReadError` naming the cause; `close()` succeeds |
 | Accelerated decoder; the caller's source raises during a read or a seek | That call raises the source's error; then as the row above, even if the source recovers |

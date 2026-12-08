@@ -242,6 +242,52 @@ def test_content_verdict_keeps_raising_after_a_seek_back(compression: int) -> No
         stream.close()
 
 
+@pytest.mark.parametrize(
+    "compression",
+    [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+    ids=["stored", "deflated"],
+)
+@pytest.mark.parametrize("chunk", [-1, 1000], ids=["read-all", "chunked"])
+def test_tell_after_a_withheld_read_counts_only_delivered_bytes(
+    compression: int, chunk: int
+) -> None:
+    """After a read that raises a content verdict and withholds its bytes, ``tell()``
+    is the count of bytes the caller received, on every stream: the rule the
+    accelerated decoder already follows. It used to be the declared size, past bytes
+    the caller never got. ``seek(0, SEEK_CUR)`` agrees with it, and a seek moves on
+    from the new position as usual."""
+    payload = os.urandom(3000)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression) as zf:
+        zf.writestr("a.bin", payload)
+    blob = bytearray(buf.getvalue())
+    for sig, off in ((b"PK\x01\x02", 16), (b"PK\x03\x04", 14)):
+        at = blob.index(sig) + off
+        blob[at] ^= 0x01
+    with open_archive(io.BytesIO(bytes(blob)), seekable_members=True) as ar:
+        stream = ar.open("a.bin")
+        got = 0
+        with raises_corruption_not_truncation():
+            while data := stream.read(chunk):
+                got += len(data)
+                if chunk < 0:
+                    break
+        assert got < len(payload)
+        assert stream.tell() == got
+        with raises_corruption_not_truncation():
+            stream.read(10)
+        assert stream.tell() == got
+        assert stream.seek(0, io.SEEK_CUR) == got
+        assert stream.seek(5) == 5
+        assert stream.tell() == 5
+        assert stream.read(10) == payload[5:15]
+        assert stream.tell() == 15
+        with raises_corruption_not_truncation():
+            stream.read()
+        assert stream.tell() == 15
+        stream.close()
+
+
 def test_a_cut_tar_gz_member_keeps_raising_after_a_seek_back(tmp_path: Path) -> None:
     """The rule above holds for a cut .tar.gz member, whose archive-level codec stream
     does not repeat its own verdict: the member stream does."""

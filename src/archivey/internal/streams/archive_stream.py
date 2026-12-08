@@ -379,6 +379,14 @@ class ArchiveStreamImpl(ArchiveStream):
     # (``kept_errors``). Every later read and seek raises it again (see ``_fail``),
     # caused by its first raise, where the damage was found.
     _verdict: KeptError | None = None
+    # Bytes the caller has received since the last seek moved the position there:
+    # ``read`` adds what it returns, ``seek`` sets the new position.
+    _delivered: int = 0
+    # The caller's position while a raised content verdict stands, until a seek: the
+    # bytes the caller received (``_delivered``). The read that raised may have taken
+    # bytes from the inner and withheld them, which moved the inner past the caller.
+    # The accelerated decoder moves itself back; this rule holds for every stream.
+    _tell_after_verdict: int | None = None
     # What the verify() that consumed this forward-only stream raised, raised again by
     # every later verify() (``_verify_raise_again``).
     _verify_failure: KeptError | None = None
@@ -976,6 +984,7 @@ class ArchiveStreamImpl(ArchiveStream):
                     retire_decoder_children(self._inner)
                 if not self._repeat_verdict or not raised_from_corruption(raised):
                     raise
+                self._tell_after_verdict = self._delivered
                 repeat = self._verdict is not None and self._verdict_rewound
                 if self._verdict is None:
                     self._verdict = KeptError.of(raised)
@@ -1025,13 +1034,16 @@ class ArchiveStreamImpl(ArchiveStream):
     def read(self, n: int | None = -1, /) -> bytes:
         calls = self._calls
         if calls is None:
-            return self._in_scope(self._read, n)
+            out = self._in_scope(self._read, n)
+            self._delivered += len(out)
+            return out
         entry = calls.enter_stream_call()
         if entry is REFUSED:
             self._refuse_call()
         try:
             out = self._in_scope(self._read, n)
             self._stop_if_closed(calls, "read()")
+            self._delivered += len(out)
             return out
         finally:
             calls.exit_stream_call(entry)
@@ -1137,12 +1149,15 @@ class ArchiveStreamImpl(ArchiveStream):
             # return them, and the next read raises the verdict.
             self._verdict_rewound = False
             if not (self._returns_failed_chunks and data):
+                self._tell_after_verdict = self._delivered
                 self._raise_verdict()
         return data
 
     @override
     def read_ahead(self, need: int, n: int, /) -> bytes:
-        return self._counted("read_ahead()", self._in_scope, self._read_ahead, need, n)
+        out = self._counted("read_ahead()", self._in_scope, self._read_ahead, need, n)
+        self._delivered += len(out)
+        return out
 
     def _read_ahead(self, need: int, n: int) -> bytes:
         inner = self._ensure_open()
@@ -1246,6 +1261,10 @@ class ArchiveStreamImpl(ArchiveStream):
         # and resolving a SEEK_END here would make a decompressor decode to its end for
         # a size this layer does not need.
         offset, whence = check_seek_args(offset, whence)
+        after_verdict = self._tell_after_verdict
+        if after_verdict is not None and whence == io.SEEK_CUR:
+            # Relative to the caller's position, not to the inner's past withheld bytes.
+            offset, whence = max(after_verdict + offset, 0), io.SEEK_SET
         inner = self._data(self._ensure_open())  # outside the try, same as read()
         before: int | None = None
         verifier = self._verifier
@@ -1267,6 +1286,7 @@ class ArchiveStreamImpl(ArchiveStream):
             ):
                 here = before if verifier is None else verifier.tell(inner)
                 if offset == (here if whence == io.SEEK_SET else 0):
+                    self._delivered = here
                     return here
             if verifier is not None:
                 # The verifier may defer a forward seek to the next read, which then
@@ -1278,6 +1298,8 @@ class ArchiveStreamImpl(ArchiveStream):
             self._note_raised_seek(inner, before)
             self._fail_unless_closed(e)
         self._failed_since_seek = False
+        self._delivered = result
+        self._tell_after_verdict = None
         if self._verdict is not None:
             self._verdict_rewound = True
         # Any other seek but one to 0 ends the run from the start, even a ``SEEK_END``
@@ -1589,9 +1611,10 @@ class ArchiveStreamImpl(ArchiveStream):
         if inner is None:
             return 0
         inner = self._data(inner)
-        if self._verifier is not None:
-            return self._verifier.tell(inner)
-        return inner.tell()
+        # Asked even while a verdict stands: a given-up stream's tell() raises.
+        here = inner.tell() if self._verifier is None else self._verifier.tell(inner)
+        after_verdict = self._tell_after_verdict
+        return here if after_verdict is None else after_verdict
 
     def _hold_inner(self, wrap: Callable[[BinaryIO], BinaryIO]) -> None:
         """Serve the member through ``wrap(inner)`` (a budget draw, or the ratio guard of
