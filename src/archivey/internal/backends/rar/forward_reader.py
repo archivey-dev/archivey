@@ -557,18 +557,20 @@ class _ForwardUnrarStream(_RollingUnrarStream):
 
     @override
     def close(self) -> None:
-        self._fpass.stop()
-        if not self.closed:
-            # ``unrar`` may be waiting for the answer to a volume prompt that the
-            # thread, blocked on the source, has not sent. It does not stop for a
-            # terminate signal there, but it exits at the end of its input.
-            stdin = self._proc.stdin
-            if stdin is not None:
-                try:
-                    stdin.close()
-                except (OSError, ValueError):
-                    pass
-        super().close()
+        try:
+            self._fpass.stop()
+        finally:
+            if not self.closed:
+                # ``unrar`` may be waiting for the answer to a volume prompt that the
+                # thread, blocked on the source, has not sent. It does not stop for a
+                # terminate signal there, but it exits at the end of its input.
+                stdin = self._proc.stdin
+                if stdin is not None:
+                    try:
+                        stdin.close()
+                    except (OSError, ValueError):
+                        pass
+            super().close()
 
 
 class RarForwardReader(RarReader):

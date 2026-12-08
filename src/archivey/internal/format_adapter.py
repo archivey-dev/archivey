@@ -2535,10 +2535,14 @@ class _DataWalkStream(ReadOnlyIOStream):
     @override
     def close(self) -> None:
         adapter, self._adapter = self._adapter, None
-        if adapter is not None:
-            self._window.close()
-            adapter._return_data_walk(self._walk)
-        super().close()
+        try:
+            if adapter is not None:
+                try:
+                    self._window.close()
+                finally:
+                    adapter._return_data_walk(self._walk)
+        finally:
+            super().close()
 
 
 class SequentialReaderAdapter(_PluginAdapter):

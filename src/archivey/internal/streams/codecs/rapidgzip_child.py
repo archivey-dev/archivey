@@ -1352,12 +1352,14 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         if self.closed:
             return
         try:
-            released = self._release_to_pool()
-        except BaseException:
-            self._stop(kill=True)
-            raise
-        if not released:
-            self._stop()
-        self._source = None
-        self._drop_buffer()
-        super().close()
+            try:
+                released = self._release_to_pool()
+            except BaseException:
+                self._stop(kill=True)
+                raise
+            if not released:
+                self._stop()
+        finally:
+            self._source = None
+            self._drop_buffer()
+            super().close()

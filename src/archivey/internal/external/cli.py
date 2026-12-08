@@ -510,17 +510,20 @@ class ProcessOutputStream(DelegatingStream):
             return
         close_error: BaseException | None = None
         try:
-            self._inner.close()
-        # BaseException: close must reap the program even on KeyboardInterrupt.
-        except BaseException as exc:  # noqa: BLE001
-            close_error = exc
-        if terminate_process(self._proc):
-            # archivey sent the signal: the status reports that, not the program. This
-            # includes a program that closed its stdout but was slower to exit than
-            # ``_EOF_EXIT_WAIT``, whose output was read in full.
-            self._exit_checked = True
-        # Marks this stream closed; _SUBCLASS_CLOSES_INNER keeps it from closing inner.
-        super().close()
+            try:
+                self._inner.close()
+            # BaseException: close must reap the program even on KeyboardInterrupt.
+            except BaseException as exc:  # noqa: BLE001
+                close_error = exc
+            if terminate_process(self._proc):
+                # archivey sent the signal: the status reports that, not the program.
+                # This includes a program that closed its stdout but was slower to exit
+                # than ``_EOF_EXIT_WAIT``, whose output was read in full.
+                self._exit_checked = True
+        finally:
+            # Marks this stream closed, also when terminating the program raised;
+            # _SUBCLASS_CLOSES_INNER keeps it from closing inner.
+            super().close()
         # Map the status now if no read at end of file mapped it.
         try:
             self._check_exit(wait_timeout=None)
