@@ -344,7 +344,7 @@ def test_code_changed_ignores_docstrings_and_comments() -> None:
 
 
 def test_a_commit_trailer_raises_the_tier_and_nothing_lowers_it() -> None:
-    # The trailer values `git log --format=%(trailers:...,valueonly)` prints.
+    # The trailer values `tier_trailer_values` returns, one per line.
     assert prep.raised_tiers("deep (resumable state)\n\nDeep\n") == [
         "resumable state",
         "",
@@ -801,3 +801,54 @@ def test_the_surface_count_names_each_module_whose_public_names_changed() -> Non
     report = prep.tier_report(t)
     at = report.index(f"public API: changed ({prep.API_SURFACE})")
     assert report[at + 1] == "  archivey.formats: 2 to 3 public names"
+
+
+def test_a_trailer_paragraph_before_the_attribution_lines_still_raises_the_tier() -> (
+    None
+):
+    """#1985: the session put its attribution lines in their own paragraph after the
+    `Review-Tier` one, so git's trailer parser (last paragraph only) missed it and the
+    risk label fell to standard on the next push. A paragraph made only of
+    `Key: value` lines counts wherever it is; a key line sharing its paragraph with
+    prose does not."""
+    messages = (
+        "ZIP: one plan\n\nBody text.\n\n"
+        "Review-Tier: deep (password confirmation)\n\n"
+        "Co-Authored-By: Claude <noreply@anthropic.com>\n"
+        "Claude-Session: https://claude.ai/code/x\n"
+        "\0"
+        "pr\n\nReview-Tier: deep is how you raise it.\nMore prose.\n\n"
+        "Co-Authored-By: Claude <noreply@anthropic.com>\n"
+        "\0"
+        "Review-Tier: deep (subject lines are not trailers)\n"
+        "\0"
+    )
+    assert prep.tier_trailer_values(messages) == "deep (password confirmation)\n"
+    assert prep.raised_tiers(prep.tier_trailer_values(messages)) == [
+        "password confirmation"
+    ]
+
+
+def test_folded_and_spaced_tier_trailers_follow_git_s_grammar() -> None:
+    """Git folds a long trailer onto lines that start with whitespace, and allows
+    `Key:value` and `Key :value`; each still raises the tier, with the folded reason
+    joined. A one-line paragraph that starts with the key counts (the safe side: an
+    extra deep review); a key line in a paragraph with prose does not."""
+    folded = (
+        "s\n\nBody.\n\nReview-Tier: deep (password confirmation shared by the\n"
+        " file and pipe readers)\nCo-Authored-By: C <x@y>\n\0"
+    )
+    assert prep.raised_tiers(prep.tier_trailer_values(folded)) == [
+        "password confirmation shared by the file and pipe readers"
+    ]
+    for line in (
+        "Review-Tier:deep (x)",
+        "Review-Tier :deep (x)",
+        "review-tier: deep (x)",
+    ):
+        message = f"s\n\nBody.\n\n{line}\nCo-Authored-By: C <x@y>\n\0"
+        assert prep.raised_tiers(prep.tier_trailer_values(message)) == ["x"], line
+    one_line = "s\n\nReview-Tier: deep is how you raise it.\n\nMore prose here.\n\0"
+    assert prep.raised_tiers(prep.tier_trailer_values(one_line)) == [
+        "is how you raise it."
+    ]
