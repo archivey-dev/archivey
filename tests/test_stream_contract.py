@@ -514,3 +514,198 @@ def test_a_stream_not_built_here_checks_closed_first() -> None:
         if cls.__qualname__ in _NOT_BUILT:
             missing |= _unchecked_io_methods(cls, left_to_matrix=left_to_matrix)
     assert not missing, f"start each with self._checkClosed(): {sorted(missing)}"
+
+
+def _super_close_on_every_path(method: ast.FunctionDef) -> bool:
+    """Whether ``method`` (a ``close()``) reaches ``super().close()`` whatever its own
+    steps raise. After a docstring, an ``if self.closed: return`` and plain
+    assignments that call nothing, its first statement is one of:
+    ``super().close()`` itself; a ``try`` whose ``finally`` calls it; a ``try`` whose
+    body starts with it (the rest of the cleanup then sits in the ``finally``); or an
+    ``if not self.closed:`` with nothing after it, whose body is one of these."""
+
+    def calls_super_close(node: ast.AST) -> bool:
+        return any(
+            _is_super_call(sub, "close")
+            for sub in ast.walk(node)
+            if isinstance(sub, ast.Call)
+        )
+
+    def reaches(body: list[ast.stmt]) -> bool:
+        if (
+            body
+            and isinstance(body[0], ast.If)
+            and ast.unparse(body[0].test) == "self.closed"
+            and [ast.unparse(s) for s in body[0].body] == ["return"]
+            and not body[0].orelse
+        ):
+            body = body[1:]
+        while (
+            body
+            and isinstance(body[0], (ast.Assign, ast.AnnAssign))
+            and not any(isinstance(sub, ast.Call) for sub in ast.walk(body[0]))
+        ):
+            body = body[1:]
+        if not body:
+            return False
+        first = body[0]
+        if isinstance(first, ast.Expr):
+            return _is_super_call(first.value, "close")
+        if isinstance(first, ast.If):
+            return (
+                ast.unparse(first.test) == "not self.closed"
+                and not first.orelse
+                and len(body) == 1
+                and reaches(first.body)
+            )
+        if isinstance(first, ast.Try):
+            if any(calls_super_close(stmt) for stmt in first.finalbody):
+                return True
+            return (
+                bool(first.body)
+                and isinstance(first.body[0], ast.Expr)
+                and _is_super_call(first.body[0].value, "close")
+                and bool(first.finalbody)
+            )
+        return False
+
+    body = method.body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+    ):
+        body = body[1:]
+    return reaches(body)
+
+
+@pytest.mark.parametrize(
+    ("source", "passes"),
+    [
+        ("def close(self):\n    super().close()", True),
+        (
+            (
+                "def close(self):\n    if self.closed:\n        return\n"
+                "    try:\n        self._inner.close()\n    finally:\n        super().close()"
+            ),
+            True,
+        ),
+        (
+            (
+                "def close(self):\n    try:\n        super().close()\n"
+                "    finally:\n        self._stage.close()"
+            ),
+            True,
+        ),
+        (
+            (
+                "def close(self):\n    error = None\n    try:\n        self._inner.close()\n"
+                "    finally:\n        super().close()"
+            ),
+            True,
+        ),
+        # Each of these skips super().close() when a step before it raises.
+        ("def close(self):\n    self._inner.close()\n    super().close()", False),
+        (
+            (
+                "def close(self):\n    for cb in self._cbs:\n        cb()\n"
+                "    try:\n        pass\n    finally:\n        super().close()"
+            ),
+            False,
+        ),
+        (
+            (
+                "def close(self):\n    x = self._take()\n    try:\n        pass\n"
+                "    finally:\n        super().close()"
+            ),
+            False,
+        ),
+        (
+            (
+                "def close(self):\n    try:\n        self._inner.close()\n"
+                "    except OSError:\n        pass\n    super().close()"
+            ),
+            False,
+        ),
+        (
+            (
+                "def close(self):\n    if not self.closed:\n        try:\n"
+                "            self._inner.close()\n        finally:\n"
+                "            super().close()"
+            ),
+            True,
+        ),
+        (
+            (
+                "def close(self):\n    if not self.closed:\n        self._inner.close()\n"
+                "        super().close()"
+            ),
+            False,
+        ),
+    ],
+)
+def test_the_close_guard_reads_the_shape_exactly(source: str, *, passes: bool) -> None:
+    method = ast.parse(source).body[0]
+    assert isinstance(method, ast.FunctionDef)
+    assert _super_close_on_every_path(method) is passes
+
+
+def test_a_stream_not_built_here_closes_even_when_its_own_steps_raise() -> None:
+    """The matrix's second rule for the classes it cannot build, read from source:
+    ``close()`` leaves the stream closed even when one of its own steps (an inner's
+    close, a callback, a pool hand-back) raises, as the built ones are shown to. The
+    closed checks above all depend on that flag."""
+    _import_all_archivey_modules()
+    missing = sorted(
+        cls.__qualname__
+        for cls in _readonly_stream_subclasses()
+        if cls.__qualname__ in _NOT_BUILT
+        and "close" in vars(cls)
+        and not _super_close_on_every_path(_method_ast(vars(cls)["close"]))
+    )
+    assert not missing, f"call super().close() in a finally: {missing}"
+
+
+def test_a_source_whose_close_callback_raises_is_still_closed() -> None:
+    from archivey.internal.source import ArchiveSource
+
+    source = ArchiveSource.for_stream(io.BytesIO(b"abcdef"))
+    source.read(1)
+
+    def fails() -> None:
+        raise OSError("callback failed")
+
+    source.on_close(fails)
+    with pytest.raises(OSError, match="callback failed"):
+        source.close()
+    assert source.closed
+    with pytest.raises(ValueError):
+        source.read(1)
+
+
+def test_a_data_walk_stream_whose_hand_back_raises_is_still_closed() -> None:
+    from archivey.internal import format_adapter
+    from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
+
+    class _Window:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _Adapter:
+        def _return_data_walk(self, walk: object) -> None:
+            raise OSError("hand-back failed")
+
+    stream = format_adapter._DataWalkStream.__new__(format_adapter._DataWalkStream)
+    window = _Window()
+    stream._adapter = cast("format_adapter.SequentialReaderAdapter", _Adapter())
+    stream._walk = cast("format_adapter._DataWalk", None)
+    stream._window = cast("format_adapter._DecodedWindow", window)
+    ReadOnlyIOStream.__init__(stream)
+    with pytest.raises(OSError, match="hand-back failed"):
+        stream.close()
+    assert stream.closed
+    assert window.closed
+    with pytest.raises(ValueError):
+        stream.read(1)
