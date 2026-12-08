@@ -1361,5 +1361,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
                 self._stop()
         finally:
             self._source = None
-            self._drop_buffer()
-            super().close()
+            try:
+                super().close()
+            finally:
+                self._drop_buffer()

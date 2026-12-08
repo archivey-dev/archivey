@@ -520,16 +520,10 @@ def _super_close_on_every_path(method: ast.FunctionDef) -> bool:
     """Whether ``method`` (a ``close()``) reaches ``super().close()`` whatever its own
     steps raise. After a docstring, an ``if self.closed: return`` and plain
     assignments that call nothing, its first statement is one of:
-    ``super().close()`` itself; a ``try`` whose ``finally`` calls it; a ``try`` whose
-    body starts with it (the rest of the cleanup then sits in the ``finally``); or an
-    ``if not self.closed:`` with nothing after it, whose body is one of these."""
-
-    def calls_super_close(node: ast.AST) -> bool:
-        return any(
-            _is_super_call(sub, "close")
-            for sub in ast.walk(node)
-            if isinstance(sub, ast.Call)
-        )
+    ``super().close()`` itself; a ``try`` whose ``finally`` reaches it by this same
+    rule; a ``try`` whose body starts with it (the rest of the cleanup then sits in
+    the ``finally``); or an ``if not self.closed:`` with nothing after it, whose body
+    is one of these."""
 
     def reaches(body: list[ast.stmt]) -> bool:
         if (
@@ -559,7 +553,7 @@ def _super_close_on_every_path(method: ast.FunctionDef) -> bool:
                 and reaches(first.body)
             )
         if isinstance(first, ast.Try):
-            if any(calls_super_close(stmt) for stmt in first.finalbody):
+            if reaches(first.finalbody):
                 return True
             return (
                 bool(first.body)
@@ -642,6 +636,37 @@ def _super_close_on_every_path(method: ast.FunctionDef) -> bool:
             ),
             False,
         ),
+        # A step in the finally ahead of super().close(), a conditional call, and a
+        # call inside a nested def that never runs (review K2).
+        (
+            (
+                "def close(self):\n    try:\n        pass\n    finally:\n"
+                "        self._x.close()\n        super().close()"
+            ),
+            False,
+        ),
+        (
+            (
+                "def close(self):\n    try:\n        pass\n    finally:\n"
+                "        if self._ok:\n            super().close()"
+            ),
+            False,
+        ),
+        (
+            (
+                "def close(self):\n    try:\n        self._x.close()\n    finally:\n"
+                "        def f():\n            super().close()"
+            ),
+            False,
+        ),
+        (
+            (
+                "def close(self):\n    try:\n        pass\n    finally:\n"
+                "        self._x = None\n        try:\n            super().close()\n"
+                "        finally:\n            self._y.clear()"
+            ),
+            True,
+        ),
     ],
 )
 def test_the_close_guard_reads_the_shape_exactly(source: str, *, passes: bool) -> None:
@@ -709,3 +734,39 @@ def test_a_data_walk_stream_whose_hand_back_raises_is_still_closed() -> None:
     assert window.closed
     with pytest.raises(ValueError):
         stream.read(1)
+
+
+def test_a_program_stream_whose_terminate_raises_is_closed_and_the_program_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review K1: a Ctrl-C while close() waits for the program to exit must not leave
+    a closed stream over a running program, as no later close() would stop it."""
+    import subprocess
+    import sys
+
+    from archivey.internal.external import cli
+
+    class _Stream(cli.ProcessOutputStream):
+        def _raise_for_returncode(self, rc: int) -> None:
+            return None
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert proc.stdout is not None
+        stream = _Stream(cast("BinaryIO", proc.stdout), proc)
+
+        def interrupted(p: subprocess.Popen[bytes] | None) -> bool:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(cli, "terminate_process", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            stream.close()
+        assert stream.closed
+        assert proc.wait(timeout=10) is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

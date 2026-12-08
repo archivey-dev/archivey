@@ -521,9 +521,18 @@ class ProcessOutputStream(DelegatingStream):
                 # than ``_EOF_EXIT_WAIT``, whose output was read in full.
                 self._exit_checked = True
         finally:
-            # Marks this stream closed, also when terminating the program raised;
-            # _SUBCLASS_CLOSES_INNER keeps it from closing inner.
-            super().close()
+            try:
+                if self._proc.poll() is None:
+                    # terminate_process raised before it reaped the program (a Ctrl-C
+                    # while it waited): the stream is about to be closed, so no later
+                    # close() would stop it. subprocess reaps a killed child it drops.
+                    self._proc.kill()
+            except OSError:
+                pass
+            finally:
+                # Marks this stream closed, also when stopping the program raised;
+                # _SUBCLASS_CLOSES_INNER keeps it from closing inner.
+                super().close()
         # Map the status now if no read at end of file mapped it.
         try:
             self._check_exit(wait_timeout=None)

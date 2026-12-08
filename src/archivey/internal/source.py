@@ -1472,8 +1472,6 @@ class ArchiveSource(ReadOnlyIOStream):
                         if beneath is not None:
                             beneath.close()
                 finally:
-                    if self._replay is not None:
-                        self._replay.clear()
                     # ``read``, ``readinto``, ``seek`` and ``tell`` check ``closed``
                     # first (about 50 ns a call), so a closed ``read(0)`` raises as any
                     # ``io`` stream does. Dropping the readers still refuses the paths without that
@@ -1483,7 +1481,11 @@ class ArchiveSource(ReadOnlyIOStream):
                     self._reader = None
                     self._gatherer = None
                     self._full_count = None
-                    super().close()
+                    try:
+                        super().close()
+                    finally:
+                        if self._replay is not None:
+                            self._replay.clear()
 
     @override
     def __repr__(self) -> str:
