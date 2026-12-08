@@ -322,6 +322,45 @@ def test_tell_counts_the_bytes_a_keeping_read_returned(compression: int) -> None
         stream.close()
 
 
+def test_a_seek_to_the_reported_position_after_a_verdict_is_no_rewind() -> None:
+    """After a chunked read raises the CRC verdict and withholds its chunk, the inner
+    sits past the position ``tell()`` reports. ``seek(0, SEEK_CUR)`` there is a seek
+    to where the caller stands: no ``STREAM_REWIND_REDECOMPRESSES`` report, which
+    describes the caller's access pattern (proof pass P1 on the tell() fix). A real
+    backward seek from there is still reported, from the caller's position."""
+    from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
+    from archivey.exceptions import DiagnosticRaisedError
+
+    payload = os.urandom(1 << 16) * 48  # 3 MiB, over the rewind report's threshold
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.bin", payload)
+    blob = bytearray(buf.getvalue())
+    for sig, off in ((b"PK\x01\x02", 16), (b"PK\x03\x04", 14)):
+        at = blob.index(sig) + off
+        blob[at] ^= 0x01
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(
+            raise_on={DiagnosticCode.STREAM_REWIND_REDECOMPRESSES}
+        )
+    )
+    with open_archive(
+        io.BytesIO(bytes(blob)), seekable_members=True, config=config
+    ) as ar:
+        stream = ar.open("a.bin")
+        got = 0
+        with raises_corruption_not_truncation():
+            while data := stream.read(1 << 20):
+                got += len(data)
+        assert stream.tell() == got
+        assert stream.seek(0, io.SEEK_CUR) == got
+        assert stream.seek(got) == got
+        with pytest.raises(DiagnosticRaisedError) as info:
+            stream.seek(0)
+        assert info.value.diagnostic.context.from_offset == got
+        stream.close()
+
+
 def test_a_cut_tar_gz_member_keeps_raising_after_a_seek_back(tmp_path: Path) -> None:
     """The rule above holds for a cut .tar.gz member, whose archive-level codec stream
     does not repeat its own verdict: the member stream does."""

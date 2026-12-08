@@ -1300,7 +1300,7 @@ class ArchiveStreamImpl(ArchiveStream):
             else:
                 result = inner.seek(offset, whence)
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
-            self._note_raised_seek(inner, before)
+            self._note_raised_seek(inner, before, after_verdict)
             self._fail_unless_closed(e)
         self._failed_since_seek = False
         self._delivered = result
@@ -1316,15 +1316,23 @@ class ArchiveStreamImpl(ArchiveStream):
             # A seek decodes too, and may read a frame header with no check.
             self._sync_frame_unchecked()
         if not self._rewind_quiet:
-            self._maybe_warn_rewind(before, result)
+            # A rewind is reported from where the caller stood: after a verdict that
+            # withheld bytes, the inner is past that position (``_tell_after_verdict``),
+            # and a seek back to it is no rewind of the caller's.
+            self._maybe_warn_rewind(
+                before if after_verdict is None else after_verdict, result
+            )
         return result
 
-    def _note_raised_seek(self, inner: BinaryIO, before: int | None) -> None:
+    def _note_raised_seek(
+        self, inner: BinaryIO, before: int | None, caller_at: int | None = None
+    ) -> None:
         """Keep the bookkeeping true to where a seek that raised left ``inner``.
 
         The verifier learns the new position (:func:`note_raised_seek`). The seek's
         own error is the one that propagates, so a rewind report that would raise
-        here is dropped.
+        here is dropped. ``caller_at`` is the caller's position when a verdict put it
+        behind the inner (``_tell_after_verdict``): a rewind is reported from there.
         """
         after = note_raised_seek(self._verifier, inner)
         # ``before`` is ``None`` only when the ``tell()`` ahead of the seek raised, so
@@ -1338,7 +1346,9 @@ class ArchiveStreamImpl(ArchiveStream):
             try:
                 # The inner's positions: ``after`` is the caller's, which is behind
                 # the inner by any bytes the verifier holds for a retry.
-                self._maybe_warn_rewind(before, inner.tell())
+                self._maybe_warn_rewind(
+                    before if caller_at is None else caller_at, inner.tell()
+                )
             except Exception:  # noqa: BLE001, S110 - the seek's own error propagates instead
                 pass
 
