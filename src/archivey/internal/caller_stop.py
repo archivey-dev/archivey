@@ -153,8 +153,8 @@ def raise_recarried(exc: Exception) -> None:
     arms, which read a caller's stream that ``detect_format`` does not wrap in an
     ``ArchiveSource``. There a plain marked exception can only be one the caller's own
     source object let pass: archivey's own code raises a stop as the carrier, and a
-    public boundary unwraps it only for
-    caller code. Carried again, it passes the reader's recovery above the source."""
+    public boundary unwraps it only for caller code. Carried again, it passes the
+    reader's recovery above the source."""
     if from_source_callback(exc):
         raise CallerStop(exc) from None
 

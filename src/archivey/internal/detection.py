@@ -808,7 +808,7 @@ def _decode_inner_head(
         # Not decodable as this codec, or truncated before a full block: no inner
         # container.
     except Exception as exc:
-        raise_recarried(exc)
+        raise_recarried(exc)  # defensive: no known input reaches it with a stop
         # A plugin decoder that raises what its translate_exception does not map is no
         # inner container, as a plugin probe that raises is no match
         # (``format_adapter.prefix_probe``): one plugin must not change how input
@@ -1015,7 +1015,7 @@ def _probe_completes(
             decoder_limits=workspace.decoder_limits,
         )
     except ResourceLimitError as exc:
-        raise_recarried(exc)  # a caller's stop its stream object let pass
+        raise_recarried(exc)  # defensive: no known input reaches it with a stop
         # The whole-source decode reads up to 64 KiB, so a probe's clamped LZMA
         # dictionary is larger here than for the window, and a cap between the two
         # refuses only this decode. The hit stands on the window alone, as when the
@@ -2510,7 +2510,7 @@ def _content_probes(
                 decoder_limits=workspace.decoder_limits,
             )
         except ResourceLimitError as exc:
-            raise_recarried(exc)  # a caller's stop its stream object let pass
+            raise_recarried(exc)  # defensive: no known input reaches it with a stop
             # Its decoder is over the caller's ``max_decoder_memory``, or its child
             # could not run: "can't tell", not "not this format". The next probe
             # still runs.
