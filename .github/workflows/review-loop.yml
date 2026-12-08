@@ -64,8 +64,8 @@ jobs:
       # The head now, not the event's. A round queued behind another (the concurrency
       # group above) starts minutes after its label, and the event still carries the
       # head from when the label went on: on #1930 a round recorded that commit while
-      # its reviewer read one pushed as it waited, and withheld `ok:opus` for "a push
-      # during the round". Every later step reads this one commit: the checkout, the
+      # its reviewer read one pushed as it waited, so the approval named a commit nobody
+      # read. Every later step reads this one commit: the checkout, the
       # gate, the prompt that pins the reviewer to it, and the close that compares the
       # head again at the end.
       - name: Read the head
