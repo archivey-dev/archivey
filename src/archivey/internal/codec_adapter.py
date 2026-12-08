@@ -27,7 +27,7 @@ from archivey.internal.format_args import (
     add_plugin_spellings,
     plugin_spelling_clash,
 )
-from archivey.internal.kernels import CallSpeedups, KernelLease
+from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.overrides import override
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
@@ -35,7 +35,9 @@ from archivey.internal.streams.codecs.base import (
     CodecParams,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.internal.streams.codecs.registry import add_stream_codec, stream_codecs
+from archivey.internal.streams.codecs.xz_decoder import XzStreamDecompressor
 from archivey.internal.streams.decompressor_stream import release_decoder
 from archivey.types import (
     ArchiveFormat,
@@ -179,7 +181,9 @@ def handler_decompressor(
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
     the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
     own table (``codecs/core_handler.py``)."""
-    speedups = CallSpeedups(config.excluded_libraries, isolated=config.natives.isolated)
+    speedups = CallSpeedups(
+        config.excluded_libraries, isolated=config.natives.isolated, usage=config.usage
+    )
     call = codec_call(params, config, speedups)
     try:
         decompressor = handler.decompressor(call)
@@ -207,6 +211,23 @@ def codec_call(
         probe_bound=config.probe_read_bound,
         restart=params.restart,
         _speedups=speedups,
+    )
+
+
+def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompressor:
+    """:meth:`archivey.formats.CodecCall.core_decompressor`: core's decoder for one
+    ``stream_format`` stream, under ``call.limits`` and the caller's isolation and
+    usage record, kept in the call's lease so the stream gives back a decoder child
+    it holds when it releases the handler's decompressor."""
+    if stream_format is not StreamFormat.XZ:
+        raise ArchiveyUsageError(
+            f"CodecCall.core_decompressor() serves StreamFormat.XZ only, not "
+            f"{stream_format!r}"
+        )
+    speedups = speedups_of(call)
+    natives = ISOLATED if speedups.isolated else IN_PROCESS
+    return speedups.lease.track(XzStreamDecompressor)(
+        call.limits, natives, speedups.usage
     )
 
 

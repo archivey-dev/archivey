@@ -106,3 +106,16 @@ def unix_compress() -> CoreHandlerCodec:
         restart_points=True,
         holds_back_errors=True,
     )
+
+
+def pbzx() -> CoreHandlerCodec:
+    """Apple's pbzx, the xz chunks of a macOS ``.pkg`` payload."""
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.pbzx_codec:PbzxHandler",
+        codec=Codec.PBZX,
+        stream_format=StreamFormat.PBZX,
+        magic=(b"pbzx",),
+        concatenated=False,
+        restart_points=False,
+        holds_back_errors=False,
+    )

@@ -57,6 +57,7 @@ from archivey.internal.diagnostics_collector import (
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
 from archivey.internal.streams.child_process import mark_no_verdict
+from archivey.internal.streams.codecs.declared_memory import noting
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.decompressor_stream import (
     TRAILING_DATA_CANDIDATES,
@@ -685,6 +686,87 @@ def lzma_error_to_archivey(
             f"archive is trusted."
         )
     return CorruptionError(f"{context}: {exc}")
+
+
+class XzStreamDecompressor:
+    """One xz stream for a codec that wraps xz (pbzx's chunks), as
+    :meth:`archivey.formats.CodecCall.core_decompressor` gives it: liblzma under
+    ``max_decoder_memory`` (:func:`new_capped_decompressor`), noting the dictionary
+    the first block declares, with liblzma's errors raised as archivey's own.
+
+    Its decoder child goes back when the stream ends, as plain xz gives back each
+    stream's (``release_decoder`` at a stream's end): a codec that drops this object
+    then holds no child until the collector frees it, which PyPy does only at a later
+    collection. :meth:`close` gives it back before that; the call's lease runs it when
+    the member stream closes. ``__slots__`` hides the child from
+    ``release_decoder_children``, so those two are the only ways back."""
+
+    __slots__ = ("__weakref__", "_ended", "_inner", "_limits", "_unused")
+
+    def __init__(
+        self,
+        limits: DecoderLimits,
+        natives: Natives,
+        usage: ResourceUsageRecorder | None,
+    ) -> None:
+        self._limits = limits
+        # ``None`` once the decoder went back: at the stream's end (``_ended``), or
+        # at ``close()``.
+        self._inner: Decompressor | None = noting(
+            new_capped_decompressor(limits, natives=natives),
+            usage,
+            header_size=STREAM_HEADER_SIZE + BLOCK_HEADER_MAX,
+            declared=_stream_dictionary,
+            what="an xz stream's LZMA2 dictionary",
+        )
+        self._ended = False
+        self._unused = b""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        inner = self._inner
+        if inner is None:
+            if not self._ended:
+                raise ValueError("decompress() on a closed xz stream decoder")
+            # As liblzma's decoder: any call after the end raises, empty input too.
+            raise EOFError("Already at end of stream")
+        try:
+            out = inner.decompress(data, max_length)
+        except lzma.LZMAError as exc:
+            raise lzma_error_to_archivey(
+                exc, "Error reading xz stream", self._limits
+            ) from exc
+        if inner.eof:
+            self._ended = True
+            self._unused = inner.unused_data
+            self._inner = None
+            release_decoder(inner)
+        return out
+
+    @property
+    def eof(self) -> bool:
+        return self._ended
+
+    @property
+    def unused_data(self) -> bytes:
+        inner = self._inner
+        return self._unused if inner is None else inner.unused_data
+
+    @property
+    def needs_input(self) -> bool:
+        inner = self._inner
+        return False if inner is None else inner.needs_input
+
+    def close(self) -> None:
+        inner, self._inner = self._inner, None
+        if inner is not None:
+            release_decoder(inner)
+
+
+def _stream_dictionary(head: bytes) -> int | None:
+    """The LZMA2 dictionary the first block header of the xz stream ``head`` starts
+    declares, or ``None`` when ``head`` does not hold that header whole yet, or it
+    declares none."""
+    return first_block_dictionary(head[STREAM_HEADER_SIZE:])[1]
 
 
 def _report_unverifiable_check(

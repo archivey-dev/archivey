@@ -848,7 +848,7 @@ class _FolderChecks(DelegatingStream):
         due = self._gap_target
         here = due if due is not None else self._pos
         target: int | None = None
-        planned: Exception | None = None
+        planned: BaseException | None = None
         if whence == io.SEEK_SET:
             target = offset
         elif whence == io.SEEK_CUR and here is not None:

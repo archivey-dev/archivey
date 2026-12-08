@@ -52,6 +52,7 @@ from archivey.exceptions import (
     TruncatedError,
     exception_detail,
 )
+from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import mark_callers_source
 from archivey.internal.streams.child_process import (
@@ -498,10 +499,10 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         self._sequential = False
         self._ahead = _MIN_AHEAD
         # An exception from the caller's source, raised when the current call ends.
-        self._parked: Exception | None = None
+        self._parked: BaseException | None = None
         # The first exception from the caller's source. The child was told its input
         # ended there, so a later death may be that, and is not a verdict on the data.
-        self._source_fault: Exception | None = None
+        self._source_fault: BaseException | None = None
         self._source: BinaryIO | None = None
         # The pool this stream's child goes back to when it closes cleanly, and the
         # descriptor the child holds (``RapidgzipChildPool``). ``_tainted``: something
@@ -661,16 +662,17 @@ class RapidgzipChildStream(ReadOnlyIOStream):
     def _answer_source(self, tag: int, arg: int, payload: bytes) -> None:
         """Serve one read, seek or tell of the caller's source for the child.
 
-        An ``Exception`` from the source is parked and raised when the current call
-        ends; the child is told the read failed, and treats it as the end of input. So
-        nothing it decodes after that is the stream, and ``_call`` then stops it.
+        An ``Exception`` from the source (or a caller's stop, ``CallerStop``) is
+        parked and raised when the current call ends; the child is told the read
+        failed, and treats it as the end of input. So nothing it decodes after that is
+        the stream, and ``_call`` then stops it.
         Anything else (``KeyboardInterrupt``) propagates at once.
         """
         source = self._source
         if source is None or self._parked is not None:
             self._write(SRC_FAIL)
             return
-        fault: Exception | None = None
+        fault: BaseException | None = None
         data: bytes | None = b""
         value = 0
         if tag not in (SRC_READ, SRC_SEEK, SRC_TELL):
@@ -683,7 +685,9 @@ class RapidgzipChildStream(ReadOnlyIOStream):
                     value = source.seek(arg, payload[0] if payload else io.SEEK_SET)
                 else:
                     value = source.tell()
-            except Exception as exc:  # noqa: BLE001 - parked, then raised to the caller
+            # A caller's stop is parked too, so the exchange completes and the
+            # child stays usable for the reads after it.
+            except (Exception, CallerStop) as exc:  # noqa: BLE001 - parked, then raised to the caller
                 # Only what the source itself raised is marked as the caller's.
                 mark_callers_source(exc)
                 fault = exc
@@ -796,7 +800,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         )
         self._stop(kill=True)
 
-    def _poison(self, fault: Exception) -> None:
+    def _poison(self, fault: BaseException) -> None:
         """Stop the child after a read of the caller's source failed.
 
         The child took the failure for the end of its input, so a later read would get
@@ -807,8 +811,8 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             ReadError,
             (
                 f"this {self._label} stream cannot continue: a read from its source "
-                f"failed ({exception_detail(fault)}), and the rapidgzip decoder process "
-                "took that for the end of its input"
+                f"failed ({exception_detail(as_raised_to_caller(fault))}), and the "
+                "rapidgzip decoder process took that for the end of its input"
             ),
         )
         self._stop(kill=True)
@@ -877,7 +881,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             _reap(proc, stderr)
         return True
 
-    def _child_died(self, *, caused_by_source: Exception | None) -> Exception:
+    def _child_died(self, *, caused_by_source: BaseException | None) -> Exception:
         """Reap a child that has gone away; record and return the error that reports it."""
         proc = self._proc
         assert proc is not None and self._stderr is not None
@@ -895,7 +899,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             message = (
                 f"the rapidgzip decoder process for this {label} stream ended ({how}) "
                 f"after a read from the source failed: "
-                f"{exception_detail(caused_by_source)}"
+                f"{exception_detail(as_raised_to_caller(caused_by_source))}"
             )
         elif returncode == MEMORY_LIMIT_EXIT:
             cls = ResourceLimitError
@@ -1117,7 +1121,8 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         want = -1 if n is None or n < 0 else n
         try:
             data = self._read_into(want)
-        except Exception:
+        # A caller's stop too: the next read must start where this one did.
+        except (Exception, CallerStop):
             self._rewind_after_failed_read(start)
             raise
         if self._noted:

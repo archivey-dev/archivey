@@ -761,7 +761,7 @@ MakeDecoder = Callable[[SeekPoint, BinaryIO], Decoder]
 
 
 # What ``_deferring_raises`` enters without a collector: nothing is ever held.
-_NO_DEFERRAL: AbstractContextManager[Callable[[], Exception | None]] = nullcontext(
+_NO_DEFERRAL: AbstractContextManager[Callable[[], BaseException | None]] = nullcontext(
     nothing_held
 )
 
@@ -2261,7 +2261,7 @@ class DecompressorStream(ReadOnlyIOStream):
 
     def _deferring_raises(
         self,
-    ) -> AbstractContextManager[Callable[[], Exception | None]]:
+    ) -> AbstractContextManager[Callable[[], BaseException | None]]:
         """Hold escalated reports until this operation's state is consistent.
 
         See the class docstring. Without a collector there is nothing to hold: the
@@ -2452,7 +2452,7 @@ class DecompressorStream(ReadOnlyIOStream):
         parts: list[bytes],
         need: int,
         n: int,
-        pending: Callable[[], Exception | None],
+        pending: Callable[[], BaseException | None],
     ) -> bytes | None:
         """Decode on from ``parts`` to ``need`` bytes; ``None`` leaves it to the loop.
 

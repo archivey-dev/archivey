@@ -63,6 +63,7 @@ from typing import TYPE_CHECKING, BinaryIO, Protocol
 
 from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     resolve_collector,
@@ -1080,7 +1081,7 @@ class MemberVerifier:
         target = self._seek_target(offset, whence)
         due = self._read_through_due
         end = self._end()
-        planned: Exception | None = None
+        planned: BaseException | None = None
         if (
             target is not None
             and target > self._hashed_to
@@ -1400,7 +1401,7 @@ class VerifyingStream(ReadOnlyIOStream):
             raise io.UnsupportedOperation("seek on a stream that cannot seek")
         try:
             return self._verifier.seek(self._inner, offset, whence)
-        except Exception:
+        except (Exception, CallerStop):  # a stop too: the state follows the inner
             note_raised_seek(self._verifier, self._inner)
             raise
 
@@ -1408,7 +1409,7 @@ class VerifyingStream(ReadOnlyIOStream):
         self._checkClosed()
         try:
             return self._verifier.decode_to(self._inner, target)
-        except Exception:
+        except (Exception, CallerStop):  # a stop too: the state follows the inner
             note_raised_seek(self._verifier, self._inner)
             raise
 

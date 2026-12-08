@@ -121,6 +121,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     require_source,
 )
+from archivey.internal.caller_stop import public_boundary
 from archivey.internal.config_copy import config_with_callbacks
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
 from archivey.internal.detection_workspace import (
@@ -1694,6 +1695,7 @@ def directory_format_info() -> FormatInfo:
     )
 
 
+@public_boundary
 def detect_format(
     source: SourceItem,
     *,

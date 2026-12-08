@@ -1,0 +1,542 @@
+"""A caller's callback stop reaches the caller as itself at every public entry point.
+
+Inside archivey the stop travels wrapped in ``CallerStop``, which no ``except
+Exception`` catches; the public call unwraps it (``internal/caller_stop.py``). A
+public entry point that misses the unwrap shows a ``CallerStop`` to the caller, and a
+row here fails. The stop is a ``CorruptionError``: the kind archivey's own recovery
+would take for archive damage if it ever saw the stop as itself.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import gzip
+import io
+import tarfile
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from archivey import (
+    ArchiveReader,
+    ArchiveyError,
+    CorruptionError,
+    DiagnosticCode,
+    detect_format,
+    open_archive,
+    open_stream,
+)
+from archivey.internal.caller_stop import CallerStop
+from archivey.internal.overrides import override
+from archivey.types import SourceProgress
+
+_BODY = bytes(range(256)) * 512  # 128 KiB: reading it takes source reads of its own
+
+
+class _CallerStop(CorruptionError):
+    """The caller's own exception: a ``CorruptionError`` it met elsewhere."""
+
+
+def _zip() -> bytes:
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("a.bin", _BODY)
+        archive.writestr("b.bin", _BODY[::-1])
+    return data.getvalue()
+
+
+def _tar(*, duplicate: bool = False) -> bytes:
+    data = io.BytesIO()
+    names = ("a.bin", "a.bin") if duplicate else ("a.bin", "b.bin")
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for name in names:
+            info = tarfile.TarInfo(name)
+            info.size = len(_BODY)
+            archive.addfile(info, io.BytesIO(_BODY))
+    return data.getvalue()
+
+
+class _ArmedStop:
+    """``on_source_read`` that raises one stop on every report once armed."""
+
+    def __init__(self) -> None:
+        self.armed = False
+        self.stop = _CallerStop("caller stop")
+
+    def __call__(self, progress: SourceProgress) -> None:
+        if self.armed:
+            raise self.stop
+
+
+def _read_all(reader: ArchiveReader, tmp: Path) -> Any:
+    return [reader.read(m) for m in reader.members() if m.is_file]
+
+
+def _open_read(reader: ArchiveReader, tmp: Path) -> Any:
+    with reader.open("a.bin") as stream:
+        return stream.read()
+
+
+def _stream_members(reader: ArchiveReader, tmp: Path) -> Any:
+    for _, stream in reader.stream_members():
+        if stream is not None:
+            stream.read()
+
+
+def _extract_all(reader: ArchiveReader, tmp: Path) -> Any:
+    return reader.extract_all(tmp / "out")
+
+
+def _verify_all(reader: ArchiveReader, tmp: Path) -> Any:
+    return reader.verify_all()
+
+
+def _member_verify(reader: ArchiveReader, tmp: Path) -> Any:
+    with reader.open("a.bin") as stream:
+        return stream.verify()
+
+
+_READER_CALLS: dict[str, Callable[[ArchiveReader, Path], Any]] = {
+    "read": _read_all,
+    "open-read": _open_read,
+    "stream_members": _stream_members,
+    "extract_all": _extract_all,
+    "verify_all": _verify_all,
+    "stream.verify": _member_verify,
+}
+
+_ARCHIVES = {"zip": _zip, "tar": _tar}
+
+
+@pytest.mark.parametrize("call", sorted(_READER_CALLS))
+@pytest.mark.parametrize("archive", sorted(_ARCHIVES))
+def test_a_source_read_stop_reaches_each_reader_call_as_itself(
+    tmp_path: Path, archive: str, call: str
+) -> None:
+    on_source_read = _ArmedStop()
+    with open_archive(
+        io.BytesIO(_ARCHIVES[archive]()),
+        on_source_read=on_source_read,
+        source_read_step=0,
+        seekable_members=True,
+    ) as reader:
+        reader.members()
+        on_source_read.armed = True
+        with pytest.raises(_CallerStop) as caught:
+            _READER_CALLS[call](reader, tmp_path)
+    assert caught.value is on_source_read.stop
+    assert not isinstance(caught.value.__context__, CallerStop)
+
+
+def test_a_source_read_stop_reaches_open_archive_as_itself() -> None:
+    on_source_read = _ArmedStop()
+    on_source_read.armed = True
+    with pytest.raises(_CallerStop) as caught:
+        open_archive(io.BytesIO(_zip()), on_source_read=on_source_read)
+    assert caught.value is on_source_read.stop
+
+
+def test_a_source_read_stop_reaches_a_streaming_pass_as_itself() -> None:
+    on_source_read = _ArmedStop()
+    with (
+        open_archive(
+            io.BytesIO(_tar()),
+            streaming=True,
+            on_source_read=on_source_read,
+            source_read_step=0,
+        ) as reader,
+        pytest.raises(_CallerStop) as caught,
+    ):
+        for _, stream in reader.stream_members():
+            on_source_read.armed = True
+            if stream is not None:
+                stream.read()
+    assert caught.value is on_source_read.stop
+
+
+def test_a_source_read_stop_reaches_open_stream_as_itself() -> None:
+    on_source_read = _ArmedStop()
+    with open_stream(
+        io.BytesIO(gzip.compress(_BODY * 8)),
+        on_source_read=on_source_read,
+        source_read_step=0,
+    ) as stream:
+        on_source_read.armed = True
+        with pytest.raises(_CallerStop) as caught:
+            stream.read()
+    assert caught.value is on_source_read.stop
+
+
+def _stop_on(code: DiagnosticCode) -> tuple[Callable[[Any], None], _CallerStop]:
+    stop = _CallerStop("caller stop")
+
+    def on_diagnostic(diagnostic: Any) -> None:
+        if diagnostic.code is code:
+            raise stop
+
+    return on_diagnostic, stop
+
+
+def test_a_diagnostic_stop_reaches_detect_format_as_itself(tmp_path: Path) -> None:
+    path = tmp_path / "really-a-tar.zip"
+    path.write_bytes(_tar())
+    on_diagnostic, stop = _stop_on(DiagnosticCode.FORMAT_EXTENSION_CONFLICT)
+    with pytest.raises(_CallerStop) as caught:
+        detect_format(path, on_diagnostic=on_diagnostic)
+    assert caught.value is stop
+
+
+def test_a_diagnostic_stop_reaches_the_members_iterator_as_itself() -> None:
+    on_diagnostic, stop = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE)
+    with (
+        open_archive(
+            io.BytesIO(_tar(duplicate=True)),
+            streaming=True,
+            on_diagnostic=on_diagnostic,
+        ) as reader,
+        pytest.raises(_CallerStop) as caught,
+    ):
+        for _ in reader.stream_members():
+            pass
+    assert caught.value is stop
+
+
+def test_a_diagnostic_stop_reaches_the_fsspec_file_system_as_itself() -> None:
+    pytest.importorskip("fsspec")
+    from archivey.fsspec import ArchiveyFileSystem
+
+    on_diagnostic, stop = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE)
+    with pytest.raises(_CallerStop) as caught:
+        fs = ArchiveyFileSystem(
+            fo=io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
+        )
+        fs.ls("")
+    assert caught.value is stop
+
+
+def test_a_public_call_a_callback_makes_unwraps_for_the_callback() -> None:
+    """A callback that opens an archive of its own and meets a stop there sees the
+    stop as itself, not the carrier: counting starts again at the callback."""
+    seen: list[BaseException] = []
+    inner_stop = _ArmedStop()
+    inner_stop.armed = True
+
+    def on_diagnostic(diagnostic: Any) -> None:
+        try:
+            open_archive(io.BytesIO(_zip()), on_source_read=inner_stop)
+        except BaseException as exc:  # noqa: BLE001 - recorded for the assert
+            seen.append(exc)
+
+    with open_archive(
+        io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
+    ) as reader:
+        reader.members()
+    assert seen
+    assert seen[0] is inner_stop.stop
+
+
+def test_a_public_call_a_log_handler_makes_unwraps_for_the_handler() -> None:
+    """Antigravity A4: a log handler on the ``archivey`` logger is caller code like
+    ``on_diagnostic``; a public call it makes raises its own stop as itself."""
+    import logging
+
+    seen: list[BaseException] = []
+    inner_stop = _ArmedStop()
+    inner_stop.armed = True
+
+    class Handler(logging.Handler):
+        @override
+        def emit(self, record: logging.LogRecord) -> None:
+            if getattr(record, "diagnostic_code", None) is not (
+                DiagnosticCode.MEMBER_NAME_DUPLICATE
+            ):
+                return
+            try:
+                open_archive(io.BytesIO(_zip()), on_source_read=inner_stop)
+            except BaseException as exc:  # noqa: BLE001 - recorded for the assert
+                seen.append(exc)
+
+    logger = logging.getLogger("archivey")
+    handler = Handler()
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)  # a duplicate name is logged at INFO
+    try:
+        with open_archive(io.BytesIO(_tar(duplicate=True))) as reader:
+            reader.members()
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    assert seen
+    assert seen[0] is inner_stop.stop
+
+
+def test_a_second_stop_in_a_cleanup_loop_is_noted_as_itself() -> None:
+    """Antigravity A5: when several cleanup steps stop, the note for the second
+    names the caller's exception, not the carrier."""
+    from archivey.internal.caller_stop import raise_collected
+
+    first, second = _CallerStop("first"), _CallerStop("second")
+    with pytest.raises(CallerStop) as caught:
+        raise_collected([CallerStop(first), CallerStop(second)], "closing failed")
+    assert caught.value.error is first
+    notes = "\n".join(first.__notes__)
+    assert "_CallerStop: second" in notes
+    assert "CallerStop:" not in notes.replace("_CallerStop:", "")
+
+
+def _zip_with_bad_crc_first() -> bytes:
+    import os
+    import struct
+
+    body = os.urandom(1 << 20)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("a.bin", body)
+        archive.writestr("b.bin", body[::-1])
+    raw = bytearray(data.getvalue())
+    crc = zipfile.ZipFile(io.BytesIO(bytes(raw))).getinfo("a.bin").CRC
+    packed, bad = struct.pack("<I", crc), struct.pack("<I", crc ^ 1)
+    raw[:] = raw.replace(packed, bad)  # the local header and the directory entry
+    return bytes(raw)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_stop_during_keep_partial_still_names_the_partial_files(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """Opus round 5 K8: a stop that ends ``extract_all(on_problem="keep_partial")``
+    carries the note naming the partial files it left, as any other error does."""
+    dest = tmp_path / "out"
+    stop = _CallerStop("caller stop")
+
+    def on_source_read(progress: SourceProgress) -> None:
+        if (dest / "a.bin").exists():
+            raise stop
+
+    with (
+        open_archive(
+            io.BytesIO(_zip_with_bad_crc_first()),
+            streaming=streaming,
+            on_source_read=on_source_read,
+            source_read_step=0,
+        ) as reader,
+        pytest.raises(_CallerStop) as caught,
+    ):
+        reader.extract_all(dest, on_problem="keep_partial")
+    assert caught.value is stop
+    assert (dest / "a.bin").exists()
+    notes = getattr(caught.value, "__notes__", [])
+    assert any("a.bin" in note for note in notes), notes
+
+
+def test_a_retried_streaming_listing_after_a_stop_raises_the_stop_again() -> None:
+    """Opus round 5 K9, then proof pass P9: a listing retried after a stop raises the
+    caller's stop again, never an error naming or chained from the carrier."""
+    on_diagnostic, stop = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE)
+    with open_archive(
+        io.BytesIO(_tar(duplicate=True)), streaming=True, on_diagnostic=on_diagnostic
+    ) as reader:
+        with pytest.raises(_CallerStop):
+            list(reader.members_report().members)
+        with pytest.raises(_CallerStop) as caught:
+            reader.members_report()
+    assert caught.value is stop
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_lazy_member_open_a_stop_ended_raises_the_stop_again(
+    streaming: bool,
+) -> None:
+    """Proof pass P4: a lazy member open that a stop ended raises the caller's stop
+    again on a retry, not a usage error naming an interruption by the carrier."""
+    on_source_read = _ArmedStop()
+    with open_archive(
+        io.BytesIO(_zip()),
+        streaming=streaming,
+        on_source_read=on_source_read,
+        source_read_step=0,
+    ) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            on_source_read.armed = True
+            with pytest.raises(_CallerStop) as first:
+                stream.read(10)
+            on_source_read.armed = False
+            with pytest.raises(_CallerStop) as again:
+                stream.read(10)
+            break
+    assert first.value is on_source_read.stop
+    assert again.value is on_source_read.stop
+
+
+def test_a_consuming_verify_a_stop_ended_raises_the_stop_again() -> None:
+    """Proof pass P5: a consuming ``verify()`` that a stop ended keeps the stop, so a
+    second ``verify()`` raises it again rather than naming an interruption."""
+    import os
+
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+        for name in ("a.bin", "b.bin"):
+            body = os.urandom(4 << 20)
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    on_source_read = _ArmedStop()
+    with open_archive(
+        io.BytesIO(data.getvalue()),
+        streaming=True,
+        on_source_read=on_source_read,
+        source_read_step=0,
+    ) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            stream.read(1)
+            on_source_read.armed = True
+            with pytest.raises(_CallerStop):
+                stream.verify()
+            on_source_read.armed = False
+            with pytest.raises(_CallerStop) as again:
+                stream.verify()
+            break
+    assert again.value is on_source_read.stop
+
+
+def test_a_diagnostic_stop_in_a_read_holds_for_every_later_read() -> None:
+    """Proof pass P6: a diagnostic stop that ends a read raises again on every later
+    read of that stream, as an ``on_source_read`` stop does. The gatherers below drop
+    the read's bytes on a stop, so a later read that returned ``b""`` would hand the
+    caller an empty stream for a member that has data."""
+    import random
+
+    body = random.Random(2).randbytes(5 << 20)
+    on_diagnostic, stop = _stop_on(DiagnosticCode.ARCHIVE_TRAILING_DATA)
+    with open_stream(
+        io.BytesIO(gzip.compress(body, 1) + b"JUNKJUNK" * 10),
+        on_diagnostic=on_diagnostic,
+    ) as stream:
+        with pytest.raises(_CallerStop):
+            stream.read()
+        for _ in range(2):
+            with pytest.raises(_CallerStop) as again:
+                stream.read()
+            assert again.value is stop
+
+
+def _opens_a_stopping_archive(seen: list[BaseException]) -> None:
+    """Caller code that opens an archive of its own whose callback stops, and catches
+    the stop."""
+    on_diagnostic, stop = _stop_on(DiagnosticCode.MEMBER_NAME_DUPLICATE)
+    try:
+        with open_archive(
+            io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
+        ) as inner:
+            inner.members()
+    except BaseException as exc:
+        seen.append(exc)
+        if not isinstance(exc, _CallerStop):
+            raise
+    assert seen and seen[-1] is stop
+
+
+@pytest.mark.parametrize("call", ["stream_members", "extract_all"])
+def test_a_public_call_a_members_predicate_makes_unwraps_for_it(
+    tmp_path: Path, call: str
+) -> None:
+    """Proof pass P7: a ``members=`` predicate is caller code; a public call it makes
+    raises the predicate's own stop as itself, so its ``except`` catches it."""
+    seen: list[BaseException] = []
+
+    def predicate(member: Any) -> bool:
+        _opens_a_stopping_archive(seen)
+        return True
+
+    with open_archive(io.BytesIO(_zip())) as reader:
+        if call == "stream_members":
+            for _ in reader.stream_members(predicate):
+                pass
+        else:
+            reader.extract_all(tmp_path / "out", members=predicate)
+    assert seen and all(isinstance(exc, _CallerStop) for exc in seen)
+
+
+def test_a_public_call_a_members_iterable_makes_unwraps_for_it(tmp_path: Path) -> None:
+    """Proof pass P7: the caller's iterable of names is caller code too."""
+    seen: list[BaseException] = []
+
+    def names() -> Any:
+        _opens_a_stopping_archive(seen)
+        yield "a.bin"
+
+    with open_archive(io.BytesIO(_zip())) as reader:
+        reader.extract_all(tmp_path / "out", members=names())
+    assert seen and isinstance(seen[0], _CallerStop)
+
+
+def _tar_with_trailing_junk() -> bytes:
+    return _tar() + b"\x01junk" * 320
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_listing_stop_holds_for_every_later_listing(streaming: bool) -> None:
+    """Proof pass P9: a stop that ends a listing raises again on every later call
+    that lists, in random access as in streaming, so a retry cannot pass the policy
+    the stop enforced (the logged diagnostic is not delivered twice)."""
+    on_diagnostic, stop = _stop_on(DiagnosticCode.ARCHIVE_TRAILING_DATA)
+    with open_archive(
+        io.BytesIO(_tar_with_trailing_junk()),
+        streaming=streaming,
+        on_diagnostic=on_diagnostic,
+    ) as reader:
+        for _ in range(3):
+            with pytest.raises(_CallerStop) as caught:
+                reader.members_report()
+            assert caught.value is stop
+
+
+def test_a_public_call_a_callers_source_makes_unwraps_for_it() -> None:
+    """Proof pass P8: a caller's source object is caller code too. Its own public
+    call raises its own stop as itself, so its ``except CorruptionError`` catches it,
+    whether the caller or archivey called the source."""
+    on_diagnostic, stop = _stop_on(DiagnosticCode.ARCHIVE_TRAILING_DATA)
+    seen: list[BaseException] = []
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as archive:
+        archive.writestr("x.txt", b"x" * 100)
+    outer_bytes = gzip.compress(inner.getvalue()) + b"JUNKJUNK" * 10
+
+    class Wrapper(io.RawIOBase):
+        def __init__(self, stream: Any) -> None:
+            self.stream = stream
+
+        @override
+        def readable(self) -> bool:
+            return True
+
+        @override
+        def readinto(self, b: Any) -> int:
+            try:
+                data = self.stream.read(len(b))
+            except BaseException as exc:
+                seen.append(exc)
+                if isinstance(exc, CorruptionError):
+                    return 0
+                raise
+            b[: len(data)] = data
+            return len(data)
+
+    with open_stream(io.BytesIO(outer_bytes), on_diagnostic=on_diagnostic) as outer:
+        source = io.BufferedReader(Wrapper(outer))
+        # The wrapper turns the stop into the end of its input, so the inner archive
+        # is cut short: its own verdict on that (no format, or a cut ZIP) is expected.
+        with (
+            contextlib.suppress(ArchiveyError),
+            open_archive(source, pipe=True) as reader,
+        ):
+            for _, stream in reader.stream_members():
+                if stream is not None:
+                    stream.read()
+    assert seen and seen[0] is stop
