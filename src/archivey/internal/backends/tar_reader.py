@@ -65,7 +65,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never, cast
+from typing import BinaryIO, Literal, assert_never, cast
 
 from archivey.config import ArchiveyConfig
 from archivey.cost import (
@@ -141,6 +141,7 @@ from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.registry import register_reader
 from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
+from archivey.internal.salvage_segments import SalvageSegments
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -151,17 +152,7 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
 )
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
-from archivey.internal.streams.codecs.segmented import (
-    SEGMENT_SPAN,
-    SegmentedStream,
-    max_segments,
-)
-from archivey.internal.streams.codecs.segments import (
-    SegmentCodec,
-    find_next_segment,
-    open_segment,
-    segment_codec,
-)
+from archivey.internal.streams.codecs.segmented import SEGMENT_SPAN, SegmentedStream
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.resume import (
@@ -203,9 +194,6 @@ from archivey.types import (
     Verification,
     _ReadOnlyDict,
 )
-
-if TYPE_CHECKING:
-    from archivey.internal.bomb_tracker import ReadRatioTally
 
 # Read size for the trailing-bytes scan. The tail past the trailer is unbounded (a
 # concatenated archive, a padded record, arbitrary junk), so it is consumed in chunks
@@ -266,12 +254,6 @@ _WALK_BUFFER = 8 * 1024
 # What a salvage walk keeps per found header offset it holds for the second pass
 # (``_TarReader._note_found``): about what CPython keeps for an int in a set.
 _FOUND_OFFSET_BYTES = 64
-# What a later stream segment's stream keeps while the reader is open, once its decoder
-# is given back (``SegmentedStream``): its buffered view of the source, the decode
-# stages around it, its seek points and its kept error: about 23 kB on CPython 3.11,
-# about twice that on free-threaded 3.13. Charged to ``max_metadata_bytes``, so a file
-# of many tiny segments cannot grow memory the listing limits do not see.
-_SEGMENT_BYTES = 32 << 10
 # How many of the other fields one MEMBER_HEADER_AMBIGUOUS report names; it counts
 # the rest. A PAX header can hold a shape for thousands of keys.
 _AMBIGUOUS_FIELDS_NAMED = 3
@@ -1020,20 +1002,13 @@ class TarReader(BaseArchiveReader):
         # (TarWalker.open_data, ``quiet_end``).
         self._trusted_spans: set[int] = set()
         # Salvage over a damaged compressed stream's segments (design §5 of
-        # ``openspec/changes/salvage-stream-segments``): the decoded stream's segments
-        # in one offset space, the codec's segment search, and per later segment the
-        # phase of its 512-byte blocks once a header there proves it.
+        # ``openspec/changes/salvage-stream-segments``): the segment search and the
+        # streams it mounts (``internal.salvage_segments``), the decoded stream's
+        # segments in one offset space, and per later segment the phase of its
+        # 512-byte blocks once a header there proves it.
+        self._salvage_segments: SalvageSegments | None = None
         self._segments: SegmentedStream | None = None
-        self._segment_codec: SegmentCodec | None = None
         self._phases: dict[int, int] = {}
-        # The decoded bytes of every segment and trial decode, for the archive-wide
-        # ratio (one running total over the listing, design §7).
-        self._segment_tally: ReadRatioTally | None = None
-        self._trials = 0
-        # How many later segments' open streams are charged to max_metadata_bytes
-        # (_next_segment); a walk started over closes them and takes the charge off
-        # (_forget_segments).
-        self._segments_kept = 0
         try:
             self._stream = self._open_byte_stream(
                 source, format, streaming, member_streams=member_streams
@@ -1733,19 +1708,14 @@ class TarReader(BaseArchiveReader):
         search (bzip2, xz): a :class:`SegmentedStream`, which reads segment 1 as
         ``stream`` and each later segment the walk finds at an origin of its own.
         ``None`` otherwise: the walk reads ``stream`` as on main."""
-        from archivey.internal.streams.codecs import codec_for_stream_format
-
-        if not self._salvage_mode.enabled or not source.seekable():
+        found = SalvageSegments.open(self, source, stream, self._member_streams)
+        if found is None:
             return None
-        codec = segment_codec(codec_for_stream_format(self._format.stream))
-        if codec is None:
-            return None
-        self._segment_codec = codec
-        segmented = SegmentedStream(stream)
+        self._salvage_segments = found
+        segmented = self._segments = found.stream
         if segmented.checked_spans is not None:
             # Segment 1's spans are watched already (``_open_byte_stream``).
             segmented.checked_spans.watch()
-        self._segments = segmented
         return segmented
 
     def _space_of(self, offset: int) -> SearchSpace:
@@ -1782,22 +1752,12 @@ class TarReader(BaseArchiveReader):
 
     def _forget_segments(self) -> None:
         """Before a walk started over: unmount the later segments the last walk
-        found, with their phases and the decoded bytes they counted toward the
-        ratio. The walk finds each again through the segment search, which charges
-        its search and its trial decodes again and records the bytes between, as a
-        fresh walk does (the base replays each record once). The closed streams'
-        charge to ``max_metadata_bytes`` comes off with them, and each stream
-        mounted again is charged again (:meth:`_next_segment`): the headers the walk
-        reads before it reaches a segment do not count streams it no longer
-        holds."""
-        if self._segments is None:
+        found, with their phases (:meth:`SalvageSegments.forget`, which says what
+        the walk pays again)."""
+        if self._salvage_segments is None:
             return
-        self._segments.unmount_later()
-        self._listing_tracker.release_kept(_SEGMENT_BYTES * self._segments_kept)
-        self._segments_kept = 0
+        self._salvage_segments.forget()
         self._phases.clear()
-        self._segment_tally = None
-        self._trials = 0
 
     def _codec_damage(self, exc: BaseException, salvage: _SalvageWalk) -> bool:
         """Whether ``exc`` is codec damage that ends a segment, to walk on from in the
@@ -1813,110 +1773,18 @@ class TarReader(BaseArchiveReader):
 
     def _next_segment(self, exc: BaseException, salvage: _SalvageWalk) -> int | None:
         """The origin of the segment after the one whose codec damage raised ``exc``,
-        found by the codec's segment search (``codecs.segments``) and mounted on the
-        walk's stream; ``None`` when no unit passes before the input ends, or the
-        search budget ran out. Its phase is not proven: the next search in it runs
-        at every byte offset."""
-        segments = self._segments
-        codec = self._segment_codec
-        assert segments is not None and codec is not None
-        number = segments.failed(exc)
-        assert number is not None
-        if number < segments.count:
-            # A search met this damage again; the next segment is mounted already.
-            return segments.origin(number + 1)
-        bit = segments.failed_bit(number)
-        state = self._salvage_mode
-        if bit is None or state.limit_reached:
-            return None
-        if number >= max_segments():
-            # The next segment's offsets would pass 2**63: stop, and say so.
-            state.limit_reached = True
-            state.record_search_limit(
-                layer=ARCHIVE_LAYER,
-                started_at=bit // 8,
-                examined_from=bit // 8,
-                stopped_at=bit // 8,
-                cause=(
-                    f"the walk has {number} stream segments, as many as their "
-                    "offsets allow"
-                ),
-            )
+        found by the codec's segment search and mounted on the walk's stream
+        (:meth:`SalvageSegments.next_origin`); ``None`` when no unit passes before
+        the input ends, or a limit stopped the search. Unless the segment's decoded
+        start is known, its phase is not proven: the next search in it runs at every
+        byte offset."""
+        found = self._salvage_segments
+        assert found is not None
+        origin = found.next_origin(exc)
+        if origin is None and found.codec_limit:
             salvage.limit_reached = True
             salvage.codec_limit = True
-            return None
-        tally = self._ratio_tally()
-        tally.advance(1, segments.reached(1))
-        config = self._outer_codec_config(
-            self._source_for_segments(), False, self._member_streams
-        )
-        segment = find_next_segment(
-            state,
-            codec,
-            self._read_codec_input,
-            after_bit=bit,
-            number=number + 1,
-            layer=ARCHIVE_LAYER,
-            draw=self._draw_trial,
-            config=config,
-            failed_decoded=segments.failed_decoded(number),
-        )
-        if segment is None:
-            if state.limit_reached:
-                salvage.limit_reached = True
-                salvage.codec_limit = True
-            return None
-        # The segment's stream stays open with the reader: charge what it keeps,
-        # until a walk started over closes it (_forget_segments).
-        self._listing_tracker.keep(
-            _SEGMENT_BYTES, "the streams of the salvage walk's stream segments"
-        )
-        self._segments_kept += 1
-        view = SharedView(
-            self._source_for_segments(),
-            0,
-            lock=self._io_guard(),
-            probe_source_size=False,
-        )
-        # As the archive's own codec stream: read only through views, where a
-        # repeated verdict would drop the prefix of the read that meets the damage.
-        decoded = open_segment(codec, view, segment, config, repeat_verdict=False)
-        stream = self._codec_stage(decoded, tally=tally, key=segment.number)
-        return segments.mount(segment, stream)
-
-    def _source_for_segments(self) -> ArchiveSource:
-        assert self._source is not None
-        return self._source
-
-    def _read_codec_input(self, offset: int, size: int) -> bytes:
-        """``size`` bytes of the codec's input from ``offset``, fewer only where it
-        ends: what the segment search reads."""
-        view = SharedView(
-            self._source_for_segments(),
-            offset,
-            lock=self._io_guard(),
-            probe_source_size=False,
-        )
-        out = bytearray()
-        while len(out) < size:
-            chunk = read_blocking(view, size - len(out))
-            if not chunk:
-                break
-            out += chunk
-        return bytes(out)
-
-    def _ratio_tally(self) -> ReadRatioTally:
-        from archivey.internal.bomb_tracker import ReadRatioTally
-
-        if self._segment_tally is None:
-            self._segment_tally = ReadRatioTally()
-        return self._segment_tally
-
-    def _draw_trial(self, count: int) -> None:
-        """Count a trial decode's output toward the listing's decoded bytes and the
-        archive-wide ratio, as a segment's read counts (design §7)."""
-        self._trials += 1
-        self._draw_stage_bytes(count, self._ratio_tally(), -self._trials)
+        return origin
 
     def _realign(self, walker: TarWalker, found: int) -> None:
         """A header found where the walk's phase is not proven made a member: the

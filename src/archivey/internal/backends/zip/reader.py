@@ -2603,6 +2603,7 @@ class ZipReader(BaseArchiveReader):
         *,
         field: Literal["name", "method", "crc32", "offset"],
         message: str,
+        member_name: str | None = None,
         local_name: bytes | None = None,
         local_crc32: int | None = None,
         local_method: int | None = None,
@@ -2612,13 +2613,14 @@ class ZipReader(BaseArchiveReader):
     ) -> None:
         """Report that the local header of ``member`` disagrees with its central
         directory entry on ``field``; the ``local_*`` and ``central_*`` values that
-        apply to ``field`` go into the context."""
+        apply to ``field`` go into the context. ``member_name`` is the name the
+        listing shows, when it is not ``member``'s own."""
         self._diagnostics_collector.emit(
             code=_LOCAL_HEADER_CODES[field],
             message=message,
             context=LocalHeaderContext(
                 archive_name=self._archive_name,
-                member_name=member.name,
+                member_name=member.name if member_name is None else member_name,
                 member_id=member_id,
                 field=field,
                 local_raw_name_base64=raw_name_to_base64(local_name),
@@ -2634,14 +2636,22 @@ class ZipReader(BaseArchiveReader):
         )
 
     def _report_local_name(
-        self, loc: _ZipLocator, member: ArchiveMember, local_name: bytes
+        self,
+        loc: _ZipLocator,
+        member: ArchiveMember,
+        local_name: bytes,
+        *,
+        listed_name: str | None = None,
     ) -> None:
         """Report that the local header of ``member`` names it ``local_name``.
 
         Read anyway, by the directory's name: archivey takes every field from the
-        directory, so the local copy decides nothing. Reported on the member's first
-        open only, so a password ladder that reads the header once per candidate
-        counts it once; a policy that raises on the code raises on every open.
+        directory, so the local copy decides nothing. ``listed_name``: the local
+        header's name, which the listing keeps (a ZIP read forward inside another
+        archive, whose listing named the member before the directory arrived). Reported
+        on the member's first open only, so a password ladder that reads the header once
+        per candidate counts it once; a policy that raises on the code raises on every
+        open.
 
         Only a file or a link reports it. Reporting a directory from a pipe would
         break extraction parity under a policy that raises on the code, because
@@ -2656,16 +2666,27 @@ class ZipReader(BaseArchiveReader):
             self._local_names_reported.add(loc.index)
         if not first and code not in self._diagnostics_collector.policy.raise_on:
             return
+        if listed_name is None:
+            message = (
+                f"ZIP member {quoted(member.name)}: its local header stores the name "
+                f"{quoted(_stored_text(local_name))}; the central directory's name "
+                "is used, as unzip and 7-Zip use it."
+            )
+        else:
+            message = (
+                f"ZIP member {quoted(listed_name)}: its central directory entry names "
+                f"it {quoted(member.name)}; the local header's name is kept, because "
+                "this ZIP is read forward inside another archive (from a pipe, or from "
+                "data the outer format decodes), whose listing named the member "
+                "before the directory arrived."
+            )
         self._emit_local_header_differs(
             member,
             member._member_id,
             field="name",
+            member_name=listed_name,
             local_name=local_name,
-            message=(
-                f"ZIP member {quoted(member.name)}: its local header stores the name "
-                f"{quoted(_stored_text(local_name))}; the central directory's name "
-                "is used, as unzip and 7-Zip use it."
-            ),
+            message=message,
         )
 
     def _report_local_method(

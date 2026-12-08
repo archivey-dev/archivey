@@ -816,3 +816,72 @@ def test_detect_format_raises_a_stop_its_probes_would_take_for_cant_tell(
             cast("BinaryIO", _StopOnSecondRead(gzip.compress(tar.getvalue()), stop))
         )
     assert caught.value is stop
+
+
+class _OSErrorStop(TimeoutError):
+    """The caller's own exception: an ``OSError``, which fsspec's ``walk`` omits."""
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda fs: fs.isfile("a.bin"), id="isfile"),
+        pytest.param(lambda fs: fs.exists("a.bin"), id="exists"),
+        pytest.param(lambda fs: fs.lexists("a.bin"), id="lexists"),
+        pytest.param(lambda fs: fs.isdir("a.bin"), id="isdir"),
+        pytest.param(lambda fs: list(fs.walk("")), id="walk"),
+        pytest.param(lambda fs: fs.find(""), id="find"),
+        pytest.param(lambda fs: fs.du(""), id="du"),
+        pytest.param(lambda fs: fs.glob("*.bin"), id="glob"),
+        pytest.param(lambda fs: fs.cat(["a.bin"], on_error="omit"), id="cat_omit"),
+    ],
+)
+@pytest.mark.parametrize("error", [_CallerStop, _OSErrorStop])
+def test_a_diagnostic_stop_reaches_each_inherited_fsspec_call_as_itself(
+    call: Callable[[Any], Any], error: type[Exception]
+) -> None:
+    """The names fsspec's own base class defines (``exists``, ``walk``...) answer a
+    stop as the caller's exception too, though fsspec turns an exception into
+    False or an omitted path there."""
+    pytest.importorskip("fsspec")
+    from archivey.fsspec import ArchiveyFileSystem
+
+    stop = error("caller stop")
+
+    def on_diagnostic(diagnostic: Any) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+            raise stop
+
+    fs = ArchiveyFileSystem(
+        fo=io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
+    )
+    with pytest.raises(error) as caught:
+        call(fs)
+    assert caught.value is stop
+
+
+def test_no_inherited_fsspec_method_catches_every_exception() -> None:
+    """A base method with a bare ``except:`` or ``except BaseException`` catches the
+    carrier inside its own boundary and turns the caller's stop into an answer, so
+    ``ArchiveyFileSystem`` overrides each one (``exists``; ``isfile`` on fsspec
+    before 2026.9). A new fsspec release adding one fails here."""
+    pytest.importorskip("fsspec")
+    import ast
+    import inspect
+    import textwrap
+
+    from archivey.fsspec import ArchiveyFileSystem
+
+    catching_all = []
+    for name, value in vars(ArchiveyFileSystem).items():
+        base = getattr(value, "__wrapped__", None)
+        if base is None or base.__module__.startswith("archivey"):
+            continue
+        tree = ast.parse(textwrap.dedent(inspect.getsource(base)))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler) and (
+                node.type is None
+                or (isinstance(node.type, ast.Name) and node.type.id == "BaseException")
+            ):
+                catching_all.append(name)
+    assert catching_all == []

@@ -49,9 +49,9 @@ import os
 import site
 import sys
 import sysconfig
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from types import FrameType
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar, cast
 
 from archivey.internal.callback_scope import dispatcher_frame
 from archivey.internal.overrides import override
@@ -215,7 +215,12 @@ def _outermost(boundary: FrameType) -> bool:
 
 def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     """``fn`` as a public entry point: the outermost one on the stack raises the
-    exception a :class:`CallerStop` carries."""
+    exception a :class:`CallerStop` carries.
+
+    On a generator function the boundary covers only making the generator: the
+    caller's loop runs its steps after the boundary returned. A generator whose steps
+    can meet a stop returns :func:`each_step_public` over its steps instead
+    (``ArchiveyFileSystem.walk``)."""
 
     @functools.wraps(fn)
     def boundary(*args: _P.args, **kwargs: _P.kwargs) -> _R:
@@ -265,12 +270,18 @@ def _wrap(value: Any) -> Any:
     return public_boundary(value)
 
 
-def public_methods(cls: _T, *, private_too: bool = False) -> _T:
+def public_methods(
+    cls: _T, *, private_too: bool = False, inherited: bool = False
+) -> _T:
     """Make each public method and property ``cls`` defines a public boundary
     (:func:`public_boundary`): every name without a leading underscore, and the
     dunders a caller calls (iteration, ``with``, ``in``). With ``private_too``, the
     single-underscore names as well, for a class a framework's base calls through
-    its own hooks (fsspec's ``_open``)."""
+    its own hooks (fsspec's ``_open``). With ``inherited``, the public names its
+    base classes define and it does not, for a class whose framework base answers
+    the caller itself (fsspec's ``isfile``, ``find``): each gets a boundary on
+    ``cls``, so a stop from a call it makes on ``cls`` passes the base's own
+    ``except Exception`` as a carrier."""
     for name, value in list(vars(cls).items()):
         if name.startswith("__"):
             if name not in _PUBLIC_DUNDERS:
@@ -280,4 +291,38 @@ def public_methods(cls: _T, *, private_too: bool = False) -> _T:
         wrapped = _wrap(value)
         if wrapped is not value:
             setattr(cls, name, wrapped)
+    if inherited:
+        own = set(vars(cls))
+        for base in cls.__mro__[1:]:
+            if base is object:
+                continue
+            for name, value in list(vars(base).items()):
+                if name in own or (
+                    name.startswith("_") and name not in _PUBLIC_DUNDERS
+                ):
+                    continue
+                own.add(name)
+                wrapped = _wrap(value)
+                if wrapped is not value:
+                    setattr(cls, name, wrapped)
     return cls
+
+
+_STEP_END = object()
+
+
+@public_boundary
+def _next_step(steps: Iterator[_R]) -> _R | object:
+    """The next item of ``steps``, or ``_STEP_END``: one step as a public call."""
+    return next(steps, _STEP_END)
+
+
+def each_step_public(steps: Iterator[_R]) -> Iterator[_R]:
+    """``steps``, a generator a public method returns, with each step a public call
+    (:func:`public_boundary`): a boundary on the method covers only making the
+    generator, and the caller's ``for`` loop runs every step after that."""
+    while True:
+        item = _next_step(steps)
+        if item is _STEP_END:
+            return
+        yield cast("_R", item)

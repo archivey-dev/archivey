@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from archivey.config import SalvageLimits
     from archivey.formats import ForwardStream, ReaderContext
     from archivey.internal.diagnostics_collector import DiagnosticCollector
+    from archivey.internal.salvage_segments import SalvageSegments
     from archivey.types import ArchiveMember
 
 # Bytes one window of the search holds beyond the overlap. 1 MiB keeps a read large
@@ -156,11 +157,18 @@ class HeaderSearch:
     ``max_header_size`` is the most bytes ``find_header`` reads from a candidate
     position to decide, at least ``step``. The windows overlap by one byte less, so a
     header that straddles a window's end is found once, in the window where it fits.
+
+    ``unaligned``, for a step above 1, is the same search at every byte: what a walk
+    over a later segment of a damaged compressed stream runs where the step's phase
+    is not proven, since the bytes lost before the segment have no known size
+    (``internal.salvage_segments``). ``None`` means the format has no such search,
+    and such a segment is searched at the step from its first byte.
     """
 
     find_header: Callable[[bytes, int, int], int | None]
     step: int
     max_header_size: int
+    unaligned: HeaderSearch | None = None
 
     def __post_init__(self) -> None:
         # A header at least as long as the step keeps every window's next position
@@ -1017,6 +1025,7 @@ class WalkSalvage:
         position: Callable[[], int],
         report_found: Callable[[ArchiveMember, SalvageScanContext, str], None] | None,
         format_name: str,
+        segments: SalvageSegments | None = None,
     ) -> None:
         self.state = state
         self.layer = layer
@@ -1025,10 +1034,17 @@ class WalkSalvage:
         self._open_reader = open_reader
         self.seek = seek
         self._position = position
-        # On a layer of unknown size: how far the probes have read, and the layer's
-        # end once one reached it (``read_at``).
-        self._held_to = 0
-        self._end: int | None = None
+        # The layer's stream segments, on a damaged compressed stream the walk reads
+        # in one offset space (:meth:`search`).
+        self._segments = segments
+        # On a layer of unknown size, per segment (1 on a layer without segments):
+        # how far the probes have read, and the segment's end once one reached it
+        # (``read_at``).
+        self._held: dict[int, int] = {}
+        self._ends: dict[int, int] = {}
+        # The header the last search gave without searching: the one the walk
+        # expected past a segment's lost bytes (:meth:`_go_on_at`).
+        self._went_on_at: int | None = None
         # The member about to be yielded is one the walk could not confirm, so it
         # moves back into its data after it (``moves_back``).
         self._moves_back = False
@@ -1045,23 +1061,138 @@ class WalkSalvage:
     ) -> SearchResult:
         """:func:`search_forward` over this layer from ``start``. A start past the
         layer's end (a header's sizes that point past it) has nothing left to
-        search: the search starts at the end."""
+        search: the search starts at the end.
+
+        On a layer read over the segments of a damaged compressed stream
+        (``internal.salvage_segments``), codec damage the search meets ends the
+        segment: the search goes on in the next segment the codec's segment search
+        finds (design §5 of ``openspec/changes/salvage-stream-segments``). A segment
+        whose decoded start is not known counts its records from its first byte and
+        is searched at every byte (``HeaderSearch.unaligned``); a header found there
+        realigns the walk for the chain it starts, since the walk reads on from it.
+        One whose decoded start is known counts in the decoded stream's offsets and is
+        searched at the step from ``base``. There, when this search starts at a
+        header the walk expected and that header lies past the lost bytes, the walk
+        goes on at it, without a search, when it passes (:meth:`_go_on_at`)."""
         self._moves_back = False
+        self._went_on_at = None
         if self.size is not None:
             start = min(start, self.size)
+        segments = self._segments
+        if segments is None:
+            read, close = self._open_reader(start)
+            try:
+                return search_forward(
+                    self.state,
+                    read,
+                    search,
+                    start=start,
+                    end=self.size,
+                    base=base,
+                    layer=self.layer,
+                )
+            finally:
+                close()
+        expected: int | None = start
+        while True:
+            result, damage = self._search_segment(segments, search, start, base)
+            if damage is None or result.found is not None or result.limit_reached:
+                return result
+            origin = segments.next_origin(damage)
+            if origin is None:
+                return SearchResult(None, segments.codec_limit)
+            if expected is not None:
+                at = self._go_on_at(segments, search, expected, origin)
+                if at is not None:
+                    return SearchResult(at)
+            expected = None
+            start = origin
+
+    def _search_segment(
+        self, segments: SalvageSegments, search: HeaderSearch, start: int, base: int
+    ) -> tuple[SearchResult, CorruptionError | None]:
+        """:meth:`search` within the segment ``start`` is in, and the codec damage
+        that ended the segment there, if the search met it: the layer ends there for
+        the search."""
+        number, segment = segments.segment(start)
+        shift = segments.space_origin(start)
+        known = segment is None or segment.decoded_start is not None
+        if not known and search.unaligned is not None:
+            search, base = search.unaligned, 0
+        elif not known:
+            base = 0
+        damage: CorruptionError | None = None
         read, close = self._open_reader(start)
+
+        def read_segment(offset: int, n: int) -> bytes:
+            nonlocal damage
+            if damage is not None:
+                return b""
+            data = b""
+            try:
+                data = read(offset + shift, n)
+                if len(data) < n:
+                    # Fewer bytes than asked: the segment ends there, on its damage
+                    # or at the stream's end. One byte more tells which; the
+                    # search still looks at the bytes before it.
+                    read(offset + shift + len(data), 1)
+            except CorruptionError as exc:
+                if not self.is_damage(exc) or segments.failed(exc) is None:
+                    raise
+                damage = exc
+            return data
+
         try:
-            return search_forward(
+            result = search_forward(
                 self.state,
-                read,
+                read_segment,
                 search,
-                start=start,
-                end=self.size,
+                start=start - shift,
                 base=base,
                 layer=self.layer,
+                segment=None if segment is None else number,
+                decoded_offset_known=known,
             )
         finally:
             close()
+        found = None if result.found is None else result.found + shift
+        return SearchResult(found, result.limit_reached), damage
+
+    def _go_on_at(
+        self,
+        segments: SalvageSegments,
+        search: HeaderSearch,
+        expected: int,
+        origin: int,
+    ) -> int | None:
+        """Where the walk goes on in the segment just mounted at ``origin``: the
+        header it expected at ``expected`` (where the search started), when both
+        segments count in the decoded stream's offsets, that header lies past the
+        lost bytes, and it passes the search's check (design §5, first row). ``None``
+        otherwise: the search runs from the segment's first byte, which covers the
+        bytes before it."""
+        if expected >= origin:
+            # A size that points past the span of the segment the walk was in: its
+            # offset counts in a later segment's, not where the header would be.
+            return None
+        before = segments.segment(expected)[1]
+        after = segments.segment(origin)[1]
+        if (before is not None and before.decoded_start is None) or (
+            after is None or after.decoded_start is None
+        ):
+            return None
+        at = segments.space_origin(origin) + (
+            expected - segments.space_origin(expected)
+        )
+        if not origin <= at < segments.end(origin):
+            return None
+        # Read forward to it, as every probe past the bytes known to be there does
+        # (:meth:`read_at`), rather than seek to an offset a size field gave.
+        window = self.read_at(at, search.max_header_size)
+        if search.find_header(window, 0, 1) != 0:
+            return None
+        self._went_on_at = at
+        return at
 
     def moves_back(self) -> bool:
         """Whether the walk moves back into the data of the member it yielded last,
@@ -1084,11 +1215,13 @@ class WalkSalvage:
         reads forward to ``offset`` rather than seeking there. A decoder that has not
         reached its end takes a seek to any offset, and the decoded-bytes budget would
         charge the whole gap, up to an offset a damaged size field gave, without
-        decoding it. The walk keeps how far its probes have read (``_held_to``) and,
-        once one reaches it, the layer's end (``_end``): a later probe reads forward
-        only past ``_held_to``, a probe behind it reads its bytes where they are, and
-        a probe at or past ``_end`` reads nothing. So the walk's probes together read
-        forward through the layer at most once, however many headers the search finds.
+        decoding it. The walk keeps how far its probes have read (``_held``) and,
+        once one reaches it, the layer's end (``_ends``): a later probe reads forward
+        only past what they read, a probe behind it reads its bytes where they are,
+        and a probe at or past the end reads nothing. So the walk's probes together
+        read forward through the layer at most once, however many headers the search
+        finds. Over a damaged compressed stream's segments, each segment keeps these
+        bounds of its own.
 
         A probe the decoding limits refuse (the ratio limit, or the listing's budget)
         reads as nothing: the candidate fails its check, and the pass ends in the first
@@ -1098,20 +1231,35 @@ class WalkSalvage:
         """
         if self.size is not None:
             return self._read_at_refused_as_nothing(offset, n)
-        if n <= 0 or (self._end is not None and offset >= self._end):
+        key, origin = self._segment_of(offset)
+        end = self._ends.get(key)
+        if n <= 0 or (end is not None and offset >= end):
             return b""
-        start = max(self._position(), self._held_to)
+        position = self._position()
+        if self._segment_of(position)[0] != key:
+            position = origin
+        start = max(position, self._held.get(key, origin))
         if offset <= start:
             data = self._read_at_refused_as_nothing(offset, n)
         else:
-            data = self._read_forward(start, offset, n)
+            data = self._read_forward(key, start, offset, n)
         if data:
-            self._held_to = max(self._held_to, offset + len(data))
+            self._held[key] = max(self._held.get(key, origin), offset + len(data))
         else:
-            # The layer ends at ``offset`` or before, or the limits refuse a read
+            # The segment ends at ``offset`` or before, or the limits refuse a read
             # there: a later probe there reads nothing either, without a read.
-            self._end = offset if self._end is None else min(self._end, offset)
+            self._ends[key] = offset if end is None else min(end, offset)
         return data
+
+    def _segment_of(self, offset: int) -> tuple[int, int]:
+        """The number of the segment ``offset`` is in, and its first offset: 1 and 0
+        on a layer without segments. The probes' bounds are per segment, since each
+        ends at damage of its own."""
+        segments = self._segments
+        if segments is None:
+            return 1, 0
+        number = segments.stream.segment_at(offset)
+        return number, segments.stream.origin(number)
 
     def _read_at_refused_as_nothing(self, offset: int, n: int) -> bytes:
         try:
@@ -1126,9 +1274,9 @@ class WalkSalvage:
                 raise
             return b""
 
-    def _read_forward(self, start: int, offset: int, n: int) -> bytes:
-        """``read_at`` past ``start``, the furthest offset known to be there: read
-        forward from it, noting how far the layer goes."""
+    def _read_forward(self, key: int, start: int, offset: int, n: int) -> bytes:
+        """``read_at`` past ``start``, the furthest offset of segment ``key`` known to
+        be there: read forward from it, noting how far the segment goes."""
         at = start
         read, close = self._open_reader(start)
         try:
@@ -1137,7 +1285,7 @@ class WalkSalvage:
                 if not got:
                     return b""
                 at += got
-                self._held_to = max(self._held_to, at)
+                self._held[key] = max(self._held.get(key, at), at)
             return read(offset, n)
         except AlwaysStopResourceLimitError:
             return b""
@@ -1146,7 +1294,8 @@ class WalkSalvage:
             # probes, so a later one does not decode up to the damage again.
             if not self.is_damage(exc):
                 raise
-            self._end = at if self._end is None else min(self._end, at)
+            end = self._ends.get(key)
+            self._ends[key] = at if end is None else min(end, at)
             return b""
         finally:
             close()
@@ -1158,7 +1307,11 @@ class WalkSalvage:
         read is held without a read, and a probe the limits refuse is not held."""
         if self.size is not None:
             return end <= self.size
-        if end <= max(self._held_to, self._position()):
+        key, origin = self._segment_of(end - 1)
+        position = self._position()
+        if self._segment_of(position)[0] != key:
+            position = origin
+        if end <= max(self._held.get(key, origin), position):
             return True
         return len(self.read_at(end - 1, 1)) == 1
 
@@ -1179,6 +1332,20 @@ class WalkSalvage:
         if not held:
             # A held link has no data to move back into.
             self._moves_back = not confirmed
+        # The header the walk went on at past a segment's lost bytes, at a decoded
+        # offset the stream's structure gives, or a member the walk reached on from
+        # it before any later search: its position is checked.
+        went_on = searched and not held and offset == self._went_on_at
+        walked = not held and self._went_on_at is not None
+        if walked:
+            unchecked = tuple(u for u in unchecked if u != "position")
+        segment, known, shown = None, True, offset
+        if self._segments is not None:
+            number, found_segment = self._segments.segment(offset)
+            if found_segment is not None:
+                segment = number
+                known = found_segment.decoded_start is not None
+                shown = offset - self._segments.space_origin(offset)
         if self._report_found is None:
             return
         if held:
@@ -1186,8 +1353,18 @@ class WalkSalvage:
                 "as a hard link: the walk read its header whole before the damage, "
                 "but its data never came with a later link before the damage"
             )
+        elif went_on:
+            where = (
+                "where the walk expected its header after the bytes the compressed "
+                "stream lost"
+            )
         elif searched:
             where = "by a header search"
+        elif walked:
+            where = (
+                "by walking on from a member the walk went on at past the bytes the "
+                "compressed stream lost"
+            )
         else:
             where = "by walking on from a member a header search found"
         if held:
@@ -1206,13 +1383,69 @@ class WalkSalvage:
             SalvageScanContext(
                 member_name=member.name,
                 format=self._format_name,
-                method="held_link" if held else "header_search",
-                offset=offset,
+                method=(
+                    "held_link"
+                    if held
+                    else "stream_segment"
+                    if walked
+                    else "header_search"
+                ),
+                offset=shown,
                 confirmed=confirmed,
                 unchecked=unchecked,
+                segment=segment,
+                decoded_offset_known=known,
             ),
             f"Salvage found {self._format_name} member {member.name!r} {where}, "
-            f"at offset {offset}{_in_layer(self.layer)}; {how}.",
+            f"at offset {shown}{_in_layer(self.layer, None, segment)}"
+            + (
+                ""
+                if known
+                else " (counted from the segment's first byte: the size of the bytes "
+                "lost before it is not known)"
+            )
+            + f"; {how}.",
+        )
+
+    def alignment_of(self, at: int) -> int | None:
+        """The offset that names the alignment of later searches for a header at
+        ``at``: ``at`` itself, or over a damaged compressed stream's segments, its
+        offset in the decoded stream when its segment's decoded start is known.
+        ``None`` in a segment whose decoded start is not known: its offsets count from
+        its own first byte, so they say nothing about the decoded stream's alignment,
+        and its searches run at every byte anyway (:meth:`search`)."""
+        segments = self._segments
+        if segments is None:
+            return at
+        segment = segments.segment(at)[1]
+        if segment is not None and segment.decoded_start is None:
+            return None
+        return at - segments.space_origin(at)
+
+    def rejected(self, at: int) -> int:
+        """Where the search goes on after the walk rejected the header it found at
+        ``at`` (its parse failed, or its data runs past the layer): ``at``, or the
+        first byte of ``at``'s segment when ``at`` is the header the walk went on
+        at past a segment's lost bytes. That header passed only the search's light
+        check, so the bytes between the segment's start and it are still to search
+        (design §5). The search from there does not go on at ``at`` again: only a
+        search that meets a segment's damage goes on."""
+        segments = self._segments
+        if segments is None or at != self._went_on_at:
+            return at
+        self._went_on_at = None
+        stream = segments.stream
+        return stream.origin(stream.segment_at(at))
+
+    def ends_segment(self, error: BaseException) -> bool:
+        """Whether ``error`` is codec damage that ends a segment of the damaged
+        compressed stream this layer reads, wherever the walk's read met it: the
+        walk searches on from there, and the search goes on in the next segment
+        (:meth:`search`)."""
+        return (
+            self._segments is not None
+            and self.is_damage(error)
+            and self._segments.failed(error) is not None
         )
 
     @staticmethod

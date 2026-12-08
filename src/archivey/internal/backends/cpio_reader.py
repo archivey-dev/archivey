@@ -176,7 +176,12 @@ def _header_search(magics: frozenset[bytes], step: int) -> HeaderSearch:
                 return i
             at = i + 1
 
-    return HeaderSearch(find_header, step, _AFIO_HEADER_SIZE + MAX_NAME_BYTES)
+    return HeaderSearch(
+        find_header,
+        step,
+        _AFIO_HEADER_SIZE + MAX_NAME_BYTES,
+        unaligned=_header_search(magics, 1) if step > 1 else None,
+    )
 
 
 class Variant(Enum):
@@ -441,7 +446,14 @@ class CpioReader(SequentialReader):
             unconfirmed = scan is not None and not scan.confirmed
             if variant is None and not unconfirmed:
                 variant = self._variant = header.variant
-                base = header.offset
+                # In the decoded stream's offsets (``WalkSalvage.alignment_of``).
+                aligned = (
+                    header.offset
+                    if salvage is None
+                    else salvage.alignment_of(header.offset)
+                )
+                if aligned is not None:
+                    base = aligned
             member = self._member(header, raw)
             size = header.file_size
             # A file that shares its inode with another.
@@ -554,10 +566,10 @@ class CpioReader(SequentialReader):
             except CorruptionError as exc:
                 if not salvage.is_damage(exc):
                     raise
-                start = at
+                start = salvage.rejected(at)
                 continue
             if not salvage.holds(stream.offset + header.file_size):
-                start = at
+                start = salvage.rejected(at)
                 continue
             return header, raw
 
