@@ -13,6 +13,7 @@ import contextlib
 import gzip
 import io
 import random
+import sys
 import tarfile
 import zipfile
 from collections.abc import Callable
@@ -665,6 +666,14 @@ def test_the_source_carries_again_a_stop_its_caller_object_lets_pass(
     assert raised.value is plain
 
 
+# Under PyPy the source fills a buffer with the caller's ``read``, never its
+# ``readinto`` (``source._readinto_or_stall``), so the guarded call is not made.
+_READINTO_NOT_CALLED_UNDER_PYPY = pytest.mark.skipif(
+    sys.implementation.name == "pypy",
+    reason="PyPy: ArchiveSource does not call the caller's readinto",
+)
+
+
 class _OneShotStop(io.BufferedIOBase):
     """A caller's buffered source object that lets one marked stop pass from the
     named method, then serves ``data``. Records each call, so a fallback read after
@@ -714,12 +723,14 @@ class _OneShotStop(io.BufferedIOBase):
             "readinto",
             lambda s: s.readinto(bytearray(10)),
             id="readinto-NotImplementedError",
+            marks=_READINTO_NOT_CALLED_UNDER_PYPY,
         ),
         pytest.param(
             io.UnsupportedOperation,
             "readinto",
             lambda s: s.readinto(bytearray(10)),
             id="readinto-UnsupportedOperation",
+            marks=_READINTO_NOT_CALLED_UNDER_PYPY,
         ),
         pytest.param(
             io.UnsupportedOperation,
