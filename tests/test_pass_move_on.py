@@ -161,18 +161,41 @@ def test_next_waits_for_a_close_of_its_stream_under_way(
     case: Callable[[], object],
 ) -> None:
     """A ``close()`` of the current stream on another thread is not misuse:
-    ``next()`` waits for it and goes on."""
+    ``next()`` waits for it and goes on. The explicit close came first, so a later
+    read raises the closed-file error, also when ``next()`` gets the claim before the
+    read's way out runs the close (C5; review K1 on #2012)."""
     with case() as reader:  # type: ignore[attr-defined]
         passes = reader.stream_members()
         stream = _first_stream(passes)
         entered, release = _hold_read(stream)
+        moved = threading.Event()
+        real_after_release = stream._after_release  # type: ignore[attr-defined]
+
+        readers: list[threading.Thread] = []
+
+        def after_the_mover(*args: object, **kwargs: object) -> object:
+            # The read's way out waits: the mover takes the claim first and closes
+            # the stream itself.
+            if threading.current_thread() in readers:
+                assert moved.wait(TIMEOUT)
+            return real_after_release(*args, **kwargs)
+
+        stream._after_release = after_the_mover  # type: ignore[attr-defined]
         thread = threading.Thread(target=lambda: stream.read(4))  # type: ignore[attr-defined]
+        readers.append(thread)
         thread.start()
         assert entered.wait(TIMEOUT)
         stream.close()  # type: ignore[attr-defined]  # handed to the read
         assert stream.closed  # type: ignore[attr-defined]
         mover_out: list[object] = []
-        mover = threading.Thread(target=lambda: mover_out.append(next(passes)))
+
+        def move() -> None:
+            try:
+                mover_out.append(next(passes))
+            finally:
+                moved.set()
+
+        mover = threading.Thread(target=move)
         mover.start()
         mover.join(0.2)
         assert mover.is_alive(), "next() did not wait for the close under way"
@@ -181,3 +204,5 @@ def test_next_waits_for_a_close_of_its_stream_under_way(
         mover.join(TIMEOUT)
         assert not mover.is_alive()
         assert len(mover_out) == 1 and isinstance(mover_out[0], tuple)
+        with pytest.raises(ValueError, match="closed file"):
+            stream.read(1)  # type: ignore[attr-defined]

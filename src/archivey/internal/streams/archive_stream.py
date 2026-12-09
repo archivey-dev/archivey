@@ -709,8 +709,8 @@ class ArchiveStreamImpl(ArchiveStream):
             size = self._inner_size_raw()
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
             self._fail_unless_closed(e)
-        # Kept for a reader that refuses the call while its close waits (``size``,
-        # ``REFUSED``). Every open query replaces it, ``None`` included: an inner's
+        # What ``size`` answers once a close has started on the stream or its reader
+        # (``_closing_now``). Every open query replaces it, ``None`` included: an inner's
         # size can change after it gave one (a decode that contradicts an index).
         self._inner_known_size = size
         return size
@@ -2006,7 +2006,8 @@ class ArchiveStreamImpl(ArchiveStream):
         another thread, or a read that a closer will close after) is waited for. A
         call on another thread refuses the move instead: the walk would read the
         handle under that call. A read of the stream after this raises
-        ``ArchiveyUsageError`` (``_MOVED_ON``)."""
+        ``ArchiveyUsageError`` (``_MOVED_ON``), unless a ``close()`` came first: the
+        first close's reason stands (C5)."""
         lock = self._call_lock
         if not lock.acquire(False):
             if not self._close_pending:
@@ -2018,8 +2019,10 @@ class ArchiveStreamImpl(ArchiveStream):
                     "first, or close the reader to stop it."
                 )
             lock.acquire()
+        # A close asked for before this one took the claim came first.
+        reason = _CLOSED if self._close_pending else _MOVED_ON
         self._close_pending = True
-        self._close_held(_MOVED_ON)
+        self._close_held(reason)
 
     def _close_or_hand_off(
         self, then: Callable[[], None] | None = None, reason: str = _CLOSED
@@ -2071,22 +2074,25 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @staticmethod
     def _raise_close_failures(*failed: BaseException | None) -> NoReturn:
-        """Raise a closer's failures: the inner close's, the pass cleanup's,
-        teardown's. Several come out as one group, as today."""
+        """Raise a closer's failures, in the slots ``(inner close, pass cleanup,
+        teardown)``: one alone as it is, several as one group named by the slots
+        that failed."""
         failures = [exc for exc in failed if exc is not None]
+        inner, cleanup, _teardown = failed
         try:
             if len(failures) == 1:
                 raise failures[0]
+            if inner is None:
+                message = "a pass's cleanup and archive teardown both failed"
+            elif cleanup is None:
+                message = "member-stream close and archive teardown both failed"
+            else:
+                message = "closing a member stream and its pass failed"
             # An ``ExceptionGroup`` unless the pass cleanup raised a caller's stop.
-            raise BaseExceptionGroup(
-                "member-stream close and archive teardown both failed"
-                if failed[1] is None
-                else "closing a member stream and its pass failed",
-                failures,
-            )
+            raise BaseExceptionGroup(message, failures)
         finally:
             # This frame is in the raise's traceback: no local may keep the error.
-            del failures, failed
+            del failures, failed, inner, cleanup, _teardown
 
     def _close_locked(self, reason: str) -> None:
         """Run the inner close, once, holding the claim. Ends ``CLOSE_DONE``, also

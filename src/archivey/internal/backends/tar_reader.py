@@ -983,9 +983,10 @@ class TarReader(BaseArchiveReader):
         # (:meth:`_extra_pax_headers`).
         self._shared_pax: tuple[Mapping[bytes, PaxValue], _ReadOnlyDict] | None = None
         # Shared-handle lock: CONCURRENT readers serialize every read of the shared
-        # byte stream; streaming readers also take a lock (exclusive / normally
-        # uncontended) so the same critical-section shape covers the walk, member
-        # reads, the end check and close.
+        # byte stream. A streaming reader takes it (uncontended) around the walk's
+        # reads, the end check and close; its member reads do not, and stay off the
+        # handle while the walk moves because the pass refuses to move on beside a
+        # read of its stream (``ArchiveStreamImpl._move_on``).
         self._handle_lock = (
             HandleLock(self._state.closing)
             if MemberStreams.CONCURRENT in member_streams or streaming
@@ -2750,8 +2751,9 @@ class TarReader(BaseArchiveReader):
             )
             return
         with self._translated_errors(), self._walk_guard():
-            # The seek inside the guard too: a seek outside it could move the handle
-            # under a member read that holds it.
+            # The seek inside the guard too, as every move of the handle in a
+            # streaming reader is (task 2.5). No member read runs here: the pass
+            # closed its last stream (``_move_on``) before this end check.
             stream = walker.stream_after_end()
             chunk = stream.read(BLOCKSIZE)
         if len(chunk) == BLOCKSIZE and chunk == bytes(BLOCKSIZE):
