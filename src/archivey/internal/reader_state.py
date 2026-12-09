@@ -78,6 +78,8 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 _P = ParamSpec("_P")
+# Bound once: the stream-call counting runs on every read of a member stream.
+_get_ident = threading.get_ident
 
 # A dropped pass or member stream releases what it held here only when it is freed.
 # CPython usually frees it at once, when its last reference goes (the end of a ``for``
@@ -538,17 +540,43 @@ class ReaderState:
         out another member, and its own ``finally`` winds it down. Unsuspending never
         raises (it runs on the way out of a yield that raised)."""
         with self._lock:
-            if suspended:
+            if suspended and self.lifecycle is not LifecycleState.OPEN:
+                # The name only for the error: a pass suspends once per member.
                 self._require_lifecycle_open_locked(_call_name(token))
             token.suspended = suspended
 
     def resume(self, token: OperationToken, op: str) -> None:
         """A pass is running again after its yield, and the reader must still be open:
         ``set_suspended(token, False)`` and ``require_open(op)`` under one lock, since
-        a pass runs this once per member."""
+        a pass runs this once per member.
+
+        A pass that moves on from a callback inside a read of a stream of this
+        reader, or inside a live ``info``, on this thread (an ``on_source_read``
+        calling ``next()`` on it) raises ``ArchiveyUsageError`` before the walk
+        moves: moving on closes the stream it handed out, as its owner, under that
+        read, and takes the shared handle lock the call may hold. The refusal ends the pass; its
+        wind-down still closes that stream, so the outer read fails as on a closed
+        stream."""
         with self._lock:
             token.suspended = False
-            self._require_admissible_locked(_call_name(token) if token.parent else op)
+            if self.lifecycle is not LifecycleState.OPEN:
+                self._require_admissible_locked(
+                    _call_name(token) if token.parent else op
+                )
+            # Both tests empty on every plain pass step, so neither looks further.
+            if (self._stream_calls and _get_ident() in self._stream_calls) or (
+                self._info_calls
+                and any(
+                    t.thread is threading.current_thread() for t in self._info_calls
+                )
+            ):
+                raise ArchiveyUsageError(
+                    "A member pass cannot move on from a callback that runs inside a "
+                    "call on the same reader (a read of a member stream, or info): "
+                    "moving on closes the stream the pass handed out and takes the "
+                    "handle lock that call may hold. To stop the pass, close the "
+                    "reader."
+                )
 
     def set_pass_closer(
         self, token: OperationToken, closer: Callable[[], None] | None
@@ -723,7 +751,7 @@ class ReaderState:
         with self._lock:
             if self.lifecycle is not LifecycleState.OPEN:
                 return REFUSED
-            ident = threading.get_ident()
+            ident = _get_ident()
             calls = self._stream_calls
             calls[ident] = calls.get(ident, 0) + 1
         return sys.exception()
@@ -741,9 +769,10 @@ class ReaderState:
         decoder under that call or waiting on the shared handle lock the call may
         hold: a stream call (an ``on_source_read`` inside a read of this stream or of
         a sibling), or, from inside a caller's callback, any other call (``open()``,
-        a listing, ``info``, a pass). The pass's own closes of its streams come from
-        no callback. ``finalizing``: the collector's close of a dropped stream,
-        which may run on any thread inside any call, and is never refused.
+        a listing, ``info``, a pass). The pass's own closes of its streams do not come
+        here (``ArchiveStreamImpl._close_owned``). ``finalizing``: the collector's close
+        of a dropped stream, which may run on any thread inside any call, and is never
+        refused.
         """
         with self._lock:
             ident = threading.get_ident()
@@ -875,15 +904,20 @@ class ReaderState:
         ``close()`` runs the teardown hook: the deferred stream closes, the pass
         wind-down, then teardown."""
         with self._lock:
-            ident = threading.get_ident()
+            ident = _get_ident()
             calls = self._stream_calls
             depth = calls[ident] - 1
             if depth:
                 calls[ident] = depth
             else:
                 del calls[ident]
-            due = self._cleanup_due_locked()
-        self._drain_implicit_closes()
+            # Each test first inline: this runs on every read of a member stream.
+            due = (
+                self.lifecycle is LifecycleState.READER_CLOSED
+                and self._cleanup_due_locked()
+            )
+        if self._implicit_closes:
+            self._drain_implicit_closes()
         if due:
             self._run_hook(entry_exc)
 

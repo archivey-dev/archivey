@@ -1694,14 +1694,15 @@ class BaseArchiveReader(ArchiveReader):
 
         The driver **always** closes the last still-open stream in its ``finally``
         before running ``cleanup`` — never tear down a solid block / pipe under a live
-        member wrapper. Double-close with ``stream_members``'s ``finally`` is fine:
-        ``ArchiveStream.close`` is idempotent.
+        member wrapper. It closes as the stream's owner (``_close_owned``), whose close
+        claim makes a second close, such as the pass's wind-down, a no-op.
         """
         previous: ArchiveStreamImpl | None = None
         try:
             for member in members:
                 if close_previous and previous is not None:
-                    previous.close()
+                    # The pass's own close (``_close_owned``): see _iter_stream_members.
+                    previous._close_owned()
                     previous = None
                 # A member whose method the policy excludes gets a stream that
                 # raises the refusal when read, and the backend's hook is not asked
@@ -1721,7 +1722,7 @@ class BaseArchiveReader(ArchiveReader):
                 after_members()
         finally:
             if previous is not None:
-                previous.close()
+                previous._close_owned()
             if cleanup is not None:
                 cleanup()
 
@@ -5878,6 +5879,9 @@ class BaseArchiveReader(ArchiveReader):
             else self._state.acquire_child(parent, "stream_members")
         )
         call_name = f"{(parent or token).name}()"
+        # Each read is a checkpoint: a close() stops the pass's reads within one
+        # chunk, with the error naming the public call. One for every stream.
+        checkpoint = partial(self._state.check_open, call_name)
         current: ArchiveStreamImpl | None = None
         source_closer: Callable[[], None] | None = None
         pinned = False
@@ -5904,7 +5908,12 @@ class BaseArchiveReader(ArchiveReader):
             self._state.set_pass_closer(token, wind_down)
             for m, stream in source:
                 if current is not None:
-                    current.close()
+                    # The pass's own close of the stream it handed out: the pass is
+                    # running and holds its token, so a close() meanwhile defers
+                    # teardown to it, and no count is needed (``_close_owned``). No
+                    # callback check either: a callback cannot get here from inside
+                    # a read of this stream, as ``resume()`` refuses it.
+                    current._close_owned()
                     current = None
                 if not pinned:
                     # The pass's startup (an upfront drain, the random-access list
@@ -5929,9 +5938,7 @@ class BaseArchiveReader(ArchiveReader):
                         # some formats only is a per-format accident callers would
                         # come to rely on. seekable_members=True is for open().
                         stream._make_forward_only()
-                        # Each read is a checkpoint: a close() stops the pass's reads
-                        # within one chunk, with the error naming the public call.
-                        stream._checkpoint = partial(self._state.check_open, call_name)
+                        stream._checkpoint = checkpoint
                         stream._calls = self._state
                         stream._level_member = m
                         stream._level_refresh = self._refresh_member_levels
@@ -5958,7 +5965,7 @@ class BaseArchiveReader(ArchiveReader):
             # Close the last stream first, so a diagnostic its close emits comes
             # before the unmatched ones.
             if current is not None:
-                current.close()
+                current._close_owned()
                 current = None
             if report is not None:
                 report.report_unmatched(self._diagnostics_collector, self._archive_name)
@@ -6347,7 +6354,8 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
         """
         reader = self._reader
         while self._pos >= len(reader._listed):
-            if reader._pull_member() is None:
+            # ``_walk_lock`` is held already (``__next__``).
+            if reader._pull_members_locked(1) is None:
                 return None
         member = reader._listed[self._pos]
         self._pos += 1

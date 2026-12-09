@@ -1450,6 +1450,11 @@ class TarReader(BaseArchiveReader):
                         index += 1
                     if search_from is not None:
                         entry = self._salvage_next(walker, search_from, salvage)
+                    elif self._segments is None and salvage.default_end is None:
+                        # Where _salvage_step only re-raises (no codec segments, the
+                        # default walk still on): the step without it, once per member.
+                        with self._translated_errors():
+                            entry = self._step(walker)
                     else:
                         entry = self._salvage_step(walker, salvage)
                     # The step decoded through the member's data: its blocks may cover

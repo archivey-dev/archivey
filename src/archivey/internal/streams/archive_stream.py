@@ -1771,9 +1771,16 @@ class ArchiveStreamImpl(ArchiveStream):
             calls.exit_stream_call(entry)
 
     def _close_owned(self) -> None:
-        """Close the stream for the reader's shutdown or its pass's wind-down, which
-        own the inner close once the reader is closed: no count, no refusal. A close
-        that another call already claimed is left to it."""
+        """Close the stream as its owner: no count, no refusal. A close that another
+        call already claimed is left to it.
+
+        Two owners call it. The reader's shutdown and a pass's wind-down own the inner
+        close once the reader is closed. A running pass closes each stream it handed
+        out as it moves on, on an open reader too: its running token already makes a
+        ``close()`` meanwhile defer the stream shutdown to it, so the close needs no
+        count, and ``ReaderState.resume`` refuses a pass that a callback moves on
+        from inside a read of that stream. A caller with neither must use
+        :meth:`close`."""
         if self._inner_closed():
             return
         calls = self._calls
@@ -1788,10 +1795,12 @@ class ArchiveStreamImpl(ArchiveStream):
         # After reader.close() ``closed`` is True, so the base finalizer would skip
         # the close: the stream's own check (``_inner_closed``) decides instead, as
         # the cycle collector may have hidden the stream from the reader's shutdown.
+        if self._inner_closed():
+            # Nothing for the base finalizer to do either: it closes an open stream.
+            return
         self._finalizing = True
         try:
-            if not self._inner_closed():
-                self.close()
+            self.close()
         finally:
             super().__del__()
 
@@ -1868,7 +1877,9 @@ class ArchiveStreamImpl(ArchiveStream):
             # Never-opened lazy handle: skip verify (solid unread members must not
             # probe / force positioning).
         finally:
-            super().close()
+            # The io base's close itself: ArchiveStream.close only documents it, and
+            # its public boundary is for the caller's call, which came in above.
+            io.RawIOBase.close(self)
             # A closed stream raises the closed-file error before it looks at the
             # errors it kept. Their tracebacks refer to this stream, so keeping them
             # would leave the stream for the cycle collector.

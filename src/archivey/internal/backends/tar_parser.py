@@ -2019,7 +2019,9 @@ class TarWalker:
 
     def global_records(self) -> GlobalRecords:
         """The PAX global records in force where the walk stands, to put back with
-        :meth:`restore_global_records` when a salvage pass walks there again."""
+        :meth:`restore_global_records` when a salvage pass walks there again.
+        :meth:`_next_entry` builds the same value inline: a field added here goes
+        there too."""
         return GlobalRecords(self._global, self._global_view, self._global_binary)
 
     def restore_global_records(self, records: GlobalRecords) -> None:
@@ -2299,7 +2301,10 @@ class TarWalker:
         is trusted, an error included.
         """
         chain = _Chain(self._pos)
-        self.chain_records = self.global_records()
+        # global_records() inline: once per member on the walk's hot path.
+        self.chain_records = GlobalRecords(
+            self._global, self._global_view, self._global_binary
+        )
         try:
             result = self._read_chain(budget, chain)
         except ArchiveyError:
