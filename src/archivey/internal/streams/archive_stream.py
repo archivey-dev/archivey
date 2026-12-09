@@ -67,6 +67,7 @@ from archivey.internal.streams.verification import (
     ask_verification_proofs,
     find_frame_watch,
     note_frame_unchecked,
+    proofs_of,
     raise_member_level,
 )
 from archivey.internal.streams.verify import (
@@ -516,8 +517,10 @@ class ArchiveStreamImpl(ArchiveStream):
         self._repeat_verdict = repeat_verdict
         # For the verification level (``verified``): the decoder checks every byte
         # against a checksum of its own when it decodes from the start to the end (a
-        # gzip, bzip2, lzip or zlib codec stream). See ``_uninterrupted``.
-        self._checks_content = checks_content
+        # gzip, bzip2, lzip or zlib codec stream). See ``_uninterrupted``. A ``bool``
+        # here: a plugin's ``checked`` may be any truthy value, and the shared proof
+        # records (``proofs_of``) are keyed by ``bool``s.
+        self._checks_content = bool(checks_content)
         # A stream's diagnostics are what its own calls emit, from this constructor on:
         # ``read``, ``seek`` and ``close`` enter this scope, on whichever thread calls.
         # Other threads' emits into the same collector stay out, as do the reader's
@@ -797,7 +800,7 @@ class ArchiveStreamImpl(ArchiveStream):
                 self._member_name = member_name
         if self._rewind_warning is None:
             self._rewind_warning = parts.rewind_warning
-        self._checks_content = self._checks_content or parts.checks_content
+        self._checks_content = self._checks_content or bool(parts.checks_content)
         return inner
 
     def _read_to_end_keeping(self) -> bytes:
@@ -1341,20 +1344,20 @@ class ArchiveStreamImpl(ArchiveStream):
         )
         verifier = self._verifier
         v = verifier.proofs() if verifier is not None else NO_PROOFS
-        return VerificationProofs(
-            key_in_doubt=v.key_in_doubt or below.key_in_doubt,
-            ended=ended or v.ended or below.ended,
-            content=(self._checks_content and ended)
+        return proofs_of(
+            v.key_in_doubt or below.key_in_doubt,
+            ended or v.ended or below.ended,
+            (self._checks_content and ended)
             or frames_content
             or v.content
             or below.content,
-            content_possible=self._checks_content
+            self._checks_content
             or frames_possible
             or v.content_possible
             or below.content_possible,
-            per_frame=v.per_frame or below.per_frame,
-            frames_checked=v.frames_checked or below.frames_checked,
-            frame_unchecked=v.frame_unchecked or below.frame_unchecked,
+            v.per_frame or below.per_frame,
+            v.frames_checked or below.frames_checked,
+            v.frame_unchecked or below.frame_unchecked,
         )
 
     def _frame_verdict(self, below: VerificationProofs) -> tuple[bool, bool]:

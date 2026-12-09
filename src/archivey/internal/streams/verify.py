@@ -90,6 +90,7 @@ from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.internal.streams.verification import (
     VerificationProofs,
     ask_verification_proofs,
+    proofs_of,
 )
 from archivey.types import HashAlgorithm
 
@@ -193,21 +194,6 @@ def _probe_past_declared(inner: BinaryIO) -> bytes | None:
         if is_closed_file_error(exc):
             return None
         raise
-
-
-# Every record MemberVerifier.proofs can return, indexed by its three fields:
-# ``[ended][content][content_possible]``. The records are frozen, so one per state is
-# shared instead of building a new one on each of a member's several level checks.
-_VERIFIER_PROOFS = tuple(
-    tuple(
-        tuple(
-            VerificationProofs(ended=ended, content=content, content_possible=possible)
-            for possible in (False, True)
-        )
-        for content in (False, True)
-    )
-    for ended in (False, True)
-)
 
 
 def deferrable_failure(exc: BaseException) -> bool:
@@ -521,9 +507,15 @@ class MemberVerifier:
 
     def proofs(self) -> VerificationProofs:
         """What this verifier has proved, for the stream's verification level."""
-        return _VERIFIER_PROOFS[self._ended_clean][self._digest_matched][
-            bool(self._expected)
-        ]
+        return proofs_of(
+            False,
+            self._ended_clean,
+            self._digest_matched,
+            bool(self._expected),
+            False,
+            False,
+            False,
+        )
 
     @property
     def pos(self) -> int:
