@@ -39,7 +39,10 @@
 - [ ] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
   on stream A holds the `HandleLock`; `reader.close()` and B's `close()` on another
   thread return at once; B's inner close runs on A's way out, teardown after it;
-  also the closer's retry succeeding (no double close, the lease count drops once)
+  also the closer's retry succeeding (no double close, the lease count drops once),
+  and both of B's tries failing while A is still in the read (`reader.close()`
+  returns at once, B's `_close` runs once, each lease drops once, after A leaves the
+  handle)
 - [ ] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
   fresh member of each format; a callback inside the verify that reads the stream
   gets `ArchiveyUsageError`
@@ -60,6 +63,8 @@
   closer-against-closer order, retry after the first release, is its red test);
   hand-off lease in `ReaderState`; the teardown hook gets the
   raising exception from the exit path (design.md §3.2); `_close_reason` (§3.1);
+  `_inner` states and `_finish()` with the three run-once obligations (test: close
+  a stream, then `read()` it three times; the reader's lease count drops once);
   the pass cleanup as the `then` tail of the current stream's close (§3.2)
 - [ ] 3.1a Composite calls: list every public stream method that calls another
   public method of the same stream (`verify()` first; IOBase `readline`,

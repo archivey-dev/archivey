@@ -127,34 +127,48 @@ calls.
 
 ### 3.2 Closing a stream
 
-Five fields on the stream: `_call_lock`, `_close_pending` (a close was asked for),
-the inner-close-done mark that exists today, `_hand_off_leased`, and `_then` (the
-pass's cleanup, below; set at most once). Two helpers
-carry all the close logic, and every path that holds `_call_lock` goes through them.
-`_close_pending` is never cleared once set: `_release()`'s lease drop relies on it,
-and `closed` reads it.
+Fields on the stream: `_call_lock`; `_close_pending` (a close was asked for);
+`_inner`, the inner close's state, one of `NOT_STARTED`, `DEFERRED` (queued on the
+shared handle, below) and `DONE`; and three **run-once obligations**, each a flag
+or slot that only a test-and-clear under `ReaderState`'s lock may take: `_then`
+(the pass's cleanup, below; set at most once), `_hand_off_leased` (the hand-off
+lease) and `_lease_held` (the stream's own lease, set when it is registered; today
+`_on_close` drops it inside `_close`). `_close_pending` is never cleared once set:
+`_release()`'s branches rely on it, and `closed` reads it.
 
-- `_close_locked()`, run while holding `_call_lock`: if the inner close is not done,
-  run it (scope push, `_close`), record the reason (§3.1) and mark it done.
+Three helpers carry all the close logic, and every path that holds `_call_lock`
+goes through them:
+
+- `_close_locked()`, run while holding `_call_lock`: if `_inner` is `NOT_STARTED`,
+  run the inner close (scope push, `_close`). It ends `DONE` (and records the
+  reason, §3.1), or `DEFERRED` if a `LockedStream` layer queued it on the handle.
+  If `_inner` is `DEFERRED` or `DONE`, it does nothing.
+- `_finish()`: take each run-once obligation (test and clear under `ReaderState`'s
+  lock), then, holding no lock of this stream, run `_then`, drop the hand-off lease,
+  drop the own lease, in that order. Running it twice is harmless: the second run
+  takes nothing.
 - `_release()`, the only place `_call_lock` is released (a stream call's exit, a
-  closer, a pass's move-on close): release; then, if `_close_pending` is set:
-  - if the inner close is done: take `_then` and `_hand_off_leased` (each test and
-    clear under `ReaderState`'s lock, so each runs once), then, holding no lock, run
-    `_then` and drop the hand-off lease, in that order;
-  - otherwise: try `acquire(False)`; on success, `_close_locked()` and `_release()`
-    again.
+  closer, a pass's move-on close): release; then, if `_close_pending` is set, by
+  `_inner`:
+  - `DONE`: `_finish()`;
+  - `DEFERRED`: return; the poke after the queued close calls `_finish()` (below);
+  - `NOT_STARTED`: try `acquire(False)`; on success, `_close_locked()` and
+    `_release()` again.
 
-Every lease drop and every `_then` runs in `_release()` after the release, holding
-no claim and no handle lock: one rule for all of them (K20). The stream's own
-lease (`_on_close`) is dropped the same way: `_close_locked()` no longer drops it;
-`_release()` does, after the release, once the inner close is done.
+Each stream's obligations run after **that stream's** claim and the handle lock
+are released, by `_finish()` (K20, K25). They may run inside a sibling stream's
+call, on the thread of a sibling's read that drains the handle; teardown cannot
+start there, because the sibling's own lease holds it back until the sibling's
+`_release()`. A refused call on a closed stream (`s.close()` then `s.read()`) goes
+through `_release()` and `_finish()` again and takes nothing (K24).
 
 A read that meets no close pays one attribute read after its release.
 
 All closers but a pass moving on use `_close_or_hand_off()`:
 
 1. If `then` is given, store it in `_then` (under `ReaderState`'s lock; a stream
-   gets at most one). If the inner close is done and no `then` was given, return.
+   gets at most one). If `_inner` is not `NOT_STARTED` and no `then` was given,
+   return.
 2. Set `_close_pending`, then `acquire(False)`. On success: `_close_locked()`,
    `_release()`.
 3. On failure the lock has a holder: a running call or another closer. Under
@@ -215,30 +229,36 @@ last stream call; a member's own `close()` does meet it, and waits for one handl
 operation. The new rules close idle streams during a sibling's read, so the handle
 gets the same release-then-check protocol as `_call_lock`:
 
-- An entry is a run-once handle-level close: `(close, after)`, where `close` is the
-  `LockedStream`'s inner close and `after` is what the stream's `_release()` would
-  have done once the inner close is done (its `_then`, its leases).
+- An entry is a handle-level close: `(stream, close)`. It runs once because it is
+  in the list once, and the holder that swaps it out owns it.
 - `LockedStream.close()` tries `acquire(False)`. On success it runs its own close
-  under the handle lock (no entry). On failure it appends its entry to the
-  `HandleLock`'s deferred list (`list.append`, atomic on both builds), tells the
-  stream that its inner close is deferred (so the stream's `_release()` leaves
-  `_then` and the leases to the entry), and tries `acquire(False)` once more.
+  under the handle lock (no entry), and `_inner` becomes `DONE`. On failure it sets
+  the stream's `_inner` to `DEFERRED`, appends its entry to the `HandleLock`'s
+  deferred list (`list.append`, atomic on both builds), and tries `acquire(False)`
+  once more.
 - Whoever holds the `HandleLock` after a successful `acquire(False)` (the retrying
   closer, or a holder's exit that found the list non-empty after its release) swaps
   the list for an empty one while holding the lock and runs every entry's `close`,
-  its own included; then releases; then runs each entry's `after`; then reads the
-  list again (release-then-check), and repeats while it is non-empty and
-  `acquire(False)` succeeds. A swapped-out entry belongs to that holder alone, so
-  no entry runs twice.
+  its own included, each setting its stream's `_inner` to `DONE`; then releases;
+  then **pokes** each entry's stream; then reads the list again (release-then-check),
+  and repeats while it is non-empty and `acquire(False)` succeeds.
+- A poke is `acquire(False)` on the stream's `_call_lock`; on success, `_release()`
+  (which finds `DONE` and runs `_finish()`). On failure the stream's claim has a
+  holder, which set or will read `_close_pending`, and whose `_release()` comes after
+  `DONE` was set, so it runs `_finish()`. This is the same release-then-check argument
+  as §3.2's, and it covers the retrying closer itself: it still holds its own claim
+  inside `_close_locked()`, its poke fails, and its own `_release()` finishes.
 - A holder's exit (`__exit__`, the hot path) releases first and then reads the list:
   one attribute read, as today, now after the release.
 
 This replaces today's same-thread `defer` with one rule for any thread (K7's
-collector close is the same-thread case). The stream's inner-close-done mark is set
-by the entry's `close`, so a call on that stream meanwhile raises the closed error
-(`_close_pending` is set). Every lease drop happens in an `after` or a `_release()`,
-after every claim and handle lock that thread holds is released. A member `close()`
-waits for nothing either.
+collector close is the same-thread case). While a stream is `DEFERRED`, a call on it
+raises the closed error (`_close_pending` is set), its `_release()` returns without
+finishing, and `_close_locked()` does not run the close again (K23). Nobody waits:
+`reader.close()` and a member `close()` return while the entry is queued. A pass
+moving on whose current stream is `DEFERRED` treats its own close as done; the
+queued close runs at the next handle release, and closing a member's view of the
+handle does not move the walk's position.
 
 The callers:
 
@@ -441,9 +461,10 @@ What runs where:
 
 - Under the claim: lazy `open_fn` (with any password provider it calls), inner
   I/O, logging handlers inside them, the inner close.
-- After the release, holding no lock (`_release()`, or a handle entry's `after`):
-  the pass's cleanup (`source_closer()`, then the protection release), every lease
-  drop, and user-visible close hooks.
+- After that stream's claim and the handle lock are released (`_finish()`, from
+  `_release()` or a poke): the pass's cleanup (`source_closer()`, then the
+  protection release), every lease drop, and user-visible close hooks. They may run
+  inside a sibling stream's call (§3.2).
 - The one wait on the claim is a pass moving on while a close of its current stream
   is under way (§3.2): it waits only when `_close_pending` is set, so for one inner
   close, or for a call on another thread that was already misuse (Q2) and closes on
