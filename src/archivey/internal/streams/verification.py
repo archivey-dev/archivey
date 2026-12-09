@@ -129,22 +129,31 @@ def ask_verification_proofs(stream: object, *, _depth: int = 0) -> VerificationP
     answer comes from its ``_inner``: whole when the layer sets
     ``forwards_verification``, else only the doubt about a key.
     """
-    if stream is None or _depth > MAX_WRAPPER_DEPTH:
-        return NO_PROOFS
-    ask = getattr(stream, "_verification_proofs", None)
-    if ask is not None:
-        answer = ask()
-        return answer if isinstance(answer, VerificationProofs) else NO_PROOFS
-    if isinstance(stream, io.BufferedReader):
-        # A read buffer changes no byte (a decoder's input buffer over a decrypt stage).
-        return ask_verification_proofs(stream.raw, _depth=_depth + 1)
-    inner = getattr(stream, "_inner", None)
-    if inner is None:
-        return NO_PROOFS
-    below = ask_verification_proofs(inner, _depth=_depth + 1)
-    if getattr(stream, "forwards_verification", False) is True:
-        return below
-    return below.doubt_only()
+    # A loop, not a recursion: a sync asks once per open, end of data and close.
+    # ``doubt_only`` is idempotent, so one non-forwarding layer anywhere above the
+    # answer has the same effect as several.
+    doubt_only = False
+    depth = _depth
+    while stream is not None and depth <= MAX_WRAPPER_DEPTH:
+        ask = getattr(stream, "_verification_proofs", None)
+        if ask is not None:
+            answer = ask()
+            if not isinstance(answer, VerificationProofs):
+                return NO_PROOFS
+            return answer.doubt_only() if doubt_only else answer
+        if isinstance(stream, io.BufferedReader):
+            # A read buffer changes no byte (a decoder's input buffer over a decrypt
+            # stage).
+            stream = stream.raw
+        else:
+            inner = getattr(stream, "_inner", None)
+            if inner is None:
+                return NO_PROOFS
+            if getattr(stream, "forwards_verification", False) is not True:
+                doubt_only = True
+            stream = inner
+        depth += 1
+    return NO_PROOFS
 
 
 def find_frame_watch(stream: object, *, _depth: int = 0) -> Callable[[], bool] | None:
