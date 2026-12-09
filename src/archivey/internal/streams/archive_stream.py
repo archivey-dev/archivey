@@ -1999,6 +1999,28 @@ class ArchiveStreamImpl(ArchiveStream):
                 return
         self._close_held(_CLOSED)
 
+    def _move_on(self) -> None:
+        """A pass's close of its current stream as it moves on, before its walk moves
+        (Q2, design §3.2): under the claim, so no read can start between the check
+        and the close. A close of the stream already under way (its ``close()`` on
+        another thread, or a read that a closer will close after) is waited for. A
+        call on another thread refuses the move instead: the walk would read the
+        handle under that call. A read of the stream after this raises
+        ``ArchiveyUsageError`` (``_MOVED_ON``)."""
+        lock = self._call_lock
+        if not lock.acquire(False):
+            if not self._close_pending:
+                # A closer sets the flag before it tries the claim: the holder is a
+                # call.
+                raise ArchiveyUsageError(
+                    "Cannot move this stream_members() pass on: another thread is in "
+                    "a call of the member stream it handed out. Finish that call "
+                    "first, or close the reader to stop it."
+                )
+            lock.acquire()
+        self._close_pending = True
+        self._close_held(_MOVED_ON)
+
     def _close_or_hand_off(
         self, then: Callable[[], None] | None = None, reason: str = _CLOSED
     ) -> None:

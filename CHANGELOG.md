@@ -71,6 +71,11 @@ line. How to write the entry: see
   `ArchiveyUsageError` at once. A member stream is for one thread at a time, as before;
   what such a call did was undefined. A stream's `close()` from another thread during a
   read returns at once, and the stream closes when the read returns.
+- **Breaking:** a call on a `stream_members()` stream after its pass has moved on to the
+  next member raises `ArchiveyUsageError` in every format, as it did for plugin formats;
+  TAR and ZIP raised `ValueError`. Moving the pass on while another thread is in a call
+  of its current stream raises `ArchiveyUsageError` from `next()` and ends the pass, so
+  the walk never reads the archive under that call.
 - A ZIP file whose central directory lists its entries out of file order now lists
   its members in the order of their data in the file, as a read from a pipe does, in
   `members()`, `members_report()` and `stream_members()`; member ids follow that order.

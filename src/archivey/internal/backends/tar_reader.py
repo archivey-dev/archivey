@@ -161,7 +161,6 @@ from archivey.internal.streams.resume import (
 )
 from archivey.internal.streams.streamtools import (
     HandleLock,
-    LockedStream,
     ReadOnlyIOStream,
     SharedView,
     SparseStream,
@@ -2750,8 +2749,10 @@ class TarReader(BaseArchiveReader):
                 observed_bytes=end.observed_bytes,
             )
             return
-        stream = walker.stream_after_end()
         with self._translated_errors(), self._walk_guard():
+            # The seek inside the guard too: a seek outside it could move the handle
+            # under a member read that holds it.
+            stream = walker.stream_after_end()
             chunk = stream.read(BLOCKSIZE)
         if len(chunk) == BLOCKSIZE and chunk == bytes(BLOCKSIZE):
             self._verify_nothing_but_zeros_to_eof(stream)
@@ -3687,9 +3688,10 @@ class TarReader(BaseArchiveReader):
                 draw_hole=self._hole_drawer(),
                 raise_now=from_callers_source,
             )
-        if self._streaming:
-            assert self._handle_lock is not None
-            stream = LockedStream(stream, self._handle_lock)
+        # A streaming reader has no LockedStream over its member data: it never
+        # runs with the flag, and its pass refuses to move on beside a read of its
+        # current stream on another thread (``ArchiveStreamImpl._move_on``), so
+        # nothing else reads the handle during a member read.
         return stream
 
     def _member_draws(self, member: ArchiveMember) -> bool:

@@ -104,18 +104,22 @@ callback re-entry) SHALL NOT collect.
 
 **`stream_members()` is separate.** A `stream_members()` pass owns the reader's
 one-pass data path. Advancing the iterator closes/invalidates the previously yielded
-stream before yielding the next; this iterator-owned lifecycle does not apply to
-independent streams returned by random `open()`. The yielded stream carries a child
-scope so its I/O is permitted during the pass. Exhaustion, exceptions, explicit
-generator close, and generator abandonment/finalization SHALL close the current yielded
-stream and release the pass scope/token exactly once. While the generator is suspended
-at a yield the pass is not executing: `reader.close()` closes the reader, winds the
-backend's pass down (last yielded stream, then pass-scoped resources), closes any other
-open member stream, and only then tears the archive down, holding a lease from the close
-transition until the member streams are closed, so no stream close can start teardown
-early. Teardown runs even when the wind-down fails, and the failure then propagates out
-of whatever finished the step. A `close()` interrupted inside that step
-(`KeyboardInterrupt`) leaves it to the next `close()`, or, when none comes, to the
+stream before its walk moves, and a later call on that stream raises
+`ArchiveyUsageError` in every format (maintainer, 2026-12-09). Advancing it while
+another thread is in a call of that stream SHALL raise `ArchiveyUsageError` from
+`next()` before the walk moves, and end the pass; a `close()` of that stream already
+under way is waited for. This iterator-owned lifecycle is the same in every format and
+mode, and does not apply to independent streams returned by random `open()`. The yielded
+stream carries a child scope so its I/O is permitted during the pass. Exhaustion,
+exceptions, explicit generator close, and generator abandonment/finalization SHALL close
+the current yielded stream and release the pass scope/token exactly once. While the
+generator is suspended at a yield the pass is not executing: `reader.close()` closes the
+reader, winds the backend's pass down (last yielded stream, then pass-scoped resources),
+closes any other open member stream, and only then tears the archive down, holding a
+lease from the close transition until the member streams are closed, so no stream close
+can start teardown early. Teardown runs even when the wind-down fails, and the failure
+then propagates out of whatever finished the step. A `close()` interrupted inside that
+step (`KeyboardInterrupt`) leaves it to the next `close()`, or, when none comes, to the
 generator's own close or finalization; a concurrent `close()` that returned while
 another was in the step does not stop either. A failure in a step finished that way
 comes out of that `close()`, out of the generator's own `close()`, or, when the
@@ -244,9 +248,9 @@ thread's last call out runs it, or the shutdown if the reader closes first. The
 finalizer decides it, from the thread's diagnostic scopes and the reader's running
 calls. Where the collector finalizes each layer of a stream on its own (a reference
 cycle, a free-threaded build), the layer that takes the shared handle lock queues its
-close in the same way until the thread releases the lock. A stream the collector frees after the
-close, whose weak registration it cleared first, is still closed once: handed to the
-shutdown if that has not run, closed by its finalizer otherwise.
+close in the same way until the thread releases the lock. A stream the collector frees
+after the close, whose weak registration it cleared first, is still closed once: handed
+to the shutdown if that has not run, closed by its finalizer otherwise.
 
 **Once.** A second `close()` returns without doing anything, also when two threads call
 it at once. Stream shutdown and teardown each run once and are not retried; an
