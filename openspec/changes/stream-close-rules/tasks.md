@@ -18,10 +18,14 @@
 - [ ] 2.3 Per backend: every lock a dropped stream's close can take
   (`_LEVEL_LOCK`, TAR `_level_lock`, RAR spool lock, adapter `_data_walk_lock`, the
   handle lock), each with a collector test inside a sibling's read (design.md §3.4)
-- [ ] 2.4 The hand-off of design.md §3.2 in each order, forced with events: one
-  closer against the running call; two closers (one lease taken, none leaked); a
-  third call arriving during the close (closed error, `closed` is True); a pass
-  moving on while a read runs on another thread (`ArchiveyUsageError`, no hand-off)
+- [ ] 2.4 The orders of design.md §3.2, each forced with `threading.Event`s: one
+  closer against a running call; two closers against a running call (one lease
+  taken, none leaked); a closer against a closer (stream `close()` while the
+  reader's shutdown closes it, retry before and after the first closer's release:
+  no lease left, teardown runs); a third call during a close (closed error, `closed`
+  True); a call and `next()` during an inline `close()` on another thread (closed
+  error; `next()` waits and goes on); `next()` while a read runs on another thread
+  (`ArchiveyUsageError`, no hand-off)
 - [ ] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
 - [ ] 2.6 Ask the maintainer: one error type for a read after the pass moved on
   (`ValueError` in TAR and ZIP, `ArchiveyUsageError` in the plugin adapter; design.md
@@ -29,9 +33,10 @@
 
 ## 3. PR 1: per-stream call lock (deep tier)
 
-- [ ] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_close_or_hand_off()`
-  with the release-then-check order; hand-off lease in `ReaderState`; the hook's
-  entry exception read on the hand-off path
+- [ ] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_hand_off_leased`;
+  `_close_locked()` and `_release()` as the only close and release paths;
+  `_close_or_hand_off()`; hand-off lease in `ReaderState`; the teardown hook gets the
+  raising exception from the exit path (design.md §3.2)
 - [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
   without stream calls
@@ -50,7 +55,9 @@
 
 - [ ] 4.1 `LockedStream` dropped on the streaming TAR reader and the plugin
   adapter's streaming walk without `concurrent_operations`, per Q2; the move-on
-  refusal tested in TAR, ZIP, plugin and random-access passes (design.md §3.5a)
+  refusal tested in TAR, ZIP, plugin and random-access passes, with the read on the
+  other thread blocked before the walk steps, so the test fails if the acquire comes
+  after the walk moves (design.md §3.2, §3.5a)
 - [ ] 4.2 `_stop_if_closed` folded into the call exit; scope push inlined into `read()`
 - [ ] 4.3 Measure; the gate of design.md §6 passes on TAR and ZIP
 
