@@ -105,7 +105,9 @@ calls.
 
 Four fields on the stream: `_call_lock`, `_close_pending` (a close was asked for),
 the inner-close-done mark that exists today, and `_hand_off_leased`. Two helpers
-carry all the close logic, and every path that holds `_call_lock` goes through them:
+carry all the close logic, and every path that holds `_call_lock` goes through them.
+`_close_pending` is never cleared once set: `_release()`'s lease drop relies on it,
+and `closed` reads it.
 
 - `_close_locked()`, run while holding `_call_lock`: if the inner close is not done,
   run it (scope push, `_close`) and mark it done.
@@ -274,14 +276,14 @@ Two ways to drop the wrapper safely:
   thread and `next()` raises `ArchiveyUsageError`. If it succeeds, the pass closes
   the stream under the lock and then the walk moves. The acquire is the
   check, so no read can start between the check and the close (one C call per
-  member, not per read). This is not a hand-off: §3.2's lease is for a closer that
-  waits, and a pass moving on never waits.
+  member, not per read). A pass moving on takes no hand-off lease: it closes
+  under the lock itself, and waits only for a close already under way (§3.2).
 - Keep the wrapper.
 
 The first saves about 140 operations per member, the largest single cache-miss
 source left. **Ruled (2026-12-09): the first**, with cross-thread `next()` refused.
 `stream_after_end()` seeks outside the lock today (`tar_reader.py`, before its
-`with`); task 2.4 looks at it in the same PR.
+`with`); task 2.5 looks at it in the same PR.
 
 ### 3.5a The same rules for every format
 
@@ -306,9 +308,9 @@ So the rulings apply as follows:
   `ArchiveyUsageError` in every format while the current stream is in a call on
   another thread. That also closes the ZIP race above, which has no lock today.
   `open()` streams are not the pass's current stream and are not touched. If the
-  current stream is being closed (its `close()` on another thread, or the reader's
-  shutdown), `next()` waits for that close and goes on, as today, where both reach
-  `claim_stream_close` and the pass goes on.
+  current stream is being closed (its `close()` on another thread), `next()` waits
+  for that close and goes on, as today, where both reach `claim_stream_close` and
+  the pass goes on. A reader close is refused in `resume`, before the acquire.
 - **Q2's wrapper drop** applies to both readers that wrap only for this race: the
   streaming TAR reader and the plugin adapter's streaming walk, each without
   `concurrent_operations`. Under `concurrent_operations` both keep the lock, which

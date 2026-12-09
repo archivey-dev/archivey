@@ -35,7 +35,9 @@
 
 - [ ] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_hand_off_leased`;
   `_close_locked()` and `_release()` as the only close and release paths;
-  `_close_or_hand_off()`; hand-off lease in `ReaderState`; the teardown hook gets the
+  `_close_or_hand_off()`; `_close_pending` never cleared once set (task 2.4's
+  closer-against-closer order, retry after the first release, is its red test);
+  hand-off lease in `ReaderState`; the teardown hook gets the
   raising exception from the exit path (design.md §3.2)
 - [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
