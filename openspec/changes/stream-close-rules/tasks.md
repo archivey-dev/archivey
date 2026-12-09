@@ -18,7 +18,10 @@
 - [ ] 2.3 Per backend: every lock a dropped stream's close can take
   (`_LEVEL_LOCK`, TAR `_level_lock`, RAR spool lock, adapter `_data_walk_lock`, the
   handle lock), each with a collector test inside a sibling's read (design.md §3.4)
-- [ ] 2.4 The hand-off of design.md §3.2 in each order, forced with two events
+- [ ] 2.4 The hand-off of design.md §3.2 in each order, forced with events: one
+  closer against the running call; two closers (one lease taken, none leaked); a
+  third call arriving during the close (closed error, `closed` is True); a pass
+  moving on while a read runs on another thread (`ArchiveyUsageError`, no hand-off)
 - [ ] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
 - [ ] 2.6 Ask the maintainer: one error type for a read after the pass moved on
   (`ValueError` in TAR and ZIP, `ArchiveyUsageError` in the plugin adapter; design.md
@@ -46,7 +49,7 @@
 ## 4. PR 2: the streaming path
 
 - [ ] 4.1 `LockedStream` dropped on the streaming TAR reader and the plugin
-  adapter's streaming walk without `concurrent_operations`, per Q2; the `resume`
+  adapter's streaming walk without `concurrent_operations`, per Q2; the move-on
   refusal tested in TAR, ZIP, plugin and random-access passes (design.md §3.5a)
 - [ ] 4.2 `_stop_if_closed` folded into the call exit; scope push inlined into `read()`
 - [ ] 4.3 Measure; the gate of design.md §6 passes on TAR and ZIP

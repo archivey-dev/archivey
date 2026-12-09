@@ -78,18 +78,22 @@ Each `ArchiveStreamImpl` gets `_call_lock`, a plain `threading.Lock`, and
   `verifiable`, `nearest_resume_offset`) does
   `if not self._call_lock.acquire(False): <busy path>`, runs, releases the lock, and
   then reads `_close_pending` (§3.2 says why the read comes after the release).
-- K2: after acquiring, the call checks `ReaderState.closing()` (a plain attribute
-  read, no lock), as the checkpoints already do.
-- **The busy path** (Q1). The stream is in a call already: on another thread (a
-  caller broke the rule "one thread at a time per stream"), or on this thread (a
-  callback, or a logging handler, reads the stream whose read called it). Both are
-  undefined today: the calls interleave inside a decoder that is not thread-safe.
-  Recommended: raise `ArchiveyUsageError` in both cases. Waiting instead has two
-  costs. It needs the holder's thread to tell the two cases apart, which is a store
-  per call (the cost `HandleLock` pays now), or a scope-stack test on the busy path
-  only. And it adds a deadlock that does not exist today: thread A reads S1 and its
-  callback reads S2, while thread B reads S2 and its callback reads S1; each waits
-  for the other's call lock for ever. Raising has neither cost.
+- K2: after acquiring, the call tests `_close_pending or calls.closing()` (two
+  attribute reads, no lock). If either is set, it releases and raises the closed
+  error, as `enter_stream_call`'s `REFUSED` does today (`_refuse_call`): a close has
+  started, on the stream or on the reader.
+- `closed` is also True while `_close_pending` is set, so a handed-off `close()`
+  returns with `closed` True, as an inline close does today.
+- **The busy path.** First the close tests: if `_close_pending`, `calls.closing()`
+  or the inner close is done, the call raises the closed error, as above. A closer
+  holds `_call_lock` for the whole inner close, so a call that comes during it lands
+  here and must get the closed error, not a misuse error. `seekable()` and the proof
+  queries (`_counted_query`) answer from the stream's hint and the member here, as
+  they do on `REFUSED` today. Otherwise the stream is in a call already, on another
+  thread or on this one (a callback or a logging handler that reads the stream whose
+  read called it), and the call raises `ArchiveyUsageError` (Q1, ruled 2026-12-09).
+  Waiting instead would need a per-call holder store, and could deadlock two threads
+  whose callbacks read each other's streams.
 
 The reader-wide `_stream_calls` count goes, with `enter_stream_call`,
 `exit_stream_call` and `enter_stream_close`. `_running_locked` no longer counts stream
@@ -97,18 +101,22 @@ calls.
 
 ### 3.2 Closing a stream
 
-All closers use one function, `_close_or_hand_off()`:
+All closers but a pass moving on use one function, `_close_or_hand_off()`:
 
 1. If the inner close is done, return.
 2. `self._call_lock.acquire(False)`. On success: close (scope push, `_close`), release.
-3. On failure the stream is busy. Take one **hand-off lease** from `ReaderState` (the
-   same count as a live stream's lease), then set `_close_pending`, then try
-   `acquire(False)` once more. On success, close as in step 2.
+3. On failure the stream is busy. Under `ReaderState`'s lock, and only if the stream
+   holds no **hand-off lease** yet (`_hand_off_leased`), take one (the same count as a
+   live stream's lease) and set `_hand_off_leased`. Then set `_close_pending`, then
+   try `acquire(False)` once more. On success, close as in step 2.
 
 The running call's side, after it releases `_call_lock`: if `_close_pending` is set,
-it tries `acquire(False)`; on success it closes as in step 2. Whoever closes clears
-`_close_pending` and drops the hand-off lease, both under `_call_lock`, so the lease
-is dropped once.
+it tries `acquire(False)`; on success it closes as in step 2. Whoever does the inner
+close clears `_close_pending` under `_call_lock`, and drops the hand-off lease if
+`_hand_off_leased` is set, clearing it under `ReaderState`'s lock. A stream holds at
+most one hand-off lease, so two closers on one busy stream (its `close()` and then
+`reader.close()`, or two `close()` calls) take one lease, and the one inner close
+drops it.
 
 **Why no close is lost.** The closer sets `_close_pending` before its second try, and
 the running call reads `_close_pending` after its release. Take the interleaving
@@ -118,17 +126,25 @@ because the lock is still held; the running call releases. With the order above,
 the running call releases first and then reads the flag. So either the closer's
 second try comes after the release and succeeds, or it comes before the release and
 the flag was set before the release, so the running call's read after the release
-sees it. In both cases one side holds the lock with the flag set, and closes. If a
-third call takes the lock between the release and the running call's try, that call
-in turn sees the flag after its own release. The implementation PR proves this with
-a test that forces each order with two `threading.Event`s around the release.
+sees it. In both cases one side holds the lock with the flag set, and closes. A
+third call that takes the lock between the release and the running call's try sees
+`_close_pending` after acquiring and raises the closed error (§3.1), then releases
+and reads the flag in turn. With two closers, the second finds `_hand_off_leased`
+set and takes no lease; whichever side closes drops the one lease. The
+implementation PR proves each order (one closer, two closers, a third call) with a
+test that forces it with `threading.Event`s around the release.
 
 **The teardown hook.** Today the last stream call out passes the exception it was
-entered with (`sys.exception()`, read at entry) to the teardown hook, so the hook
-can tell "this call is raising" from "this call returns inside its caller's
-`except`". With §3.1 a read no longer records it. The side that drops the hand-off
-lease reads `sys.exception()` when it starts the close and passes that. Only the
-hand-off path pays for it.
+entered with to the teardown hook, which compares it with `sys.exception()` to tell
+"this call is raising" from "this call returns inside its caller's `except`". A
+snapshot taken when the close starts would always match, so a teardown failure would
+replace the closed error instead of becoming its `__cause__`. Instead, the exit path
+knows whether its call is raising: it is written as
+`except BaseException as e: <exit>(raising=e); raise` and `else: <exit>(raising=None)`,
+and the hook gets the propagating exception directly, with no `sys.exception()`
+comparison. A closer that is not a stream call (`close()`, the shutdown) passes
+`None`. The `except` clause runs only when the call raises, so a read that meets no
+close pays nothing.
 
 K3 holds: only the holder of `_call_lock` runs the inner close. K4 holds: the inner
 close runs under `_call_lock`, and step 1 runs again under it; `claim_stream_close`
@@ -141,9 +157,12 @@ The callers:
 - `close()` from the caller: K5 check first (§3.3), then `_close_or_hand_off()`.
 - The reader's stream shutdown (`live_streams()` at the close transition) and a
   pass's wind-down: `_close_or_hand_off()` for each stream.
-- A running pass moving on: `_close_or_hand_off()`. The acquire succeeds unless a
-  caller is reading the pass's stream on another thread, and then the hand-off
-  covers it.
+- A running pass moving on, in every format and mode (Q2, §3.5a): it does not hand
+  off. It runs `_call_lock.acquire(False)` on its current stream. On failure, another
+  thread is in a call of that stream, and `next()` raises `ArchiveyUsageError` before
+  the walk moves. On success it closes the stream under the lock, then the walk
+  moves. A later call on that stream finds it closed. The acquire is the guard: a
+  `locked()` test followed by a separate close could be raced.
 
 ### 3.3 Same-thread checks from the scope stack
 
@@ -216,14 +235,19 @@ bytes from the wrong offset with no error, and A's walk is misaligned.
 
 Two ways to drop the wrapper safely:
 
-- Make that case an error: `resume` refuses to move a pass on while its current
-  stream is in a call on another thread (a `_call_lock.locked()` test, one C call
-  per member, not per read).
+- Make that case an error: when the pass moves on, it takes the current stream's
+  `_call_lock` with `acquire(False)`. If that fails, a call on that stream is running
+  on another thread and `next()` raises `ArchiveyUsageError`. If it succeeds, the
+  pass closes the stream under the lock and then the walk moves. The acquire is the
+  check, so no read can start between the check and the close (one C call per
+  member, not per read). This is not a hand-off: §3.2's lease is for a closer that
+  waits, and a pass moving on never waits.
 - Keep the wrapper.
 
 The first saves about 140 operations per member, the largest single cache-miss
-source left. Recommended: the first. `stream_after_end()` seeks outside the lock
-today (`tar_reader.py`, before its `with`); task 2.4 looks at it in the same PR.
+source left. **Ruled (2026-12-09): the first**, with cross-thread `next()` refused.
+`stream_after_end()` seeks outside the lock today (`tar_reader.py`, before its
+`with`); task 2.4 looks at it in the same PR.
 
 ### 3.5a The same rules for every format
 
@@ -242,10 +266,12 @@ So the rulings apply as follows:
 
 - **Q1** is per stream, in `ArchiveStreamImpl`, so it holds for every format and mode
   with no backend code.
-- **Q2's refusal** goes in `ReaderState.resume`, which every pass runs before it
-  moves on, so `next()` raises `ArchiveyUsageError` in every format and mode while
-  the current stream is in a call on another thread. That also closes the ZIP race
-  above, which has no lock today.
+- **Q2's refusal** is the acquire of §3.5, run in the shared move-on step that
+  every pass runs (`ReaderState.resume` calls it for the current stream). It covers
+  every reader and mode, `concurrent_operations` included, so `next()` raises
+  `ArchiveyUsageError` in every format while the current stream is in a call on
+  another thread. That also closes the ZIP race above, which has no lock today.
+  `open()` streams are not the pass's current stream and are not touched.
 - **Q2's wrapper drop** applies to both readers that wrap only for this race: the
   streaming TAR reader and the plugin adapter's streaming walk, each without
   `concurrent_operations`. Under `concurrent_operations` both keep the lock, which
