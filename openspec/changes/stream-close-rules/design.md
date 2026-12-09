@@ -108,18 +108,18 @@ Each `ArchiveStreamImpl` gets `_call_lock`, a plain `threading.Lock`, and
   calls another public method of the same stream: task 3.1a lists them, and a test
   calls each public method once on a fresh stream of each format, so a method that
   re-enters its own lock fails.
-- **Why a stream was closed (C5).** The closer that runs the inner close records
-  the reason, in `_close_locked()`, under `_call_lock`: one writer, no race (K22).
-  A pass moving on records "moved on"; every other closer records "closed" (a
-  handed-off close is never a move-on, which does not hand off). Until the inner
-  close is done the refusals read no reason and raise the closed error. The two
-  refusals above (after the acquire, and on the busy path) raise by the reason:
-  "moved on" raises `ArchiveyUsageError` naming the pass (ruled 2026-12-09, every format and pass, random-access passes
-  included); "closed" raises as today (the closed-file `ValueError`, or the reader's
-  closed error through `_checkpoint` for a pass's stream). So an explicit `close()`
-  that ran before the move-on keeps the closed error (the move-on then finds the
-  inner close done, or waits for it), and a reader close after the move-on does not
-  hide it.
+- **Why a stream was closed (C5).** The closer that runs the inner close records the
+  reason, in `_close_locked()`, under `_call_lock`: one writer, no race (K22). A pass
+  moving on records "moved on"; every other closer records "closed" (a handed-off close
+  is never a move-on, which does not hand off). Until the inner close is done the
+  refusals read no reason and raise the closed error. The two refusals above (after the
+  acquire, and on the busy path) raise by the reason: "moved on" raises
+  `ArchiveyUsageError` naming the pass (ruled 2026-12-09, every format and pass,
+  random-access passes included); "closed" raises as today (the closed-file
+  `ValueError`, or the reader's closed error through `_checkpoint` for a pass's stream).
+  So an explicit `close()` that ran before the move-on keeps the closed error (the
+  move-on then finds the inner close done, or waits for it), and a reader close after
+  the move-on does not hide it.
 
 The reader-wide `_stream_calls` count goes, with `enter_stream_call`,
 `exit_stream_call` and `enter_stream_close`. `_running_locked` no longer counts stream
