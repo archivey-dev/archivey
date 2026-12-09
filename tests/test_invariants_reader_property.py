@@ -575,10 +575,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
                 assert type(exc) is type(m.verdict)
             event("verdict raised again" if m.verdict is not None else "verdict")
             m.verdict, m.seeked_since_verdict, m.from_start = exc, False, None
-            # Open question Q1 in dev-docs/invariants.md: after a read that raised and
-            # withheld its bytes, tell() is past them (at the declared size). The spec
-            # pins tell() only for the accelerated decoder, so follow what it says.
-            m.pos = self.stream.tell()
+            # A read that raised returned nothing: tell() stays at the bytes received.
             return
         if m.verdict is not None and not reaches_end:
             event("prefix read after a seek past a verdict")
