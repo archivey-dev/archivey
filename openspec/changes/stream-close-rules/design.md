@@ -250,8 +250,9 @@ The spec's sentences on these cases change with the code.
 ## 5. Questions for the maintainer
 
 - **Q1.** A stream call while the stream is busy, on any thread: raise
-  `ArchiveyUsageError`? **Ruled yes (maintainer, 2026-12-09).** Waiting needs a per-call holder store and
-  can deadlock two threads whose callbacks read each other's streams (§3.1).
+  `ArchiveyUsageError`? **Ruled yes (maintainer, 2026-12-09).** Waiting needs a
+  per-call holder store and can deadlock two threads whose callbacks read each
+  other's streams (§3.1).
 - **Q2.** Drop the `LockedStream` and `HandleLock` on a streaming reader without
   `concurrent_operations`, and refuse to move a pass on while another thread is in a
   call of its current stream (§3.5)? Recommended: yes.
