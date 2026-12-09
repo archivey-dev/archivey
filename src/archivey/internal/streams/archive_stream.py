@@ -517,8 +517,10 @@ class ArchiveStreamImpl(ArchiveStream):
         self._repeat_verdict = repeat_verdict
         # For the verification level (``verified``): the decoder checks every byte
         # against a checksum of its own when it decodes from the start to the end (a
-        # gzip, bzip2, lzip or zlib codec stream). See ``_uninterrupted``.
-        self._checks_content = checks_content
+        # gzip, bzip2, lzip or zlib codec stream). See ``_uninterrupted``. A ``bool``
+        # here: a plugin's ``checked`` may be any truthy value, and the shared proof
+        # records (``proofs_of``) are keyed by ``bool``s.
+        self._checks_content = bool(checks_content)
         # A stream's diagnostics are what its own calls emit, from this constructor on:
         # ``read``, ``seek`` and ``close`` enter this scope, on whichever thread calls.
         # Other threads' emits into the same collector stay out, as do the reader's
@@ -798,7 +800,7 @@ class ArchiveStreamImpl(ArchiveStream):
                 self._member_name = member_name
         if self._rewind_warning is None:
             self._rewind_warning = parts.rewind_warning
-        self._checks_content = self._checks_content or parts.checks_content
+        self._checks_content = self._checks_content or bool(parts.checks_content)
         return inner
 
     def _read_to_end_keeping(self) -> bytes:
