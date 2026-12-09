@@ -23,7 +23,7 @@ salvage hooks, more member fields) and is out of scope here (§7).
 These are the guarantees the concurrency cut (PRs 1833, 1834, 1837, 1839) and its
 reviews put in place. Each stays, and each keeps its tests.
 
-- **K1.** `close()` never waits and never raises because of another thread's call,
+- **K1.** `reader.close()` never waits and never raises because of another thread's call,
   in either mode (maintainer, 2026-11-24, option C).
 - **K2.** After `close()` starts, a new call on a member stream raises the closed
   error. A call already running stops at its next checkpoint.
@@ -153,9 +153,14 @@ goes through them:
 - `_finish()`: take each run-once obligation (test and clear under `ReaderState`'s
   lock), then, holding no lock of this stream, run `_then`, drop the hand-off lease,
   drop the own lease, in that order, each in its own `try`, so a raising `_then`
-  (`source_closer()`) does not skip the lease drops. Every failure is kept (C8): a
-  `_then` failure joins the reader's close-time failures, so a pass-cleanup failure and
-  a later teardown failure come out together as the matrix's `ExceptionGroup`, as today;
+  (`source_closer()`) does not skip the lease drops. Every failure is kept (C8). A
+  `_then` failure raises from the closer that asked for it when that closer runs
+  `_finish()` itself on an open reader (the generator's `finally`, with the stream
+  idle), as `gen.close()` raises it today (K30). It joins the reader's close-time
+  failures when the reader is closing, or when `_finish()` runs on another call's
+  way out (a handed-off read, a poke from the handle drainer), where no caller
+  asked for the cleanup; a cleanup failure and a later teardown failure then come
+  out together as the matrix's `ExceptionGroup`, as today;
   a lease drop that runs teardown raises as teardown does today. Running it twice is
   harmless: the second run takes nothing.
 - `_release()`, the only place `_call_lock` is released (a stream call's exit, a
@@ -233,7 +238,9 @@ handle-level part of a deferred close, which runs under the `HandleLock` after
 same exception), and `_close_locked()` tests the done mark under it;
 `claim_stream_close` and `_close_claimed` go. K8 holds: a busy stream's hand-off
 lease holds teardown back until its inner close, as a live stream's lease does today.
-K1 holds: no closer waits, at this layer or at the shared handle below it (next).
+K1 holds: `reader.close()` and the shutdown never wait, at this layer or at the shared
+handle below it; a member's own `close()` and a pass moving on wait at the handle for
+at most one sibling operation, as today (next).
 
 **The shared handle (C4, K20, C6, C8).** Where a `LockedStream` stays (TAR and ISO
 under `concurrent_operations`, `open()` streams that share the handle), an idle
@@ -249,6 +256,19 @@ waits for the last stream call. Who may wait for the handle:
   stream: K5 refuses it first, so the wait cannot be on this thread's own hold.)
 - **The reader's stream shutdown and the collector** must not wait (K1, K7). They
   queue the close on the handle, with the release-then-check protocol below.
+
+How `LockedStream.close()` tells them apart (K29), at the layer, where the lock is
+taken: it **queues, never blocks,** when this thread holds the `HandleLock` (today's
+test, which also covers a layer the collector finalizes alone, with no outer
+stream), or when the reader is closing. For the second, the `HandleLock` is built
+with its reader's `ReaderState.closing` and asks it; the shutdown runs after the
+close transition sets it. Otherwise it takes the lock blocking. The paths in: a
+member `close()`, a move-on and a hand-off from either reach it through
+`_close_locked()` → `_close` on an open reader (blocking); the shutdown and anything
+after it find the reader closing (queue); the collector on the holding thread finds
+the lock held by itself (queue); the never-opened file-copy stream that a pass step
+closes (`EXTRA_IS_FILE_COPY` in `_iter_stream_members`) is a pass step on an open
+reader (blocking).
 
 The queue:
 
@@ -329,7 +349,7 @@ The callers:
     The later `_close_owned` (and `_drive_pass_streams`'s close) finds it closed.
   - failure with `_close_pending` set: a closer owns the stream (or a call that a
     closer will close after it). The pass waits with a blocking `acquire()`, bounded
-    by that call and one inner close; K1 binds only `close()`. Then as on success.
+    by that call and one inner close; K1 binds only `reader.close()`. Then as on success.
   - failure without `_close_pending`: another thread is in a call of that stream, and
     `next()` raises `ArchiveyUsageError` before the walk moves. The raise ends the
     generator, and its `finally` hands the pass's cleanup to that read (C1 above):

@@ -40,7 +40,9 @@
   the cleanup runs, then teardown. Plus the K19 orders: `s.close()` then an early
   `break`; `s.close()` then `reader.close()`; `s.close()` inline on B while
   `reader.close()` runs on C; `s.close()` handed off to a read, then
-  `reader.close()`. Each: cleanup runs once, teardown runs
+  `reader.close()`. Each: cleanup runs once, teardown runs. And an early `break`
+  on an open reader whose cleanup raises, with the stream idle: the error comes out
+  of `gen.close()` and the following `reader.close()` raises nothing (K30)
 - [ ] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
   on stream A holds the `HandleLock`; `reader.close()` on another thread returns at
   once; B's inner close runs on A's way out, teardown after it; A's read raises the
@@ -89,7 +91,10 @@
 - [ ] 3.1b `HandleLock`: one stable deque, release-then-check deferred closes from
   the shutdown and the collector, on any thread; member `close()` and the move-on
   keep the blocking take; deferred failures join the close-time failures
-  (design.md §3.2, C4, C6, C8)
+  (design.md §3.2, C4, C6, C8); the layer queues when this thread holds the lock or
+  the reader is closing (`HandleLock` given `ReaderState.closing`), else blocks; a
+  lone `LockedStream` layer closed on the thread that holds the lock queues
+  (`test_a_close_under_its_own_handle_lock_waits_for_the_release` stays, K29)
 - [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
   without stream calls
