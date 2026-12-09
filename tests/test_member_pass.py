@@ -6,6 +6,7 @@ import io
 import threading
 import zipfile
 from collections.abc import Generator, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -176,14 +177,14 @@ def test_a_pass_closes_the_streams_it_hands_out_without_a_counted_stream_call(
 
 
 def test_a_pass_refuses_to_move_on_from_inside_a_read_of_its_stream(
-    tmp_path: pytest.TempPathFactory,
+    tmp_path: Path,
 ) -> None:
     """A callback inside a read of the pass's current stream that advances the pass
     is refused with ``ArchiveyUsageError`` before the walk moves on: moving on
     closes that stream, whose read is still running under the callback."""
     import tarfile
 
-    path = f"{tmp_path}/three.tar"
+    path = tmp_path / "three.tar"
     data = bytes(range(256)) * 1024  # 256 KiB: several source reads per member
     with tarfile.open(path, "w") as tf:
         for name in "abc":
