@@ -33,28 +33,37 @@
 - [ ] 2.4a Pass cleanup (design.md §3.2, C1): with a read of a 7z solid pass's
   current stream held open on another thread by an event, `reader.close()`, an
   explicit pass close and a refused `next()` each return with `source_closer()` not
-  yet run and the folder open; the read finishes with correct bytes; then the
-  cleanup runs, then teardown. Plus the K19 orders: `s.close()` then an early
+  yet run and the folder open; when the gate opens, the decoder finishes its
+  operation and the read raises the reader's closed error after `reader.close()`
+  (K2, as `test_close_beside_a_blocked_yielded_stream_defers_the_wind_down` asserts
+  today) or returns its bytes after a pass-only close or a refused `next()`; then
+  the cleanup runs, then teardown. Plus the K19 orders: `s.close()` then an early
   `break`; `s.close()` then `reader.close()`; `s.close()` inline on B while
   `reader.close()` runs on C; `s.close()` handed off to a read, then
   `reader.close()`. Each: cleanup runs once, teardown runs
 - [ ] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
-  on stream A holds the `HandleLock`; `reader.close()` and B's `close()` on another
-  thread return at once; B's inner close runs on A's way out, teardown after it;
+  on stream A holds the `HandleLock`; `reader.close()` on another thread returns at
+  once; B's inner close runs on A's way out, teardown after it; A's read raises the
+  reader's closed error once its handle operation ends (K2). B's own `close()` on
+  an open reader instead waits for A's one handle operation and raises B's close
+  error if it fails (spec "Member-stream closes"). The queue (C6): a closer paused
+  after picking the queue while the drainer empties it; both closes and both lease
+  drops run once;
   also the closer's retry succeeding (no double close, the lease count drops once),
   and both of B's tries failing while A is still in the read (`reader.close()`
   returns at once, B's `_close` runs once, each lease drops once, after A leaves the
-  handle); and the queued close raising (A's read returns its bytes, B's `_close`
-  ran once, each lease drops once, teardown runs)
+  handle); and the queued close raising (B's `_close` ran once, each lease drops
+  once, teardown runs, and the failure comes out with any teardown failure as the
+  matrix's `ExceptionGroup`, C8)
 - [ ] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
   fresh member of each format; a callback inside the verify that reads the stream
   gets `ArchiveyUsageError`
 - [ ] 2.4d Close reason (C5): read after a successful `next()` raises
   `ArchiveyUsageError` in TAR, ZIP, plugin and random-access passes; read after an
   explicit `close()` (before `next()`) raises the closed error; a reader close after
-  `next()` keeps `ArchiveyUsageError`; and the move-on's close deferred to the
-  handle (`concurrent_operations`, a sibling's read holding it) still gives
-  `ArchiveyUsageError`
+  `next()` keeps `ArchiveyUsageError`; and the move-on under
+  `concurrent_operations` with a sibling's read holding the handle (the move-on
+  waits for that one operation) still gives `ArchiveyUsageError`
 - [ ] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
 - [x] 2.6 One error type for a read after the pass moved on (`ValueError` in TAR
   and ZIP, `ArchiveyUsageError` in the plugin adapter; design.md §3.5a). RULED
@@ -74,9 +83,13 @@
 - [ ] 3.1a Composite calls: list every public stream method that calls another
   public method of the same stream (`verify()` first; IOBase `readline`,
   `readlines`, iteration); each takes the claim once and uses private operations
-  (design.md §3.1); a test calls each public method once on a fresh stream
-- [ ] 3.1b `HandleLock`: release-then-check deferred closes from any thread; the
-  stream's lease dropped by the deferred close (design.md §3.2, C4)
+  (design.md §3.1); a test calls each public method once on a fresh stream; and a
+  complete subclass of `ArchiveStream` that defines only the abstract API still
+  verifies (C7)
+- [ ] 3.1b `HandleLock`: one stable deque, release-then-check deferred closes from
+  the shutdown and the collector, on any thread; member `close()` and the move-on
+  keep the blocking take; deferred failures join the close-time failures
+  (design.md §3.2, C4, C6, C8)
 - [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
   without stream calls

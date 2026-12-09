@@ -97,17 +97,20 @@ Each `ArchiveStreamImpl` gets `_call_lock`, a plain `threading.Lock`, and
   Waiting instead would need a per-call holder store, and could deadlock two threads
   whose callbacks read each other's streams.
 
-- **Composite calls (C2).** `verify()` runs the stream's own `verified`,
-  `verifiable`, `tell()`, `read()` and `seek()`. It takes `_call_lock` once, and its
-  steps call the private operations (`_verified`, `_verifiable`, `_tell`, `_read`,
-  `_seek`), which assume the lock is held; the public wrappers are only for callers.
-  `ArchiveStream.verify` is written against those private operations, so the base
-  class and `ArchiveStreamImpl` share one body. A callback that runs inside the
-  verify (a password provider, `on_source_read`) and calls the stream goes through
-  a public wrapper and gets Q1's error. The same applies to every public method that
-  calls another public method of the same stream: task 3.1a lists them, and a test
-  calls each public method once on a fresh stream of each format, so a method that
-  re-enters its own lock fails.
+- **Composite calls (C2).** `verify()` runs the stream's own `verified`, `verifiable`,
+  `tell()`, `read()` and `seek()`. It takes `_call_lock` once, and its steps call the
+  private operations (`_verified`, `_verifiable`, `_tell`, `_read`, `_seek`), which
+  assume the lock is held; the public wrappers are only for callers.
+  `ArchiveStream.verify` is written against hook methods (`_verify_verified()`,
+  `_verify_read()` and so on) whose concrete defaults on `ArchiveStream` call the public
+  operations, so a complete subclass of the public base class that defines only the
+  abstract API keeps a working `verify()` (C7); `ArchiveStreamImpl` overrides the hooks
+  with the private operations, so the two share one body. A callback that runs inside
+  the verify (a password provider, `on_source_read`) and calls the stream goes through a
+  public wrapper and gets Q1's error. The same applies to every public method that calls
+  another public method of the same stream: task 3.1a lists them, and a test calls each
+  public method once on a fresh stream of each format, so a method that re-enters its
+  own lock fails.
 - **Why a stream was closed (C5).** The closer that runs the inner close records the
   reason, in `_close_locked()`'s `NOT_STARTED` branch, under `_call_lock`, before the
   inner close starts: one writer, no race (K22), and a deferred close has its reason
@@ -150,8 +153,11 @@ goes through them:
 - `_finish()`: take each run-once obligation (test and clear under `ReaderState`'s
   lock), then, holding no lock of this stream, run `_then`, drop the hand-off lease,
   drop the own lease, in that order, each in its own `try`, so a raising `_then`
-  (`source_closer()`) does not skip the lease drops; the first error goes on after
-  all three. Running it twice is harmless: the second run takes nothing.
+  (`source_closer()`) does not skip the lease drops. Every failure is kept (C8): a
+  `_then` failure joins the reader's close-time failures, so a pass-cleanup failure and
+  a later teardown failure come out together as the matrix's `ExceptionGroup`, as today;
+  a lease drop that runs teardown raises as teardown does today. Running it twice is
+  harmless: the second run takes nothing.
 - `_release()`, the only place `_call_lock` is released (a stream call's exit, a
   closer, a pass's move-on close): release; then, if `_close_pending` is set, by
   `_inner`:
@@ -229,49 +235,62 @@ same exception), and `_close_locked()` tests the done mark under it;
 lease holds teardown back until its inner close, as a live stream's lease does today.
 K1 holds: no closer waits, at this layer or at the shared handle below it (next).
 
-**The shared handle (C4, K20).** Where a `LockedStream` stays (TAR and ISO under
-`concurrent_operations`, `open()` streams that share the handle), an idle stream's
-inner close takes the `HandleLock`, which a sibling stream's read on another thread
-may hold. Today the reader's shutdown never meets this, because it waits for the
-last stream call; a member's own `close()` does meet it, and waits for one handle
-operation. The new rules close idle streams during a sibling's read, so the handle
-gets the same release-then-check protocol as `_call_lock`:
+**The shared handle (C4, K20, C6, C8).** Where a `LockedStream` stays (TAR and ISO
+under `concurrent_operations`, `open()` streams that share the handle), an idle
+stream's inner close takes the `HandleLock`, which a sibling stream's read on
+another thread may hold. Today the reader's shutdown never meets this, because it
+waits for the last stream call. Who may wait for the handle:
 
-- An entry is a handle-level close: `(stream, close)`. It runs once because it is
-  in the list once, and the holder that swaps it out owns it.
-- `LockedStream.close()` tries `acquire(False)`. On success it runs its own close
-  under the handle lock (no entry), and `_inner` becomes `DONE`. On failure it sets
-  the stream's `_inner` to `DEFERRED`, appends its entry to the `HandleLock`'s
-  deferred list (`list.append`, atomic on both builds), and tries `acquire(False)`
-  once more.
+- **A member's own `close()` on an open reader, and a pass moving on** keep today's
+  synchronous close: they take the `HandleLock` blocking, so they wait for at most
+  one handle operation of a sibling, and the close's error reaches the closer, as
+  the spec's "Member-stream closes" paragraph says. Neither is `reader.close()`, so
+  K1 does not bind them. (A callback inside the sibling's read cannot close this
+  stream: K5 refuses it first, so the wait cannot be on this thread's own hold.)
+- **The reader's stream shutdown and the collector** must not wait (K1, K7). They
+  queue the close on the handle, with the release-then-check protocol below.
+
+The queue:
+
+- An entry is a handle-level close: `(stream, close)`. The queue is one
+  `collections.deque` per `HandleLock`, created once and never replaced (C6: a
+  closer that has picked the queue and not yet appended cannot append to a
+  detached one). `append` and `popleft` are atomic on both builds.
+- A deferring closer tries `acquire(False)`. On success it runs its own close under
+  the handle lock (no entry), `_inner` becomes `DONE`, and its error, if any,
+  reaches it as today. On failure it sets the stream's `_inner` to `DEFERRED`,
+  appends its entry, and tries `acquire(False)` once more.
 - Whoever holds the `HandleLock` after a successful `acquire(False)` (the retrying
-  closer, or a holder's exit that found the list non-empty after its release) swaps
-  the list for an empty one while holding the lock and runs every entry's `close`,
-  its own included, each in `try`/`finally`: the `finally` sets that stream's
-  `_inner` to `DONE`, and an `Exception` is suppressed, as `HandleLock.release()`
-  does for a collector close today (the failure belongs to no call of this thread).
-  Then it releases (in a `finally`), then **pokes** every entry's stream whatever an
-  entry raised; then reads the list again (release-then-check),
-  and repeats while it is non-empty and `acquire(False)` succeeds.
+  closer, or a holder's exit that found the queue non-empty after its release)
+  takes entries with `popleft` until the queue is empty, while holding the lock, and
+  runs each entry's `close` in `try`/`finally`: the `finally` sets that stream's
+  `_inner` to `DONE`. A popped entry belongs to that holder alone, so no entry runs
+  twice, and an entry appended during the drain is popped by the same loop. Then it
+  releases (in a `finally`), then **pokes** every popped entry's stream whatever an
+  entry raised, then reads the queue again (release-then-check), and repeats while
+  it is non-empty and `acquire(False)` succeeds.
+- **Errors (C8).** A failure of the holder's own entry (the retrying closer's)
+  reaches the holder, as a synchronous close's does. A failure of any other entry
+  belongs to no call of the holder's thread: it is recorded with the reader's
+  close-time failures (`ReaderState`, the list today's shutdown already keeps), and
+  reported where the spec's lease / teardown matrix reports a close-time failure:
+  with the teardown failure as one `ExceptionGroup` ("close-time cleanup and archive
+  teardown both failed"), out of whichever call runs teardown, or `close()` when
+  nothing runs. The collector's own failures stay suppressed, as today.
 - A poke is `acquire(False)` on the stream's `_call_lock`; on success, `_release()`
   (which finds `DONE` and runs `_finish()`). On failure the stream's claim has a
   holder, which set or will read `_close_pending`, and whose `_release()` comes after
   `DONE` was set, so it runs `_finish()`. This is the same release-then-check argument
   as §3.2's, and it covers the retrying closer itself: it still holds its own claim
   inside `_close_locked()`, its poke fails, and its own `_release()` finishes.
-- A holder's exit (`__exit__`, the hot path) releases first and then reads the list:
-  one attribute read, as today, now after the release.
+- A holder's exit (`__exit__`, the hot path) releases first and then reads the
+  queue: one attribute read, as today, now after the release.
 
 This replaces today's same-thread `defer` with one rule for any thread (K7's
 collector close is the same-thread case). While a stream is `DEFERRED`, a call on it
 raises the closed error (`_close_pending` is set), its `_release()` returns without
-finishing, and `_close_locked()` does not run the close again (K23). Nobody waits:
-`reader.close()` and a member `close()` return while the entry is queued. One
-behaviour changes: an explicit `close()` whose handle close was queued no longer
-reports that close's error; today it waits for the handle and raises it. A pass
-moving on whose current stream is `DEFERRED` treats its own close as done; the
-queued close runs at the next handle release, and closing a member's view of the
-handle does not move the walk's position.
+finishing, and `_close_locked()` does not run the close again (K23).
+`reader.close()` returns while the entry is queued.
 
 The callers:
 
