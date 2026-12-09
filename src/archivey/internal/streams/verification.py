@@ -20,7 +20,7 @@ from __future__ import annotations
 import io
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError
@@ -47,8 +47,9 @@ class VerificationProofs:
     check every byte. All but ``key_in_doubt`` hold for the member's own bytes only.
 
     Every field is joined with OR in two places: :meth:`combine` and, for speed,
-    ``ArchiveStreamImpl._proofs_over``. A new field goes in both; test_proofs_over
-    fails otherwise.
+    ``ArchiveStreamImpl._proofs_over``, which both build the result with
+    :func:`proofs_of`. A new field goes in all three; test_proofs_over fails
+    otherwise.
     """
 
     key_in_doubt: bool = False
@@ -77,16 +78,18 @@ class VerificationProofs:
 
     def doubt_only(self) -> VerificationProofs:
         """Only the doubt about the key, for a layer that changes byte positions."""
-        return _KEY_IN_DOUBT if self.key_in_doubt else NO_PROOFS
+        return KEY_IN_DOUBT if self.key_in_doubt else NO_PROOFS
 
 
 # Every record there can be, indexed by its fields in declaration order. The records
 # are frozen, so one per state is shared: a member's level checks ask every layer
 # several times per member, and building a record each time was most of their cost.
+_WIDTH = len(fields(VerificationProofs))
 _INTERNED: dict[tuple[bool, ...], VerificationProofs] = {
-    fields: VerificationProofs(*fields)
-    for fields in (
-        tuple(bool(bits >> (6 - i) & 1) for i in range(7)) for bits in range(1 << 7)
+    key: VerificationProofs(*key)
+    for key in (
+        tuple(bool(bits >> (_WIDTH - 1 - i) & 1) for i in range(_WIDTH))
+        for bits in range(1 << _WIDTH)
     )
 }
 
@@ -115,13 +118,13 @@ def proofs_of(
 
 
 NO_PROOFS = proofs_of(False, False, False, False, False, False, False)
-_KEY_IN_DOUBT = proofs_of(True, False, False, False, False, False, False)
+KEY_IN_DOUBT = proofs_of(True, False, False, False, False, False, False)
 
 # A wrapper chain is a handful of layers; the bound only stops a cycle.
 MAX_WRAPPER_DEPTH = 64
 
 
-def ask_verification_proofs(stream: object, *, _depth: int = 0) -> VerificationProofs:
+def ask_verification_proofs(stream: object) -> VerificationProofs:
     """Ask ``stream`` what it and the layers below it have proved.
 
     A layer with a ``_verification_proofs()`` method answers for itself and the layers
@@ -133,7 +136,7 @@ def ask_verification_proofs(stream: object, *, _depth: int = 0) -> VerificationP
     # ``doubt_only`` is idempotent, so one non-forwarding layer anywhere above the
     # answer has the same effect as several.
     doubt_only = False
-    depth = _depth
+    depth = 0
     while stream is not None and depth <= MAX_WRAPPER_DEPTH:
         ask = getattr(stream, "_verification_proofs", None)
         if ask is not None:
