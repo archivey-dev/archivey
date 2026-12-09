@@ -29,15 +29,17 @@ The maintainer chose to redesign these rules rather than trim around them
 
 - Member streams: a per-stream call lock replaces the reader-wide stream-call count.
   `close()`, the reader's stream shutdown and a pass's wind-down take it without
-  waiting, and a busy stream is closed by its own running call as it leaves.
+  waiting, and a busy stream is closed by its own running call after it releases the
+  lock. A call on a busy stream raises `ArchiveyUsageError` (Q1).
 - `ReaderState`: `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
-  `enter_stream_close`, `claim_stream_close`, `defer_implicit_close`,
-  `finalized_after_close` and `_implicit_closes` go. `_running_locked` no longer
+  `enter_stream_close` and `claim_stream_close` go. The collector-close queue stays,
+  decided in `__del__` only. `_running_locked` no longer
   looks at stream calls: a stream holds teardown back through its lease.
-- The same-thread checks (a callback closes a stream of the reader whose read called
-  it; a callback moves a pass on from inside a read) read the thread's diagnostic
-  scope stack when they run.
-- Streaming TAR without `concurrent_operations`: no `LockedStream` (pending a ruling).
+- The same-thread checks (a callback or logging handler closes a stream of the
+  reader whose call it runs in, or moves a pass on) read the thread's diagnostic
+  scope stack when they run; each scope names its reader.
+- Streaming TAR without `concurrent_operations`: no `LockedStream`, and a pass
+  refuses to move on while another thread reads its stream (Q2).
 - Tests: every close-rule test stays. New tests cover the busy-stream hand-off on
   free-threaded CPython and the collector finalizing a stream inside a sibling's read.
 
@@ -46,7 +48,8 @@ The maintainer chose to redesign these rules rather than trim around them
 ### Modified Capabilities
 
 - `reader-concurrency`: the wording of how a `close()` from another thread meets a
-  running read. The behaviour a caller sees does not change (design.md §4).
+  running read, and three misuse cases that are undefined today and raise
+  `ArchiveyUsageError` after (design.md §4).
 
 ## Impact
 

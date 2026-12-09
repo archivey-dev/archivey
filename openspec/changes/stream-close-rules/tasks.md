@@ -1,8 +1,9 @@
 ## 1. Plan
 
-- [ ] 1.1 Q1: a busy stream waits for another thread's call and refuses a callback's
+- [ ] 1.1 Q1: a call on a busy stream raises `ArchiveyUsageError`, on any thread
   (design.md §5)
-- [ ] 1.2 Q2: no `LockedStream` on a streaming reader without `concurrent_operations`
+- [ ] 1.2 Q2: no `LockedStream` on a streaming reader without `concurrent_operations`;
+  a pass refuses to move on while another thread is in a call of its stream
   (design.md §3.5)
 - [ ] 1.3 Q3: two implementation PRs (design.md §5)
 
@@ -14,21 +15,25 @@
 - [ ] 2.2 The busy-path test: `reader.close()` from another thread while a read is in
   its inner layer; inner close after the read, teardown after that, 1,000 runs,
   CPython and free-threaded CPython (design.md §6)
-- [ ] 2.3 Per backend: does a dropped stream share state with a sibling's read outside
-  the handle lock (solid 7z, RAR, codec streams)? Collector test for each
-  (design.md §3.4)
+- [ ] 2.3 Per backend: every lock a dropped stream's close can take
+  (`_LEVEL_LOCK`, TAR `_level_lock`, RAR spool lock, adapter `_data_walk_lock`, the
+  handle lock), each with a collector test inside a sibling's read (design.md §3.4)
+- [ ] 2.4 The hand-off of design.md §3.2 in each order, forced with two events
+- [ ] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
 
 ## 3. PR 1: per-stream call lock (deep tier)
 
-- [ ] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_close_or_hand_off()`;
-  hand-off lease in `ReaderState`
+- [ ] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_close_or_hand_off()`
+  with the release-then-check order; hand-off lease in `ReaderState`; the hook's
+  entry exception read on the hand-off path
 - [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
   without stream calls
-- [ ] 3.3 Same-thread checks from the scope stack: `close()`, `resume`, `enter_info`,
-  `_inside_call_locked`
-- [ ] 3.4 Remove the collector-close queue (`defer_implicit_close`,
-  `_implicit_closes`, `_drain_implicit_closes`, `finalized_after_close`)
+- [ ] 3.3 `DiagnosticScope.owner`; same-thread checks from the scope stack, walked
+  only when the stack is not empty: `close()`, `resume`, `enter_info`,
+  `_inside_call_locked`, `defer_implicit_close`
+- [ ] 3.4 The collector-close queue kept, decided from `__del__` by the scope walk,
+  drained by the outermost call's way out
 - [ ] 3.5 `openspec/specs/reader-concurrency/spec.md` wording; the busy cases of Q1
 - [ ] 3.6 Measure (design.md §6) and put the numbers in the PR body
 

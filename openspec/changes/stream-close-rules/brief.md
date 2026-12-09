@@ -20,17 +20,20 @@ read that called it.
 
 - Each member stream gets a call lock of its own. A read holds it. A close takes it
   without waiting: a free stream closes at once; a busy one is marked, and its
-  running call closes it on the way out. The reader-wide count of stream calls goes.
-- "Is this thread inside a read of this reader?" is answered from the diagnostic
-  scope stack that each read already enters, only when a callback closes a stream or
-  moves a pass on. No read pays for the question.
+  running call closes it after it lets the lock go (design.md §3.2 shows that no
+  close is lost). The reader-wide count of stream calls goes.
+- "Is this thread inside a call of this reader?" is answered from the diagnostic
+  scope stack that each read already enters, only when a callback or a logging
+  handler closes a stream or moves a pass on. Each scope names its reader, so readers
+  that share a collector stay apart. No read pays for the question.
 - The stream's lease on the reader, which exists today, holds teardown back until
   its inner close is done. The last lease out tears down, as now.
-- The collector-close queue goes: a dropped stream's close waits only for the shared
-  handle lock, and `HandleLock.defer` already handles that.
+- The collector-close queue stays (a dropped stream's close can take several locks
+  its thread may hold), but is decided only in `__del__`, not on each read.
+- A call on a busy stream raises `ArchiveyUsageError` (design.md §3.1, Q1).
 - A streaming reader without `concurrent_operations` stops wrapping its member data
-  in a `LockedStream`, if the review confirms nothing else can touch the handle
-  during a read (design.md §3.5, a question for the maintainer).
+  in a `LockedStream`; a pass then refuses to move on while another thread reads its
+  stream (design.md §3.5, Q2).
 
 **After it lands:** the TAR pass costs no more than 0.5.1 plus 2% in instructions, and
 its wall time on one runner is within 3% of 0.5.1 (design.md §6). Every test of the
