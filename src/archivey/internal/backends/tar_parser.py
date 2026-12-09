@@ -1487,7 +1487,9 @@ class GlobalRecords:
     """The PAX global records in force at one point of a walk
     (:meth:`TarWalker.global_records`). A global header replaces the walker's
     dictionary rather than changing it (``_apply_global``), so holding these
-    references keeps the records as they were."""
+    references keeps the records as they were. The walk's per-chain record
+    (``chain_records``) depends on this too: :meth:`TarWalker._next_entry` keeps it
+    while the references are the same."""
 
     records: dict[bytes, PaxValue]
     view: Mapping[bytes, PaxValue]
@@ -2021,7 +2023,7 @@ class TarWalker:
         """The PAX global records in force where the walk stands, to put back with
         :meth:`restore_global_records` when a salvage pass walks there again.
         :meth:`_next_entry` builds the same value inline: a field added here goes
-        there too."""
+        into its identity check and its construction too."""
         return GlobalRecords(self._global, self._global_view, self._global_binary)
 
     def restore_global_records(self, records: GlobalRecords) -> None:
@@ -2301,10 +2303,18 @@ class TarWalker:
         is trusted, an error included.
         """
         chain = _Chain(self._pos)
-        # global_records() inline: once per member on the walk's hot path.
-        self.chain_records = GlobalRecords(
-            self._global, self._global_view, self._global_binary
-        )
+        # global_records() inline, once per member on the walk's hot path, and the
+        # last record kept while it still holds the same references: a global header
+        # replaces the dictionaries, so the same ones mean the same records.
+        last = self.chain_records
+        if not (
+            last.records is self._global
+            and last.view is self._global_view
+            and last.binary is self._global_binary
+        ):
+            self.chain_records = GlobalRecords(
+                self._global, self._global_view, self._global_binary
+            )
         try:
             result = self._read_chain(budget, chain)
         except ArchiveyError:
