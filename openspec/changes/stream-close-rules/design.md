@@ -112,8 +112,8 @@ Each `ArchiveStreamImpl` gets `_call_lock`, a plain `threading.Lock`, and
   the reason, in `_close_locked()`, under `_call_lock`: one writer, no race (K22).
   A pass moving on records "moved on"; every other closer records "closed" (a
   handed-off close is never a move-on, which does not hand off). Until the inner
-  close is done the refusals read no reason and raise the closed error. The two refusals above (after the acquire,
-  and on the busy path) raise by the reason: "moved on" raises `ArchiveyUsageError`
+  close is done the refusals read no reason and raise the closed error. The two
+  refusals above (after the acquire, and on the busy path) raise by the reason: "moved on" raises `ArchiveyUsageError`
   naming the pass (ruled 2026-12-09, every format and pass, random-access passes
   included); "closed" raises as today (the closed-file `ValueError`, or the reader's
   closed error through `_checkpoint` for a pass's stream). So an explicit `close()`
