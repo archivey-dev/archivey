@@ -1,0 +1,107 @@
+# Invariants
+
+Properties that hold for every archive and every call sequence, written so that a
+Hypothesis test can check them against the real readers. Each one comes from a design
+rule, a spec requirement or a maintainer ruling; the source column names it. The rule
+or spec is what binds; this page restates it as something a test can assert.
+
+Why this page exists: the bugs that sweeps keep finding sit in the glue between
+components, in the call after a failure, and in close paths. A unit test pins one
+sequence. A property test generates archives, damages them, and runs random call
+sequences, and checks every step against a short model. See
+`tests/test_invariants_reader_property.py` for the first one.
+
+Status column: **tested** names the test that checks it; **next** means a candidate
+for the next test; **unit** means unit tests pin it and no property test covers it yet.
+
+## Same input, same outcome
+
+| ID | Invariant | Source | Status |
+| --- | --- | --- | --- |
+| INV-1 | One archive read five ways (path + `stream_members()`, path + random access, path + `streaming=True`, `BytesIO` + random access, a pipe) gives the same members, in the same order, with the same bytes and the same errors, when any damage lies inside one member's data or cuts the archive short | DR-5; ZIP "member order = data order in every mode" (12-03) | **tested**: `test_access_modes_agree` (ZIP, TAR) |
+| INV-1a | Accelerators on and off give the same members, bytes, error types and error offsets | DR-5, "accelerators never change result or error type" | next |
+| INV-1b | `extract_all()` streaming and non-streaming write the same tree with the same statuses | ruling "streaming and non-streaming extraction match" | **tested** for TAR links: `test_link_parity_property.py`; next for other formats and damage |
+| INV-1c | Options that only change how the caller uses a reader (`seekable_members`, `concurrent_operations`, `on_source_read`) do not change members or bytes | ruling "same archive, same contents regardless of options" | next |
+| INV-1d | `members_report()`, `__iter__` and `stream_members()` give the same recovered prefix, then the same error; `members()` raises it and never returns a partial list | error-handling "Terminal archive listing errors stay loud" | partly: INV-1 compares prefixes; next: all three APIs on one reader |
+
+## Wrong answers
+
+| ID | Invariant | Source | Status |
+| --- | --- | --- | --- |
+| INV-2 | A member whose bytes are delivered without an error has its original bytes, for a format with a per-member checksum (ZIP), wherever a flipped byte or a cut lands | DR-1 | **tested**: `test_access_modes_agree` |
+| INV-3 | Every error from damaged input is an `ArchiveyError`; nothing else escapes (no `struct.error`, `IndexError`, `zlib.error`) | DR-15a | **tested**: all three tests (any other exception fails them) |
+| INV-5 | A member read start to end with no error gives its original bytes, also after seeks back to 0 | DR-1, compressed-streams "A caller who catches the verdict and seeks back SHALL NOT read the damaged member as complete" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs |
+| INV-10 | An error offset counts from the start of the file, also inside a nested or embedded archive | ruling "error offsets count from file start" | next |
+
+## Streams and the call after a failure
+
+| ID | Invariant | Source | Status |
+| --- | --- | --- | --- |
+| INV-4 | A member stream returns the member's bytes from its position, a bounded read returns `min(n, remaining)` bytes, and `tell()` follows | compressed-streams "full-count" reads | **tested**: `ReaderLifecycle` |
+| INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | compressed-streams "close vs read matrix" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs (see Q1, Q2) |
+| INV-7 | A second `open()` while a stream is open, without `concurrent_operations=True`, raises `ArchiveyUsageError` and leaves the first stream readable at the same position | error-handling "usage error matrix" | **tested**: `ReaderLifecycle` |
+| INV-8 | `close()` on a stream never raises a verdict and can repeat; a closed stream's `read` raises `ValueError` | compressed-streams, reader-concurrency | **tested**: `ReaderLifecycle` |
+| INV-11 | A stream that failed in `close()` stays closed: repeated `close()` neither retries nor re-raises | error-handling "Close teardown failures preserve state" | next (needs a fault-injecting source) |
+| INV-12 | A decoder that died (child crash, kill) raises the same error on every later read | compressed-streams decoder child | unit |
+| INV-13 | `verify()` after a failed `verify()` raises the same error; `read()` after `stream_members()` verification failure raises `ArchiveyUsageError` | compressed-streams | next |
+
+## Reader lifecycle
+
+| ID | Invariant | Source | Status |
+| --- | --- | --- | --- |
+| INV-9 | After `reader.close()`, every reader call raises a plain `ArchiveyUsageError` (not a `TypeError` or `ValueError`), an open member stream reports `closed` and its `read` raises `ValueError`, and a second `close()` is quiet | error-handling, reader-concurrency | **tested**: `ReaderLifecycle` |
+| INV-14 | A refused call (overlap, misuse) fails before it changes state: the earlier operation or stream stays usable | error-handling "The later operation SHALL fail before changing state" | partly (INV-7); next: overlapping passes |
+| INV-15 | A second listing matches the first | DR-5 ("a call that works once works every time") | **tested**: `ReaderLifecycle` |
+| INV-16 | A caller's source is borrowed: archivey never closes it, and a caller who closes it early gets `ArchiveyUsageError` on member I/O | error-handling, source boundary | next |
+
+## Limits and safety
+
+| ID | Invariant | Source | Status |
+| --- | --- | --- | --- |
+| INV-17 | No archive makes a read use memory or time past the configured limits; a limit trips as `ResourceLimitError`, before the cost is paid | DR-9, DR-9a | unit, Atheris; next: random limits against generated archives |
+| INV-18 | Extraction writes nothing outside the destination and never changes what it did not create | DR-18, threat model | **tested** for names: `test_property_safety.py` |
+| INV-19 | Name normalisation is total and idempotent and never introduces an escape | threat model O5 | **tested**: `test_property_safety.py` |
+
+## Open questions found by the tests
+
+The first run of the tests found no crash and no wrong bytes. It found two places where
+the code and the spec text do not say the same thing. The test follows the code for now
+and names the question where it does.
+
+- **Q1. `tell()` after a read that raised and withheld its bytes.** A stored ZIP member
+  with a bad CRC: `read(-1)` raises `CorruptionError` and returns no bytes, but `tell()`
+  is then 11 (the declared size), not 0. The spec pins `tell()` "at the bytes the caller
+  received" only for the accelerated decoder; for the plain path it says only that
+  `tell()` is "not gated". Either the plain path should match the accelerated one, or
+  the spec should say that `tell()` may be past withheld bytes.
+- **Q2. `read(0)` after a verdict.** It returns `b""`. The spec says "every later `read`
+  / `readinto` SHALL raise that verdict again". `io` streams answer `read(0)` with `b""`
+  without looking at the stream, so the spec could exempt it.
+
+## What the tests catch
+
+Mutations applied to the code under test, one run each at the CI budget:
+
+| Mutation | Caught by |
+| --- | --- |
+| The digest check never fails | all three tests |
+| A seek to 0 neither re-arms the digest nor raises the verdict again at the end | `test_verdict_sequence` |
+| The stream does not raise a kept verdict again before a seek | not caught: the decoder below raises the same error again |
+| A seek to 0 does not re-arm the digest | not caught: the stream raises the verdict again at the end |
+
+The two that are not caught are each one of two layers that guard the same promise;
+taking out both layers is caught. The state machine reaches a verdict in only a few
+of its 100 CI examples, because a random call sequence rarely opens a damaged member
+and reads it to the end; `test_verdict_sequence` exists so that CI does not depend on
+that draw. A deep run (`ARCHIVEY_FUZZ_EXAMPLES`) reaches it in the state machine too.
+
+## Running and extending
+
+The tests use the shared `archivey` Hypothesis profile (`tests/conftest.py`): 100
+derandomized examples in CI, about seven seconds for all three. For a deeper run, set
+`ARCHIVEY_FUZZ_EXAMPLES` (1,500 examples take about two minutes); a deeper run turns
+off the per-test timeout. Long runs go to GitHub CI from a pushed branch.
+
+To add an invariant: write it here with its source, add a rule or a check to a
+property test, and run it deep. A counterexample becomes a red unit test first, then
+a fix in its own pull request.
