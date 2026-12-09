@@ -535,6 +535,13 @@ def encryption_differences(
     (:func:`aes_record_differences`), and data encrypted on one side only
     (:func:`_is_encrypted_entry`, bit 0 or method 99).
     """
+    if (
+        local_method == central_method != _WINZIP_AES_METHOD
+        and not (local_flags ^ central_flags) & _ZIP_MASK_ENCRYPTED
+    ):
+        # Nearly every member: one method, not AES, and one encryption bit. Checked
+        # first, as every member open asks.
+        return []
     differ: list[str] = []
     if local_method != central_method and _WINZIP_AES_METHOD in (
         local_method,
