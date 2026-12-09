@@ -109,9 +109,11 @@ Each `ArchiveStreamImpl` gets `_call_lock`, a plain `threading.Lock`, and
   calls each public method once on a fresh stream of each format, so a method that
   re-enters its own lock fails.
 - **Why a stream was closed (C5).** The closer that runs the inner close records the
-  reason, in `_close_locked()`, under `_call_lock`: one writer, no race (K22). A pass
+  reason, in `_close_locked()`'s `NOT_STARTED` branch, under `_call_lock`, before the
+  inner close starts: one writer, no race (K22), and a deferred close has its reason
+  too (K27). A pass
   moving on records "moved on"; every other closer records "closed" (a handed-off close
-  is never a move-on, which does not hand off). Until the inner close is done the
+  is never a move-on, which does not hand off). Until a closer reaches that branch the
   refusals read no reason and raise the closed error. The two refusals above (after the
   acquire, and on the busy path) raise by the reason: "moved on" raises
   `ArchiveyUsageError` naming the pass (ruled 2026-12-09, every format and pass,
@@ -140,13 +142,16 @@ Three helpers carry all the close logic, and every path that holds `_call_lock`
 goes through them:
 
 - `_close_locked()`, run while holding `_call_lock`: if `_inner` is `NOT_STARTED`,
-  run the inner close (scope push, `_close`). It ends `DONE` (and records the
-  reason, §3.1), or `DEFERRED` if a `LockedStream` layer queued it on the handle.
-  If `_inner` is `DEFERRED` or `DONE`, it does nothing.
+  record the reason (§3.1), then run the inner close (scope push, `_close`). It ends
+  `DEFERRED` if a `LockedStream` layer queued it on the handle, else `DONE`; `DONE`
+  is set in a `finally`, so a raising inner close still reaches `_finish()`, and the
+  error goes on to the closer, as today (`_close` marks closed in a `finally`). If
+  `_inner` is `DEFERRED` or `DONE`, it does nothing.
 - `_finish()`: take each run-once obligation (test and clear under `ReaderState`'s
   lock), then, holding no lock of this stream, run `_then`, drop the hand-off lease,
-  drop the own lease, in that order. Running it twice is harmless: the second run
-  takes nothing.
+  drop the own lease, in that order, each in its own `try`, so a raising `_then`
+  (`source_closer()`) does not skip the lease drops; the first error goes on after
+  all three. Running it twice is harmless: the second run takes nothing.
 - `_release()`, the only place `_call_lock` is released (a stream call's exit, a
   closer, a pass's move-on close): release; then, if `_close_pending` is set, by
   `_inner`:
@@ -215,8 +220,11 @@ comparison. A closer that is not a stream call (`close()`, the shutdown) passes
 `None`. The `except` clause runs only when the call raises, so a read that meets no
 close pays nothing.
 
-K3 holds: only the holder of `_call_lock` runs the inner close. K4 holds: the inner
-close runs under `_call_lock`, and `_close_locked()` tests the done mark under it;
+K3 holds: only the holder of `_call_lock` runs the inner close, except the
+handle-level part of a deferred close, which runs under the `HandleLock` after
+`_inner` is `DEFERRED`; no call on that stream reaches I/O then, because
+`_close_pending` is set. K4 holds: the inner close runs under `_call_lock` (with the
+same exception), and `_close_locked()` tests the done mark under it;
 `claim_stream_close` and `_close_claimed` go. K8 holds: a busy stream's hand-off
 lease holds teardown back until its inner close, as a live stream's lease does today.
 K1 holds: no closer waits, at this layer or at the shared handle below it (next).
@@ -239,8 +247,11 @@ gets the same release-then-check protocol as `_call_lock`:
 - Whoever holds the `HandleLock` after a successful `acquire(False)` (the retrying
   closer, or a holder's exit that found the list non-empty after its release) swaps
   the list for an empty one while holding the lock and runs every entry's `close`,
-  its own included, each setting its stream's `_inner` to `DONE`; then releases;
-  then **pokes** each entry's stream; then reads the list again (release-then-check),
+  its own included, each in `try`/`finally`: the `finally` sets that stream's
+  `_inner` to `DONE`, and an `Exception` is suppressed, as `HandleLock.release()`
+  does for a collector close today (the failure belongs to no call of this thread).
+  Then it releases (in a `finally`), then **pokes** every entry's stream whatever an
+  entry raised; then reads the list again (release-then-check),
   and repeats while it is non-empty and `acquire(False)` succeeds.
 - A poke is `acquire(False)` on the stream's `_call_lock`; on success, `_release()`
   (which finds `DONE` and runs `_finish()`). On failure the stream's claim has a
@@ -255,7 +266,9 @@ This replaces today's same-thread `defer` with one rule for any thread (K7's
 collector close is the same-thread case). While a stream is `DEFERRED`, a call on it
 raises the closed error (`_close_pending` is set), its `_release()` returns without
 finishing, and `_close_locked()` does not run the close again (K23). Nobody waits:
-`reader.close()` and a member `close()` return while the entry is queued. A pass
+`reader.close()` and a member `close()` return while the entry is queued. One
+behaviour changes: an explicit `close()` whose handle close was queued no longer
+reports that close's error; today it waits for the handle and raises it. A pass
 moving on whose current stream is `DEFERRED` treats its own close as done; the
 queued close runs at the next handle release, and closing a member's view of the
 handle does not move the walk's position.
@@ -460,7 +473,8 @@ plan quotes both so the change is written in full:
 What runs where:
 
 - Under the claim: lazy `open_fn` (with any password provider it calls), inner
-  I/O, logging handlers inside them, the inner close.
+  I/O, logging handlers inside them, the inner close (except the handle-level part
+  of a deferred close, which runs under the `HandleLock`, §3.2).
 - After that stream's claim and the handle lock are released (`_finish()`, from
   `_release()` or a poke): the pass's cleanup (`source_closer()`, then the
   protection release), every lease drop, and user-visible close hooks. They may run

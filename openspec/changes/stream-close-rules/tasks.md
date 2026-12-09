@@ -42,14 +42,17 @@
   also the closer's retry succeeding (no double close, the lease count drops once),
   and both of B's tries failing while A is still in the read (`reader.close()`
   returns at once, B's `_close` runs once, each lease drops once, after A leaves the
-  handle)
+  handle); and the queued close raising (A's read returns its bytes, B's `_close`
+  ran once, each lease drops once, teardown runs)
 - [ ] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
   fresh member of each format; a callback inside the verify that reads the stream
   gets `ArchiveyUsageError`
 - [ ] 2.4d Close reason (C5): read after a successful `next()` raises
   `ArchiveyUsageError` in TAR, ZIP, plugin and random-access passes; read after an
   explicit `close()` (before `next()`) raises the closed error; a reader close after
-  `next()` keeps `ArchiveyUsageError`
+  `next()` keeps `ArchiveyUsageError`; and the move-on's close deferred to the
+  handle (`concurrent_operations`, a sibling's read holding it) still gives
+  `ArchiveyUsageError`
 - [ ] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
 - [x] 2.6 One error type for a read after the pass moved on (`ValueError` in TAR
   and ZIP, `ArchiveyUsageError` in the plugin adapter; design.md §3.5a). RULED
