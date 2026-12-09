@@ -108,16 +108,18 @@ Each `ArchiveStreamImpl` gets `_call_lock`, a plain `threading.Lock`, and
   calls another public method of the same stream: task 3.1a lists them, and a test
   calls each public method once on a fresh stream of each format, so a method that
   re-enters its own lock fails.
-- **Why a stream was closed (C5).** The first close of a stream records its
-  reason with `_close_pending`: `_close_reason` is set once, by whoever sets
-  `_close_pending` first, and never changes. A pass moving on records "moved on";
-  every other closer records "closed". The two refusals above (after the acquire,
+- **Why a stream was closed (C5).** The closer that runs the inner close records
+  the reason, in `_close_locked()`, under `_call_lock`: one writer, no race (K22).
+  A pass moving on records "moved on"; every other closer records "closed" (a
+  handed-off close is never a move-on, which does not hand off). Until the inner
+  close is done the refusals read no reason and raise the closed error. The two refusals above (after the acquire,
   and on the busy path) raise by the reason: "moved on" raises `ArchiveyUsageError`
   naming the pass (ruled 2026-12-09, every format and pass, random-access passes
   included); "closed" raises as today (the closed-file `ValueError`, or the reader's
   closed error through `_checkpoint` for a pass's stream). So an explicit `close()`
-  before the move-on keeps the closed error, and a reader close after the move-on
-  does not hide it.
+  that ran before the move-on keeps the closed error (the move-on then finds the
+  inner close done, or waits for it), and a reader close after the move-on does not
+  hide it.
 
 The reader-wide `_stream_calls` count goes, with `enter_stream_call`,
 `exit_stream_call` and `enter_stream_close`. `_running_locked` no longer counts stream
@@ -125,26 +127,34 @@ calls.
 
 ### 3.2 Closing a stream
 
-Four fields on the stream: `_call_lock`, `_close_pending` (a close was asked for),
-the inner-close-done mark that exists today, and `_hand_off_leased`. Two helpers
+Five fields on the stream: `_call_lock`, `_close_pending` (a close was asked for),
+the inner-close-done mark that exists today, `_hand_off_leased`, and `_then` (the
+pass's cleanup, below; set at most once). Two helpers
 carry all the close logic, and every path that holds `_call_lock` goes through them.
 `_close_pending` is never cleared once set: `_release()`'s lease drop relies on it,
 and `closed` reads it.
 
 - `_close_locked()`, run while holding `_call_lock`: if the inner close is not done,
-  run it (scope push, `_close`) and mark it done.
+  run it (scope push, `_close`), record the reason (§3.1) and mark it done.
 - `_release()`, the only place `_call_lock` is released (a stream call's exit, a
   closer, a pass's move-on close): release; then, if `_close_pending` is set:
-  - if the inner close is done: drop the hand-off lease if `_hand_off_leased` is set
-    (test and clear under `ReaderState`'s lock, so it is dropped once);
+  - if the inner close is done: take `_then` and `_hand_off_leased` (each test and
+    clear under `ReaderState`'s lock, so each runs once), then, holding no lock, run
+    `_then` and drop the hand-off lease, in that order;
   - otherwise: try `acquire(False)`; on success, `_close_locked()` and `_release()`
     again.
+
+Every lease drop and every `_then` runs in `_release()` after the release, holding
+no claim and no handle lock: one rule for all of them (K20). The stream's own
+lease (`_on_close`) is dropped the same way: `_close_locked()` no longer drops it;
+`_release()` does, after the release, once the inner close is done.
 
 A read that meets no close pays one attribute read after its release.
 
 All closers but a pass moving on use `_close_or_hand_off()`:
 
-1. If the inner close is done, return.
+1. If `then` is given, store it in `_then` (under `ReaderState`'s lock; a stream
+   gets at most one). If the inner close is done and no `then` was given, return.
 2. Set `_close_pending`, then `acquire(False)`. On success: `_close_locked()`,
    `_release()`.
 3. On failure the lock has a holder: a running call or another closer. Under
@@ -197,21 +207,37 @@ close runs under `_call_lock`, and `_close_locked()` tests the done mark under i
 lease holds teardown back until its inner close, as a live stream's lease does today.
 K1 holds: no closer waits, at this layer or at the shared handle below it (next).
 
-**The shared handle (C4).** Where a `LockedStream` stays (TAR and ISO under
+**The shared handle (C4, K20).** Where a `LockedStream` stays (TAR and ISO under
 `concurrent_operations`, `open()` streams that share the handle), an idle stream's
 inner close takes the `HandleLock`, which a sibling stream's read on another thread
 may hold. Today the reader's shutdown never meets this, because it waits for the
 last stream call; a member's own `close()` does meet it, and waits for one handle
 operation. The new rules close idle streams during a sibling's read, so the handle
-gets the same release-then-check protocol as `_call_lock`: `LockedStream.close()`
-tries `acquire(False)`; on failure it appends its close to the `HandleLock`'s
-deferred list (`list.append`, atomic on both builds) and tries `acquire(False)` once
-more; the holder's exit releases first and then reads the deferred list, and if it
-is not empty, tries `acquire(False)` and runs the batch. This replaces today's
-same-thread `defer` with one rule for any thread (K7's collector close is the
-same-thread case). The hot path keeps one attribute read, now after the release. The
-stream's lease (or hand-off lease) is dropped by the deferred close, not by the
-stream's `_close_locked()`, so teardown still waits for it. A member `close()` then
+gets the same release-then-check protocol as `_call_lock`:
+
+- An entry is a run-once handle-level close: `(close, after)`, where `close` is the
+  `LockedStream`'s inner close and `after` is what the stream's `_release()` would
+  have done once the inner close is done (its `_then`, its leases).
+- `LockedStream.close()` tries `acquire(False)`. On success it runs its own close
+  under the handle lock (no entry). On failure it appends its entry to the
+  `HandleLock`'s deferred list (`list.append`, atomic on both builds), tells the
+  stream that its inner close is deferred (so the stream's `_release()` leaves
+  `_then` and the leases to the entry), and tries `acquire(False)` once more.
+- Whoever holds the `HandleLock` after a successful `acquire(False)` (the retrying
+  closer, or a holder's exit that found the list non-empty after its release) swaps
+  the list for an empty one while holding the lock and runs every entry's `close`,
+  its own included; then releases; then runs each entry's `after`; then reads the
+  list again (release-then-check), and repeats while it is non-empty and
+  `acquire(False)` succeeds. A swapped-out entry belongs to that holder alone, so
+  no entry runs twice.
+- A holder's exit (`__exit__`, the hot path) releases first and then reads the list:
+  one attribute read, as today, now after the release.
+
+This replaces today's same-thread `defer` with one rule for any thread (K7's
+collector close is the same-thread case). The stream's inner-close-done mark is set
+by the entry's `close`, so a call on that stream meanwhile raises the closed error
+(`_close_pending` is set). Every lease drop happens in an `after` or a `_release()`,
+after every claim and handle lock that thread holds is released. A member `close()`
 waits for nothing either.
 
 The callers:
@@ -219,21 +245,27 @@ The callers:
 - `close()` from the caller: K5 check first (§3.3), then `_close_or_hand_off()`.
 - The reader's stream shutdown (`live_streams()` at the close transition) and the
   collector drain: `_close_or_hand_off()` for each stream.
-- **A pass's own cleanup (C1).** A pass owns more than its current stream: the
+- **A pass's own cleanup (C1, K19).** A pass owns more than its current stream: the
   backend's iterator and what it holds (7z's solid folder, `_drive_pass_streams`'s
   cleanup), and the pass's protection (the wind-down lease). Today none of it runs
   while any stream call runs, because `_running_locked` counts stream calls. Without
-  that count, the rule is: **the pass's cleanup is the tail of its current stream's
-  close.** `wind_down` (from `close()`), the generator's `finally` (an explicit
-  pass close, the end of the pass, and the `next()` refusal below, which ends the
+  that count, the rule is: **the pass's cleanup runs once, after its current stream
+  is out of every call, whatever closed that stream first.** `wind_down` (from
+  `close()`), and the generator's `finally` (an explicit pass close, an early
+  `break`, the end of the pass, and the `next()` refusal below, which ends the
   generator) all call `current._close_or_hand_off(then=cleanup)`, where `cleanup` is
-  `source_closer()` followed by the release of the pass's protection. `_close_locked()`
-  runs `then` after the inner close, still holding `_call_lock`; a stream holds at
-  most one `then`, set under `ReaderState`'s lock with the hand-off lease. So when
-  the current stream is busy, the reading thread's `_release()` closes the stream,
-  then runs the pass's cleanup, then drops the hand-off lease, and teardown waits for
-  that lease. Nothing of the pass is closed under a read. With no current stream
-  (before the first member, after the last), the cleanup runs at once.
+  `source_closer()` followed by the release of the pass's protection. `cleanup` is
+  its own obligation, in `_then`, not a tail of the inner close: step 1 stores it
+  even when the caller already closed the stream (`s.close(); break`), and step 2
+  still takes the claim, so whoever releases next runs it. `_release()` runs it after
+  the release, holding no lock; the stream is closed by then, so a call that takes
+  the claim meanwhile only raises the closed error. The orders: the stream idle (the
+  closer runs it), the stream in a read (that read's `_release()` runs it), the
+  stream already closed by the caller (step 2's own `_release()` runs it), the
+  stream's close handed off to a read and then `wind_down` (the read runs both), and
+  an inline `s.close()` on B while `wind_down` runs on C (whichever releases last
+  after `_then` is set runs it, by the release-then-check argument above). With no
+  current stream (before the first member, after the last), the cleanup runs at once.
 - **A pass moving on**, in every format and mode (Q2, §3.5a). It does not hand off.
   The place is `_iter_stream_members` (`base_reader.py`), which every pass runs:
   right after `self._state.resume(token, ...)` returns at the yield, and **before**
@@ -392,21 +424,34 @@ takes it with `acquire(False)` and never waits for it. A callback that runs unde
 (a password provider in a lazy folder open, a logging handler in a read) and calls
 the same stream gets Q1's error at once; any other thread gets Q1's error or the
 closed error at once. So holding it across `open_fn`, inner I/O and the inner close
-cannot deadlock. Two orders change, and the plan changes the spec sentence to match:
+cannot deadlock. The spec paragraph changes in two sentences (question Q4, §5); the
+plan quotes both so the change is written in full:
 
-- The claim is held across lazy `open_fn`, inner I/O and the inner close. The new
-  sentence: "Individual stream state uses a claim that no call waits on
-  (`acquire(False)`); it MAY be held across lazy `open_fn`, inner I/O and close; it
-  MUST be released before lifecycle lease release and before user-visible close
-  hooks."
-- Lease release and the close hooks move out from under the claim: `_close_locked()`
-  runs the inner close; the stream's `_on_close` lease hook and the pass cleanup's
-  lease release run in `_release()`, after the release. The pass cleanup's
-  `source_closer()` runs under the claim (it is backend close, like the inner close).
+- The callback sentence ("Password providers, …, logging handlers, … MUST execute
+  without any Archivey lock held") gets an exception: "… without any Archivey lock
+  held, except a member stream's call claim, which no callback can wait on."
+- The stream-state sentence becomes: "Individual stream state uses a call claim
+  that no call waits on (`acquire(False)`); the claim MAY be held across lazy
+  `open_fn`, inner I/O and close; it MUST be released before backend/source
+  cleanup outside the stream, lifecycle lease release and user-visible close hooks.
+  The one blocking acquire is a pass moving on, which waits for a close of its
+  current stream already under way."
+
+What runs where:
+
+- Under the claim: lazy `open_fn` (with any password provider it calls), inner
+  I/O, logging handlers inside them, the inner close.
+- After the release, holding no lock (`_release()`, or a handle entry's `after`):
+  the pass's cleanup (`source_closer()`, then the protection release), every lease
+  drop, and user-visible close hooks.
 - The one wait on the claim is a pass moving on while a close of its current stream
   is under way (§3.2): it waits only when `_close_pending` is set, so for one inner
   close, or for a call on another thread that was already misuse (Q2) and closes on
-  its way out. The spec sentence names this wait.
+  its way out.
+
+If the maintainer says no to Q4, the claim must be released before `open_fn` and
+inner I/O, which puts a claim/publish pair (two more lock operations per read)
+back on the hot path; §6's gate would then likely fail on TAR.
 
 The maintainer reviews this spec change with the plan.
 
@@ -446,6 +491,11 @@ The spec's sentences on these cases change with the code.
   call of its current stream (§3.5)? **Ruled yes (maintainer, 2026-12-09).**
 - **Q3.** Land it as two PRs (§3.1 to §3.4, then §3.5 and §3.6), each with its
   measurement? Recommended: yes, so the rule change is reviewed alone.
+- **Q4.** May a member stream's call claim stay held while a password provider or a
+  logging handler runs inside its read (an exception to the spec's "no Archivey lock
+  held during callbacks", §3.5b)? Recommended: yes. No thread waits on the claim
+  except a pass moving on during a close, so a callback cannot deadlock on it; the
+  alternative puts a claim/publish pair back on every read.
 
 ## 6. The gate
 

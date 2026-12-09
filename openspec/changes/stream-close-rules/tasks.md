@@ -6,6 +6,7 @@
   a pass refuses to move on while another thread is in a call of its stream
   (design.md §3.5; maintainer, 2026-12-09)
 - [ ] 1.3 Q3: two implementation PRs (design.md §5)
+- [ ] 1.4 Q4: the call claim held during callbacks inside a read (design.md §3.5b)
 
 ## 2. Checks before code (test-first)
 
@@ -30,10 +31,14 @@
   current stream held open on another thread by an event, `reader.close()`, an
   explicit pass close and a refused `next()` each return with `source_closer()` not
   yet run and the folder open; the read finishes with correct bytes; then the
-  cleanup runs, then teardown
+  cleanup runs, then teardown. Plus the K19 orders: `s.close()` then an early
+  `break`; `s.close()` then `reader.close()`; `s.close()` inline on B while
+  `reader.close()` runs on C; `s.close()` handed off to a read, then
+  `reader.close()`. Each: cleanup runs once, teardown runs
 - [ ] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
   on stream A holds the `HandleLock`; `reader.close()` and B's `close()` on another
-  thread return at once; B's inner close runs on A's way out, teardown after it
+  thread return at once; B's inner close runs on A's way out, teardown after it;
+  also the closer's retry succeeding (no double close, the lease count drops once)
 - [ ] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
   fresh member of each format; a callback inside the verify that reads the stream
   gets `ArchiveyUsageError`
@@ -72,8 +77,8 @@
 - [ ] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:
   "Member-stream closes" (a stream `close()` no longer counts as a running call; the
   hand-off of design.md §3.2), "Collector closes" (queued as before, decided in
-  `__del__`), the misuse cases of design.md §4, and the "Callbacks and lock
-  scope" sentence of design.md §3.5b
+  `__del__`), the misuse cases of design.md §4, and, if Q4 is yes, both "Callbacks
+  and lock scope" sentences quoted in design.md §3.5b
 - [ ] 3.6 Measure (design.md §6) and put the numbers in the PR body
 
 ## 4. PR 2: the streaming path
