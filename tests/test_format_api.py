@@ -2962,3 +2962,37 @@ def test_a_pass_refuses_to_move_on_from_inside_a_live_info(
     assert outcome == ["toy"]
     assert len(refused) == 1
     assert "callback" in str(refused[0])
+
+
+class _TruthyCheckedReader(ToyReader):
+    checked: object = 16
+
+    def open_member(
+        self, member: ArchiveMember, locator: tuple[int, int]
+    ) -> MemberData:
+        data = super().open_member(member, locator)
+        # A plugin that passes a flag test through as it is (``flags & 0x10``).
+        return MemberData(data.stream, checked=self.checked)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("checked", [16, "yes"])
+def test_a_truthy_checked_that_is_not_a_bool_reads_as_true(
+    clean_registry: None, tmp_path: Path, checked: object
+) -> None:
+    """``MemberData.checked`` is typed ``bool``, but a plugin may pass any truthy
+    value; the member reads, verified by the plugin's own check, as with ``True``."""
+
+    class Reader(_TruthyCheckedReader):
+        pass
+
+    Reader.checked = checked
+
+    class Handler(ToyHandler):
+        def open(self, source: ReaderSource, context: ReaderContext) -> Reader:
+            return Reader(source, context)
+
+    register_format(Handler)
+    entries = [("a.txt", MemberType.FILE, b"alpha\n")]
+    path = _write(tmp_path, build_toya(entries))
+    with open_archive(path) as reader, reader.open("a.txt") as stream:
+        assert stream.read() == b"alpha\n"
