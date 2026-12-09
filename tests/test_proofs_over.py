@@ -4,9 +4,9 @@ the layers' below in one record, for speed. It must equal the plain form,
 :class:`VerificationProofs`: a field added to the class and to ``combine`` but not to
 ``_proofs_over`` would be dropped at the member level, and these tests catch that.
 
-The file also checks ``MemberVerifier.proofs``, which returns shared records from a
-table indexed by its three fields: each must equal the record the constructor builds,
-so a wrong index order in ``_VERIFIER_PROOFS`` fails here.
+The file also checks ``MemberVerifier.proofs`` and ``proofs_of``, which return shared
+records: each must equal the record the constructor builds, so a wrong field order
+fails here.
 """
 
 from __future__ import annotations

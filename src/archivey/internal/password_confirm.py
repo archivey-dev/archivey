@@ -46,6 +46,7 @@ from archivey.internal.streams.codecs import Codec
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.verification import (
+    KEY_IN_DOUBT,
     VerificationProofs,
     ask_verification_proofs,
 )
@@ -384,7 +385,7 @@ class UnverifiedPasswordReadWatch(DelegatingStream):
         # to say otherwise, the key stays in doubt.
         if self._key_in_doubt is not None and not self._key_in_doubt():
             return below
-        return VerificationProofs(key_in_doubt=True).combine(below)
+        return KEY_IN_DOUBT.combine(below)
 
     def _digest_lost(self) -> bool:
         """Whether a read on to the end would no longer run the digest."""
