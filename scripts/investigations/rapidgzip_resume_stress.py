@@ -140,7 +140,13 @@ _PLUGIN = textwrap.dedent(
                 return real_reap(proc, stderr, kill=kill)
             finally:
                 elapsed = f"{time.monotonic() - started:.3f}"
-                _event("child_reaped", proc.pid, proc.returncode, elapsed)
+                # A test may pass a stand-in with neither (test_child_process_teardown).
+                _event(
+                    "child_reaped",
+                    getattr(proc, "pid", None),
+                    getattr(proc, "returncode", None),
+                    elapsed,
+                )
 
         rc.spawn = spawn
         rc.RapidgzipChildStream._child_died = died

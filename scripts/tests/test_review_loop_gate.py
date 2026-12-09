@@ -356,12 +356,21 @@ def test_a_round_puts_the_approval_label_on_or_takes_it_off(
     assert gate.APPROVAL_LABEL == "ok:opus"
 
 
-def test_an_approval_of_a_commit_that_is_no_longer_the_head_is_withdrawn() -> None:
-    """A push during the round means nothing reviewed the head the label would cover."""
-    answer = finish(verdict_file(verdict="approved"), live_head_sha=LATER)
+@pytest.mark.parametrize("name", ["clean", "approved", "conditional"])
+def test_a_push_during_an_approving_round_still_puts_the_approval_on(name: str) -> None:
+    """The reviewer read the pinned commit the marker names, so the approval is of that
+    commit; a push during the round is a commit made since it, like a fix pushed after
+    the round closed, which the dashboard counts (+N) and the `approvals` status does
+    not fail on. The implementer usually pushes a conditional approval's fixes as soon
+    as the findings post, before the round's close: withholding the label there left
+    #2004 and #1975 (round 3) without `ok:opus`."""
+    answer = finish(verdict_file(verdict=name), live_head_sha=LATER)
     assert "Pushed during the round" in answer.comment
-    assert answer.approval == "remove"
-    assert finish(verdict_file(verdict="approved"), live_head_sha=SHA).approval == "add"
+    assert answer.approval == "add"
+    # The label stays, so the comment says when to take it off (review K1).
+    assert "take `ok:opus` off" in answer.comment
+    assert "`address-review-findings` §7" in answer.comment
+    assert finish(verdict_file(verdict=name), live_head_sha=SHA).approval == "add"
 
 
 def test_every_verdict_has_an_outcome_label() -> None:
@@ -409,6 +418,8 @@ def test_a_push_during_the_round_is_named_in_the_closing_comment() -> None:
     assert f"sha={SHA}" in answer.comment.splitlines()[0]
     assert f"`{SHA[:8]}`" in answer.comment
     assert f"`{later[:8]}`" in answer.comment
+    # A round that does not approve takes the label off anyway: nothing to say.
+    assert "take `ok:opus` off" not in answer.comment
     unmoved = finish(verdict_file(verdict="findings"), live_head_sha=SHA)
     assert "Pushed during the round" not in unmoved.comment
     assert "Pushed during the round" not in finish(verdict_file()).comment
@@ -755,9 +766,9 @@ def test_the_close_step_runs_as_written(
     added = [line for line in calls.splitlines() if "--method POST" in line]
     removed = [line for line in calls.splitlines() if "--method DELETE" in line]
     if label:
-        # An approving round puts the approval label on, unless the branch moved
-        # during the round: then nothing reviewed the head, and it comes off.
-        approves = label.startswith("approved") and live == SHA
+        # An approving round puts the approval label on, also when the branch moved
+        # during the round: the approval is of the commit the marker names.
+        approves = label.startswith("approved")
         assert result["approval"] == ("add" if approves else "remove")
         assert added == [
             (
