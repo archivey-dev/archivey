@@ -83,6 +83,13 @@ class HandleLock:
     it finishes the queued streams' closes (``ArchiveStreamImpl._poke``). Release then
     check: every release reads the queue after it lets the lock go, so a close
     queued at any moment runs.
+
+    Teardown cannot overtake a queued close, though the queuing closer returns at
+    once: the holder that drains the queue holds teardown back until after its
+    release. A reader call holds it as a running call (``_running_locked``); a
+    member-stream call holds it with the hand-off lease the shutdown takes for a busy
+    stream (``take_hand_off_lease``). A holder of this lock outside both would break
+    that.
     """
 
     def __init__(self, closing: Callable[[], bool] | None = None) -> None:

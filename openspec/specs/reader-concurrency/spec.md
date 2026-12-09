@@ -149,9 +149,7 @@ decoder/handle operation. Nested reader-state order is lifecycle/operation →
 materialization → password. Backend/source locks are leaves. Individual stream
 state uses a call claim that no call waits on (`acquire(False)`); the claim MAY be held
 across lazy `open_fn`, inner I/O and close; it MUST be released before backend/source
-cleanup outside the stream, lifecycle lease release and user-visible close hooks. The
-one blocking acquire is a pass moving on, which waits for a close of its current stream
-already under way.
+cleanup outside the stream, lifecycle lease release and user-visible close hooks.
 
 #### Scenario: concurrency matrix
 

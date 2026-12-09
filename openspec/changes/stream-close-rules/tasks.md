@@ -11,26 +11,36 @@
 
 ## 2. Checks before code (test-first)
 
-- [ ] 2.1 A test per callback that can run inside a member-stream call (source read,
+- [x] 2.1 A test per callback that can run inside a member-stream call (source read,
   diagnostic, log handler, password provider) proving it runs under the stream's
   diagnostic scope; plus K5/K6/collector-queue tests for callbacks inside `open()`,
   a listing, a pass step and `info`, and `extract_all()` / `verify_all()` on ZIP and
-  TAR moving on and closing streams with no refusal (design.md §3.3)
-- [ ] 2.2 The busy-path test: `reader.close()` from another thread while a read is in
+  TAR moving on and closing streams with no refusal (design.md §3.3). Done in
+  `tests/test_stream_close_orders.py`; callbacks inside `open()` and `info` were
+  already covered by `test_close_deferred.py`, and a pass step's own re-entry is
+  refused by the generator
+- [x] 2.2 The busy-path test: `reader.close()` from another thread while a read is in
   its inner layer; inner close after the read, teardown after that, 1,000 runs,
   CPython and free-threaded CPython (design.md §6)
-- [ ] 2.3 Per backend: every lock a dropped stream's close can take
+- [x] 2.3 Per backend: every lock a dropped stream's close can take
   (`_LEVEL_LOCK`, TAR `_level_lock`, RAR spool lock, adapter `_data_walk_lock`, the
-  handle lock), each with a collector test inside a sibling's read (design.md §3.4)
-- [ ] 2.4 The orders of design.md §3.2, each forced with `threading.Event`s: one
+  handle lock), each with a collector test inside a sibling's read (design.md §3.4).
+  ZIP, TAR, 7z and the plugin adapter; RAR's spool lock needs `unrar`, which the
+  test container lacks, so it has no test yet
+- [x] 2.4 The orders of design.md §3.2, each forced with `threading.Event`s: one
   closer against a running call; two closers against a running call (one lease
   taken, none leaked); a closer against a closer (stream `close()` while the
   reader's shutdown closes it, retry before and after the first closer's release:
   no lease left, teardown runs); a third call during a close (closed error, `closed`
   True); a call and `next()` during an inline `close()` on another thread (closed
   error; `next()` waits and goes on); `next()` while a read runs on another thread
-  (`ArchiveyUsageError`, no hand-off)
-- [ ] 2.4a Pass cleanup (design.md §3.2, C1): with a read of a 7z solid pass's
+  (`ArchiveyUsageError`, no hand-off). Known failure before PR 2 (review K6): a
+  seekable TAR with `concurrent_operations=True`, `next()` on thread A while thread B
+  is inside the current stream's `read()`, raises `CorruptionError` (the next member
+  header "does not parse") on a valid archive. The `next()` refusal and the refused
+  `next()` of 2.4a are PR 2's (`tests/test_pass_move_on.py`); 2.4a uses the plugin's
+  solid pass (`is_solid`) in place of a 7z one, as the gated plugin can block a read
+- [x] 2.4a Pass cleanup (design.md §3.2, C1): with a read of a 7z solid pass's
   current stream held open on another thread by an event, `reader.close()`, an
   explicit pass close and a refused `next()` each return with `source_closer()` not
   yet run and the folder open; when the gate opens, the decoder finishes its
@@ -43,7 +53,7 @@
   `reader.close()`. Each: cleanup runs once, teardown runs. And an early `break`
   on an open reader whose cleanup raises, with the stream idle: the error comes out
   of `gen.close()` and the following `reader.close()` raises nothing (K30)
-- [ ] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
+- [x] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
   on stream A holds the `HandleLock`; `reader.close()` on another thread returns at
   once; B's inner close runs on A's way out, teardown after it; A's read raises the
   reader's closed error once its handle operation ends (K2). B's own `close()` on

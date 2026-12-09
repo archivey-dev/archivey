@@ -5933,11 +5933,11 @@ class BaseArchiveReader(ArchiveReader):
             self._state.set_pass_closer(token, wind_down)
             for m, stream in source:
                 if current is not None:
-                    # The pass's own close of the stream it handed out: the pass is
-                    # running and holds its token, so a close() meanwhile defers
-                    # teardown to it, and no count is needed (``_close_owned``). No
-                    # callback check either: a callback cannot get here from inside
-                    # a read of this stream, as ``resume()`` refuses it.
+                    # The pass's own close of the stream it handed out. A read of
+                    # that stream on another thread gets the close handed to its way
+                    # out (``_close_owned``). No callback check: a callback cannot
+                    # get here from inside a read of this stream, as ``resume()``
+                    # refuses it.
                     current._close_owned()
                     current = None
                 if not pinned:
@@ -6004,8 +6004,9 @@ class BaseArchiveReader(ArchiveReader):
             # solid RAR) then ends now, and not only when an interpreter without
             # reference counting (PyPy) collects it. When close() found the pass
             # suspended at a yield, it took the wind-down: its stream-shutdown step
-            # closes both, after the last running call (a read of that stream on
-            # another thread) is out, so nothing here closes under that read.
+            # closes both at once, or, while a read of that stream runs on another
+            # thread, hands the close and the pass cleanup to that read's way out
+            # (``_close_or_hand_off(then=cleanup)``), so nothing closes under it.
             try:
                 if self._state.keep_own_closer(token):
                     wind_down()
@@ -6246,8 +6247,8 @@ class BaseArchiveReader(ArchiveReader):
             if stream._inner_closed():
                 continue
             try:
-                # The shutdown owns the inner close: the reader is closed, so the
-                # stream's own close() would leave it to the shutdown.
+                # As the owner: unlike the stream's own close(), no callback check
+                # (``refuse_callback_close``).
                 stream._close_owned()
             except BaseException as exc:  # noqa: BLE001 - report every failure, not the first
                 failures.append(exc)
