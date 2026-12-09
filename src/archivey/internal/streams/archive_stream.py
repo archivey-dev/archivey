@@ -67,6 +67,7 @@ from archivey.internal.streams.verification import (
     ask_verification_proofs,
     find_frame_watch,
     note_frame_unchecked,
+    proofs_of,
     raise_member_level,
 )
 from archivey.internal.streams.verify import (
@@ -1341,20 +1342,20 @@ class ArchiveStreamImpl(ArchiveStream):
         )
         verifier = self._verifier
         v = verifier.proofs() if verifier is not None else NO_PROOFS
-        return VerificationProofs(
-            key_in_doubt=v.key_in_doubt or below.key_in_doubt,
-            ended=ended or v.ended or below.ended,
-            content=(self._checks_content and ended)
+        return proofs_of(
+            v.key_in_doubt or below.key_in_doubt,
+            ended or v.ended or below.ended,
+            (self._checks_content and ended)
             or frames_content
             or v.content
             or below.content,
-            content_possible=self._checks_content
+            self._checks_content
             or frames_possible
             or v.content_possible
             or below.content_possible,
-            per_frame=v.per_frame or below.per_frame,
-            frames_checked=v.frames_checked or below.frames_checked,
-            frame_unchecked=v.frame_unchecked or below.frame_unchecked,
+            v.per_frame or below.per_frame,
+            v.frames_checked or below.frames_checked,
+            v.frame_unchecked or below.frame_unchecked,
         )
 
     def _frame_verdict(self, below: VerificationProofs) -> tuple[bool, bool]:

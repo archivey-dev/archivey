@@ -61,22 +61,61 @@ class VerificationProofs:
 
     def combine(self, below: VerificationProofs) -> VerificationProofs:
         """This layer's proofs together with the ones of the layer below it."""
-        return VerificationProofs(
-            key_in_doubt=self.key_in_doubt or below.key_in_doubt,
-            ended=self.ended or below.ended,
-            content=self.content or below.content,
-            content_possible=self.content_possible or below.content_possible,
-            per_frame=self.per_frame or below.per_frame,
-            frames_checked=self.frames_checked or below.frames_checked,
-            frame_unchecked=self.frame_unchecked or below.frame_unchecked,
+        if below is NO_PROOFS:
+            return self
+        if self is NO_PROOFS:
+            return below
+        return proofs_of(
+            self.key_in_doubt or below.key_in_doubt,
+            self.ended or below.ended,
+            self.content or below.content,
+            self.content_possible or below.content_possible,
+            self.per_frame or below.per_frame,
+            self.frames_checked or below.frames_checked,
+            self.frame_unchecked or below.frame_unchecked,
         )
 
     def doubt_only(self) -> VerificationProofs:
         """Only the doubt about the key, for a layer that changes byte positions."""
-        return VerificationProofs(key_in_doubt=self.key_in_doubt)
+        return _KEY_IN_DOUBT if self.key_in_doubt else NO_PROOFS
 
 
-NO_PROOFS = VerificationProofs()
+# Every record there can be, indexed by its fields in declaration order. The records
+# are frozen, so one per state is shared: a member's level checks ask every layer
+# several times per member, and building a record each time was most of their cost.
+_INTERNED: dict[tuple[bool, ...], VerificationProofs] = {
+    fields: VerificationProofs(*fields)
+    for fields in (
+        tuple(bool(bits >> (6 - i) & 1) for i in range(7)) for bits in range(1 << 7)
+    )
+}
+
+
+def proofs_of(
+    key_in_doubt: bool,
+    ended: bool,
+    content: bool,
+    content_possible: bool,
+    per_frame: bool,
+    frames_checked: bool,
+    frame_unchecked: bool,
+) -> VerificationProofs:
+    """The shared record with these fields (each a ``bool``), in declaration order."""
+    return _INTERNED[
+        (
+            key_in_doubt,
+            ended,
+            content,
+            content_possible,
+            per_frame,
+            frames_checked,
+            frame_unchecked,
+        )
+    ]
+
+
+NO_PROOFS = proofs_of(False, False, False, False, False, False, False)
+_KEY_IN_DOUBT = proofs_of(True, False, False, False, False, False, False)
 
 # A wrapper chain is a handful of layers; the bound only stops a cycle.
 MAX_WRAPPER_DEPTH = 64

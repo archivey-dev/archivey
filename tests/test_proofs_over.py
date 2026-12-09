@@ -90,3 +90,20 @@ def test_verifier_proofs_match_constructor(
     assert verifier.proofs() == VerificationProofs(
         ended=ended, content=content, content_possible=bool(expected)
     )
+
+
+@pytest.mark.parametrize("bits", range(1 << len(FIELDS)))
+def test_shared_proofs_match_constructor(bits: int) -> None:
+    """``proofs_of`` hands out a shared record per state: each must equal the record
+    the constructor builds from the same named fields, so a wrong order in the
+    table fails here, and ``combine`` and ``doubt_only`` must join field by field."""
+    from archivey.internal.streams.verification import proofs_of
+
+    values = [bool(bits >> i & 1) for i in range(len(FIELDS))]
+    named = VerificationProofs(**dict(zip(FIELDS, values, strict=True)))
+    assert proofs_of(*values) == named
+    other = VerificationProofs(**dict(zip(FIELDS, reversed(values), strict=True)))
+    joined = named.combine(other)
+    for name in FIELDS:
+        assert getattr(joined, name) == (getattr(named, name) or getattr(other, name))
+    assert named.doubt_only() == VerificationProofs(key_in_doubt=named.key_in_doubt)
