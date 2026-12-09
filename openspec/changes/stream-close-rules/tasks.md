@@ -5,7 +5,7 @@
 - [x] 1.2 Q2: no `LockedStream` on a streaming reader without `concurrent_operations`;
   a pass refuses to move on while another thread is in a call of its stream
   (design.md §3.5; maintainer, 2026-12-09)
-- [ ] 1.3 Q3: two implementation PRs (design.md §5)
+- [x] 1.3 Q3: two implementation PRs (design.md §5)
 - [x] 1.4 Q4: the call claim held during callbacks inside a read (design.md §3.5b;
   maintainer, 2026-12-09: yes)
 
@@ -62,7 +62,7 @@
   handle); and the queued close raising (B's `_close` ran once, each lease drops
   once, teardown runs, and the failure comes out with any teardown failure as the
   matrix's `ExceptionGroup`, C8)
-- [ ] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
+- [x] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
   fresh member of each format; a callback inside the verify that reads the stream
   gets `ArchiveyUsageError`
 - [ ] 2.4d Close reason (C5): read after a successful `next()` raises
@@ -78,7 +78,7 @@
 
 ## 3. PR 1: per-stream call lock (deep tier)
 
-- [ ] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_hand_off_leased`;
+- [x] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_hand_off_leased`;
   `_close_locked()` and `_release()` as the only close and release paths;
   `_close_or_hand_off()`; `_close_pending` never cleared once set (task 2.4's
   closer-against-closer order, retry after the first release, is its red test);
@@ -87,29 +87,29 @@
   `_inner` states and `_finish()` with the three run-once obligations (test: close
   a stream, then `read()` it three times; the reader's lease count drops once);
   the pass cleanup as the `then` tail of the current stream's close (§3.2)
-- [ ] 3.1a Composite calls: list every public stream method that calls another
+- [x] 3.1a Composite calls: list every public stream method that calls another
   public method of the same stream (`verify()` first; IOBase `readline`,
   `readlines`, iteration); each takes the claim once and uses private operations
   (design.md §3.1); a test calls each public method once on a fresh stream; and a
   complete subclass of `ArchiveStream` that defines only the abstract API still
   verifies (C7)
-- [ ] 3.1b `HandleLock`: one stable deque, release-then-check deferred closes from
+- [x] 3.1b `HandleLock`: one stable deque, release-then-check deferred closes from
   the shutdown and the collector, on any thread; member `close()` and the move-on
   keep the blocking take; deferred failures join the close-time failures
   (design.md §3.2, C4, C6, C8); the layer queues when this thread holds the lock or
   the reader is closing (`HandleLock` given `ReaderState.closing`), else blocks; a
   lone `LockedStream` layer closed on the thread that holds the lock queues
   (`test_a_close_under_its_own_handle_lock_waits_for_the_release` stays, K29)
-- [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
+- [x] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
   without stream calls
-- [ ] 3.3 `DiagnosticScope.owner` on member-stream scopes only; the walk replaces
+- [x] 3.3 `DiagnosticScope.owner` on member-stream scopes only; the walk replaces
   only `ident in _stream_calls` in K5, `resume`, `enter_info`, `_inside_call_locked`
   and `defer_implicit_close`, walked only when the stack is not empty; the token,
   info and `callback_depth()` parts stay
-- [ ] 3.4 The collector-close queue kept, decided from `__del__` by the scope walk,
+- [x] 3.4 The collector-close queue kept, decided from `__del__` by the scope walk,
   drained by the outermost call's way out
-- [ ] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:
+- [x] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:
   "Member-stream closes" (a stream `close()` no longer counts as a running call; the
   hand-off of design.md §3.2), "Collector closes" (queued as before, decided in
   `__del__`), the misuse cases of design.md §4, and both "Callbacks

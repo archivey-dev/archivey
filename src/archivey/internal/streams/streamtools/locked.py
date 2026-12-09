@@ -12,11 +12,11 @@ For independent logical positions over one file, prefer
 
 from __future__ import annotations
 
-import contextlib
 import io
 import threading
+from collections import deque
 from collections.abc import Callable
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, Protocol
 
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import DelegatingStream
@@ -32,19 +32,69 @@ if TYPE_CHECKING:
 _get_ident = threading.get_ident
 
 
+def _never() -> bool:
+    return False
+
+
+# A member stream's inner close (``ArchiveStreamImpl._close_state``): not started,
+# queued on a handle lock (its shared-handle part waits for the lock's release), done.
+CLOSE_NOT_STARTED = 0
+CLOSE_DEFERRED = 1
+CLOSE_DONE = 2
+
+# The member stream whose inner close runs on this thread now
+# (``ArchiveStreamImpl._close_locked``): a ``LockedStream`` layer under it queues its
+# close on the handle lock instead of waiting, when the stream's reader is closing.
+closing_on_this_thread = threading.local()
+
+
+class _Calls(Protocol):
+    def closing(self) -> bool: ...
+
+    def record_close_failure(self, exc: BaseException) -> None: ...
+
+
+class ClosingStream(Protocol):
+    """What the handle lock needs of a member stream whose close it queues
+    (``archivey.internal.streams.archive_stream.ArchiveStreamImpl``): streamtools
+    imports nothing above it."""
+
+    _close_state: int
+    _finalizing: bool
+
+    @property
+    def _calls(self) -> _Calls | None: ...
+
+    def _poke(self) -> None: ...
+
+
+# A queued handle-level close: the member stream it belongs to (``None`` for a layer
+# the collector finalized alone), and the close.
+_Entry = tuple[ClosingStream | None, Callable[[], None]]
+
+
 class HandleLock:
     """A reader's shared-handle lock: a non-reentrant lock that knows its holder.
 
-    A close that comes while this thread holds the lock (the collector freeing a
-    dropped stream inside a call that reads through the handle, where every layer of
-    that stream is finalized on its own) cannot wait for it. :meth:`defer` keeps
-    such a close, and the release that frees the lock runs it.
+    A close that must not wait for the lock (the reader's stream shutdown, which
+    never waits, and the collector freeing a dropped stream inside a call that holds
+    the lock) queues its handle-level part instead (:meth:`close_or_queue`). Whoever
+    holds the lock next runs the queue after its own operation, and releases before
+    it finishes the queued streams' closes (``ArchiveStreamImpl._poke``). Release then
+    check: every release reads the queue after it lets the lock go, so a close
+    queued at any moment runs.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, closing: Callable[[], bool] | None = None) -> None:
         self._lock = threading.Lock()
         self._owner: int | None = None
-        self._deferred: list[Callable[[], None]] = []
+        # Whether the reader whose handle this is has started its close: its stream
+        # shutdown must not wait for a sibling's operation (``LockedStream.close``).
+        self.reader_closing: Callable[[], bool] = closing or _never
+        # One queue for the lock's life: a closer that picked it and has not yet
+        # appended can never append to a detached one. ``append`` and ``popleft``
+        # are atomic.
+        self._queue: deque[_Entry] = deque()
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         acquired = self._lock.acquire(blocking, timeout)
@@ -53,22 +103,10 @@ class HandleLock:
         return acquired
 
     def release(self) -> None:
-        # The holder's batch, taken while it still holds the lock: a thread that
-        # takes the lock after this release starts its own list. Nothing deferred
-        # (every plain read) keeps no reference to the list, which the next holder
-        # may fill, and allocates none.
-        batch: list[Callable[[], None]] | tuple[()] = self._deferred
-        if batch:
-            self._deferred = []
-        else:
-            batch = ()
         self._owner = None
         self._lock.release()
-        for close in batch:
-            # Outside the lock: each close takes it again. A collector's close: a
-            # failure belongs to no call the caller made.
-            with contextlib.suppress(Exception):
-                close()
+        if self._queue:
+            self._drain()
 
     # ``with`` is the hot path (every read through the shared handle): its own
     # copies of acquire() and release(), one call each instead of two.
@@ -78,11 +116,10 @@ class HandleLock:
         return True
 
     def __exit__(self, *_exc: object) -> None:
-        if self._deferred:
-            self.release()
-            return
         self._owner = None
         self._lock.release()
+        if self._queue:
+            self._drain()
 
     def locked(self) -> bool:
         return self._lock.locked()
@@ -90,9 +127,70 @@ class HandleLock:
     def held_by_current_thread(self) -> bool:
         return self._owner == _get_ident()
 
-    def defer(self, close: Callable[[], None]) -> None:
-        """Keep ``close`` for the release of the lock this thread holds."""
-        self._deferred.append(close)
+    def close_or_queue(
+        self, stream: ClosingStream | None, close: Callable[[], None]
+    ) -> None:
+        """Run ``close`` under the lock if it is free now, else queue it for the
+        holder's release and return. ``stream``'s inner close is then
+        ``CLOSE_DEFERRED`` until a drain has run ``close``. A failure of ``close``
+        reaches this caller only when this caller runs it."""
+        if self._lock.acquire(False):
+            self._owner = _get_ident()
+            try:
+                close()
+            finally:
+                self.release()
+            return
+        entry: _Entry = (stream, close)
+        if stream is not None:
+            stream._close_state = CLOSE_DEFERRED
+        self._queue.append(entry)
+        if self._lock.acquire(False):
+            self._owner = _get_ident()
+            self._drain_held(entry)
+
+    def _drain(self) -> None:
+        while self._queue and self._lock.acquire(False):
+            self._owner = _get_ident()
+            self._drain_held(None)
+
+    def _drain_held(self, own: _Entry | None) -> None:
+        """Run the queued closes, holding the lock; release; then finish each queued
+        stream. ``own``: the entry of the closer draining, whose failure it raises."""
+        done: list[tuple[_Entry, BaseException | None]] = []
+        try:
+            queue = self._queue
+            while queue:
+                try:
+                    entry = queue.popleft()
+                except IndexError:
+                    break
+                try:
+                    entry[1]()
+                except Exception as exc:  # noqa: BLE001 - recorded below, per entry
+                    done.append((entry, exc))
+                else:
+                    done.append((entry, None))
+        finally:
+            self._owner = None
+            self._lock.release()
+        own_exc: BaseException | None = None
+        for entry, exc in done:
+            stream = entry[0]
+            if entry is own:
+                own_exc = exc
+            elif exc is not None and stream is not None and not stream._finalizing:
+                calls = stream._calls
+                if calls is not None:
+                    calls.record_close_failure(exc)
+            if stream is not None:
+                stream._close_state = CLOSE_DONE
+                if entry is not own:
+                    stream._poke()
+        if self._queue:
+            self._drain()
+        if own_exc is not None:
+            raise own_exc
 
 
 class LockedStream(DelegatingStream):
@@ -150,11 +248,23 @@ class LockedStream(DelegatingStream):
         if self.closed:
             return
         lock = self._lock
-        if isinstance(lock, HandleLock) and lock.held_by_current_thread():
-            # Only the collector closes a stream here (a caller's close inside a
-            # call of the reader is refused before it reaches this layer): it runs
-            # once this thread lets the lock go.
-            lock.defer(self.close)
+        if isinstance(lock, HandleLock) and (
+            # Only the collector closes a stream here (a caller's close inside a call
+            # of the reader is refused before it reaches this layer): it runs once
+            # this thread lets the lock go.
+            lock.held_by_current_thread()
+            # The reader's shutdown, or a close after it: it never waits for a
+            # sibling's operation on the handle (``reader.close()`` never waits).
+            or lock.reader_closing()
+        ):
+            stream: ClosingStream | None = getattr(
+                closing_on_this_thread, "stream", None
+            )
+            lock.close_or_queue(stream, self._close_layer)
             return
         with lock:
             super().close()
+
+    def _close_layer(self) -> None:
+        """This layer's close, for a holder of the handle lock to run."""
+        DelegatingStream.close(self)

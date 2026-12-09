@@ -153,71 +153,68 @@ def test_a_close_under_its_own_handle_lock_waits_for_the_release() -> None:
     assert not lock.locked()
 
 
-def test_each_holder_runs_only_the_closes_it_deferred() -> None:
-    """The deferred closes are the holder's: a thread that takes the lock between
-    the first holder's release and its drain runs none of them, and the first
-    holder's drain does not fail on a list another thread emptied."""
-    from archivey.internal.streams.streamtools import HandleLock
-
-    lock = HandleLock()
-    ran: list[tuple[str, int]] = []
-
-    def other_holder() -> None:
-        with lock:
-            lock.defer(lambda: ran.append(("other", threading.get_ident())))
-
-    def first() -> None:
-        ran.append(("first", threading.get_ident()))
-        # Another thread takes and lets go of the lock before this holder's drain
-        # reaches its second close.
-        thread = threading.Thread(target=other_holder)
-        thread.start()
-        thread.join(5)
-
-    with lock:
-        lock.defer(first)
-        lock.defer(lambda: ran.append(("second", threading.get_ident())))
-    me = threading.get_ident()
-    assert [name for name, _ in ran] == ["first", "other", "second"]
-    assert ran[0][1] == me and ran[2][1] == me
-    assert ran[1][1] != me
-
-
-def test_a_holder_with_nothing_deferred_runs_no_later_holders_close() -> None:
-    """A holder that deferred nothing runs nothing after its release, though another
-    thread takes the lock, defers a close and lets go before that holder's drain."""
+def test_a_close_queued_beside_a_holder_runs_once_after_its_release() -> None:
+    """A close that may not wait (the reader's shutdown) queues while another thread
+    holds the handle lock, returns at once, and runs once, on the holder's release."""
     from archivey.internal.streams.streamtools import HandleLock
 
     lock = HandleLock()
     ran: list[int] = []
+    holding = threading.Event()
+    release = threading.Event()
 
-    def other_holder() -> None:
+    def holder() -> None:
         with lock:
-            lock.defer(lambda: ran.append(threading.get_ident()))
+            holding.set()
+            release.wait(5)
 
-    class _HandOffOnRelease:
-        """The inner lock: its release lets the other thread in at once."""
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert holding.wait(5)
+    lock.close_or_queue(None, lambda: ran.append(threading.get_ident()))
+    assert ran == []
+    release.set()
+    thread.join(5)
+    assert ran == [thread.ident]
+    assert not lock.locked()
 
-        def __init__(self, inner: threading.Lock) -> None:
-            self._inner = inner
-            self.hand_off = True
 
-        def acquire(self, *args: object) -> bool:
-            return self._inner.acquire(*args)  # type: ignore[arg-type]
+def test_a_close_queued_during_a_drain_runs_in_the_same_drain() -> None:
+    """The queue is one deque for the lock's life (C6): an entry appended while a
+    drain runs is popped by the same drain, and nothing runs twice."""
+    from archivey.internal.streams.streamtools import HandleLock
 
-        def release(self) -> None:
-            self._inner.release()
-            if self.hand_off:
-                self.hand_off = False
-                thread = threading.Thread(target=other_holder)
-                thread.start()
-                thread.join(5)
+    lock = HandleLock()
+    ran: list[str] = []
 
-    lock._lock = _HandOffOnRelease(lock._lock)  # type: ignore[assignment]
+    def first() -> None:
+        ran.append("first")
+        # A closer on another thread that picked the queue during the drain.
+        thread = threading.Thread(
+            target=lock.close_or_queue, args=(None, lambda: ran.append("late"))
+        )
+        thread.start()
+        thread.join(5)
+
     with lock:
-        pass
-    assert len(ran) == 1, ran
-    assert ran[0] != threading.get_ident()
+        lock.close_or_queue(None, first)
+        lock.close_or_queue(None, lambda: ran.append("second"))
+        assert ran == []
+    assert sorted(ran) == ["first", "late", "second"]
+    assert not lock.locked()
+
+
+def test_a_close_that_finds_the_lock_free_runs_and_raises_itself() -> None:
+    from archivey.internal.streams.streamtools import HandleLock
+
+    lock = HandleLock()
+
+    def boom() -> None:
+        raise OSError("close failed")
+
+    with pytest.raises(OSError, match="close failed"):
+        lock.close_or_queue(None, boom)
+    assert not lock.locked()
 
 
 def test_a_half_built_locked_stream_closes_cleanly() -> None:

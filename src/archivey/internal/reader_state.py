@@ -45,11 +45,15 @@ only one caller acts on it. Teardown always follows the streams, never runs unde
     TEARDOWN_RUNNING --complete_teardown()--> TEARDOWN_COMPLETE
 
 A running call holds teardown back too, without a lease: a worker, a child scope, a
-live ``info``, a member-stream call, or a pass that is not suspended at a yield
-(``_running_locked``). ``close()`` never waits for
-one and never refuses because of one, in either mode: it marks the reader closed and
-returns. The running call stops at its next checkpoint with the closed error, and the
-last call out runs the reader's teardown (``teardown_hook``).
+live ``info``, or a pass that is not suspended at a yield (``_running_locked``).
+``close()`` never waits for one and never refuses because of one, in either mode: it
+marks the reader closed and returns. The running call stops at its next checkpoint with
+the closed error, and the last call out runs the reader's teardown (``teardown_hook``).
+
+A member-stream call is not counted here. Each stream has its own call claim
+(``ArchiveStreamImpl._call_lock``): a close that finds a stream in a call takes a
+**hand-off lease** for it (:meth:`ReaderState.take_hand_off_lease`) and leaves the
+inner close to that call's way out, which drops the lease after it.
 """
 
 from __future__ import annotations
@@ -78,8 +82,6 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 _P = ParamSpec("_P")
-# Bound once: the stream-call counting runs on every read of a member stream.
-_get_ident = threading.get_ident
 
 # A dropped pass or member stream releases what it held here only when it is freed.
 # CPython usually frees it at once, when its last reference goes (the end of a ``for``
@@ -192,14 +194,6 @@ class LifecycleState(enum.Enum):
     READER_CLOSED = "reader_closed"
     TEARDOWN_RUNNING = "teardown_running"
     TEARDOWN_COMPLETE = "teardown_complete"
-
-
-class _Refused(enum.Enum):
-    REFUSED = enum.auto()
-
-
-# What :meth:`ReaderState.enter_stream_call` answers once the reader is closed.
-REFUSED = _Refused.REFUSED
 
 
 @dataclass(eq=False)
@@ -323,13 +317,20 @@ class ReaderState:
         # waits for them, but no worker token, so they are admitted wherever ``info``
         # is (a pass's loop body, another thread beside a pass).
         self._info_calls: set[OperationToken] = set()
-        # Member-stream calls running now (:meth:`enter_stream_call`), by thread
-        # ident: each one's depth. They hold teardown and the physical close of every
-        # stream back, as reader calls do: under the flag a plugin's streams share one
-        # handle lock, so closing an idle stream beside a running read would wait for
-        # that read (and deadlock, from a callback inside it). Idents, not threads:
-        # each entry is cleared on the thread that made it, in a ``finally``.
-        self._stream_calls: dict[int, int] = {}
+        # The thread-local of the reader's diagnostics collector, set by the reader:
+        # its scope stack on a thread tells whether that thread is inside a
+        # member-stream call of this reader (:meth:`in_member_stream_call`). Not the
+        # collector, which holds the caller's callbacks, which may hold the reader.
+        self.scopes: threading.local | None = None
+        # Run, outside the lock, by a stream close or a stream call's way out that
+        # dropped the last lease: the reader's ``_maybe_teardown``, by a weak
+        # reference, like ``teardown_hook``. Raises what teardown raises.
+        self.teardown_now: Callable[[], Callable[[], None] | None] | None = None
+        # Failures of closes that belong to no call the caller made (a close handed
+        # off to another stream's call, a close queued on the shared handle, a pass's
+        # cleanup run on another call's way out). Raised with teardown
+        # (:meth:`take_close_failures`).
+        self._close_failures: list[BaseException] = []
         # Open public member streams: ``id(stream)`` to a weak reference, in the order
         # they were registered. ``reader.close()`` closes them in that order
         # (:meth:`live_streams`). Weak, so this map never keeps a dropped stream alive:
@@ -564,7 +565,7 @@ class ReaderState:
                     _call_name(token) if token.parent else op
                 )
             # Both tests empty on every plain pass step, so neither looks further.
-            if (self._stream_calls and _get_ident() in self._stream_calls) or (
+            if self.in_member_stream_call() or (
                 self._info_calls
                 and any(
                     t.thread is threading.current_thread() for t in self._info_calls
@@ -734,7 +735,7 @@ class ReaderState:
             current = threading.current_thread()
             if (
                 self._same_thread_token_locked() is not None
-                or threading.get_ident() in self._stream_calls
+                or self.in_member_stream_call()
                 or any(t.thread is current for t in self._info_calls)
             ):
                 return None
@@ -742,60 +743,112 @@ class ReaderState:
             self._info_calls.add(token)
             return token
 
-    def enter_stream_call(self) -> BaseException | None | _Refused:
-        """Count a member-stream call (a read, seek, ``verify()``...) that may touch
-        the stream's inner layers. ``REFUSED`` once ``close()`` has come: the stream
-        is closed to new calls, though its inner close waits for the last call out.
-        Otherwise the exception this thread is handling, for
-        :meth:`exit_stream_call`."""
-        with self._lock:
-            if self.lifecycle is not LifecycleState.OPEN:
-                return REFUSED
-            ident = _get_ident()
-            calls = self._stream_calls
-            calls[ident] = calls.get(ident, 0) + 1
-        return sys.exception()
+    def in_member_stream_call(self) -> bool:
+        """Whether this thread is inside a call of a member stream of this reader.
 
-    def enter_stream_close(
-        self, *, finalizing: bool = False
-    ) -> BaseException | None | _Refused:
-        """Count a member stream's own ``close()`` as a stream call
-        (:meth:`enter_stream_call`), so a ``reader.close()`` meanwhile defers its
-        shutdown to it. ``REFUSED`` once the reader is closed: the shutdown then owns
-        the stream's inner close.
+        Every member-stream call enters the stream's diagnostic scope on its thread,
+        and the reader marks its streams' scopes with this state (``owner``), so the
+        answer is a walk of the thread's scope stack, usually zero to three entries.
+        Asked on a close, a resume or an ``info``, never per read.
+        """
+        stack = getattr(self.scopes, "stack", None)
+        if not stack:
+            return False
+        return any(scope.owner is self for scope in stack)
 
-        A close from a callback that runs inside a call of this reader on this thread
-        raises ``ArchiveyUsageError`` before it takes any lock, instead of closing a
-        decoder under that call or waiting on the shared handle lock the call may
-        hold: a stream call (an ``on_source_read`` inside a read of this stream or of
-        a sibling), or, from inside a caller's callback, any other call (``open()``,
-        a listing, ``info``, a pass). The pass's own closes of its streams do not come
-        here (``ArchiveStreamImpl._close_owned``). ``finalizing``: the collector's close
-        of a dropped stream, which may run on any thread inside any call, and is never
-        refused.
+    def refuse_callback_close(self) -> None:
+        """Refuse a member stream's ``close()`` from a callback that runs inside a call
+        on this reader, on this thread.
+
+        Raises ``ArchiveyUsageError`` before the close takes any lock, instead of
+        closing a decoder under that call or waiting on the shared handle lock the
+        call may hold: a member-stream call (an ``on_source_read`` inside a read of
+        this stream or of a sibling, or a logging handler there), or, from inside a
+        caller's callback, any other call (``open()``, a listing, ``info``, a pass). The
+        pass's own closes of its streams do not come here. The collector's close of a
+        dropped stream, which may run on any thread inside any call, does not either.
+        """
+        if self.in_member_stream_call():
+            refused = True
+        elif callback_depth() > 0:
+            current = threading.current_thread()
+            with self._lock:
+                refused = self._same_thread_token_locked() is not None or any(
+                    t.thread is current for t in self._info_calls
+                )
+        else:
+            refused = False
+        if refused:
+            raise ArchiveyUsageError(
+                "A member stream cannot be closed from a callback that runs inside "
+                "a call on the same reader. To stop the call, close the reader."
+            )
+
+    def take_hand_off_lease(self, stream: ArchiveStreamImpl) -> None:
+        """Hold teardown back for ``stream``, whose close a running call will finish.
+
+        Taken by a closer that found the stream's call claim held, once per stream
+        (``_hand_off_leased``); dropped by the stream's ``_finish()``.
         """
         with self._lock:
-            ident = threading.get_ident()
-            current = threading.current_thread()
-            if not finalizing and (
-                ident in self._stream_calls
-                or (
-                    callback_depth() > 0
-                    and (
-                        self._same_thread_token_locked() is not None
-                        or any(t.thread is current for t in self._info_calls)
-                    )
-                )
-            ):
-                raise ArchiveyUsageError(
-                    "A member stream cannot be closed from a callback that runs inside "
-                    "a call on the same reader. To stop the call, close the reader."
-                )
-            if self.lifecycle is not LifecycleState.OPEN:
-                return REFUSED
-            calls = self._stream_calls
-            calls[ident] = calls.get(ident, 0) + 1
-        return sys.exception()
+            if stream._hand_off_leased:
+                return
+            stream._hand_off_leased = True
+            self._lease_count += 1
+
+    def take_obligations(
+        self, stream: ArchiveStreamImpl
+    ) -> tuple[Callable[[], None] | None, bool, Callable[[], bool] | None]:
+        """Take ``stream``'s run-once close obligations: the pass's cleanup, the
+        hand-off lease and the stream's own lease. Each goes to one caller only."""
+        with self._lock:
+            then = stream._then
+            stream._then = None
+            leased = stream._hand_off_leased
+            stream._hand_off_leased = False
+            own = stream._lease_drop
+            stream._lease_drop = None
+        return then, leased, own
+
+    def drop_hand_off_lease(self) -> bool:
+        """Drop one hand-off lease. True: the caller should run teardown."""
+        with self._lock:
+            return self._release_lease_locked()
+
+    def store_then(self, stream: ArchiveStreamImpl, then: Callable[[], None]) -> None:
+        """Give ``stream`` the pass's cleanup to run once its close is done."""
+        with self._lock:
+            assert stream._then is None, "a stream gets one pass cleanup"
+            stream._then = then
+
+    def record_close_failure(self, exc: BaseException) -> None:
+        """Keep the failure of a close no caller asked for, for teardown to raise."""
+        with self._lock:
+            self._close_failures.append(exc)
+
+    def take_close_failures(self) -> list[BaseException]:
+        """The close failures recorded so far, taken (:meth:`record_close_failure`)."""
+        with self._lock:
+            failures = self._close_failures
+            self._close_failures = []
+        return failures
+
+    def run_teardown(self) -> None:
+        """Run the reader's teardown if it is due, raising what it raises
+        (``teardown_now``)."""
+        ref = self.teardown_now
+        hook = ref() if ref is not None else None
+        if hook is not None:
+            hook()
+
+    def run_teardown_after_call(self, raising: BaseException | None) -> None:
+        """Run the reader's teardown from a stream call's way out (``teardown_hook``).
+
+        ``raising`` is the error the call is raising, or ``None``: a teardown failure
+        then never replaces it. Called inside the ``except`` block that caught
+        ``raising``, so the hook sees it in flight.
+        """
+        self._run_hook(None if raising is not None else sys.exception())
 
     def defer_implicit_close(self, stream: ArchiveStreamImpl) -> bool:
         """Queue the collector's close of a dropped ``stream`` when it comes inside a
@@ -836,7 +889,7 @@ class ReaderState:
         """Whether this thread is inside a running call of the reader."""
         current = threading.current_thread()
         return (
-            threading.get_ident() in self._stream_calls
+            self.in_member_stream_call()
             or self._same_thread_token_locked() is not None
             or any(t.thread is current for t in self._info_calls)
         )
@@ -854,10 +907,9 @@ class ReaderState:
     def _drain_implicit_closes(self, *, at_admission: bool = False) -> None:
         """Run the collector closes this thread queued, once its last call is out.
 
-        Counted as one stream close, so a ``close()`` meanwhile defers its shutdown
-        to it. On a closed reader they stay queued for the stream shutdown. A
-        failure is dropped, as the collector's own close would drop it: it belongs
-        to no call the caller made.
+        On a closed reader they stay queued for the stream shutdown. A failure is
+        dropped, as the collector's own close would drop it: it belongs to no call the
+        caller made.
         """
         if not self._implicit_closes:
             return
@@ -873,53 +925,14 @@ class ReaderState:
             self._implicit_closes = [
                 entry for entry in self._implicit_closes if entry[0] != ident
             ]
-            calls = self._stream_calls
-            calls[ident] = calls.get(ident, 0) + 1
-        entry_exc = sys.exception()
-        try:
-            for stream in mine:
-                if self.claim_stream_close(stream):
-                    with contextlib.suppress(Exception):
-                        stream._close_scoped()
-        finally:
-            self.exit_stream_call(entry_exc)
-
-    def claim_stream_close(self, stream: ArchiveStreamImpl) -> bool:
-        """True for the one caller that does ``stream``'s inner close: two
-        ``close()`` calls at once, or a ``close()`` and the reader's shutdown, never
-        both reach it."""
-        with self._lock:
-            if stream._close_claimed:
-                return False
-            stream._close_claimed = True
-            return True
+        for stream in mine:
+            with contextlib.suppress(Exception):
+                stream._close_or_hand_off()
 
     def closing(self) -> bool:
         """Whether ``close()`` has started, read without the lock: a checkpoint's
         fast path (:meth:`check_open`), which a stale ``False`` only delays."""
         return self.lifecycle is not LifecycleState.OPEN
-
-    def exit_stream_call(self, entry_exc: BaseException | None) -> None:
-        """End a call :meth:`enter_stream_call` counted. The last call out after a
-        ``close()`` runs the teardown hook: the deferred stream closes, the pass
-        wind-down, then teardown."""
-        with self._lock:
-            ident = _get_ident()
-            calls = self._stream_calls
-            depth = calls[ident] - 1
-            if depth:
-                calls[ident] = depth
-            else:
-                del calls[ident]
-            # Each test first inline: this runs on every read of a member stream.
-            due = (
-                self.lifecycle is LifecycleState.READER_CLOSED
-                and self._cleanup_due_locked()
-            )
-        if self._implicit_closes:
-            self._drain_implicit_closes()
-        if due:
-            self._run_hook(entry_exc)
 
     def release_worker(self, token: OperationToken) -> None:
         """Release a worker (or child) token, once. The last call out after a close
@@ -1277,14 +1290,14 @@ class ReaderState:
 
     def _running_locked(self) -> bool:
         """Whether a call is still running: a worker, a child scope, a live ``info``,
-        a member-stream call, or a pass that is not suspended at a yield. Each holds
-        teardown and the stream closes back."""
+        or a pass that is not suspended at a yield. Each holds teardown and the stream
+        shutdown back. A member-stream call holds back only its own stream's close
+        (its call claim), and teardown through that stream's hand-off lease."""
         root = self._root
         return bool(
             self._workers
             or self._children
             or self._info_calls
-            or self._stream_calls
             or (root is not None and not root.suspended)
         )
 

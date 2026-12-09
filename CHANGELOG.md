@@ -66,6 +66,11 @@ line. How to write the entry: see
 
 ### Changed
 
+- A call on a member stream while that stream is already in a call, from another
+  thread or from a callback or logging handler inside its own read, raises
+  `ArchiveyUsageError` at once. A member stream is for one thread at a time, as before;
+  what such a call did was undefined. A stream's `close()` from another thread during a
+  read returns at once, and the stream closes when the read returns.
 - A ZIP file whose central directory lists its entries out of file order now lists
   its members in the order of their data in the file, as a read from a pipe does, in
   `members()`, `members_report()` and `stream_members()`; member ids follow that order.

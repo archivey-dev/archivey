@@ -988,7 +988,7 @@ class TarReader(BaseArchiveReader):
         # uncontended) so the same critical-section shape covers the walk, member
         # reads, the end check and close.
         self._handle_lock = (
-            HandleLock()
+            HandleLock(self._state.closing)
             if MemberStreams.CONCURRENT in member_streams or streaming
             else None
         )
