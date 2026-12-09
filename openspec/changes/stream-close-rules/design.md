@@ -316,9 +316,10 @@ So the rulings apply as follows:
   `concurrent_operations`. Under `concurrent_operations` both keep the lock, which
   there also serializes `open()` streams that share the handle.
 
-One behaviour differs today and is not part of these rulings: a read after the pass
+One behaviour differs today and gets its own ruling: a read after the pass
 has moved on raises `ValueError` in TAR and ZIP, and `ArchiveyUsageError` in the
-plugin adapter. Task 2.6 asks the maintainer which one all formats use.
+plugin adapter. **Ruled (2026-12-09): `ArchiveyUsageError` in every format**
+(task 2.6); TAR and ZIP change from `ValueError`, a Breaking line in the CHANGELOG.
 
 ### 3.6 Smaller cuts on the same path
 

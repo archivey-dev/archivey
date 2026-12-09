@@ -27,9 +27,9 @@
   error; `next()` waits and goes on); `next()` while a read runs on another thread
   (`ArchiveyUsageError`, no hand-off)
 - [ ] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
-- [ ] 2.6 Ask the maintainer: one error type for a read after the pass moved on
-  (`ValueError` in TAR and ZIP, `ArchiveyUsageError` in the plugin adapter; design.md
-  §3.5a)
+- [x] 2.6 One error type for a read after the pass moved on (`ValueError` in TAR
+  and ZIP, `ArchiveyUsageError` in the plugin adapter; design.md §3.5a). RULED
+  2026-12-09: `ArchiveyUsageError` everywhere
 
 ## 3. PR 1: per-stream call lock (deep tier)
 
@@ -60,6 +60,8 @@
   refusal tested in TAR, ZIP, plugin and random-access passes, with the read on the
   other thread blocked before the walk steps, so the test fails if the acquire comes
   after the walk moves (design.md §3.2, §3.5a)
+- [ ] 4.1a A read after the pass moved on raises `ArchiveyUsageError` in TAR and ZIP
+  (was `ValueError`), as in the plugin adapter (task 2.6); CHANGELOG Breaking line
 - [ ] 4.2 `_stop_if_closed` folded into the call exit; scope push inlined into `read()`
 - [ ] 4.3 Measure; the gate of design.md §6 passes on TAR and ZIP
 
