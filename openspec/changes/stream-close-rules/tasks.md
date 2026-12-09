@@ -18,15 +18,17 @@
   TAR moving on and closing streams with no refusal (design.md §3.3). Done in
   `tests/test_stream_close_orders.py`; callbacks inside `open()` and `info` were
   already covered by `test_close_deferred.py`, and a pass step's own re-entry is
-  refused by the generator
+  refused by the generator. Open: a listing's callback. No test found a member stream
+  of a reader open while that reader's listing runs a callback (the gated plugin and
+  ZIP/TAR list at open, before any stream exists), so that case has no test
 - [x] 2.2 The busy-path test: `reader.close()` from another thread while a read is in
   its inner layer; inner close after the read, teardown after that, 1,000 runs,
   CPython and free-threaded CPython (design.md §6)
 - [x] 2.3 Per backend: every lock a dropped stream's close can take
   (`_LEVEL_LOCK`, TAR `_level_lock`, RAR spool lock, adapter `_data_walk_lock`, the
   handle lock), each with a collector test inside a sibling's read (design.md §3.4).
-  ZIP, TAR, 7z and the plugin adapter; RAR's spool lock needs `unrar`, which the
-  test container lacks, so it has no test yet
+  ZIP, TAR, 7z, RAR (`compressed.rar`, whose member close takes the spool lock; needs
+  `unrar`, which CI's Linux `all` legs install) and the plugin adapter
 - [x] 2.4 The orders of design.md §3.2, each forced with `threading.Event`s: one
   closer against a running call; two closers against a running call (one lease
   taken, none leaked); a closer against a closer (stream `close()` while the
