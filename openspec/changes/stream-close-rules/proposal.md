@@ -48,8 +48,9 @@ The maintainer chose to redesign these rules rather than trim around them
 ### Modified Capabilities
 
 - `reader-concurrency`: the "Member-stream closes" and "Collector closes"
-  paragraphs (how a `close()` from another thread meets a running read), and three misuse cases that are undefined today and raise
-  `ArchiveyUsageError` after (design.md §4).
+  paragraphs (how a `close()` from another thread meets a running read), and three
+  misuse cases that are undefined today and raise `ArchiveyUsageError` after
+  (design.md §4).
 
 ## Impact
 
