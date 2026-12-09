@@ -2301,10 +2301,18 @@ class TarWalker:
         is trusted, an error included.
         """
         chain = _Chain(self._pos)
-        # global_records() inline: once per member on the walk's hot path.
-        self.chain_records = GlobalRecords(
-            self._global, self._global_view, self._global_binary
-        )
+        # global_records() inline, once per member on the walk's hot path, and the
+        # last record kept while it still holds the same references: a global header
+        # replaces the dictionaries, so the same ones mean the same records.
+        last = self.chain_records
+        if not (
+            last.records is self._global
+            and last.view is self._global_view
+            and last.binary is self._global_binary
+        ):
+            self.chain_records = GlobalRecords(
+                self._global, self._global_view, self._global_binary
+            )
         try:
             result = self._read_chain(budget, chain)
         except ArchiveyError:
