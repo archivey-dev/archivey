@@ -478,8 +478,10 @@ def test_a_stream_collected_on_another_thread_waits_one_handle_operation(
         thread, _out = _blocked_read(a)
 
         def drop() -> None:
-            held.clear()
-            gc.collect()
+            # The finalizer, called as the collector would on this thread. Called
+            # directly: a free-threaded build may free the stream later, or layer
+            # by layer, so a dropped reference does not reach it on cue.
+            held.pop().__del__()  # type: ignore[attr-defined]
 
         dropper, _dropped = _run(drop)
         dropper.join(0.2)
