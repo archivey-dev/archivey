@@ -26,6 +26,21 @@
   True); a call and `next()` during an inline `close()` on another thread (closed
   error; `next()` waits and goes on); `next()` while a read runs on another thread
   (`ArchiveyUsageError`, no hand-off)
+- [ ] 2.4a Pass cleanup (design.md §3.2, C1): with a read of a 7z solid pass's
+  current stream held open on another thread by an event, `reader.close()`, an
+  explicit pass close and a refused `next()` each return with `source_closer()` not
+  yet run and the folder open; the read finishes with correct bytes; then the
+  cleanup runs, then teardown
+- [ ] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
+  on stream A holds the `HandleLock`; `reader.close()` and B's `close()` on another
+  thread return at once; B's inner close runs on A's way out, teardown after it
+- [ ] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
+  fresh member of each format; a callback inside the verify that reads the stream
+  gets `ArchiveyUsageError`
+- [ ] 2.4d Close reason (C5): read after a successful `next()` raises
+  `ArchiveyUsageError` in TAR, ZIP, plugin and random-access passes; read after an
+  explicit `close()` (before `next()`) raises the closed error; a reader close after
+  `next()` keeps `ArchiveyUsageError`
 - [ ] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
 - [x] 2.6 One error type for a read after the pass moved on (`ValueError` in TAR
   and ZIP, `ArchiveyUsageError` in the plugin adapter; design.md §3.5a). RULED
@@ -38,7 +53,14 @@
   `_close_or_hand_off()`; `_close_pending` never cleared once set (task 2.4's
   closer-against-closer order, retry after the first release, is its red test);
   hand-off lease in `ReaderState`; the teardown hook gets the
-  raising exception from the exit path (design.md §3.2)
+  raising exception from the exit path (design.md §3.2); `_close_reason` (§3.1);
+  the pass cleanup as the `then` tail of the current stream's close (§3.2)
+- [ ] 3.1a Composite calls: list every public stream method that calls another
+  public method of the same stream (`verify()` first; IOBase `readline`,
+  `readlines`, iteration); each takes the claim once and uses private operations
+  (design.md §3.1); a test calls each public method once on a fresh stream
+- [ ] 3.1b `HandleLock`: release-then-check deferred closes from any thread; the
+  stream's lease dropped by the deferred close (design.md §3.2, C4)
 - [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
   without stream calls
@@ -50,7 +72,8 @@
 - [ ] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:
   "Member-stream closes" (a stream `close()` no longer counts as a running call; the
   hand-off of design.md §3.2), "Collector closes" (queued as before, decided in
-  `__del__`), and the misuse cases of design.md §4
+  `__del__`), the misuse cases of design.md §4, and the "Callbacks and lock
+  scope" sentence of design.md §3.5b
 - [ ] 3.6 Measure (design.md §6) and put the numbers in the PR body
 
 ## 4. PR 2: the streaming path
