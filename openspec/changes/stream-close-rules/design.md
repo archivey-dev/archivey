@@ -225,6 +225,36 @@ The first saves about 140 operations per member, the largest single cache-miss
 source left. Recommended: the first. `stream_after_end()` seeks outside the lock
 today (`tar_reader.py`, before its `with`); task 2.4 looks at it in the same PR.
 
+### 3.5a The same rules for every format
+
+The maintainer asked (2026-12-09) that these rulings hold the same way for every
+format. What each streaming pass does today when another thread moves the pass on
+during a read of its current stream:
+
+| pass | lock around member reads | outcome today |
+|---|---|---|
+| TAR, streaming | `LockedStream` over `HandleLock` | the read gets its bytes, or `ValueError` "no longer readable" |
+| plugin adapter, streaming | `LockedStream` over `HandleLock` (`_open_streams`) | the read gets its bytes, or `ArchiveyUsageError` "no longer readable" |
+| ZIP, streaming (`forward_reader._PassStream`) | none | the `passed` check and the read race: silent wrong bytes possible |
+| random-access passes (all formats) | per backend | the pass closes the stream under the read (`_close_owned`) |
+
+So the rulings apply as follows:
+
+- **Q1** is per stream, in `ArchiveStreamImpl`, so it holds for every format and mode
+  with no backend code.
+- **Q2's refusal** goes in `ReaderState.resume`, which every pass runs before it
+  moves on, so `next()` raises `ArchiveyUsageError` in every format and mode while
+  the current stream is in a call on another thread. That also closes the ZIP race
+  above, which has no lock today.
+- **Q2's wrapper drop** applies to both readers that wrap only for this race: the
+  streaming TAR reader and the plugin adapter's streaming walk, each without
+  `concurrent_operations`. Under `concurrent_operations` both keep the lock, which
+  there also serializes `open()` streams that share the handle.
+
+One behaviour differs today and is not part of these rulings: a read after the pass
+has moved on raises `ValueError` in TAR and ZIP, and `ArchiveyUsageError` in the
+plugin adapter. Task 2.6 asks the maintainer which one all formats use.
+
 ### 3.6 Smaller cuts on the same path
 
 - `_stop_if_closed` folds into the exit of §3.1 (one `closing()` read).
@@ -242,8 +272,10 @@ the documented rule. Three misuse cases change, all undefined today:
 - A callback or logging handler that reads the stream whose read called it: raises
   `ArchiveyUsageError` (Q1).
 - A pass moved on while another thread reads its current stream: raises
-  `ArchiveyUsageError` from `next()` (Q2). Today it raises "no longer readable" in the
-  reading thread, or reads the right bytes when the read finished first.
+  `ArchiveyUsageError` from `next()` (Q2), in every format (§3.5a). Today TAR and
+  plugin passes raise "no longer readable" in the reading thread or read the right
+  bytes, ZIP may read wrong bytes, and random-access passes close the stream under
+  the read.
 
 The spec's sentences on these cases change with the code.
 
