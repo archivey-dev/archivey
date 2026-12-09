@@ -624,7 +624,8 @@ class MemberVerifier:
         again.
 
         The callers catch and re-raise themselves, not through a context manager:
-        both run once per member on the read hot path."""
+        both run on every member's read path (once per member on a sequential
+        read)."""
         if self._failed is None and raised_from_corruption(exc):
             self._failed = KeptError.of(exc)
 
