@@ -36,8 +36,10 @@ The maintainer chose to redesign these rules rather than trim around them
   decided in `__del__` only. `_running_locked` no longer
   looks at stream calls: a stream holds teardown back through its lease.
 - The same-thread checks (a callback or logging handler closes a stream of the
-  reader whose call it runs in, or moves a pass on) read the thread's diagnostic
-  scope stack when they run; each scope names its reader.
+  reader whose call it runs in, or moves a pass on) find a member-stream call by
+  walking the thread's diagnostic scope stack when they run (a member stream's
+  scope names its reader); their other tests (pass token, live `info`, callback
+  depth) stay as today.
 - Streaming TAR without `concurrent_operations`: no `LockedStream`, and a pass
   refuses to move on while another thread reads its stream (Q2).
 - Tests: every close-rule test stays. New tests cover the busy-stream hand-off on
