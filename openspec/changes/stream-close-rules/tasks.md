@@ -34,7 +34,10 @@
   `_inside_call_locked`, `defer_implicit_close`
 - [ ] 3.4 The collector-close queue kept, decided from `__del__` by the scope walk,
   drained by the outermost call's way out
-- [ ] 3.5 `openspec/specs/reader-concurrency/spec.md` wording; the busy cases of Q1
+- [ ] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:
+  "Member-stream closes" (a stream `close()` no longer counts as a running call; the
+  hand-off of design.md §3.2), "Collector closes" (queued as before, decided in
+  `__del__`), and the misuse cases of design.md §4
 - [ ] 3.6 Measure (design.md §6) and put the numbers in the PR body
 
 ## 4. PR 2: the streaming path
