@@ -50,7 +50,12 @@
   an open reader instead waits for A's one handle operation and raises B's close
   error if it fails (spec "Member-stream closes"). The queue (C6): a closer paused
   after picking the queue while the drainer empties it; both closes and both lease
-  drops run once;
+  drops run once. Also (C10) a refused call on B between B's queued close returning
+  and the drainer's release takes no obligation; B finishes once, after the
+  release, with its failure recorded first. And (C11) with the reader open, the
+  collector finalizing B on the thread that holds the handle queues, on another
+  thread waits one operation; a lone `LockedStream` layer's `(None, close)` entry
+  runs once;
   also the closer's retry succeeding (no double close, the lease count drops once),
   and both of B's tries failing while A is still in the read (`reader.close()`
   returns at once, B's `_close` runs once, each lease drops once, after A leaves the

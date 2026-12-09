@@ -254,8 +254,12 @@ waits for the last stream call. Who may wait for the handle:
   the spec's "Member-stream closes" paragraph says. Neither is `reader.close()`, so
   K1 does not bind them. (A callback inside the sibling's read cannot close this
   stream: K5 refuses it first, so the wait cannot be on this thread's own hold.)
-- **The reader's stream shutdown and the collector** must not wait (K1, K7). They
-  queue the close on the handle, with the release-then-check protocol below.
+- **The reader's stream shutdown, and the collector on the thread that holds the
+  handle,** must not wait (K1, K7: a blocking take there would deadlock on the
+  thread's own hold). They queue the close on the handle, with the release-then-check
+  protocol below. The collector on any other thread, with the reader open, waits
+  for one sibling handle operation, as it does today (`with lock`); K7 promises no
+  refusal and no deadlock, not no wait (C11).
 
 How `LockedStream.close()` tells them apart (K29), at the layer, where the lock is
 taken: it **queues, never blocks,** when this thread holds the `HandleLock` (today's
@@ -272,23 +276,29 @@ reader (blocking).
 
 The queue:
 
-- An entry is a handle-level close: `(stream, close)`. The queue is one
+- An entry is a handle-level close: `(stream, close)`. A `LockedStream` layer the
+  collector finalizes alone has no outer stream: its entry is `(None, close)`, which
+  has no state to publish and no poke, and whose failure stays suppressed, as a
+  collector close's does today (C11). The queue is one
   `collections.deque` per `HandleLock`, created once and never replaced (C6: a
   closer that has picked the queue and not yet appended cannot append to a
   detached one). `append` and `popleft` are atomic on both builds.
 - A deferring closer tries `acquire(False)`. On success it runs its own close under
-  the handle lock (no entry), `_inner` becomes `DONE`, and its error, if any,
-  reaches it as today. On failure it sets the stream's `_inner` to `DEFERRED`,
+  the handle lock (no entry), releases, then sets `_inner` to `DONE`, and its error,
+  if any, reaches it as today. On failure it sets the stream's `_inner` to `DEFERRED`,
   appends its entry, and tries `acquire(False)` once more.
 - Whoever holds the `HandleLock` after a successful `acquire(False)` (the retrying
   closer, or a holder's exit that found the queue non-empty after its release)
   takes entries with `popleft` until the queue is empty, while holding the lock, and
-  runs each entry's `close` in `try`/`finally`: the `finally` sets that stream's
-  `_inner` to `DONE`. A popped entry belongs to that holder alone, so no entry runs
-  twice, and an entry appended during the drain is popped by the same loop. Then it
-  releases (in a `finally`), then **pokes** every popped entry's stream whatever an
-  entry raised, then reads the queue again (release-then-check), and repeats while
-  it is non-empty and `acquire(False)` succeeds.
+  runs each entry's `close` in `try`, keeping each outcome. A popped entry belongs to
+  that holder alone, so no entry runs twice, and an entry appended during the drain
+  is popped by the same loop. Then it releases (in a `finally`). Only then, for each
+  popped entry with a stream, whatever an entry raised: record its failure (below),
+  set the stream's `_inner` to `DONE`, and **poke** it. Until that `DONE`, the stream
+  stays `DEFERRED`, so a refused call meanwhile (`_release()` on `DEFERRED`) takes no
+  obligation, and nothing finishes while the handle is held or before the failure is
+  recorded (C10). Then it reads the queue again (release-then-check), and repeats
+  while it is non-empty and `acquire(False)` succeeds.
 - **Errors (C8).** A failure of the holder's own entry (the retrying closer's)
   reaches the holder, as a synchronous close's does. A failure of any other entry
   belongs to no call of the holder's thread: it is recorded with the reader's
