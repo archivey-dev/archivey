@@ -12,6 +12,7 @@ import gc
 import io
 import logging
 import os
+import random
 import tarfile
 import threading
 import zipfile
@@ -28,11 +29,12 @@ from archivey.formats import MemberData, ReaderContext, ReaderSource, register_f
 from archivey.internal import base_reader
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.streamtools.locked import HandleLock
-from tests.conftest import requires
+from tests.conftest import requires, requires_unrar_cli
 from tests.test_close_deferred import TIMEOUT, _run
 from tests.test_format_api import _ENTRIES, build_toya
 from tests.zipcrypto import build_zipcrypto_zip
 
+_CORPUS = Path(__file__).parent / "fixtures" / "corpus" / "rar"
 # The busy-path test's run count (task 2.2).
 RUNS = 1000
 
@@ -333,12 +335,20 @@ def test_reader_close_beside_a_read_closes_after_it_every_time(tmp_path: Path) -
 # --- 2.3 the collector inside a sibling's read, per backend -------------------------
 
 
+# A's data: random, so a close under A's read that disturbed it would show, and
+# built once, so the test can compare against it.
+_A_DATA = random.Random(0).randbytes(64 << 10)
+
+
 def _member_data(i: int) -> bytes:
-    return os.urandom(64 << 10) if i == 0 else bytes([i]) * (64 << 10)
+    return _A_DATA if i == 0 else bytes([i]) * (64 << 10)
+
+
+_NAMES = ("a.bin", "b.bin")
 
 
 def _write_archive(tmp_path: Path, backend: str) -> Path:
-    names = ["a.bin", "b.bin"]
+    names = _NAMES
     if backend == "zip":
         path = tmp_path / "c.zip"
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -352,6 +362,9 @@ def _write_archive(tmp_path: Path, backend: str) -> Path:
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 tf.addfile(info, io.BytesIO(data))
+    elif backend == "rar":
+        path = tmp_path / "c.rar"
+        path.write_bytes((_CORPUS / "compressed.rar").read_bytes())
     elif backend == "7z":
         import py7zr
 
@@ -373,17 +386,31 @@ def _write_archive(tmp_path: Path, backend: str) -> Path:
 
 
 @pytest.mark.parametrize(
-    "backend", ["zip", "tar", pytest.param("7z", marks=requires("py7zr")), "plugin"]
+    "backend",
+    [
+        "zip",
+        "tar",
+        pytest.param("7z", marks=requires("py7zr")),
+        pytest.param("rar", marks=requires_unrar_cli()),
+        "plugin",
+    ],
 )
 def test_a_sibling_collected_inside_a_read_closes_after_it(
     tmp_path: Path, backend: str
 ) -> None:
     """A callback inside a read of A drops the last reference to B, which has read
     data, so its inner close takes the backend's locks (``_LEVEL_LOCK`` through the
-    level sync, the TAR level lock, the adapter's data-walk lock, the handle lock)
-    while the read may hold them. The collector's close is queued to the read's way
+    level sync, the TAR level lock, RAR's spool lock, which ``compressed.rar``'s
+    member close takes, the adapter's data-walk lock, the handle lock) while the
+    read may hold them. The collector's close is queued to the read's way
     out instead (§3.4): the read finishes, and B's close then drops its lease."""
     path = _write_archive(tmp_path, backend)
+    a_name, b_name = ("zeros.bin", "repeated.txt") if backend == "rar" else _NAMES
+    if backend == "rar":
+        with open_archive(path) as plain:
+            a_data = plain.open(a_name).read()
+    else:
+        a_data = _A_DATA
     held: list[object] = []
     dropped: list[str] = []
     leases_in_callback: list[int] = []
@@ -406,22 +433,32 @@ def test_a_sibling_collected_inside_a_read_closes_after_it(
             source_read_step=0,
             concurrent_operations=True,
         ) as reader:
-            a = reader.open("a.bin")
-            b = reader.open("b.bin")
-            assert b.read(1) == b"\x01"
+            a = reader.open(a_name)
+            b = reader.open(b_name)
+            assert len(b.read(1)) == 1
             held.extend((reader, b))
             del b
             assert _leases(reader) == 2
             if backend == "plugin":
                 # Its data is read at open: make the read reach the source.
                 _hooks().read_in_read = True
+            elif backend == "rar":
+                # ``unrar`` reads the archive itself, so no source read runs inside
+                # A's read: drop B from inside A's call instead, as a collection
+                # triggered there would.
+                real_read = a._read  # type: ignore[attr-defined]
+
+                def read_after_a_collection(n: int | None) -> bytes:
+                    on_read(None)
+                    return real_read(n)
+
+                a._read = read_after_a_collection  # type: ignore[attr-defined]
             thread, out = _run(a.read)
             _joined(thread)
             assert dropped == ["dropped"], "no source read inside A's read"
             # Not closed inside the read: queued to its way out.
             assert leases_in_callback == [2]
-            assert out == [_member_data(0)] or isinstance(out[0], bytes)
-            assert len(out[0]) == 64 << 10  # type: ignore[arg-type]
+            assert out == [a_data]
             # B's close ran on the read's way out: only A's lease is left.
             assert _leases(reader) == 1
             a.close()
