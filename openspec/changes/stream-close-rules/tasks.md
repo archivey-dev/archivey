@@ -13,7 +13,9 @@
 
 - [ ] 2.1 A test per callback that can run inside a member-stream call (source read,
   diagnostic, log handler, password provider) proving it runs under the stream's
-  diagnostic scope (design.md §3.3)
+  diagnostic scope; plus K5/K6/collector-queue tests for callbacks inside `open()`,
+  a listing, a pass step and `info`, and `extract_all()` / `verify_all()` on ZIP and
+  TAR moving on and closing streams with no refusal (design.md §3.3)
 - [ ] 2.2 The busy-path test: `reader.close()` from another thread while a read is in
   its inner layer; inner close after the read, teardown after that, 1,000 runs,
   CPython and free-threaded CPython (design.md §6)
@@ -78,9 +80,10 @@
 - [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
   without stream calls
-- [ ] 3.3 `DiagnosticScope.owner`; same-thread checks from the scope stack, walked
-  only when the stack is not empty: `close()`, `resume`, `enter_info`,
-  `_inside_call_locked`, `defer_implicit_close`
+- [ ] 3.3 `DiagnosticScope.owner` on member-stream scopes only; the walk replaces
+  only `ident in _stream_calls` in K5, `resume`, `enter_info`, `_inside_call_locked`
+  and `defer_implicit_close`, walked only when the stack is not empty; the token,
+  info and `callback_depth()` parts stay
 - [ ] 3.4 The collector-close queue kept, decided from `__del__` by the scope walk,
   drained by the outermost call's way out
 - [ ] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:

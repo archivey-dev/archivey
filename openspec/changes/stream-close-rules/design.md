@@ -322,39 +322,53 @@ The callers:
 
 ### 3.3 Same-thread checks from the scope stack
 
-Every stream call already pushes the stream's diagnostic scope on the thread's scope
-stack (`DiagnosticsCollector.scope_stack()`), and every reader call that can run a
-callback pushes the reader's scopes. So "is this thread inside a call of this
-reader" can be answered by walking that stack, which is short (usually one to three
-entries), and only where the answer is needed.
+Today four checks ask whether this thread is inside a call of the reader: K5 in
+`enter_stream_close`, K6 in `resume`, `_inside_call_locked` (which `enter_info` and
+`defer_implicit_close` use), and `enter_info`'s own test. Each combines two parts:
+
+- **"inside a member-stream call of this reader"**: `ident in self._stream_calls`;
+- **"inside another call of this reader"**: the same-thread pass token, a live
+  `info` on this thread, and (for K5) `callback_depth() > 0`.
+
+The plan replaces only the first part, because `_stream_calls` goes. The second
+part stays exactly as it is today (P1): `open()`, a listing, a pass step and a live
+`info` push no scope, and the token and `_info_calls` tests already cover them.
+
+**The walk.** Every member-stream call already pushes the stream's diagnostic scope
+on the thread's scope stack (`DiagnosticsCollector.scope_stack()`). So "inside a
+member-stream call of this reader" is a walk of that stack, which is short (usually
+one to three entries), looking for a **member-stream scope** of this reader.
 
 **Which reader.** A collector can serve more than one reader: a nested reader gets
 its outer reader's collector (`format_adapter.py`, `member_ids_from`), and a caller
 can pass one collector to two readers. A `DiagnosticScope` names only its collector.
-So each scope gets one more slot, `owner`: the `ReaderState` of the reader whose call
-entered it, set when the scope is built, never per read. The walk compares `owner`
-with the reader asking.
+So a member stream's scope gets one more slot, `owner`: the `ReaderState` of its
+reader, set when the scope is built, never per read. Other scopes keep `owner`
+empty: in particular the report scopes that `extract_all()` and `verify_all()`
+hold for their whole call (`collector.scoped()`), under which their own passes move
+on and close streams with no callback involved (P2). Being inside a call of the
+reader is not misuse; being inside a member-stream call or a callback of it is.
 
 **When to walk.** Only when the thread's stack for this collector is not empty. A
 plain `close()` from the caller's own code finds it empty and skips the walk. A
-callback and a logging handler both run inside a scoped call, so both find it
-non-empty. (Gating on `callback_depth()` would miss a logging handler, which runs at
-depth 0 and is refused today.)
+logging handler inside a member-stream read finds that stream's scope, as today's
+`_stream_calls` test finds the read (gating on `callback_depth()` instead would miss
+it: a logging handler runs at depth 0).
 
-The checks that use the walk:
-
-- K5: `close()` refuses when the stack holds a scope whose `owner` is this reader.
-- K6: `resume` refuses when the stack holds a scope whose `owner` is this reader
-  (a read of one of its streams, or a live `info`).
-- `enter_info`'s "inside a call" test, `_inside_call_locked` and
-  `defer_implicit_close` (§3.4) use the same walk in place of `_stream_calls`.
+So each check becomes "walk finds a member-stream scope of this reader, or today's
+second part": K5, K6, `_inside_call_locked`, and through it `enter_info` and
+`defer_implicit_close` (§3.4). Each runs on a close, a resume or an `info`, never
+per read.
 
 A stream built without a collector (`calls is None`: codec streams outside a reader)
 has no reader to protect and takes none of these paths, as today.
 
 This needs one fact the review must confirm: every place a callback or a logging
 handler can run inside a member-stream call is under that stream's scope. Task 2.1
-writes the test that proves it for each before the code changes.
+writes the test that proves it for each before the code changes, and also covers
+callbacks inside `open()`, a listing, a pass step and `info` (today's second part),
+and `extract_all()` / `verify_all()` moving on and closing streams under their report
+scopes (no refusal).
 
 ### 3.4 The collector
 
@@ -365,8 +379,9 @@ backend's `_close` reaches through `_sync_member_level`), TAR's `_level_lock`, R
 spool lock, the plugin adapter's `_data_walk_lock`, and the shared handle lock. Only
 the last has `HandleLock.defer`.
 
-So the collector-close queue stays: `__del__` queues the close when the scope-stack
-walk (§3.3) finds the thread inside a call of this reader, and the thread's way out
+So the collector-close queue stays: `__del__` queues the close when
+`_inside_call_locked` (§3.3: the walk, the pass token or a live `info`) finds the
+thread inside a call of this reader, and the thread's way out
 of its outermost call drains the queue. The way out reads `self._implicit_closes`
 once (one attribute read, no lock) and drains only when it is not empty. The second
 job of the queue also stays: a stream that the cycle collector freed after its weak
