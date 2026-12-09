@@ -551,9 +551,10 @@ class ReaderState:
         a pass runs this once per member.
 
         A pass that moves on from a callback inside a read of a stream of this
-        reader on this thread (an ``on_source_read`` calling ``next()`` on it) raises
-        ``ArchiveyUsageError`` before the walk moves: moving on closes the stream it
-        handed out, as its owner, under that read. The refusal ends the pass; its
+        reader, or inside a live ``info``, on this thread (an ``on_source_read``
+        calling ``next()`` on it) raises ``ArchiveyUsageError`` before the walk
+        moves: moving on closes the stream it handed out, as its owner, under that
+        read, and takes the shared handle lock the call may hold. The refusal ends the pass; its
         wind-down still closes that stream, so the outer read fails as on a closed
         stream."""
         with self._lock:
@@ -562,11 +563,19 @@ class ReaderState:
                 self._require_admissible_locked(
                     _call_name(token) if token.parent else op
                 )
-            if self._stream_calls and _get_ident() in self._stream_calls:
+            # Both tests empty on every plain pass step, so neither looks further.
+            if (self._stream_calls and _get_ident() in self._stream_calls) or (
+                self._info_calls
+                and any(
+                    t.thread is threading.current_thread() for t in self._info_calls
+                )
+            ):
                 raise ArchiveyUsageError(
                     "A member pass cannot move on from a callback that runs inside a "
-                    "read of a member stream of the same reader: moving on closes the "
-                    "stream that read uses. To stop the pass, close the reader."
+                    "call on the same reader (a read of a member stream, or info): "
+                    "moving on closes the stream the pass handed out and takes the "
+                    "handle lock that call may hold. To stop the pass, close the "
+                    "reader."
                 )
 
     def set_pass_closer(
