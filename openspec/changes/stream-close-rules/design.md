@@ -255,7 +255,7 @@ The spec's sentences on these cases change with the code.
   other's streams (§3.1).
 - **Q2.** Drop the `LockedStream` and `HandleLock` on a streaming reader without
   `concurrent_operations`, and refuse to move a pass on while another thread is in a
-  call of its current stream (§3.5)? Recommended: yes.
+  call of its current stream (§3.5)? **Ruled yes (maintainer, 2026-12-09).**
 - **Q3.** Land it as two PRs (§3.1 to §3.4, then §3.5 and §3.6), each with its
   measurement? Recommended: yes, so the rule change is reviewed alone.
 

@@ -2,9 +2,9 @@
 
 - [x] 1.1 Q1: a call on a busy stream raises `ArchiveyUsageError`, on any thread
   (design.md §5; maintainer, 2026-12-09)
-- [ ] 1.2 Q2: no `LockedStream` on a streaming reader without `concurrent_operations`;
+- [x] 1.2 Q2: no `LockedStream` on a streaming reader without `concurrent_operations`;
   a pass refuses to move on while another thread is in a call of its stream
-  (design.md §3.5)
+  (design.md §3.5; maintainer, 2026-12-09)
 - [ ] 1.3 Q3: two implementation PRs (design.md §5)
 
 ## 2. Checks before code (test-first)
