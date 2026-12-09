@@ -6,7 +6,8 @@
   a pass refuses to move on while another thread is in a call of its stream
   (design.md §3.5; maintainer, 2026-12-09)
 - [ ] 1.3 Q3: two implementation PRs (design.md §5)
-- [ ] 1.4 Q4: the call claim held during callbacks inside a read (design.md §3.5b)
+- [x] 1.4 Q4: the call claim held during callbacks inside a read (design.md §3.5b;
+  maintainer, 2026-12-09: yes)
 
 ## 2. Checks before code (test-first)
 
@@ -77,7 +78,7 @@
 - [ ] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:
   "Member-stream closes" (a stream `close()` no longer counts as a running call; the
   hand-off of design.md §3.2), "Collector closes" (queued as before, decided in
-  `__del__`), the misuse cases of design.md §4, and, if Q4 is yes, both "Callbacks
+  `__del__`), the misuse cases of design.md §4, and both "Callbacks
   and lock scope" sentences quoted in design.md §3.5b
 - [ ] 3.6 Measure (design.md §6) and put the numbers in the PR body
 

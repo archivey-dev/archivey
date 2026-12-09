@@ -424,7 +424,7 @@ takes it with `acquire(False)` and never waits for it. A callback that runs unde
 (a password provider in a lazy folder open, a logging handler in a read) and calls
 the same stream gets Q1's error at once; any other thread gets Q1's error or the
 closed error at once. So holding it across `open_fn`, inner I/O and the inner close
-cannot deadlock. The spec paragraph changes in two sentences (question Q4, §5); the
+cannot deadlock. The spec paragraph changes in two sentences (Q4, ruled yes); the
 plan quotes both so the change is written in full:
 
 - The callback sentence ("Password providers, …, logging handlers, … MUST execute
@@ -495,7 +495,8 @@ The spec's sentences on these cases change with the code.
   logging handler runs inside its read (an exception to the spec's "no Archivey lock
   held during callbacks", §3.5b)? Recommended: yes. No thread waits on the claim
   except a pass moving on during a close, so a callback cannot deadlock on it; the
-  alternative puts a claim/publish pair back on every read.
+  alternative puts a claim/publish pair back on every read. **Ruled yes (maintainer,
+  2026-12-09):** the spec changes as quoted in §3.5b.
 
 ## 6. The gate
 
