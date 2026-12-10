@@ -1025,7 +1025,7 @@ class Bzip2Codec(StreamCodec):
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
-        # CPython says "Invalid data stream", PyPy "invalid data stream".
+        # CPython and PyPy 8 say "Invalid data stream", PyPy 7.3 "invalid data stream".
         if isinstance(exc, OSError) and "invalid data stream" in str(exc).lower():
             return CorruptionError(f"bzip2 stream is corrupt: {exception_detail(exc)}")
         if isinstance(exc, ValueError):

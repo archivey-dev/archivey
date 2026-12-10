@@ -504,7 +504,7 @@ class Bzip2BlockDecompressor:
             return self._feed_to(bit)
         except OSError as exc:
             # ``bz2``'s error for data it refuses, in this process or in a child.
-            # Raised by name: on PyPy a bare ``raise`` after ``_recover_block``, which
+            # Raised by name: on PyPy 7.3 a bare ``raise`` after ``_recover_block``, which
             # catches errors of its own, finds no active exception.
             out = self._recover_block()
             if out is None:

@@ -1,10 +1,10 @@
-"""PyPy's ``bz2`` spells its damaged-data error in lower case.
+"""PyPy 7.3's ``bz2`` spells its damaged-data error in lower case.
 
-CPython's ``bz2`` raises ``OSError("Invalid data stream")`` on damaged data and PyPy's
-raises ``OSError("invalid data stream")``. Both are a verdict on the data, so both must
-become a ``CorruptionError`` and both may be decoded again up to the damage. The
-end-to-end test runs on whichever interpreter runs the suite; the two others fix the
-spelling of each interpreter so CPython runs cover PyPy's too.
+CPython's and PyPy 8's ``bz2`` raise ``OSError("Invalid data stream")`` on damaged data
+and PyPy 7.3's raises ``OSError("invalid data stream")``. Both are a verdict on the
+data, so both must become a ``CorruptionError`` and both may be decoded again up to the
+damage. The end-to-end test runs on whichever interpreter runs the suite; the two others
+fix each spelling, so CPython runs cover PyPy 7.3's too.
 """
 
 from __future__ import annotations
