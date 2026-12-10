@@ -1247,10 +1247,9 @@ class BaseArchiveReader(ArchiveReader):
         # each reads ``_listed`` at its own position and pulls the next member when it
         # reaches the end. Re-entrant, so a callback that re-enters the walk on
         # the same thread reaches the ``_walk_pulling`` check instead of deadlocking.
-        # It is taken after the materialization election, never before it. A wait for
-        # it from inside a password provider that its holder is waiting for raises
-        # (``ProviderAwareRLock``, installed by a reader that registers a password
-        # provider). Readers without one pay only a C ``RLock``.
+        # It is taken after the materialization election, never before it.
+        # ``_watch_provider_reentry`` swaps in a ``ProviderAwareRLock``; a reader
+        # that never calls it pays only a C ``RLock``.
         self._walk_lock: AbstractContextManager[object] = threading.RLock()
         self._level_refresh_fn: Callable[[], None] | None = (
             self._refresh_member_levels
@@ -1724,7 +1723,9 @@ class BaseArchiveReader(ArchiveReader):
         try:
             for member in members:
                 if close_previous and previous is not None:
-                    # The pass's own close (``_close_owned``): see _iter_stream_members.
+                    # ``_iter_stream_members`` usually closed it already (``_move_on``);
+                    # ``_close_owned`` would return at once, and this check saves the
+                    # call per member.
                     if previous._close_state is CLOSE_NOT_STARTED:
                         previous._close_owned()
                     previous = None
@@ -1749,6 +1750,12 @@ class BaseArchiveReader(ArchiveReader):
                 previous._close_owned()
             if cleanup is not None:
                 cleanup()
+
+    def _watch_provider_reentry(self, check: Callable[[int | None], bool]) -> None:
+        """Refuse a wait from inside a password provider its holder runs: on the
+        reader state's waits and on the walk lock (``ProviderAwareRLock``)."""
+        self._state.provider_reentry = check
+        self._walk_lock = ProviderAwareRLock(self._state)
 
     def _iter_with_data(
         self, copies: FileCopyPass = DEFAULT_FILE_COPY_PASS
