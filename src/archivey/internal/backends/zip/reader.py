@@ -1161,8 +1161,7 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 raise _closed_archive_error()
-            if fp.tell() != offset:
-                fp.seek(offset)
+            fp.seek(offset)
             return read_exact(fp, n)
 
     def _refuse_declared_count_over_limit(self) -> None:
@@ -1398,11 +1397,14 @@ class ZipReader(BaseArchiveReader):
                     entry = entries[slot]
                     assert entry is not None
                     if not keep:
+                        # Freed as it is built (same as the in-order fast path above).
                         entries[slot] = None
                     return self._to_member(entry, member_id, slot)
                 assert past is not None
                 return self._member_past_damage(past, slot, listed[slot])
 
+            # Reached in identity order only when ``past is not None`` (the clean
+            # in-order case took the fast path above).
             if all(slot == position for position, slot in enumerate(order)):
                 for member_id, slot in enumerate(order):
                     yield build(member_id, slot)
@@ -2093,6 +2095,8 @@ class ZipReader(BaseArchiveReader):
 
         create_system = _CREATE_SYSTEM_BY_VALUE.get(host, CreateSystem.UNKNOWN)
         # Split once: the name, the times, the owner and the leftovers all read it.
+        # This guard and the _zip_created / _zip_owner guards below skip the call for
+        # the common empty case; each default matches the callee's own early return.
         fields = split_extra_fields(entry.extra) if entry.extra else ()
         decoded_name = self._decode_member_name(entry, fields)
         name_source = decoded_name.text
