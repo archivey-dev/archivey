@@ -603,23 +603,13 @@ class ArchiveStreamImpl(ArchiveStream):
         if not needs_open and not needs_verifier:
             return
         can_emit = needs_open or (bool(expected_hashes) and verifier is None)
-        if can_emit and collector is not None and self._diagnostics_scope is not None:
-            with collector.inside(self._diagnostics_scope):
-                self._init_checks(
-                    expected_hashes,
-                    expected_size=expected_size,
-                    collector=collector,
-                    verify_member=verify_member,
-                    archive_name=archive_name,
-                    digest_transforms=digest_transforms,
-                    end_check=end_check,
-                    fill_size=fill_size,
-                    lazy=lazy,
-                    custom_digests=custom_digests,
-                    bounded=bounded,
-                    digest_error=digest_error,
-                )
-        else:
+        with (
+            collector.inside(self._diagnostics_scope)
+            if can_emit
+            and collector is not None
+            and self._diagnostics_scope is not None
+            else contextlib.nullcontext()
+        ):
             self._init_checks(
                 expected_hashes,
                 expected_size=expected_size,
@@ -1148,19 +1138,7 @@ class ArchiveStreamImpl(ArchiveStream):
         try:
             if self._close_pending or calls.lifecycle is not _OPEN:
                 self._refuse_call()
-            scope = self._diagnostics_scope
-            if scope is None:
-                out = self._read(n)
-            else:
-                stack = scope._collector.scope_stack()
-                stack.append(scope)
-                try:
-                    out = self._read(n)
-                finally:
-                    if stack and stack[-1] is scope:
-                        stack.pop()
-                    else:
-                        leave_scope(stack, scope)
+            out = self._in_scope(self._read, n)
             if calls.lifecycle is not _OPEN:
                 self._stop_if_closed(calls, "read()")
         except BaseException as e:
