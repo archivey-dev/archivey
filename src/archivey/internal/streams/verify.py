@@ -57,8 +57,8 @@ from __future__ import annotations
 import hashlib
 import io
 import zlib
-from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager, suppress
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import TYPE_CHECKING, BinaryIO, Protocol
 
 from archivey.diagnostics import DiagnosticCode, DigestContext
@@ -241,7 +241,7 @@ class MemberVerifier:
     _deferred: Exception | None = None
     # A length or digest verdict this verifier raised. Every later read that asks for
     # bytes raises it again, as a fresh copy, until the caller seeks: the member's
-    # bytes do not change, so neither does the verdict (``_kept_verdict``). After a
+    # bytes do not change, so neither does the verdict (``_keep_verdict``). After a
     # seek (``_failed_rewound``) reads pass through, as on a member stream (the
     # compressed-streams content verdict rule), and the read that reaches the end
     # raises it again. A rewind to 0 re-arms the checks instead.
@@ -587,8 +587,11 @@ class MemberVerifier:
                 hasher.update(data)
 
     def _check_digests_if_complete(self) -> None:
-        with self._kept_verdict():
+        try:
             self._check_digests_now()
+        except Exception as exc:
+            self._keep_verdict(exc)
+            raise
 
     def _check_digests_now(self) -> None:
         """Give the digest verdict once the hashers have seen the whole member.
@@ -612,24 +615,26 @@ class MemberVerifier:
                 fill.size = end
             fill._size_unread = False
 
-    @contextmanager
-    def _kept_verdict(self) -> Generator[None]:
-        """Keep a verdict on the member's bytes raised inside, for every later read to
-        raise again (``_failed``): a length or digest verdict, also one that
-        ``digest_error`` raised from the mismatch (``raised_from_corruption``). An
-        error that says nothing about the bytes, such as an ``OSError`` from the
-        caller's source, is not kept: the conclusion stays owed (``_conclude_now``),
-        and the retry runs it again."""
-        try:
-            yield
-        except Exception as exc:
-            if self._failed is None and raised_from_corruption(exc):
-                self._failed = KeptError.of(exc)
-            raise
+    def _keep_verdict(self, exc: Exception) -> None:
+        """Keep a verdict on the member's bytes, for every later read to raise again
+        (``_failed``): a length or digest verdict, also one that ``digest_error``
+        raised from the mismatch (``raised_from_corruption``). An error that says
+        nothing about the bytes, such as an ``OSError`` from the caller's source, is
+        not kept: the conclusion stays owed (``_conclude_now``), and the retry runs it
+        again.
+
+        The callers catch and re-raise themselves, not through a context manager:
+        both run on every member's read path (once per member on a sequential
+        read)."""
+        if self._failed is None and raised_from_corruption(exc):
+            self._failed = KeptError.of(exc)
 
     def _conclude(self, inner: BinaryIO) -> None:
-        with self._kept_verdict():
+        try:
             self._conclude_now(inner)
+        except Exception as exc:
+            self._keep_verdict(exc)
+            raise
 
     def _conclude_now(self, inner: BinaryIO) -> None:
         """Run end-of-stream checks once (read path only — never called from close).
@@ -692,7 +697,7 @@ class MemberVerifier:
                 # may be the caller's source failing once. The retry runs this
                 # conclusion again from the read frontier, which the loop advanced one
                 # hashed piece at a time, and restores the first attempt's position.
-                # A decoder's verdict raises again on the retry (``_kept_verdict``).
+                # A decoder's verdict raises again on the retry (``_keep_verdict``).
                 self._concluded = False
                 raise
         delivered = self._furthest_read_pos
