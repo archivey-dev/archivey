@@ -29,6 +29,7 @@ read.
 | [uuencode](#single-file-compressors) (`.uu`, `.uue`), base64 (`.b64`) | Core |
 | [ISO 9660 and UDF](#iso-9660) (`.iso`, and CD images as `.bin`, with or without `.cue`) | Core |
 | [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | Core. Zstandard* and LZ4 images need `[recommended]` |
+| [macOS disk images](#disk-images) (`.dmg`) | Core. Encrypted images need `[recommended]` |
 | [Debian packages](#debian-packages) (`.deb`, `.udeb`) | Core. Zstandard* packages need `[recommended]` |
 | [RPM](#rpm) (`.rpm`) | Core. Zstandard* payloads (Fedora's default) need `[recommended]` |
 | [XAR](#xar) (`.xar`) | Core |
@@ -41,8 +42,7 @@ read.
 
 \* Only before Python 3.14, which has Zstandard built in.
 
-A UDIF disk image (`.dmg`) is recognised and refused ([Disk images](#disk-images)). These are not
-read at all, and opening one raises `FormatDetectionError`:
+These are not read at all, and opening one raises `FormatDetectionError`:
 
 - Windows images and virtual disks: WIM and ESD (`.wim`, `.esd`), MSI (`.msi`), VHD and VHDX
   (`.vhd`, `.vhdx`), VMDK (`.vmdk`) and QCOW2 (`.qcow2`). 7-Zip reads them.
@@ -314,14 +314,40 @@ cover the layout and how damaged images are handled.
 
 ### Disk images
 
-A macOS disk image (`.dmg`, UDIF) is recognised and refused with `UnsupportedFeatureError`, so it
-isn't mistaken for the zlib, bzip2 or xz stream its first block happens to be. To get at the
-files, convert or mount the image first, for example with `7z x`, `dmg2img`, or `hdiutil attach`
-on macOS. An uncompressed image that holds an ISO 9660 filesystem is read as that ISO.
+A macOS disk image (`.dmg`, UDIF, as `hdiutil` writes it) needs no extra, unless it is encrypted.
+Archivey lists the files of the volumes inside it, as the Mac shows them once the image is mounted.
+An uncompressed image of an ISO 9660 disk is read as that ISO.
+
+- **Supported:** HFS+, HFSX and APFS volumes, in a GPT, an Apple partition map or no partition
+  map. Every compression `hdiutil` writes: zlib (UDZO), bzip2 (UDBZ), LZFSE (ULFO), xz (ULMO), ADC
+  (UDCO) and uncompressed (UDRO). Files that macOS stores compressed (decmpfs) read as their
+  contents. Images encrypted with a password (`hdiutil create -encryption`), with `password=` and
+  the `[recommended]` extra; without a password, opening one raises `EncryptionError`.
+- **Not supported:** a `.dmg` that is a raw disk (`hdiutil` UDRW, which has no UDIF trailer) is not
+  recognised as a disk image; an encrypted one is, and with its password raises
+  `UnsupportedFeatureError`. Segmented images, images encrypted before macOS 10.5 or locked by a
+  certificate, and HFS+ volumes whose journal still holds changes raise `UnsupportedFeatureError`.
+  APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
+  containers, raise it too when nothing else in the image can be read; beside a volume archivey
+  reads, they are left out and reported as `ARCHIVE_UNLISTED_DATA`. APFS snapshots are not listed:
+  you get the live files.
+- **Several volumes:** an image with one volume lists its files at the top. With several, each
+  volume's files sit under a folder named after the volume, as macOS names their mount points.
+- **Links and metadata:** symlinks and hard links are listed as links; the second path to a file is
+  a `HARDLINK` to the first. Extended attributes are in `extra["dmg.xattrs"]`. `ArchiveInfo.extra`
+  has the volume names in `dmg.volumes` (and `dmg.volume_name` when there is one volume) and the
+  filesystem in `dmg.filesystem`.
+- **Source:** a disk image needs a file or another source that can seek, because its tables are at
+  its end. From a pipe it isn't recognised, and with `format="dmg"` it raises
+  `StreamNotSeekableError`.
+- **Damage:** `verify_all()` checks each partition's CRC-32 as well as reading every file. On HFS+,
+  damage in a volume's file list stops that volume's listing after the files before it. On APFS,
+  only the files the damaged part held are left out. Either way, the other volumes are listed, and
+  then the error is raised.
 
 The [DMG development
 docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/dmg.md) say how the image
-is recognised.
+is recognised, which damaged images are refused and why, and where archivey differs from 7-Zip.
 
 ## Packages and installers
 
