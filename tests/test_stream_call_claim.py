@@ -402,3 +402,32 @@ def test_an_early_break_raises_the_pass_cleanup_failure_from_the_generator(
         passes.close()
     assert stream.closed
     reader.close()
+
+
+@pytest.mark.parametrize("seekable", [False, True])
+def test_a_reader_close_stops_verify_within_one_chunk(
+    tmp_path: Path, seekable: bool
+) -> None:
+    """Cold review A1: ``verify()`` runs its reads under one claim, through private
+    hooks; ``reader.close()`` during it still stops it at the next chunk, without
+    reading the rest of the member or seeking back."""
+    path = tmp_path / "big.zip"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("big.bin", bytes(4 << 20))
+    holder: list[object] = []
+    reads: list[int] = []
+
+    def on_read(_progress: object) -> None:
+        reads.append(1)
+        if holder:
+            holder.pop().close()  # type: ignore[attr-defined]
+
+    reader = open_archive(
+        path, on_source_read=on_read, source_read_step=0, seekable_members=seekable
+    )
+    stream = reader.open("big.bin")
+    reads.clear()
+    holder.append(reader)
+    with pytest.raises(ValueError, match="closed file"):
+        stream.verify()
+    assert len(reads) <= 2, f"verify() kept reading after the close: {len(reads)}"
