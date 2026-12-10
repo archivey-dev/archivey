@@ -719,9 +719,35 @@ class ReaderLifecycle(RuleBasedStateMachine):
             assert self.stream.tell() == self.model.pos
 
 
+# The machine's CI budget. It is the most expensive test in this file: at 100 examples
+# of 25 steps it took about 4 s alone and 31-35 s on a loaded runner (the rapidgzip
+# stress gate's main_step scenario, whose stall threshold is 30 s). 40 examples of 15
+# steps take about 1.3 s alone and, with this derandomized seed, reach a verdict in
+# more examples than the old budget did. A deeper run (ARCHIVEY_FUZZ_EXAMPLES above
+# 100) keeps every example and the longer runs.
+_LIFECYCLE_CI_EXAMPLES = 40
+_LIFECYCLE_CI_STEPS = 15
+# test_lifecycle_ci_budget keeps examples x steps at or under this.
+_LIFECYCLE_CI_MAX_STEPS = 600
+_LIFECYCLE_DEEP = settings.default.max_examples > 100
+
 ReaderLifecycle.TestCase.settings = settings(
-    stateful_step_count=25,
+    stateful_step_count=25 if _LIFECYCLE_DEEP else _LIFECYCLE_CI_STEPS,
     suppress_health_check=[HealthCheck.too_slow],
-    max_examples=settings.default.max_examples,
+    max_examples=(
+        settings.default.max_examples
+        if _LIFECYCLE_DEEP
+        else min(settings.default.max_examples, _LIFECYCLE_CI_EXAMPLES)
+    ),
 )
 TestReaderLifecycle = _DEEP(ReaderLifecycle.TestCase)
+
+
+def test_lifecycle_ci_budget() -> None:
+    """The state machine's CI budget stays small enough to finish well under the
+    30 s stall threshold of a loaded runner. Raise it only with a timing under load
+    (scripts/investigations/rapidgzip_resume_stress.py, scenario main_step)."""
+    if _LIFECYCLE_DEEP:
+        pytest.skip("a deep run sets its own budget")
+    s = ReaderLifecycle.TestCase.settings
+    assert s.max_examples * s.stateful_step_count <= _LIFECYCLE_CI_MAX_STEPS
