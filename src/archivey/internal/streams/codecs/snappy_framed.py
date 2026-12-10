@@ -11,6 +11,9 @@ chunk followed by chunks, each a 1-byte type and a 3-byte little-endian length::
     80-fd, fe                                  reserved skippable / padding: skipped
 
 The CRC-32C covers the **decoded** data of a chunk, masked as the format describes.
+A chunk is also accepted when its stored value is the mask of the CRC without its final
+inversion, which is what Firefox writes in its IndexedDB blobs (checked on 1,057 such
+files); a random error matching either value is about as unlikely as matching one.
 There is no end mark: the stream ends where the input does, which must be between
 chunks, or in four or more zero bytes after a chunk that run to the end. Those zeros
 are padding, the zero-tail rule of ``dev-docs/formats/single-file.md`` §6. Four zeros
@@ -668,7 +671,10 @@ class SnappyFramedDecompressor:
                     data, crc = self._chunks(kind == _COMPRESSED, body)
                 except SnappyFormatError as exc:
                     raise SnappyFormatError(f"chunk at offset {at}: {exc}") from exc
-                if masked_crc(crc) != stored:
+                # Firefox (IndexedDB ``.final`` files) leaves out the CRC's final
+                # inversion; every chunk of such a file checks that way. A chunk
+                # that fits neither rule is still refused.
+                if masked_crc(crc) != stored and masked_crc(crc ^ 0xFFFFFFFF) != stored:
                     raise SnappyFormatError(f"CRC-32C mismatch in chunk at offset {at}")
                 self._output = memoryview(data)
                 # An empty chunk is not reported: the next chunk starts at the same

@@ -391,6 +391,20 @@ def test_a_backend_that_returns_the_wrong_length_is_refused() -> None:
         decode_raw_chunk(lambda block, size: b"x", b"\x05")
 
 
+def test_firefox_crc_without_the_final_inversion_is_accepted() -> None:
+    """Firefox's IndexedDB blobs store the masked CRC of the data without the CRC's
+    final inversion; one such chunk reads, a chunk off by anything else does not."""
+    stored = masked_crc(crc32c_python(_GOOD) ^ 0xFFFFFFFF)
+    for compressed in (True, False):
+        sz = _frame(_data_chunk(_GOOD, compressed=compressed, crc=stored))
+        with open_stream(io.BytesIO(sz), format="sz") as stream:
+            assert stream.read() == _GOOD
+    with pytest.raises(CorruptionError, match="CRC-32C mismatch"):
+        sz = _frame(_data_chunk(_GOOD, crc=stored ^ 1))
+        with open_stream(io.BytesIO(sz), format="sz") as stream:
+            stream.read()
+
+
 # --- damage, one test per kind, both backends -------------------------------------------
 
 _GOOD = _sample(5000, 3)
