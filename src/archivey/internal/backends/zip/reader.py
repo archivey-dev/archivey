@@ -130,6 +130,7 @@ from archivey.internal.backends.zip.detect import (
     validate_zip_local_header,
 )
 from archivey.internal.backends.zip.extras import (
+    _NO_OWNER,
     _NO_UNICODE_PATH,
     _ZIP_EXTRA_UNICODE_COMMENT,
     _ZIP_EXTRA_UNICODE_PATH,
@@ -1160,7 +1161,8 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 raise _closed_archive_error()
-            fp.seek(offset)
+            if fp.tell() != offset:
+                fp.seek(offset)
             return read_exact(fp, n)
 
     def _refuse_declared_count_over_limit(self) -> None:
@@ -1339,6 +1341,8 @@ class ZipReader(BaseArchiveReader):
         max_members = limits.max_members
         max_meta = limits.max_metadata_bytes
         held = 0
+        in_order = True
+        prev_offset = -1
         past: _PastDamage | None = None
         failure: ArchiveyError | None = None
         try:
@@ -1351,9 +1355,13 @@ class ZipReader(BaseArchiveReader):
                         self._charge_held_directory(held)
                 offset = entry.header_offset
                 # ``_bound_offset`` only for an offset out of its range (rare).
-                offsets.append(
+                bound = (
                     offset if 0 <= offset <= MAX_DATA_OFFSET else _bound_offset(offset)
                 )
+                if bound < prev_offset:
+                    in_order = False
+                prev_offset = bound
+                offsets.append(bound)
                 entries.append(entry)
         except CorruptionError as damage:
             # A directory damaged part way: the members after the damage are the
@@ -1370,28 +1378,36 @@ class ZipReader(BaseArchiveReader):
         else:
             self._set_bounds(offsets, count=walk.entries_read)
             self._drop_local_walk()
-        listed = past.offsets if past is not None else offsets
-        # Stable: entries over one offset keep the directory's order.
-        order = sorted(range(len(listed)), key=listed.__getitem__)
-        directory_entries = len(entries)
-
-        def build(member_id: int, slot: int, *, keep: bool = False) -> ArchiveMember:
-            if slot < directory_entries:
-                entry = entries[slot]
+        if past is None and in_order:
+            for slot, entry in enumerate(entries):
                 assert entry is not None
-                if not keep:
-                    # Freed as it is built, so the held entries and the members
-                    # built from them do not peak together.
-                    entries[slot] = None
-                return self._to_member(entry, member_id, slot)
-            assert past is not None
-            return self._member_past_damage(past, slot, listed[slot])
-
-        if all(slot == position for position, slot in enumerate(order)):
-            for member_id, slot in enumerate(order):
-                yield build(member_id, slot)
+                # Freed as it is built, so the held entries and the members built from
+                # them do not peak together.
+                entries[slot] = None
+                yield self._to_member(entry, slot, slot)
         else:
-            yield from self._reordered_members(order, build)
+            listed = past.offsets if past is not None else offsets
+            # Stable: entries over one offset keep the directory's order.
+            order = sorted(range(len(listed)), key=listed.__getitem__)
+            directory_entries = len(entries)
+
+            def build(
+                member_id: int, slot: int, *, keep: bool = False
+            ) -> ArchiveMember:
+                if slot < directory_entries:
+                    entry = entries[slot]
+                    assert entry is not None
+                    if not keep:
+                        entries[slot] = None
+                    return self._to_member(entry, member_id, slot)
+                assert past is not None
+                return self._member_past_damage(past, slot, listed[slot])
+
+            if all(slot == position for position, slot in enumerate(order)):
+                for member_id, slot in enumerate(order):
+                    yield build(member_id, slot)
+            else:
+                yield from self._reordered_members(order, build)
         if failure is not None:
             raise failure
         # The end record and the central directory disagree. Info-ZIP unzip and 7-Zip
@@ -2077,7 +2093,7 @@ class ZipReader(BaseArchiveReader):
 
         create_system = _CREATE_SYSTEM_BY_VALUE.get(host, CreateSystem.UNKNOWN)
         # Split once: the name, the times, the owner and the leftovers all read it.
-        fields = split_extra_fields(entry.extra)
+        fields = split_extra_fields(entry.extra) if entry.extra else ()
         decoded_name = self._decode_member_name(entry, fields)
         name_source = decoded_name.text
         raw_name = decoded_name.raw_name
@@ -2123,7 +2139,11 @@ class ZipReader(BaseArchiveReader):
         modified, accessed, ntfs_ctime, ut_ctime, ts_issues, time_tags = (
             _zip_timestamps(entry, name, fields)
         )
-        created, ctime = _zip_created(create_system, ntfs_ctime, ut_ctime)
+        created, ctime = (
+            _zip_created(create_system, ntfs_ctime, ut_ctime)
+            if ntfs_ctime is not None or ut_ctime is not None
+            else (None, None)
+        )
         # 4. Digest and size.
         # Surface the central-directory CRC-32 as a stored digest (archive-data-model:
         # HashAlgorithm.CRC32 → 4 big-endian bytes), so a dedupe pass can key on it
@@ -2243,7 +2263,7 @@ class ZipReader(BaseArchiveReader):
             member.ctime = ctime
         if mode is not None:
             member.mode = mode
-        owner = _zip_owner(fields)
+        owner = _zip_owner(fields) if fields else _NO_OWNER
         if owner.ids is not None:
             member.uid, member.gid = owner.ids
         unicode_comment = _NO_UNICODE_PATH
@@ -2942,7 +2962,8 @@ class ZipReader(BaseArchiveReader):
             )
         # Header, data and data descriptor, up to the next local header or the
         # directory: one request on a remote source.
-        self._hint(loc.header_offset, self._data_bounds().end_for(loc))
+        end = self._data_bounds().end_for(loc)
+        self._hint(loc.header_offset, end)
         try:
             header = read_local_header(self._read_at, loc.header_offset)
         except TruncatedError as exc:
@@ -2955,7 +2976,7 @@ class ZipReader(BaseArchiveReader):
         # entry's local header almost always names another member, and the overlap
         # refusal must not report that the read goes ahead by the directory's name.
         length = max(0, loc.compressed_size)
-        if header.data_start + length > self._data_bounds().end_for(loc):
+        if header.data_start + length > end:
             raise CorruptionError(
                 f"Overlapped entries: {quoted(_stored_text(loc.name))} "
                 "(possible zip bomb)"
