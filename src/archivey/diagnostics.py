@@ -342,11 +342,13 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     either. Advisory: the archive is read as before, and the member stays reachable
     through ``fs.reader``."""
     MEMBER_READERS_DISAGREE = "member_readers_disagree"
-    """A member takes a shape that real writers produce but readers make different
-    trees of: a TAR regular file named like a directory, a link name on a TAR regular
-    file, a star or GNU incremental layout in the ustar prefix bytes, or a hard link
-    to a symlink. archivey reads it as the format's own tool does; another reader may
-    write another tree or refuse it. Advisory: the shapes come from real archives."""
+    """A member, or a file in another tree of an ISO image, takes a shape that real
+    writers produce but readers make different trees of: some TAR header layouts, a
+    hard link to a symlink, a name with a NUL in it, a ZIP directory entry named
+    without a final ``/``, or a file that only a tree archivey does not list holds.
+    ``ReaderDisagreementContext.shape`` names which, and its docstring says what
+    archivey does with each. Another reader may write another tree or refuse the
+    archive. Advisory: the archive is read as before."""
     MEMBER_FOUND_BY_SCAN = "member_found_by_scan"
     """A reader opened with ``ArchiveyConfig(salvage=...)`` listed this member past
     damage the format's normal walk stops at: a search found its header, the walk
