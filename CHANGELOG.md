@@ -31,14 +31,6 @@ faster decoders. Several changes are breaking; reading from a pipe now needs
   would make one faster; `FormatAvailability.faster_with` lists those packages.
 - The CLI shows how far it has read the archive's file, and for a URL how many requests
   it made, while `list`, `info`, `test`, `extract` and `cat` work.
-- A plugin codec whose stream is a run of blocks can let a seek start at a block, not at
-  the stream's start: `CodecHandler.restart_points`, `RestartableDecompressor` with its
-  `block_starts()`, `BlockStart` and `CodecCall.restart`, in `archivey.formats`.
-  `CodecHandler.holds_back_errors` says the decoder returns its good bytes before it
-  raises. See [Adding a format](docs/adding-a-format.md#seeking-to-a-block).
-- A plugin codec that wraps xz, as Apple's pbzx does, gets archivey's own xz decoder
-  from `CodecCall.core_decompressor(StreamFormat.XZ)`, under the caller's decoder
-  limits and process isolation.
 - `ArchiveyConfig(salvage=SalvageLimits())` opts into salvage mode, capped by the
   `SalvageLimits` given. TAR, CPIO, ar (a `.deb` package's outer layer
   too) and RAR search past damage for the next header and list what they find, flagged
@@ -48,7 +40,9 @@ faster decoders. Several changes are breaking; reading from a pipe now needs
   block's own stored sizes, give where the next block's data starts. 7z repairs a
   damaged start or end header, reads a cut archive's header from the copy in its packed
   area, or else lists its packed streams under `__salvaged__/` (`MEMBER_NAME_UNKNOWN`),
-  each member flagged. Other formats read as before and record `SALVAGE_UNAVAILABLE`.
+  each member flagged. Each stretch salvage skips, with no header found, data it can't
+  decode or a limit reached, is reported as `ARCHIVE_REGION_SKIPPED`. Other formats
+  read as before and record `SALVAGE_UNAVAILABLE`.
   The CLI's `--salvage` turns it on: `list` marks what salvage found, and `extract`
   keeps the bytes of a member whose data fails part-way.
 - `ArchiveyConfig(format_options=[...])` holds the settings of single formats, one
@@ -66,7 +60,8 @@ faster decoders. Several changes are breaking; reading from a pipe now needs
   decoder and extraction limits, and rapidgzip off. Adjust it with
   `dataclasses.replace()`; the upload recipes start from it.
 - `open_archive(on_source_read=)` and `open_stream(on_source_read=)` report how far
-  archivey has read the archive's own file, detection included, as a `SourceProgress`:
+  archivey has read the archive's own file, detection included, as a `SourceProgress`
+  passed to an `OnSourceRead` callback:
   about once per MiB for a local file or stream (`source_read_step=0` reports every
   read, with its range), and around each range request for a URL. A reader opened with
   `parent=` reports to its parent's callback, one `nest_level` deeper. Raising from the
@@ -76,14 +71,32 @@ faster decoders. Several changes are breaking; reading from a pipe now needs
   RISC-V filters, Unix compress, LZO, ZipCrypto, CRC-16, LZFSE and LZVN. archivey uses
   it whenever it is installed, with the same results and errors
   ([Install](docs/install.md#faster-decoders-archivey-speedups)).
-- A format or codec plugin can use archivey-speedups' fast decoders:
-  `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
-  can't run. Their interfaces are in the new `archivey.speedups` module.
 
 ### Experimental
 
 - `PluginContainer` and `PluginStream` left the package root with no deprecation
   release; import them from `archivey.types`.
+- A plugin codec whose stream is a run of blocks can let a seek start at a block, not at
+  the stream's start: `CodecHandler.restart_points`, `RestartableDecompressor` with its
+  `block_starts()`, `BlockStart` and `CodecCall.restart`, in `archivey.formats`.
+  `CodecHandler.holds_back_errors` says the decoder returns its good bytes before it
+  raises. See [Adding a format](docs/adding-a-format.md#seeking-to-a-block).
+- A plugin codec that wraps xz, as Apple's pbzx does, gets archivey's own xz decoder
+  from `CodecCall.core_decompressor(StreamFormat.XZ)`, under the caller's decoder
+  limits and process isolation.
+- A format plugin can read encrypted archives: it returns or yields a `NeedsPassword`
+  request where it needs a key, and archivey tries the caller's passwords on it in the
+  same order, with the same errors, as for ZIP and 7z, and hands back what the right one
+  unlocked (`PasswordConfirmVerdict`, the `unlocked` fields of `MemberData`,
+  `MemberRecord` and `MemberSpan`, `Verification.UNLOCKED`). The handler sets
+  `supports_password = True`. See
+  [Adding a format](docs/adding-a-format.md#encrypted-archives).
+- A format or codec plugin can use archivey-speedups' fast decoders:
+  `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
+  can't run. Their interfaces are in the new `archivey.speedups` module.
+- `archivey.formats.collision_key()` and `extracted_segments()` give a plugin the names
+  extraction would write a member to, and `str_retained_bytes()` what a kept name counts
+  toward `ListingLimits.max_metadata_bytes`.
 
 ### Changed
 
@@ -179,7 +192,10 @@ faster decoders. Several changes are breaking; reading from a pipe now needs
   once: pass `on_problem="stop"` for that, which also stops at the first refused member.
   `archivey extract --stop-on-error` now stops at a refused member too.
 - **Breaking:** `ArchiveyConfig.use_rapidgzip` decides bzip2 too, so
-  `use_rapidgzip="off"` alone now keeps rapidgzip away from bzip2 as well.
+  `use_rapidgzip="off"` alone now keeps rapidgzip away from bzip2 as well. With
+  `"auto"`, rapidgzip decodes a gzip stream from 16 MiB of compressed input and a bzip2
+  stream from 1 MiB when the size is known; `archivey.config` names the two sizes
+  (`RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE`, `INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE`).
 - **Breaking:** `DiagnosticCode.MEMBER_NAME_ENCODING_INFERRED` is now
   `MEMBER_NAME_FALLBACK_ENCODING`, and it means something else: the name was not valid
   UTF-8 and its archive declared no encoding, so it went through the fallback and a
@@ -288,6 +304,7 @@ release adds. Reading a Unix compress (`.Z`) file of zeros took 14% less time, a
 archive out of order 7% less. On Windows, a RAR archive opens about 50 ms faster when
 `unrar` is not installed, and listing an ISO image takes 9 to 18% less time on the test
 images.
+[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table.
 
 ## [0.5.1] - 2026-11-20
 
