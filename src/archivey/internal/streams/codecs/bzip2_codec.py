@@ -1025,7 +1025,8 @@ class Bzip2Codec(StreamCodec):
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
-        if isinstance(exc, OSError) and "Invalid data stream" in str(exc):
+        # CPython and PyPy 8 say "Invalid data stream", PyPy 7.3 "invalid data stream".
+        if isinstance(exc, OSError) and "invalid data stream" in str(exc).lower():
             return CorruptionError(f"bzip2 stream is corrupt: {exception_detail(exc)}")
         if isinstance(exc, ValueError):
             return TruncatedError(
@@ -1119,8 +1120,8 @@ class Bzip2Codec(StreamCodec):
             )
         if isinstance(exc, OSError):
             # The stdlib engine that _Bzip2EmptyStreamCheck falls back to raises it.
-            # This does not widen translation: translate maps only an
-            # OSError saying "Invalid data stream"; any other OSError comes back None
-            # and propagates. Its EOFError is left to eof_truncation.
+            # This does not widen translation: translate maps only an OSError
+            # saying "Invalid data stream" (any case); any other OSError comes back
+            # None and propagates. Its EOFError is left to eof_truncation.
             return self.translate(exc)
         return None

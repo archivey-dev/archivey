@@ -435,6 +435,36 @@ def _plain_usage_error(exc: BaseException) -> bool:
     )
 
 
+# Rule preconditions are named functions, not lambdas: Hypothesis describes each
+# precondition on every rule draw, and 6.100.0 (our minimum, CI's all-lowest leg)
+# re-reads the source file for each lambda it describes. That made the state machine
+# run past pytest's timeout there.
+
+
+def _can_open_member(self: ReaderLifecycle) -> bool:
+    return self._usable() and bool(self.names) and not self._has_stream()
+
+
+def _has_usable_stream(self: ReaderLifecycle) -> bool:
+    return self._usable() and self._has_stream()
+
+
+def _has_stream_on_open_reader(self: ReaderLifecycle) -> bool:
+    return self._has_stream() and not self.reader_closed
+
+
+def _holds_stream(self: ReaderLifecycle) -> bool:
+    return self.stream is not None
+
+
+def _usable_without_stream(self: ReaderLifecycle) -> bool:
+    return self._usable() and not self._has_stream()
+
+
+def _reader_after_six_steps(self: ReaderLifecycle) -> bool:
+    return self.reader is not None and self.steps >= 6
+
+
 class ReaderLifecycle(RuleBasedStateMachine):
     """Drive one random-access reader (no ``concurrent_operations``) and check:
 
@@ -516,9 +546,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
 
     # -- rules: streams -----------------------------------------------------
 
-    @precondition(
-        lambda self: self._usable() and bool(self.names) and not self._has_stream()
-    )
+    @precondition(_can_open_member)
     @rule(data=st.data())
     def open_member(self, data: st.DataObject) -> None:
         assert self.built is not None
@@ -539,7 +567,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
         self.stream = stream
         self.model = _StreamModel(name, len(expected), expected)
 
-    @precondition(lambda self: self._usable() and self._has_stream())
+    @precondition(_has_usable_stream)
     @rule(data=st.data())
     def second_open_refused(self, data: st.DataObject) -> None:
         """INV-7."""
@@ -549,7 +577,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
             self.reader.open(name)
         assert self.stream.tell() == self.model.pos
 
-    @precondition(lambda self: self._has_stream() and not self.reader_closed)
+    @precondition(_has_stream_on_open_reader)
     @rule(n=st.sampled_from([-1, 0, 1, 7, 100, 4096]))
     def read(self, n: int) -> None:
         """INV-4, INV-5, INV-6."""
@@ -598,7 +626,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
         m.pos += len(got)
         assert self.stream.tell() == m.pos
 
-    @precondition(lambda self: self._has_stream() and not self.reader_closed)
+    @precondition(_has_stream_on_open_reader)
     @rule(where=st.sampled_from(["start", "middle", "end", "past"]))
     def seek(self, where: str) -> None:
         m = self.model
@@ -616,7 +644,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
             event("seek after a verdict")
             m.seeked_since_verdict = True
 
-    @precondition(lambda self: self.stream is not None)
+    @precondition(_holds_stream)
     @rule()
     def close_stream(self) -> None:
         """INV-8."""
@@ -631,7 +659,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
 
     # -- rules: reader ------------------------------------------------------
 
-    @precondition(lambda self: self._usable() and not self._has_stream())
+    @precondition(_usable_without_stream)
     @rule()
     def read_whole(self) -> None:
         """``reader.read()`` of each member: undamaged ones give their bytes."""
@@ -659,7 +687,7 @@ class ReaderLifecycle(RuleBasedStateMachine):
         assert [m.name for m in report.members if m.type.name == "FILE"] == self.names
 
     # Not in the first steps: closing ends every other rule, and short runs are common.
-    @precondition(lambda self: self.reader is not None and self.steps >= 6)
+    @precondition(_reader_after_six_steps)
     @rule()
     def close_reader(self) -> None:
         """INV-9."""
