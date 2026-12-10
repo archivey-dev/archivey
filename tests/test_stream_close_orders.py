@@ -418,8 +418,17 @@ def test_a_sibling_collected_inside_a_read_closes_after_it(
     def on_read(_progress: object) -> None:
         if held:
             reader = held[0]
-            held.clear()
-            gc.collect()
+            # Automatic collection off from the drop to the collect: on a free-threaded
+            # build another thread's collection can find B first and close it there,
+            # outside A's read, so nothing is queued to the read's way out.
+            was_enabled = gc.isenabled()
+            gc.disable()
+            try:
+                held.clear()
+                gc.collect()
+            finally:
+                if was_enabled:
+                    gc.enable()
             dropped.append("dropped")
             leases_in_callback.append(_leases(reader))
 
