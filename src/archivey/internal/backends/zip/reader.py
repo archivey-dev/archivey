@@ -1340,8 +1340,6 @@ class ZipReader(BaseArchiveReader):
         max_members = limits.max_members
         max_meta = limits.max_metadata_bytes
         held = 0
-        in_order = True
-        prev_offset = -1
         past: _PastDamage | None = None
         failure: ArchiveyError | None = None
         try:
@@ -1354,13 +1352,9 @@ class ZipReader(BaseArchiveReader):
                         self._charge_held_directory(held)
                 offset = entry.header_offset
                 # ``_bound_offset`` only for an offset out of its range (rare).
-                bound = (
+                offsets.append(
                     offset if 0 <= offset <= MAX_DATA_OFFSET else _bound_offset(offset)
                 )
-                if bound < prev_offset:
-                    in_order = False
-                prev_offset = bound
-                offsets.append(bound)
                 entries.append(entry)
         except CorruptionError as damage:
             # A directory damaged part way: the members after the damage are the
@@ -1377,39 +1371,28 @@ class ZipReader(BaseArchiveReader):
         else:
             self._set_bounds(offsets, count=walk.entries_read)
             self._drop_local_walk()
-        if past is None and in_order:
-            for slot, entry in enumerate(entries):
+        listed = past.offsets if past is not None else offsets
+        # Stable: entries over one offset keep the directory's order.
+        order = sorted(range(len(listed)), key=listed.__getitem__)
+        directory_entries = len(entries)
+
+        def build(member_id: int, slot: int, *, keep: bool = False) -> ArchiveMember:
+            if slot < directory_entries:
+                entry = entries[slot]
                 assert entry is not None
-                # Freed as it is built, so the held entries and the members built from
-                # them do not peak together.
-                entries[slot] = None
-                yield self._to_member(entry, slot, slot)
+                if not keep:
+                    # Freed as it is built, so the held entries and the members
+                    # built from them do not peak together.
+                    entries[slot] = None
+                return self._to_member(entry, member_id, slot)
+            assert past is not None
+            return self._member_past_damage(past, slot, listed[slot])
+
+        if all(slot == position for position, slot in enumerate(order)):
+            for member_id, slot in enumerate(order):
+                yield build(member_id, slot)
         else:
-            listed = past.offsets if past is not None else offsets
-            # Stable: entries over one offset keep the directory's order.
-            order = sorted(range(len(listed)), key=listed.__getitem__)
-            directory_entries = len(entries)
-
-            def build(
-                member_id: int, slot: int, *, keep: bool = False
-            ) -> ArchiveMember:
-                if slot < directory_entries:
-                    entry = entries[slot]
-                    assert entry is not None
-                    if not keep:
-                        # Freed as it is built (same as the in-order fast path above).
-                        entries[slot] = None
-                    return self._to_member(entry, member_id, slot)
-                assert past is not None
-                return self._member_past_damage(past, slot, listed[slot])
-
-            # Reached in identity order only when ``past is not None`` (the clean
-            # in-order case took the fast path above).
-            if all(slot == position for position, slot in enumerate(order)):
-                for member_id, slot in enumerate(order):
-                    yield build(member_id, slot)
-            else:
-                yield from self._reordered_members(order, build)
+            yield from self._reordered_members(order, build)
         if failure is not None:
             raise failure
         # The end record and the central directory disagree. Info-ZIP unzip and 7-Zip
