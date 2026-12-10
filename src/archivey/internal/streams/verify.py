@@ -125,6 +125,8 @@ def _algo_key(algorithm: HashAlgorithm | str) -> str:
     no hasher, so ``MemberVerifier`` reports ``DIGEST_UNVERIFIABLE`` and does
     not compare the stored digest.
     """
+    if type(algorithm) is HashAlgorithm:
+        return algorithm.value
     return str(algorithm).lower()
 
 
@@ -143,6 +145,7 @@ CustomDigests = Mapping[str, tuple[bytes, Callable[[], _IncrementalHasher]]]
 class _Crc32Hasher:
     """A ``hashlib``-shaped wrapper over ``zlib.crc32`` so all algorithms share an interface."""
 
+    __slots__ = ("_value",)
     digest_size = 4
 
     def __init__(self) -> None:
@@ -159,6 +162,8 @@ def hasher_factory(
     algorithm: HashAlgorithm | str,
 ) -> Callable[[], _IncrementalHasher] | None:
     """Return a zero-arg factory for an incremental hasher, or ``None`` if unavailable."""
+    if type(algorithm) is str and algorithm == "crc32":
+        return _Crc32Hasher
     name = _algo_key(algorithm)
     if name == "crc32":
         return _Crc32Hasher
@@ -1276,6 +1281,22 @@ def ask_digest_intact(stream: object) -> bool | None:
     return answer if isinstance(answer, bool) else None
 
 
+def needs_member_verifier(
+    expected: _ExpectedHashes | None,
+    expected_size: int | None,
+    member: ArchiveMember | None,
+    fill_size: bool,
+    custom_digests: CustomDigests | None,
+) -> bool:
+    """Whether :func:`build_member_verifier` has any check or size-fill to run."""
+    return bool(
+        expected
+        or custom_digests
+        or expected_size is not None
+        or (fill_size and member is not None)
+    )
+
+
 def build_member_verifier(
     expected: _ExpectedHashes | None,
     *,
@@ -1300,10 +1321,12 @@ def build_member_verifier(
     verifier relies on that: it enters its diagnostic scope for the build only when
     ``expected`` is non-empty.
     """
+    if not needs_member_verifier(
+        expected, expected_size, member, fill_size, custom_digests
+    ):
+        return None
     hashes = expected if expected is not None else {}
     fills = fill_size and member is not None and expected_size is None
-    if not hashes and not custom_digests and expected_size is None and not fills:
-        return None
     return MemberVerifier(
         hashes,
         expected_size=expected_size,
