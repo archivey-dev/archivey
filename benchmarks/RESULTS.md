@@ -64,33 +64,34 @@ forcing an accelerator on are left out, because the default does not use one at 
 corpus size. The rows are the same cases as in [0.2.0 release
 figures](#020-release-figures-2026-10-21).
 
-### 0.6.0 against 0.5.1 (2026-12-08)
+### 0.6.0 against 0.5.1 (2026-12-10)
 
-Run 48144792352, the 0.6.0 release branch at `7775479a` as the candidate and the
-`v0.5.1` tag (`18b0ec96`) as the baseline:
+Run 48478253085, the 0.6.0 release branch at `9fb80208` as the candidate and the
+`v0.5.1` tag (`18b0ec96`) as the baseline, fastest of three runs each:
 
 | Case | archivey 0.5.1 | ratio 0.5.1 | archivey 0.6.0 | ratio 0.6.0 |
 | --- | ---: | ---: | ---: | ---: |
-| `gzip_read_all` | 32.5 ms | 0.93× | 31.9 ms | 0.95× |
-| `tar_read_all` | 7.5 ms | 3.40× | 8.5 ms | 4.02× |
-| `tarbz2_read_all_accel_off` | 217.6 ms | 1.10× | 218.6 ms | 1.10× |
-| `targz_read_all_accel_off` | 18.3 ms | 2.05× | 19.6 ms | 2.18× |
-| `zip_extract` | 35.9 ms | 2.73× | 39.3 ms | 2.99× |
-| `zip_read_all` | 18.4 ms | 2.39× | 20.1 ms | 2.61× |
-| `rar_many_open_list` | 23.5 ms | 2.32× | 24.6 ms | 2.38× |
-| `rar_nonsolid_open_list` | 6.6 ms | 2.53× | 7.1 ms | 2.70× |
-| `rar_open_list` | 1.0 ms | 10.69× | 1.1 ms | 11.75× |
-| `sevenzip_many_open_list` | 105.6 ms | 1.58× | 108.4 ms | 1.63× |
-| `sevenzip_nonsolid_open_list` | 16.2 ms | 1.62× | 16.4 ms | 1.63× |
-| `sevenzip_open_list` | 1.5 ms | 2.99× | 1.6 ms | 3.19× |
-| `tar_open_list` | 2.8 ms | 2.87× | 3.0 ms | 3.07× |
-| `zip_open_list` | 1.4 ms | 11.39× | 1.4 ms | 11.37× |
+| `gzip_read_all` | 40.8 ms | 1.07× | 40.8 ms | 1.10× |
+| `tar_read_all` | 10.5 ms | 3.62× | 11.5 ms | 3.70× |
+| `tarbz2_read_all_accel_off` | 143.3 ms | 1.20× | 141.5 ms | 1.19× |
+| `targz_read_all_accel_off` | 24.9 ms | 1.88× | 25.8 ms | 1.94× |
+| `zip_extract` | 49.1 ms | 2.31× | 51.5 ms | 2.44× |
+| `zip_read_all` | 25.9 ms | 2.28× | 27.8 ms | 2.41× |
+| `rar_many_open_list` | 32.9 ms | 2.36× | 35.0 ms | 2.48× |
+| `rar_nonsolid_open_list` | 9.4 ms | 2.62× | 10.2 ms | 2.79× |
+| `rar_open_list` | 1.5 ms | 9.53× | 1.6 ms | 10.58× |
+| `sevenzip_many_open_list` | 145.1 ms | 1.50× | 146.5 ms | 1.55× |
+| `sevenzip_nonsolid_open_list` | 22.4 ms | 1.50× | 22.5 ms | 1.53× |
+| `sevenzip_open_list` | 2.0 ms | 2.65× | 2.2 ms | 2.82× |
+| `tar_open_list` | 4.1 ms | 2.81× | 4.5 ms | 2.98× |
+| `zip_open_list` | 2.1 ms | 11.01× | 2.2 ms | 10.98× |
 
-The comparison flagged only `rar_solid_sequential`, faster (5.6 to 4.2 ms). Most other
-cases are 2 to 14% slower, inside the flag band; a local check put the cost per member
-(see the 0.6.0 CHANGELOG entry). Outside the table, `z_text_read_all` measured
-2.42 s for 0.5.1 and 2.43 s for 0.6.0, `z_zeros_read_all` 120.7 ms and
-138.1 ms, and `tarbz2_read_all_accel_on` 111.5 ms and 112.4 ms.
+The comparison flagged only `z_zeros_read_all`, faster (154.7 to 133.8 ms). The other
+cases moved by -7 to +10%, inside the flag band. An earlier run (48144792352, 2026-12-08,
+at `7775479a`) put most cases 2 to 14% slower; the per-member cost it showed was cut
+before the release (see the 0.6.0 CHANGELOG entry for instruction counts). Outside the
+table, `z_text_read_all` measured 3.74 s for 0.5.1 and 3.85 s for 0.6.0, and
+`tarbz2_read_all_accel_on` 114.5 ms and 114.0 ms.
 
 ### 0.5.1 against 0.5.0 (2026-11-20)
 

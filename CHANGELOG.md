@@ -269,18 +269,18 @@ line. How to write the entry: see
 
 ### Performance
 
-From a benchmark run on 2026-12-08 at commit `7775479a`, archivey takes 0.95 to 4.0 times
-as long as the standard library or reference reader to read, and 1.6 to 11.8 times as
-long to list; the ratios above 4 are archives that list in under 1.5 ms. Against 0.5.1,
-timed beside it on the same runner, the comparison flagged no case, but most cases moved
-the same way, by 2 to 14%: reading the TAR archive took 14% longer, and reading or
-extracting the ZIP archive 9% longer. The cost is per member, not per byte: a local
-check that alternated the two versions over a TAR of 2,000 1 KiB members measured 136 ms
-for 0.5.1 and 172 ms for 0.6.0, about 18 µs more per member, spread over the bookkeeping
-that keeps a reader to one pass at a time, the salvage hooks and the stream checks this
-release adds. Reading a RAR solid archive in order took 26% less time. On Windows, a RAR
-archive opens about 50 ms faster when `unrar` is not installed, and listing an ISO image
-takes 9 to 18% less time on the test images.
+From a benchmark run on 2026-12-10 at commit `9fb80208`, archivey takes 1.1 to 3.7 times
+as long as the standard library or reference reader to read, and 1.5 to 11 times as long
+to list; the ratios above 3 are archives that list in about 2 ms. Against 0.5.1, timed
+beside it on the same runner, no case got slower past the 15% flag: reading the TAR
+archive took 10% longer, the ZIP archive 7% longer and most listings 1 to 8% longer, all
+inside the band where one run cannot tell a change from noise. Counted in instructions,
+which do not vary between runs, reading a TAR of 2,000 1 KiB members takes about 5% fewer than
+0.5.1, and a ZIP of 2,000 such members 5 to 6% more, for the stream checks this release
+adds. Reading a Unix compress (`.Z`) file of zeros took 14% less time, and a RAR solid
+archive out of order 7% less. On Windows, a RAR archive opens about 50 ms faster when
+`unrar` is not installed, and listing an ISO image takes 9 to 18% less time on the test
+images.
 
 ## [0.5.1] - 2026-11-20
 
