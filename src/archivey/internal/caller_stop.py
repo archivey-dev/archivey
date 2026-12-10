@@ -23,6 +23,13 @@ frame that called the callback (:func:`archivey.internal.callback_scope.user_cal
 ``caller_code``) for caller code that lives in an installed package. On a thread
 archivey started nothing unwraps: the carrier is handed to the caller's thread.
 
+Caller code that lets such a stop pass returns it into archivey's own work as
+itself. Where that code is a source object (a wrapper the caller wrote around
+another archive's member stream), ``ArchiveSource`` carries it again: the stop
+keeps its mark (``from_source_callback``), and the source's reads and seeks raise a
+marked exception in a new :class:`CallerStop` (:func:`raise_recarried`), so the
+reader reading that source does not take it for damage of its own.
+
 **The rule for an ``except`` arm.** An arm that records damage or keeps an error to
 raise later must not see a stop, and it does not. An arm whose work applies to any
 exit (a note on the exception, a rewind, a seek back, closing the rest of a list)
@@ -48,7 +55,10 @@ from typing import Any, ParamSpec, TypeVar, cast
 
 from archivey.internal.callback_scope import dispatcher_frame
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import mark_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    mark_source_callback,
+)
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -133,6 +143,20 @@ def carried(error: BaseException) -> BaseException:
     if isinstance(error, Exception):
         return CallerStop(error)
     return error
+
+
+def raise_recarried(exc: Exception) -> None:
+    """Raise ``exc`` in a new :class:`CallerStop` when it carries the caller-stop mark
+    (``from_source_callback``); return otherwise, for the caller to re-raise it.
+
+    For the source's reads and seeks (``ArchiveSource``), and for detection's probe
+    arms, which read a caller's stream that ``detect_format`` does not wrap in an
+    ``ArchiveSource``. There a plain marked exception can only be one the caller's own
+    source object let pass: archivey's own code raises a stop as the carrier, and a
+    public boundary unwraps it only for caller code. Carried again, it passes the
+    reader's recovery above the source."""
+    if from_source_callback(exc):
+        raise CallerStop(exc) from None
 
 
 def _library_dirs() -> tuple[str, ...]:

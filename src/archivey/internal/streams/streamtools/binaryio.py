@@ -197,7 +197,12 @@ def resolve_seek(offset: int, whence: int, *, pos: int, end: Callable[[], int]) 
     return max(0, end() + offset)
 
 
-def try_readinto(stream: object, b: WriteableBuffer) -> int | None:
+def try_readinto(
+    stream: object,
+    b: WriteableBuffer,
+    *,
+    not_a_refusal: Callable[[BaseException], bool] | None = None,
+) -> int | None:
     """Call ``stream.readinto(b)`` when it is a real implementation.
 
     Returns the filled-byte count, or ``None`` if ``stream`` has no usable
@@ -210,6 +215,9 @@ def try_readinto(stream: object, b: WriteableBuffer) -> int | None:
 
     A native ``readinto`` that returns ``None`` is the non-blocking empty
     case and raises ``BlockingIOError``, matching :meth:`BinaryIOWrapper.read`.
+
+    ``not_a_refusal`` names a refusal-type exception that means something else to
+    the caller of this function: it is raised, not taken for a missing method.
 
     Implementations must raise before writing into ``b``. A ``readinto`` that
     consumes from the source and then refuses has already lost those bytes;
@@ -229,7 +237,11 @@ def try_readinto(stream: object, b: WriteableBuffer) -> int | None:
         return None
     try:
         n = readinto(b)
-    except (NotImplementedError, io.UnsupportedOperation):
+    except (NotImplementedError, io.UnsupportedOperation) as exc:
+        if not_a_refusal is not None and not_a_refusal(exc):
+            # The caller of this function says the exception means something else
+            # (a stop the object let pass): raised, and no fallback read after it.
+            raise
         # See docstring: raise-before-write is a contract, not something this
         # except can verify.
         return None
@@ -255,7 +267,12 @@ def read_blocking(stream: ReadableStream, n: int = -1) -> bytes:
     return data
 
 
-def read_arrived(stream: ReadableStream, n: int) -> bytes:
+def read_arrived(
+    stream: ReadableStream,
+    n: int,
+    *,
+    not_a_refusal: Callable[[BaseException], bool] | None = None,
+) -> bytes:
     """Between 1 and ``n`` bytes of what has arrived, or ``b""`` only at EOF.
 
     The opposite of :func:`read_exact`: one read, which waits only while nothing
@@ -268,6 +285,8 @@ def read_arrived(stream: ReadableStream, n: int) -> bytes:
     which returns ``None`` for the second case. ``None`` raises
     ``BlockingIOError``, as :func:`read_blocking` does. A buffered stream with no
     ``read1`` gets a plain ``read(n)``, which may wait for all ``n`` bytes.
+    ``not_a_refusal`` is as for :func:`try_readinto`: an ``UnsupportedOperation``
+    from ``read1`` that it accepts is raised, with no fallback read.
     """
     if n <= 0:
         raise ValueError("n must be positive")
@@ -275,7 +294,9 @@ def read_arrived(stream: ReadableStream, n: int) -> bytes:
     if isinstance(stream, io.BufferedIOBase):
         try:
             data = stream.read1(n)
-        except io.UnsupportedOperation:
+        except io.UnsupportedOperation as exc:
+            if not_a_refusal is not None and not_a_refusal(exc):
+                raise  # as in try_readinto
             data = read_blocking(stream, n)
         else:
             if not data:
