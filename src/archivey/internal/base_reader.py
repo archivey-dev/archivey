@@ -1246,10 +1246,16 @@ class BaseArchiveReader(ArchiveReader):
         # each reads ``_listed`` at its own position and pulls the next member when it
         # reaches the end. Re-entrant, so a callback that re-enters the walk on
         # the same thread reaches the ``_walk_pulling`` check instead of deadlocking.
-        # It is taken after the materialization election, never before it. A wait for
-        # it from inside a password provider that its holder is waiting for raises
-        # (``ProviderAwareRLock``).
-        self._walk_lock = ProviderAwareRLock(self._state)
+        # It is taken after the materialization election, never before it.
+        # ``_watch_provider_reentry`` swaps in a ``ProviderAwareRLock``; a reader
+        # that never calls it pays only a C ``RLock``.
+        self._walk_lock: AbstractContextManager[object] = threading.RLock()
+        self._level_refresh_fn: Callable[[], None] | None = (
+            self._refresh_member_levels
+            if type(self)._refresh_member_levels
+            is not BaseArchiveReader._refresh_member_levels
+            else None
+        )
         # Until a random-access walk ends, ``_walk_built`` keeps every member object it
         # produced and ``_walk_emits`` a log of what the backend emitted typing each
         # position (see ``_pull_replayable``): a walk started over after a failure
@@ -1712,6 +1718,7 @@ class BaseArchiveReader(ArchiveReader):
         claim makes a second close, such as the pass's wind-down, a no-op.
         """
         previous: ArchiveStreamImpl | None = None
+        has_excluded = bool(self._config.formats.exclude)
         try:
             for member in members:
                 if close_previous and previous is not None:
@@ -1723,7 +1730,7 @@ class BaseArchiveReader(ArchiveReader):
                 # to open one: its decoder never starts.
                 stream = (
                     self._refused_member_stream(member)
-                    if pass_has_data(member)
+                    if has_excluded and pass_has_data(member)
                     else None
                 )
                 if stream is None:
@@ -1739,6 +1746,12 @@ class BaseArchiveReader(ArchiveReader):
                 previous._close_owned()
             if cleanup is not None:
                 cleanup()
+
+    def _watch_provider_reentry(self, check: Callable[[int | None], bool]) -> None:
+        """Refuse a wait from inside a password provider its holder runs: on the
+        reader state's waits and on the walk lock (``ProviderAwareRLock``)."""
+        self._state.provider_reentry = check
+        self._walk_lock = ProviderAwareRLock(self._state)
 
     def _iter_with_data(
         self, copies: FileCopyPass = DEFAULT_FILE_COPY_PASS
@@ -1876,6 +1889,8 @@ class BaseArchiveReader(ArchiveReader):
         with that member as its ``link_target_member``) is checked by the member
         whose data is decoded.
         """
+        if not self._config.formats.exclude:
+            return
         decoded = member
         if member.type is MemberType.FILE and member.link_target_member is not None:
             decoded = member.link_target_member
@@ -5277,7 +5292,7 @@ class BaseArchiveReader(ArchiveReader):
                     judged.clear()
                 self._hold_to_ratio(stream, _data_owner(opened[0]), counted_as=member)
                 stream._level_member = self._level_member(opened[0])
-                stream._level_refresh = self._refresh_member_levels
+                stream._level_refresh = self._level_refresh_fn
                 self._apply_recovery_level(stream)
                 # An eager open may have proved the password already.
                 stream._sync_member_level()
@@ -5962,7 +5977,7 @@ class BaseArchiveReader(ArchiveReader):
                         if scope is not None:
                             scope.owner = state
                         stream._level_member = m
-                        stream._level_refresh = self._refresh_member_levels
+                        stream._level_refresh = self._level_refresh_fn
                         if hold_to_ratio:
                             self._hold_to_ratio(stream, _data_owner(m), counted_as=m)
                     current = stream

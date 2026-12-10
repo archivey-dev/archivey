@@ -622,6 +622,8 @@ class FormatPolicy:
         off, as ``(method, entry)`` pairs in chain order and once each: ``entry`` is
         the :attr:`exclude` entry, ``method`` itself or a method it decodes with
         (``_DECODES_WITH``). Empty when the member may decode."""
+        if not self.exclude:
+            return ()
         hits: list[tuple[CompressionAlgorithm, CompressionAlgorithm]] = []
         for method in compression:
             listed = self._listed_method(method.algo)

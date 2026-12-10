@@ -130,6 +130,7 @@ from archivey.internal.backends.zip.detect import (
     validate_zip_local_header,
 )
 from archivey.internal.backends.zip.extras import (
+    _NO_OWNER,
     _NO_UNICODE_PATH,
     _ZIP_EXTRA_UNICODE_COMMENT,
     _ZIP_EXTRA_UNICODE_PATH,
@@ -2077,7 +2078,9 @@ class ZipReader(BaseArchiveReader):
 
         create_system = _CREATE_SYSTEM_BY_VALUE.get(host, CreateSystem.UNKNOWN)
         # Split once: the name, the times, the owner and the leftovers all read it.
-        fields = split_extra_fields(entry.extra)
+        # This guard and the _zip_created / _zip_owner guards below skip the call for
+        # the common empty case; each default matches the callee's own early return.
+        fields = split_extra_fields(entry.extra) if entry.extra else ()
         decoded_name = self._decode_member_name(entry, fields)
         name_source = decoded_name.text
         raw_name = decoded_name.raw_name
@@ -2123,7 +2126,11 @@ class ZipReader(BaseArchiveReader):
         modified, accessed, ntfs_ctime, ut_ctime, ts_issues, time_tags = (
             _zip_timestamps(entry, name, fields)
         )
-        created, ctime = _zip_created(create_system, ntfs_ctime, ut_ctime)
+        created, ctime = (
+            _zip_created(create_system, ntfs_ctime, ut_ctime)
+            if ntfs_ctime is not None or ut_ctime is not None
+            else (None, None)
+        )
         # 4. Digest and size.
         # Surface the central-directory CRC-32 as a stored digest (archive-data-model:
         # HashAlgorithm.CRC32 → 4 big-endian bytes), so a dedupe pass can key on it
@@ -2243,7 +2250,7 @@ class ZipReader(BaseArchiveReader):
             member.ctime = ctime
         if mode is not None:
             member.mode = mode
-        owner = _zip_owner(fields)
+        owner = _zip_owner(fields) if fields else _NO_OWNER
         if owner.ids is not None:
             member.uid, member.gid = owner.ids
         unicode_comment = _NO_UNICODE_PATH
@@ -2942,7 +2949,8 @@ class ZipReader(BaseArchiveReader):
             )
         # Header, data and data descriptor, up to the next local header or the
         # directory: one request on a remote source.
-        self._hint(loc.header_offset, self._data_bounds().end_for(loc))
+        end = self._data_bounds().end_for(loc)
+        self._hint(loc.header_offset, end)
         try:
             header = read_local_header(self._read_at, loc.header_offset)
         except TruncatedError as exc:
@@ -2955,7 +2963,7 @@ class ZipReader(BaseArchiveReader):
         # entry's local header almost always names another member, and the overlap
         # refusal must not report that the read goes ahead by the directory's name.
         length = max(0, loc.compressed_size)
-        if header.data_start + length > self._data_bounds().end_for(loc):
+        if header.data_start + length > end:
             raise CorruptionError(
                 f"Overlapped entries: {quoted(_stored_text(loc.name))} "
                 "(possible zip bomb)"

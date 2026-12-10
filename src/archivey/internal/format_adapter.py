@@ -334,7 +334,7 @@ class _PluginAdapter(BaseArchiveReader):
         # requests (``_resolve``). Only a handler that supports passwords gets it.
         self._passwords = passwords if plugin.supports_password else None
         if self._passwords is not None:
-            self._state.provider_reentry = self._passwords.in_provider_call_on
+            self._watch_provider_reentry(self._passwords.in_provider_call_on)
         # The password that won each request, by where the request came from (a
         # member, the handler's open, the k-th request of a walk) and its place in
         # a ``then`` chain, so a repeat of the request (a rewalk, a respawn) tries it
