@@ -3625,8 +3625,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                         min_redecode_bytes=decoded.prefix,
                     )
             elif self._decoded_in_place(decoded):
-                assert self._handle_lock is not None
-                stream = LockedStream(_DecodedWindow(decoded), self._handle_lock)
+                # No handle lock: see ``_SpanWindow`` below.
+                stream = _DecodedWindow(decoded)
             else:
                 raise ArchiveyUsageError(
                     f"the data of {quoted(member.name)} is no longer readable: the "
@@ -3642,9 +3642,10 @@ class SequentialReaderAdapter(_PluginAdapter):
                     f"the data of {quoted(member.name)} is no longer readable: the "
                     "pass has moved on"
                 )
+            # No handle lock over a streaming walk's window: a streaming reader never
+            # runs with the flag, and its pass refuses to move on beside a read of its
+            # current stream on another thread (``ArchiveStreamImpl._move_on``).
             stream = _SpanWindow(forward, record, self._archive_what)
-            assert self._handle_lock is not None
-            stream = LockedStream(stream, self._handle_lock)
         else:
             shared = record.layer.shared
             assert shared is not None

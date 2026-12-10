@@ -116,6 +116,9 @@ CloseHook = Callable[[], None]
 MemberOpener = Callable[[], "BinaryIO | MemberStreamParts"]
 
 _OPEN = LifecycleState.OPEN
+# Why a stream was closed (``_close_reason``): its pass moved on, or anything else.
+_MOVED_ON = "moved on"
+_CLOSED = "closed"
 # What ``_release`` returns when it has no failure to hand back.
 _NO_FAILURES: tuple[None, None] = (None, None)
 
@@ -448,6 +451,9 @@ class ArchiveStreamImpl(ArchiveStream):
     # The inner close: ``CLOSE_NOT_STARTED``, ``CLOSE_DEFERRED`` (its shared-handle
     # part is queued on the handle lock) or ``CLOSE_DONE``.
     _close_state = CLOSE_NOT_STARTED
+    # Why the stream was closed (``_MOVED_ON`` or ``_CLOSED``), written once, by the
+    # closer that runs the inner close.
+    _close_reason: str | None = None
     # The run-once obligations ``_finish()`` takes, each under the reader state's
     # lock: the pass's cleanup, the hand-off lease, the stream's own lease (the
     # reader's release of its live-stream entry; True from it: run teardown).
@@ -1920,8 +1926,14 @@ class ArchiveStreamImpl(ArchiveStream):
 
     def _refuse_call(self) -> NoReturn:
         """A call on a stream whose close has started, or whose reader is closed. A
-        pass's stream raises the reader's closed error naming the pass's call
-        (``_checkpoint``); any other the closed-file error."""
+        stream its pass moved on from raises ``ArchiveyUsageError``; a pass's stream
+        raises the reader's closed error naming the pass's call (``_checkpoint``);
+        any other the closed-file error."""
+        if self._close_reason is _MOVED_ON:
+            raise ArchiveyUsageError(
+                "This member stream is no longer readable: its stream_members() pass "
+                "has moved on to the next member."
+            )
         checkpoint = self._checkpoint
         if checkpoint is not None and not self._inner_closed():
             checkpoint()
@@ -1994,9 +2006,36 @@ class ArchiveStreamImpl(ArchiveStream):
             calls.take_hand_off_lease(self)
             if not lock.acquire(False):
                 return
-        self._close_held()
+        self._close_held(_CLOSED)
 
-    def _close_or_hand_off(self, then: Callable[[], None] | None = None) -> None:
+    def _move_on(self) -> None:
+        """A pass's close of its current stream as it moves on, before its walk moves
+        (Q2, design §3.2): under the claim, so no read can start between the check
+        and the close. A close of the stream already under way (its ``close()`` on
+        another thread, or a read that a closer will close after) is waited for. A
+        call on another thread refuses the move instead: the walk would read the
+        handle under that call. A read of the stream after this raises
+        ``ArchiveyUsageError`` (``_MOVED_ON``), unless a ``close()`` came first: the
+        first close's reason stands (C5)."""
+        lock = self._call_lock
+        if not lock.acquire(False):
+            if not self._close_pending:
+                # A closer sets the flag before it tries the claim: the holder is a
+                # call.
+                raise ArchiveyUsageError(
+                    "Cannot move this stream_members() pass on: another thread is in "
+                    "a call of the member stream it handed out. Finish that call "
+                    "first, or close the reader to stop it."
+                )
+            lock.acquire()
+        # A close asked for before this one took the claim came first.
+        reason = _CLOSED if self._close_pending else _MOVED_ON
+        self._close_pending = True
+        self._close_held(reason)
+
+    def _close_or_hand_off(
+        self, then: Callable[[], None] | None = None, reason: str = _CLOSED
+    ) -> None:
         """Close the stream now if no call holds its claim, else hand the close to
         that call's way out (``_release``), holding teardown back with a hand-off
         lease. ``then`` (a pass's cleanup) runs once, after the inner close and with
@@ -2015,12 +2054,12 @@ class ArchiveStreamImpl(ArchiveStream):
             if not lock.acquire(False):
                 # The holder's release comes after both stores: it closes.
                 return
-        self._close_held()
+        self._close_held(reason)
 
-    def _close_held(self) -> None:
+    def _close_held(self, reason: str) -> None:
         """The inner close by a closer that holds the claim, then its release."""
         try:
-            self._close_locked()
+            self._close_locked(reason)
         except Exception as e:  # noqa: BLE001 - raised with what the release raises
             self._raise_close_failures(e, *self._release(closer=True))
         except BaseException:
@@ -2064,12 +2103,13 @@ class ArchiveStreamImpl(ArchiveStream):
             # This frame is in the raise's traceback: no local may keep the error.
             del failures, failed, inner, cleanup, _teardown
 
-    def _close_locked(self) -> None:
+    def _close_locked(self, reason: str) -> None:
         """Run the inner close, once, holding the claim. Ends ``CLOSE_DONE``, also
         when the inner close raises, or ``CLOSE_DEFERRED`` when its shared-handle part
         is queued on the handle lock (``LockedStream``)."""
         if self._close_state is not CLOSE_NOT_STARTED:
             return
+        self._close_reason = reason
         # Done before it runs: nobody else reads it while this closer holds the
         # claim, and a layer that queues its part on the handle lock sets it back to
         # ``CLOSE_DEFERRED``. A raising inner close stays done, as ``_close`` marks
@@ -2128,7 +2168,7 @@ class ArchiveStreamImpl(ArchiveStream):
             if not lock.acquire(False):
                 return _NO_FAILURES
             try:
-                self._close_locked()
+                self._close_locked(_CLOSED)
             except Exception as exc:  # noqa: BLE001 - belongs to no caller of this call
                 calls = self._calls
                 assert calls is not None

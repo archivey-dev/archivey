@@ -161,7 +161,6 @@ from archivey.internal.streams.resume import (
 )
 from archivey.internal.streams.streamtools import (
     HandleLock,
-    LockedStream,
     ReadOnlyIOStream,
     SharedView,
     SparseStream,
@@ -984,9 +983,10 @@ class TarReader(BaseArchiveReader):
         # (:meth:`_extra_pax_headers`).
         self._shared_pax: tuple[Mapping[bytes, PaxValue], _ReadOnlyDict] | None = None
         # Shared-handle lock: CONCURRENT readers serialize every read of the shared
-        # byte stream; streaming readers also take a lock (exclusive / normally
-        # uncontended) so the same critical-section shape covers the walk, member
-        # reads, the end check and close.
+        # byte stream. A streaming reader takes it (uncontended) around the walk's
+        # reads, the end check and close; its member reads do not, and stay off the
+        # handle while the walk moves because the pass refuses to move on beside a
+        # read of its stream (``ArchiveStreamImpl._move_on``).
         self._handle_lock = (
             HandleLock(self._state.closing)
             if MemberStreams.CONCURRENT in member_streams or streaming
@@ -2750,8 +2750,11 @@ class TarReader(BaseArchiveReader):
                 observed_bytes=end.observed_bytes,
             )
             return
-        stream = walker.stream_after_end()
         with self._translated_errors(), self._walk_guard():
+            # The seek inside the guard too, as every move of the handle in a
+            # streaming reader is (task 2.5). No member read runs here: the pass
+            # closed its last stream (``_move_on``) before this end check.
+            stream = walker.stream_after_end()
             chunk = stream.read(BLOCKSIZE)
         if len(chunk) == BLOCKSIZE and chunk == bytes(BLOCKSIZE):
             self._verify_nothing_but_zeros_to_eof(stream)
@@ -3687,9 +3690,10 @@ class TarReader(BaseArchiveReader):
                 draw_hole=self._hole_drawer(),
                 raise_now=from_callers_source,
             )
-        if self._streaming:
-            assert self._handle_lock is not None
-            stream = LockedStream(stream, self._handle_lock)
+        # A streaming reader has no LockedStream over its member data: it never
+        # runs with the flag, and its pass refuses to move on beside a read of its
+        # current stream on another thread (``ArchiveStreamImpl._move_on``), so
+        # nothing else reads the handle during a member read.
         return stream
 
     def _member_draws(self, member: ArchiveMember) -> bool:

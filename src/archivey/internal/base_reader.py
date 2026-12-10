@@ -5932,14 +5932,6 @@ class BaseArchiveReader(ArchiveReader):
             source_closer = _closer_of(source)
             self._state.set_pass_closer(token, wind_down)
             for m, stream in source:
-                if current is not None:
-                    # The pass's own close of the stream it handed out. A read of
-                    # that stream on another thread gets the close handed to its way
-                    # out (``_close_owned``). No callback check: a callback cannot
-                    # get here from inside a read of this stream, as ``resume()``
-                    # refuses it.
-                    current._close_owned()
-                    current = None
                 if not pinned:
                     # The pass's startup (an upfront drain, the random-access list
                     # build) has run by its first member.
@@ -5987,15 +5979,20 @@ class BaseArchiveReader(ArchiveReader):
                         raise
                     # close() may have closed the reader while the pass was suspended.
                     self._state.resume(token, "stream_members()")
+                    if current is not None:
+                        # Before the walk moves (stepping ``source`` reads the next
+                        # header, or drains this member's data): the pass closes
+                        # the stream it handed out, or refuses to move on while
+                        # another thread is in a call of it. No callback check:
+                        # ``resume()`` refused a callback inside a read of it.
+                        current._move_on()
+                        current = None
                 elif stream is not None:
                     stream.close()
             # Only a pass that reached the end has offered every member. A caller
             # that stops early never gets here (the generator is closed at a yield).
-            # Close the last stream first, so a diagnostic its close emits comes
-            # before the unmatched ones.
-            if current is not None:
-                current._close_owned()
-                current = None
+            # The last stream closed as the pass moved past it, so a diagnostic its
+            # close emits comes before the unmatched ones.
             if report is not None:
                 report.report_unmatched(self._diagnostics_collector, self._archive_name)
         finally:

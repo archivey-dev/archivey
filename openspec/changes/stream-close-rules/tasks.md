@@ -77,13 +77,13 @@
 - [x] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
   fresh member of each format; a callback inside the verify that reads the stream
   gets `ArchiveyUsageError`
-- [ ] 2.4d Close reason (C5): read after a successful `next()` raises
+- [x] 2.4d Close reason (C5): read after a successful `next()` raises
   `ArchiveyUsageError` in TAR, ZIP, plugin and random-access passes; read after an
   explicit `close()` (before `next()`) raises the closed error; a reader close after
   `next()` keeps `ArchiveyUsageError`; and the move-on under
   `concurrent_operations` with a sibling's read holding the handle (the move-on
   waits for that one operation) still gives `ArchiveyUsageError`
-- [ ] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
+- [x] 2.5 `stream_after_end()`'s seek outside the lock (design.md §3.5)
 - [x] 2.6 One error type for a read after the pass moved on (`ValueError` in TAR
   and ZIP, `ArchiveyUsageError` in the plugin adapter; design.md §3.5a). RULED
   2026-12-09: `ArchiveyUsageError` everywhere
@@ -130,14 +130,15 @@
 
 ## 4. PR 2: the streaming path
 
-- [ ] 4.1 `LockedStream` dropped on the streaming TAR reader and the plugin
+- [x] 4.1 `LockedStream` dropped on the streaming TAR reader and the plugin
   adapter's streaming walk without `concurrent_operations`, per Q2; the move-on
   refusal tested in TAR, ZIP, plugin and random-access passes, with the read on the
   other thread blocked before the walk steps, so the test fails if the acquire comes
   after the walk moves (design.md §3.2, §3.5a)
-- [ ] 4.1a A read after the pass moved on raises `ArchiveyUsageError` in TAR and ZIP
+- [x] 4.1a A read after the pass moved on raises `ArchiveyUsageError` in TAR and ZIP
   (was `ValueError`), as in the plugin adapter (task 2.6); CHANGELOG Breaking line
 - [ ] 4.2 `_stop_if_closed` folded into the call exit; scope push inlined into `read()`
+  (measured under 0.3% of a pass: left out under the readability rule)
 - [ ] 4.3 Measure; the gate of design.md §6 passes on TAR and ZIP
 
 ## 5. Close
