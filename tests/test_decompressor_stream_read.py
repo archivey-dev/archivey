@@ -35,6 +35,9 @@ from archivey.internal.streams.decompressor_stream import (
 )
 from tests.conftest import assert_raised_again
 
+# Real ``bz2``'s damaged-data error: CPython and PyPy 8 capitalise it, PyPy 7.3 does not.
+BZ2_DATA_ERROR = "(?i)invalid data stream"
+
 _DATA = bytes(range(256)) * 97  # 24_832 bytes, not a multiple of any read size below
 
 
@@ -232,13 +235,13 @@ def test_a_decoder_error_is_raised_again_after_a_seek_to_the_same_place() -> Non
     stream = Bzip2Codec().open_framed(
         io.BytesIO(b"not bzip2"), CodecParams(), StreamConfig(seekable=True)
     )
-    with pytest.raises(OSError, match="Invalid data stream"):
+    with pytest.raises(OSError, match=BZ2_DATA_ERROR):
         stream.read(10)
     for _ in range(2):
         assert stream.seek(0) == 0
-        with pytest.raises(OSError, match="Invalid data stream"):
+        with pytest.raises(OSError, match=BZ2_DATA_ERROR):
             stream.read(10)
-    with pytest.raises(OSError, match="Invalid data stream"):
+    with pytest.raises(OSError, match=BZ2_DATA_ERROR):
         stream.read(10)  # and without a seek, the verdict stays
 
 
