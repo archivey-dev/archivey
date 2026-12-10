@@ -494,10 +494,15 @@ class ArchiveStreamImpl(ArchiveStream):
     # A size the inner reported to ``size``, kept for when it can no longer be asked.
     _inner_known_size: int | None = None
     # Allocated lazily on bare streams (``_calls is None``): reader streams already
-    # serialize lazy open and close under ``_call_lock``.
+    # serialize lazy open and close under ``_call_lock``. Unsynchronized on purpose:
+    # a bare stream that opens lazily is never shared across threads before its first
+    # open, and an eager bare stream allocates the lock in ``__init__`` on the
+    # constructing thread before anyone else holds it. ``_close`` relies on this same
+    # invariant when ``_open_lock_obj`` is still ``None``.
     _open_lock_obj: threading.Lock | None = None
     # True once ``_sync_member_level`` ran after an uninterrupted read to EOF with no
-    # pending frames or password doubt, so ``_close`` can skip a redundant sync.
+    # password doubt, so ``_close`` can skip a redundant sync when ``_level_refresh``
+    # is ``None``.
     _level_synced_final = False
 
     @property
@@ -787,38 +792,18 @@ class ArchiveStreamImpl(ArchiveStream):
             self._fail_open(e)
         except BaseException as e:
             if self._calls is not None:
-                if is_interrupt(e):
-                    self._open_interrupted_by = type(e)
-                else:
-                    self._open_error = KeptError.of(e)
+                self._keep_open_failure(e)
             else:
                 with self._open_lock:
-                    if is_interrupt(e):
-                        # KeyboardInterrupt, SystemExit and the like propagate as they
-                        # are (DR-15a).
-                        self._open_interrupted_by = type(e)
-                    else:
-                        # A caller's stop: kept, so a retry raises it again.
-                        self._open_error = KeptError.of(e)
+                    self._keep_open_failure(e)
             raise
-        inner: BinaryIO | None = None
         if self._calls is not None:
-            if not (self._closing or self._inner_closed()):
-                wrap = self._inner_wrap
-                inner = self._inner = opened if wrap is None else wrap(opened)
-                ratio = self._ratio
-                if ratio is not None:
-                    ratio.attach(inner)
+            inner = self._publish_inner(opened)
         else:
             with self._open_lock:
                 # ``_close`` sets ``_closing`` and reads ``_inner`` under this lock, so
                 # either it sees this publish and closes the inner, or this sees it.
-                if not (self._closing or self._inner_closed()):
-                    wrap = self._inner_wrap
-                    inner = self._inner = opened if wrap is None else wrap(opened)
-                    ratio = self._ratio
-                    if ratio is not None:
-                        ratio.attach(inner)
+                inner = self._publish_inner(opened)
         if inner is None:
             # Closed while ``open_fn`` ran: close what it opened outside the lock,
             # which may take a backend lock or emit a diagnostic (claim, call,
@@ -831,6 +816,24 @@ class ArchiveStreamImpl(ArchiveStream):
         # An open can prove the password (a reliable check value): tell the member.
         # Outside ``_open_lock``: the level lock is a leaf.
         self._sync_member_level()
+        return inner
+
+    def _keep_open_failure(self, e: BaseException) -> None:
+        if is_interrupt(e):
+            # KeyboardInterrupt, SystemExit and the like propagate as they are (DR-15a).
+            self._open_interrupted_by = type(e)
+        else:
+            # A caller's stop or translated open error: kept, so a retry raises it again.
+            self._open_error = KeptError.of(e)
+
+    def _publish_inner(self, opened: BinaryIO) -> BinaryIO | None:
+        if self._closing or self._inner_closed():
+            return None
+        wrap = self._inner_wrap
+        inner = self._inner = opened if wrap is None else wrap(opened)
+        ratio = self._ratio
+        if ratio is not None:
+            ratio.attach(inner)
         return inner
 
     def _claim_open_fn(self) -> MemberOpener:
@@ -952,10 +955,10 @@ class ArchiveStreamImpl(ArchiveStream):
             self._fail(e)
         except Exception as raised:
             if self._calls is not None:
-                self._open_error = KeptError.of(raised)
+                self._keep_open_failure(raised)
             else:
                 with self._open_lock:
-                    self._open_error = KeptError.of(raised)
+                    self._keep_open_failure(raised)
             raise
         finally:
             del e  # this frame is in the raise's traceback (raise_translated)
@@ -1220,7 +1223,8 @@ class ArchiveStreamImpl(ArchiveStream):
         if verdict is not None and not self._verdict_rewound:
             self._raise_verdict()
         verifier = self._verifier
-        # ``_data(inner)``, inlined: this is the hot path of every member read.
+        # ``_data(inner)``, inlined: ``Any`` stands in for ``cast("BinaryIO", ratio)``
+        # on the hot path so no runtime ``typing.cast`` call runs per read.
         ratio = self._ratio
         data_inner: Any = inner if ratio is None else ratio
         try:
@@ -1651,11 +1655,10 @@ class ArchiveStreamImpl(ArchiveStream):
         raise_member_level(
             member, _level_of(proofs), _ceiling_of(proofs), without_frames=without
         )
-        if (
-            self._ended_from_start
-            and not self._frames_pending
-            and not proofs.key_in_doubt
-        ):
+        # ``_ended_from_start`` already implies ``not self._frames_pending`` above, so
+        # only a password key still in doubt can allow a later close-time sync to raise
+        # this stream's own contribution any further.
+        if self._ended_from_start and not proofs.key_in_doubt:
             self._level_synced_final = True
 
     def _sync_frame_unchecked(self) -> None:
@@ -1830,8 +1833,8 @@ class ArchiveStreamImpl(ArchiveStream):
 
     def _data(self, inner: BinaryIO) -> BinaryIO:
         """What reads and seeks of ``inner`` go through: the ratio check, if held."""
-        ratio: Any = self._ratio
-        return inner if ratio is None else ratio
+        ratio = self._ratio
+        return inner if ratio is None else cast("BinaryIO", ratio)
 
     def _make_forward_only(self) -> None:
         """Refuse ``seek()`` on this handle from now on, whatever it was built with.
@@ -2365,7 +2368,8 @@ class ArchiveStreamImpl(ArchiveStream):
         # First: a read failing on another thread because this close is taking the
         # inner down raises the closed-file error (``_fail_unless_closed``). Reader
         # streams already hold ``_call_lock`` across both open and close; bare streams
-        # synchronize with ``_open_lock`` when one was allocated.
+        # synchronize with ``_open_lock`` when one was allocated (see the invariant on
+        # ``_open_lock_obj``).
         if self._calls is not None:
             self._closing = True
             inner = self._inner

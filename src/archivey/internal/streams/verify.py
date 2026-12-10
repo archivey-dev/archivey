@@ -158,7 +158,13 @@ class _Crc32Hasher:
         return (self._value & 0xFFFFFFFF).to_bytes(self.digest_size, "big")
 
 
-def _hasher_factory_for_key(name: str) -> Callable[[], _IncrementalHasher] | None:
+def hasher_factory(
+    algorithm: HashAlgorithm | str,
+) -> Callable[[], _IncrementalHasher] | None:
+    """Return a zero-arg factory for an incremental hasher, or ``None`` if unavailable."""
+    if type(algorithm) is str and algorithm == "crc32":
+        return _Crc32Hasher
+    name = _algo_key(algorithm)
     if name == "crc32":
         return _Crc32Hasher
     if name == "blake2sp":
@@ -169,13 +175,6 @@ def _hasher_factory_for_key(name: str) -> Callable[[], _IncrementalHasher] | Non
         # refuses MD5 (a .deb's md5sums) and SHA-1 unless the call says so.
         return lambda: hashlib.new(name, usedforsecurity=False)
     return None
-
-
-def hasher_factory(
-    algorithm: HashAlgorithm | str,
-) -> Callable[[], _IncrementalHasher] | None:
-    """Return a zero-arg factory for an incremental hasher, or ``None`` if unavailable."""
-    return _hasher_factory_for_key(_algo_key(algorithm))
 
 
 def _probe_past_declared(inner: BinaryIO) -> bytes | None:
@@ -302,7 +301,7 @@ class MemberVerifier:
         self._hasher_factories: dict[str, Callable[[], _IncrementalHasher]] = {}
         for algorithm, value in expected.items():
             key = _algo_key(algorithm)
-            factory = _hasher_factory_for_key(key)
+            factory = hasher_factory(key)
             if factory is None:
                 message = (
                     f"Cannot verify digest {key!r} (unknown algorithm or backend "
