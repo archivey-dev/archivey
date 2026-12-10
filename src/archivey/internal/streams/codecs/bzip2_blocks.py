@@ -502,16 +502,18 @@ class Bzip2BlockDecompressor:
         """
         try:
             return self._feed_to(bit)
-        except OSError:
+        except OSError as exc:
             # ``bz2``'s error for data it refuses, in this process or in a child.
+            # Raised by name: on PyPy a bare ``raise`` after ``_recover_block``, which
+            # catches errors of its own, finds no active exception.
             out = self._recover_block()
             if out is None:
-                raise
+                raise exc  # noqa: TRY201 (PyPy, see above)
             self._end_block(out)
             # The unit that failed is the damaged marker after the block, which starts
             # after ``_recovered_end`` (``_recover_block``, ``unit_start``).
             self._unit_bit = self._recovered_end
-            raise
+            raise exc  # noqa: TRY201 (PyPy, see above)
 
     def _end_block(self, out: bytearray) -> None:
         """Release the block that gave ``out`` with no marker after it: its bytes

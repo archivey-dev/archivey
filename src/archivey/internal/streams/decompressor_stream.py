@@ -308,22 +308,22 @@ def _is_data_verdict(exc: Exception) -> bool:
     return not isinstance(exc, ReadError) or isinstance(exc, CorruptionError)
 
 
-# The arguments of the error CPython's ``bz2`` raises on damaged data.
-_BZ2_DATA_ERROR = ("Invalid data stream",)
+# The arguments of the error ``bz2`` raises on damaged data: CPython's, then PyPy's.
+_BZ2_DATA_ERRORS = (("Invalid data stream",), ("invalid data stream",))
 
 
 def _may_recover(exc: Exception) -> bool:
     """Whether a decoder error is one to decode again up to (``_redecode_to_error``).
 
     A verdict on the data (:func:`_is_data_verdict`), and ``bz2``'s, a plain ``OSError``
-    whose only argument is "Invalid data stream". Any other ``OSError`` raised inside a
-    decode is the source's: reading the source again for it could fail the same way,
-    or cost a second read of a remote file for nothing.
+    whose only argument is "Invalid data stream" (PyPy: "invalid data stream"). Any
+    other ``OSError`` raised inside a decode is the source's: reading the source again
+    for it could fail the same way, or cost a second read of a remote file for nothing.
     """
     if (
         type(exc) is OSError
         and exc.errno is None
-        and exc.args == _BZ2_DATA_ERROR
+        and exc.args in _BZ2_DATA_ERRORS
         and not from_callers_source(exc)
     ):
         return True
