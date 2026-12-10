@@ -20,7 +20,7 @@ from __future__ import annotations
 import io
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError
@@ -47,8 +47,9 @@ class VerificationProofs:
     check every byte. All but ``key_in_doubt`` hold for the member's own bytes only.
 
     Every field is joined with OR in two places: :meth:`combine` and, for speed,
-    ``ArchiveStreamImpl._proofs_over``. A new field goes in both; test_proofs_over
-    fails otherwise.
+    ``ArchiveStreamImpl._proofs_over``, which both build the result with
+    :func:`proofs_of`. A new field goes in all three; test_proofs_over fails
+    otherwise.
     """
 
     key_in_doubt: bool = False
@@ -61,28 +62,69 @@ class VerificationProofs:
 
     def combine(self, below: VerificationProofs) -> VerificationProofs:
         """This layer's proofs together with the ones of the layer below it."""
-        return VerificationProofs(
-            key_in_doubt=self.key_in_doubt or below.key_in_doubt,
-            ended=self.ended or below.ended,
-            content=self.content or below.content,
-            content_possible=self.content_possible or below.content_possible,
-            per_frame=self.per_frame or below.per_frame,
-            frames_checked=self.frames_checked or below.frames_checked,
-            frame_unchecked=self.frame_unchecked or below.frame_unchecked,
+        if below is NO_PROOFS:
+            return self
+        if self is NO_PROOFS:
+            return below
+        return proofs_of(
+            self.key_in_doubt or below.key_in_doubt,
+            self.ended or below.ended,
+            self.content or below.content,
+            self.content_possible or below.content_possible,
+            self.per_frame or below.per_frame,
+            self.frames_checked or below.frames_checked,
+            self.frame_unchecked or below.frame_unchecked,
         )
 
     def doubt_only(self) -> VerificationProofs:
         """Only the doubt about the key, for a layer that changes byte positions."""
-        return VerificationProofs(key_in_doubt=self.key_in_doubt)
+        return KEY_IN_DOUBT if self.key_in_doubt else NO_PROOFS
 
 
-NO_PROOFS = VerificationProofs()
+# Every record there can be, indexed by its fields in declaration order. The records
+# are frozen, so one per state is shared: a member's level checks ask every layer
+# several times per member, and building a record each time was most of their cost.
+_WIDTH = len(fields(VerificationProofs))
+_INTERNED: dict[tuple[bool, ...], VerificationProofs] = {
+    key: VerificationProofs(*key)
+    for key in (
+        tuple(bool(bits >> (_WIDTH - 1 - i) & 1) for i in range(_WIDTH))
+        for bits in range(1 << _WIDTH)
+    )
+}
+
+
+def proofs_of(
+    key_in_doubt: bool,
+    ended: bool,
+    content: bool,
+    content_possible: bool,
+    per_frame: bool,
+    frames_checked: bool,
+    frame_unchecked: bool,
+) -> VerificationProofs:
+    """The shared record with these fields (each a ``bool``), in declaration order."""
+    return _INTERNED[
+        (
+            key_in_doubt,
+            ended,
+            content,
+            content_possible,
+            per_frame,
+            frames_checked,
+            frame_unchecked,
+        )
+    ]
+
+
+NO_PROOFS = proofs_of(False, False, False, False, False, False, False)
+KEY_IN_DOUBT = proofs_of(True, False, False, False, False, False, False)
 
 # A wrapper chain is a handful of layers; the bound only stops a cycle.
 MAX_WRAPPER_DEPTH = 64
 
 
-def ask_verification_proofs(stream: object, *, _depth: int = 0) -> VerificationProofs:
+def ask_verification_proofs(stream: object) -> VerificationProofs:
     """Ask ``stream`` what it and the layers below it have proved.
 
     A layer with a ``_verification_proofs()`` method answers for itself and the layers
@@ -90,22 +132,31 @@ def ask_verification_proofs(stream: object, *, _depth: int = 0) -> VerificationP
     answer comes from its ``_inner``: whole when the layer sets
     ``forwards_verification``, else only the doubt about a key.
     """
-    if stream is None or _depth > MAX_WRAPPER_DEPTH:
-        return NO_PROOFS
-    ask = getattr(stream, "_verification_proofs", None)
-    if ask is not None:
-        answer = ask()
-        return answer if isinstance(answer, VerificationProofs) else NO_PROOFS
-    if isinstance(stream, io.BufferedReader):
-        # A read buffer changes no byte (a decoder's input buffer over a decrypt stage).
-        return ask_verification_proofs(stream.raw, _depth=_depth + 1)
-    inner = getattr(stream, "_inner", None)
-    if inner is None:
-        return NO_PROOFS
-    below = ask_verification_proofs(inner, _depth=_depth + 1)
-    if getattr(stream, "forwards_verification", False) is True:
-        return below
-    return below.doubt_only()
+    # A loop, not a recursion: a sync asks once per open, end of data and close.
+    # ``doubt_only`` is idempotent, so one non-forwarding layer anywhere above the
+    # answer has the same effect as several.
+    doubt_only = False
+    depth = 0
+    while stream is not None and depth <= MAX_WRAPPER_DEPTH:
+        ask = getattr(stream, "_verification_proofs", None)
+        if ask is not None:
+            answer = ask()
+            if not isinstance(answer, VerificationProofs):
+                return NO_PROOFS
+            return answer.doubt_only() if doubt_only else answer
+        if isinstance(stream, io.BufferedReader):
+            # A read buffer changes no byte (a decoder's input buffer over a decrypt
+            # stage).
+            stream = stream.raw
+        else:
+            inner = getattr(stream, "_inner", None)
+            if inner is None:
+                return NO_PROOFS
+            if getattr(stream, "forwards_verification", False) is not True:
+                doubt_only = True
+            stream = inner
+        depth += 1
+    return NO_PROOFS
 
 
 def find_frame_watch(stream: object, *, _depth: int = 0) -> Callable[[], bool] | None:

@@ -6,6 +6,7 @@ import io
 import threading
 import zipfile
 from collections.abc import Generator, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -146,3 +147,70 @@ def test_a_selector_closing_its_own_pass_raises_usage_error() -> None:
         assert [m.name for m, _ in members] == ["a.txt", "b.txt"]
     assert len(errors) == 2
     assert "selector is closing its own pass" in str(errors[0])
+
+
+def test_a_pass_closes_the_streams_it_hands_out_as_their_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass closes each stream it moves past as its owner (``_close_owned``):
+    no callback check, as ``resume()`` already refuses a callback that moves the
+    pass on."""
+    from archivey.internal.reader_state import ReaderState
+
+    checked: list[object] = []
+    refuse = ReaderState.refuse_callback_close
+
+    def spy(self: ReaderState) -> None:
+        checked.append(self)
+        refuse(self)
+
+    monkeypatch.setattr(ReaderState, "refuse_callback_close", spy)
+    with open_archive(_zip(), streaming=True) as reader:
+        streams = []
+        for _member, stream in reader.stream_members():
+            assert stream is not None
+            stream.read()
+            streams.append(stream)
+        assert all(s.closed for s in streams)
+    assert checked == []
+
+
+def test_a_pass_refuses_to_move_on_from_inside_a_read_of_its_stream(
+    tmp_path: Path,
+) -> None:
+    """A callback inside a read of the pass's current stream that advances the pass
+    is refused with ``ArchiveyUsageError`` before the walk moves on: moving on
+    closes that stream, whose read is still running under the callback."""
+    import tarfile
+
+    path = tmp_path / "three.tar"
+    data = bytes(range(256)) * 1024  # 256 KiB: several source reads per member
+    with tarfile.open(path, "w") as tf:
+        for name in "abc":
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    state: dict[str, object] = {}
+    refused: list[BaseException] = []
+
+    def on_read(_progress: object) -> None:
+        members = state.pop("members", None)
+        if members is None:
+            return
+        try:
+            next(members)  # type: ignore[call-overload]
+        except ArchiveyUsageError as exc:
+            refused.append(exc)
+
+    with open_archive(path, on_source_read=on_read, source_read_step=0) as reader:
+        members = reader.stream_members()
+        member, stream = next(members)
+        assert member.name == "a" and stream is not None
+        state["members"] = members
+        with pytest.raises(ValueError, match="closed file"):
+            while stream.read(16384):
+                pass
+    # The refusal ended the pass, whose wind-down closed the stream under the read.
+    assert list(members) == []
+    assert len(refused) == 1
+    assert "callback" in str(refused[0])

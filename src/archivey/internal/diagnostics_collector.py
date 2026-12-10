@@ -125,10 +125,15 @@ class DiagnosticScope:
     (a scoped stream call inside another).
     """
 
-    __slots__ = ("_collector", "_counts", "_total")
+    __slots__ = ("_collector", "_counts", "_total", "owner")
 
     def __init__(self, collector: DiagnosticCollector) -> None:
         self._collector = collector
+        # The reader state whose member stream this scope is, set when the reader
+        # takes the stream on; ``None`` for every other scope (``extract_all()``'s
+        # report scope included). Finding one on a thread's stack means the thread is
+        # inside a call of that stream (``ReaderState.in_member_stream_call``).
+        self.owner: object | None = None
         self._total = 0
         # A plain dict, not a Counter: every member stream builds a scope, and a
         # Counter costs over ten times as much to build.
@@ -404,6 +409,11 @@ class DiagnosticCollector:
             stack: list[DiagnosticScope] = []
             self._local.stack = stack
             return stack
+
+    def scope_local(self) -> threading.local:
+        """The thread-local that holds each thread's scope stack (``stack``), for a
+        reader that looks for its own scopes there without holding the collector."""
+        return self._local
 
     def new_scope(self) -> DiagnosticScope:
         return DiagnosticScope(self)

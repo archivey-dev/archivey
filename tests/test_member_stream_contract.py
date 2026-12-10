@@ -22,6 +22,7 @@ import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -29,7 +30,7 @@ from archivey import ArchiveStream, ArchiveyConfig, ArchiveyUsageError, open_arc
 from archivey.config import AcceleratorMode
 from archivey.core import list_known_formats
 from archivey.cost import StreamCapability
-from archivey.exceptions import StreamNotSeekableError, TruncatedError
+from archivey.exceptions import CorruptionError, StreamNotSeekableError, TruncatedError
 from archivey.types import (
     ArchiveFormat,
     CompressionAlgorithm,
@@ -240,6 +241,167 @@ def test_content_verdict_keeps_raising_after_a_seek_back(compression: int) -> No
             depths.append(len(traceback.extract_tb(retry.value.__traceback__)))
         assert len(set(depths)) == 1
         stream.close()
+
+
+@pytest.mark.parametrize(
+    "compression",
+    [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+    ids=["stored", "deflated"],
+)
+@pytest.mark.parametrize("chunk", [-1, 1000], ids=["read-all", "chunked"])
+def test_tell_after_a_withheld_read_counts_only_delivered_bytes(
+    compression: int, chunk: int
+) -> None:
+    """After a read that raises a content verdict and withholds its bytes, ``tell()``
+    is the count of bytes the caller received, on every stream: the rule the
+    accelerated decoder already follows. It used to be the declared size, past bytes
+    the caller never got. ``seek(0, SEEK_CUR)`` agrees with it, and a seek moves on
+    from the new position as usual."""
+    payload = os.urandom(3000)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression) as zf:
+        zf.writestr("a.bin", payload)
+    blob = bytearray(buf.getvalue())
+    for sig, off in ((b"PK\x01\x02", 16), (b"PK\x03\x04", 14)):
+        at = blob.index(sig) + off
+        blob[at] ^= 0x01
+    with open_archive(io.BytesIO(bytes(blob)), seekable_members=True) as ar:
+        stream = ar.open("a.bin")
+        got = 0
+        with raises_corruption_not_truncation():
+            while data := stream.read(chunk):
+                got += len(data)
+                if chunk < 0:
+                    break
+        assert got < len(payload)
+        assert stream.tell() == got
+        with raises_corruption_not_truncation():
+            stream.read(10)
+        assert stream.tell() == got
+        assert stream.seek(0, io.SEEK_CUR) == got
+        assert stream.seek(5) == 5
+        assert stream.tell() == 5
+        assert stream.read(10) == payload[5:15]
+        assert stream.tell() == 15
+        with raises_corruption_not_truncation():
+            stream.read()
+        assert stream.tell() == 15
+        stream.close()
+
+
+@pytest.mark.parametrize(
+    "compression",
+    [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+    ids=["stored", "deflated"],
+)
+def test_tell_counts_the_bytes_a_keeping_read_returned(compression: int) -> None:
+    """At ``recover_partial_data="all"``, ``read()`` over a bad CRC returns every byte
+    and the next read raises. ``tell()`` counts the returned bytes after both calls,
+    and ``seek(0, SEEK_CUR)`` agrees (review K1 on the tell() fix: it reported 0)."""
+    payload = os.urandom(3000)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression) as zf:
+        zf.writestr("a.bin", payload)
+    blob = bytearray(buf.getvalue())
+    for sig, off in ((b"PK\x01\x02", 16), (b"PK\x03\x04", 14)):
+        at = blob.index(sig) + off
+        blob[at] ^= 0x01
+    config = ArchiveyConfig(recover_partial_data="all")
+    with open_archive(
+        io.BytesIO(bytes(blob)), seekable_members=True, config=config
+    ) as ar:
+        stream = ar.open("a.bin")
+        data = stream.read()
+        assert data == payload
+        assert stream.tell() == len(data)
+        with raises_corruption_not_truncation():
+            stream.read(10)
+        assert stream.tell() == len(data)
+        assert stream.seek(0, io.SEEK_CUR) == len(data)
+        assert stream.seek(-10, io.SEEK_CUR) == len(data) - 10
+        assert stream.read(10) == payload[-10:]
+        stream.close()
+
+
+def test_a_seek_to_the_reported_position_after_a_verdict_is_no_rewind() -> None:
+    """After a chunked read raises the CRC verdict and withholds its chunk, the inner
+    sits past the position ``tell()`` reports. ``seek(0, SEEK_CUR)`` there is a seek
+    to where the caller stands: no ``STREAM_REWIND_REDECOMPRESSES`` report, which
+    describes the caller's access pattern (proof pass P1 on the tell() fix). A real
+    backward seek from there is still reported, from the caller's position."""
+    from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
+    from archivey.exceptions import DiagnosticRaisedError
+
+    payload = os.urandom(1 << 16) * 48  # 3 MiB, over the rewind report's threshold
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.bin", payload)
+    blob = bytearray(buf.getvalue())
+    for sig, off in ((b"PK\x01\x02", 16), (b"PK\x03\x04", 14)):
+        at = blob.index(sig) + off
+        blob[at] ^= 0x01
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(
+            raise_on={DiagnosticCode.STREAM_REWIND_REDECOMPRESSES}
+        )
+    )
+    with open_archive(
+        io.BytesIO(bytes(blob)), seekable_members=True, config=config
+    ) as ar:
+        stream = ar.open("a.bin")
+        got = 0
+        with raises_corruption_not_truncation():
+            while data := stream.read(1 << 20):
+                got += len(data)
+        assert stream.tell() == got
+        assert stream.seek(0, io.SEEK_CUR) == got
+        assert stream.seek(got) == got
+        with pytest.raises(DiagnosticRaisedError) as info:
+            stream.seek(0)
+        assert info.value.diagnostic.context.from_offset == got
+        stream.close()
+
+
+def test_tell_after_a_verdict_follows_a_seek_that_moved_and_raised() -> None:
+    """A seek that moves the inner and then raises a source error (not a verdict)
+    leaves the caller where the inner stopped. A later verdict keeps ``tell()`` there
+    plus the bytes read since, not where the last successful seek put it (cold review
+    A1 on the tell() fix: it jumped back to 110)."""
+    from archivey import open_stream
+
+    payload = os.urandom(1 << 21)
+    blob = bytearray(gzip.compress(payload, compresslevel=1))
+    blob[-8] ^= 0x01  # the CRC-32 in the gzip trailer
+
+    class Flaky(io.BytesIO):
+        fail_at: int | None = None
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.fail_at is not None and self.tell() >= self.fail_at:
+                self.fail_at = None
+                raise OSError("transient")
+            return super().read(n)
+
+        def readinto(self, b: Any, /) -> int:
+            data = self.read(len(b))
+            b[: len(data)] = data
+            return len(data)
+
+    source = Flaky(bytes(blob))
+    stream = open_stream(source, format="gz", seekable=True)
+    assert len(stream.read(100)) == 100
+    source.fail_at = len(blob) // 2
+    with pytest.raises(OSError, match="transient"):
+        stream.seek(0, io.SEEK_END)
+    moved_to = stream.tell()
+    assert moved_to > 100
+    assert stream.read(10) == payload[moved_to : moved_to + 10]
+    assert stream.tell() == moved_to + 10
+    with pytest.raises(CorruptionError):
+        stream.read()
+    assert stream.tell() == moved_to + 10
+    assert stream.seek(0, io.SEEK_CUR) == moved_to + 10
+    stream.close()
 
 
 def test_a_cut_tar_gz_member_keeps_raising_after_a_seek_back(tmp_path: Path) -> None:
