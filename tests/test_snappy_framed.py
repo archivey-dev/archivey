@@ -392,7 +392,7 @@ def test_a_backend_that_returns_the_wrong_length_is_refused() -> None:
 
 
 def test_firefox_crc_without_the_final_inversion_is_accepted() -> None:
-    """Firefox's IndexedDB blobs store the masked CRC of the data without the CRC's
+    """Firefox's Cache API and IndexedDB files store the masked CRC of the data without the CRC's
     final inversion; one such chunk reads, a chunk off by anything else does not."""
     stored = masked_crc(crc32c_python(_GOOD) ^ 0xFFFFFFFF)
     for compressed in (True, False):
