@@ -256,7 +256,6 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
-from archivey.internal.streams.streamtools.locked import CLOSE_NOT_STARTED
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     raise_member_level,
@@ -1723,11 +1722,8 @@ class BaseArchiveReader(ArchiveReader):
         try:
             for member in members:
                 if close_previous and previous is not None:
-                    # ``_iter_stream_members`` usually closed it already (``_move_on``);
-                    # ``_close_owned`` would return at once, and this check saves the
-                    # call per member.
-                    if previous._close_state is CLOSE_NOT_STARTED:
-                        previous._close_owned()
+                    # The pass's own close (``_close_owned``): see _iter_stream_members.
+                    previous._close_owned()
                     previous = None
                 # A member whose method the policy excludes gets a stream that
                 # raises the refusal when read, and the backend's hook is not asked
@@ -1746,7 +1742,7 @@ class BaseArchiveReader(ArchiveReader):
             if after_members is not None:
                 after_members()
         finally:
-            if previous is not None and previous._close_state is CLOSE_NOT_STARTED:
+            if previous is not None:
                 previous._close_owned()
             if cleanup is not None:
                 cleanup()
