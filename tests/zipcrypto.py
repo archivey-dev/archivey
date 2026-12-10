@@ -365,7 +365,7 @@ def find_check_byte_collisions(
             except OSError as exc:
                 # bz2 uniquely reports invalid compressed bytes as this message-specific
                 # OSError. Never hide an unrelated source/filesystem OSError in a test.
-                if str(exc) != "Invalid data stream":
+                if str(exc).lower() != "invalid data stream":  # PyPy 7.3: lower case
                     raise
                 collisions.append(wrong)
             if len(collisions) == count:
