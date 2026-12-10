@@ -13,212 +13,142 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+A minor release: macOS disk images, salvage mode for damaged archives, a smaller
+package root and a tidier configuration, and archivey-speedups, a separate package of
+faster decoders. Several changes are breaking; reading from a pipe now needs
+`pipe=True`. Each one is marked **Breaking** below.
+
 ### Added
 
-- A plugin codec whose stream is a run of blocks can let a seek start at a block, not at
-  the stream's start: `CodecHandler.restart_points`, `RestartableDecompressor` with its
-  `block_starts()`, `BlockStart` and `CodecCall.restart`, in `archivey.formats`.
-  `CodecHandler.holds_back_errors` says the decoder returns its good bytes before it
-  raises. See [Adding a format](docs/adding-a-format.md#seeking-to-a-block).
-- A plugin codec that wraps xz, as Apple's pbzx does, gets archivey's own xz decoder
-  from `CodecCall.core_decompressor(StreamFormat.XZ)`, under the caller's decoder
-  limits and process isolation.
-- `ArchiveyConfig(salvage=SalvageLimits())` opts into salvage mode, capped by the
-  `SalvageLimits` given. TAR, CPIO, ar (a `.deb` package's outer layer
-  too) and RAR search past damage for the next header and list what they find, flagged
-  (`MEMBER_FOUND_BY_SCAN`), even when the archive's start is lost. A TAR, CPIO or ar
-  walk inside bzip2 or xz goes on past a damaged block, from the next block that passes
-  its check, and at the members' own offsets in an `.xz` whose index, or the damaged
-  block's own stored sizes, give where the next block's data starts. 7z repairs a
-  damaged start or end header, reads a cut archive's header from the copy in its packed
-  area, or else lists its packed streams under `__salvaged__/` (`MEMBER_NAME_UNKNOWN`),
-  each member flagged. Other formats read as before and record `SALVAGE_UNAVAILABLE`.
-  The CLI's `--salvage` turns it on: `list` marks what salvage found, and `extract`
-  keeps the bytes of a member whose data fails part-way.
-- `ArchiveyConfig(format_options=[...])` holds the settings of single formats, one
-  object per format: `archivey.config.RarOptions` for RAR, and a plugin's format can
-  have its own. A reader asks for its own with `ReaderContext.options(cls)`.
-- `ArchiveyConfig(fallback_encoding=)` names the codec for member names that are not
-  valid UTF-8 and whose archive declares no encoding, in every format. Nested archives
-  opened with `parent=` inherit it. By default each format keeps its own fallback:
-  cp437 for ZIP, the host's code page for RAR 1.5-4, surrogate escapes for the others.
-  `ArchiveMember.name_encoding` names the fallback codec that decoded a member's name
-  (`None` when no fallback did, as for a UTF-8 name); a plugin sets it from
-  `ReaderContext.decode_name_and_encoding()`.
-- `ArchiveyConfig.UNTRUSTED`, the settings for files you didn't make, such as uploads:
-  `FormatPolicy.COMMON`, `DiagnosticPolicy.STRICT`, `NATIVE_DECODERS`, lower listing,
-  decoder and extraction limits, and rapidgzip off. Adjust it with
-  `dataclasses.replace()`; the upload recipes start from it.
+- archivey reads macOS disk images (`.dmg`): HFS+ and APFS volumes, compressed and
+  password-encrypted images included. 0.5 recognised a `.dmg` and refused it.
+- Salvage mode, `ArchiveyConfig(salvage=SalvageLimits())`, searches past damage for
+  more members: TAR, CPIO and ar (also inside bzip2 or xz), RAR and 7z. Each member it
+  finds is flagged, and each stretch it skips is reported. The CLI turns it on with
+  `--salvage` ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
+- `archivey --version -v` shows which formats the install can read, and which packages
+  would make one faster (`FormatAvailability.faster_with`).
 - `open_archive(on_source_read=)` and `open_stream(on_source_read=)` report how far
-  archivey has read the archive's own file, detection included, as a `SourceProgress`:
-  about once per MiB for a local file or stream (`source_read_step=0` reports every
-  read, with its range), and around each range request for a URL. A reader opened with
-  `parent=` reports to its parent's callback, one `nest_level` deeper. Raising from the
-  callback stops the read.
-- A format or codec plugin can use archivey-speedups' fast decoders:
-  `context.speedup("lzw")` (or `call.speedup()`) returns the speedup, or `None` when it
-  can't run. Their interfaces are in the new `archivey.speedups` module.
+  archivey has read the archive's own file or URL. The CLI shows this progress.
+- `ArchiveyConfig(fallback_encoding=)` names the codec for member names that are not
+  valid UTF-8 and whose archive declares no encoding, in every format.
+  `ArchiveMember.name_encoding` names the codec that was used.
+- `ArchiveyConfig(format_options=[...])` holds the settings of single formats, such as
+  `archivey.config.RarOptions`.
+- `ArchiveyConfig.UNTRUSTED`, the settings for files you didn't make, such as uploads.
+- archivey-speedups, a separate package (`pip install archivey-speedups`), has Rust
+  versions of decoders archivey otherwise runs in Python. archivey uses it whenever it
+  is installed, with the same results and errors
+  ([Install](docs/install.md#faster-decoders-archivey-speedups)).
 
 ### Experimental
 
 - `PluginContainer` and `PluginStream` left the package root with no deprecation
   release; import them from `archivey.types`.
+- Plugins can let a seek start at a block of a compressed stream
+  ([Adding a format](docs/adding-a-format.md#seeking-to-a-block)), use archivey's own xz
+  decoder (`CodecCall.core_decompressor`), read encrypted archives with the caller's
+  passwords ([Adding a format](docs/adding-a-format.md#encrypted-archives)), use
+  archivey-speedups' decoders (`archivey.speedups`), and get the names extraction would
+  write (`archivey.formats.collision_key()`, `extracted_segments()`).
 
 ### Changed
 
-- A call on a member stream while that stream is already in a call, from another
-  thread or from a callback or logging handler inside its own read, raises
-  `ArchiveyUsageError` at once. A member stream is for one thread at a time, as before;
-  what such a call did was undefined. A stream's `close()` from another thread during a
-  read returns at once, and the stream closes when the read returns.
-- **Breaking:** a call on a `stream_members()` stream after its pass has moved on to the
-  next member raises `ArchiveyUsageError` in every format, as it did for plugin formats;
-  TAR and ZIP raised `ValueError`. Moving the pass on while another thread is in a call
-  of its current stream raises `ArchiveyUsageError` from `next()` and ends the pass, so
-  the walk never reads the archive under that call.
-- A ZIP file whose central directory lists its entries out of file order now lists
-  its members in the order of their data in the file, as a read from a pipe does, in
-  `members()`, `members_report()` and `stream_members()`; member ids follow that order.
-  Of two members with one name, the one the directory lists last stays current, and
-  `get()` and `open()` by name return it. To sort them, a file read now holds the whole
-  directory before it lists the first member, and weighs the names, extra fields and
-  comments it holds against `max_metadata_bytes`, as a pipe read does. Writers put the
-  directory in file order, so nearly every ZIP lists as before.
-- **Breaking:** seven diagnostic codes are now three, since the context already told
-  their cases apart: `SCAN_DIRECTORY_VANISHED` is `SCAN_ENTRY_VANISHED` (context
-  `entry_kind`), `MEMBER_LOCAL_NAME_DIFFERS`, `MEMBER_LOCAL_METHOD_DIFFERS` and
-  `MEMBER_LOCAL_OFFSET_SHIFTED` are `MEMBER_LOCAL_HEADER_DIFFERS` (context `field`), and
-  `MEMBER_DIRECTORY_DATA_IGNORED` and `MEMBER_LINK_DATA_IGNORED` are
-  `MEMBER_DATA_IGNORED` (a `DirectoryDataContext` or a `LinkDataContext`). A diagnostic
-  carries the new code, so code that compares `diagnostic.code.value` with an old
-  string no longer matches; the old spellings themselves still convert (see
-  Deprecated). Each merged code stays in `ARCHIVE_INTEGRITY_CODES`. A policy that names
-  an old code in `ignore=` or `raise_on=`, or subtracts it from
-  `ARCHIVE_INTEGRITY_CODES`, now covers every case merged with it: subtracting
-  `MEMBER_LOCAL_NAME_DIFFERS` from `STRICT`'s set also stops refusing a local header
-  whose method or offset differs. A policy that ignores one old code and raises on
-  another merged with it, such as `MEMBER_LOCAL_NAME_DIFFERS` and
-  `MEMBER_LOCAL_METHOD_DIFFERS`, now raises `ArchiveyUsageError`: pick one for the
-  merged code. `DiagnosticSummary` refuses counts that do not add up to its
-  `total_count`, so one pickled by an earlier version that counted two codes merged
-  into one no longer loads.
-- **Breaking:** `from archivey import *` and `from archivey.core import *` bind only the
-  names their `__all__` lists now, 31 and 6, with no warning about the others. Import a
-  moved name by name, from its submodule (see Deprecated).
-- A 7z whose start header is zero, as an interrupted 7-Zip write leaves it, now opens as
-  7-Zip opens it, with `ARCHIVE_STRUCTURE_INCONSISTENT`, instead of raising
-  `CorruptionError`.
-- **Breaking:** a plugin's `probe` (on `FormatHandler` and `CodecHandler`) returns a
-  verdict, not a bool: the new `DetectionConfidence.REJECTED` for no,
-  `DetectionConfidence.GUESS` for a weak match, `DetectionConfidence.PROBABLE` for a
-  match. `detect_format()` reports it as the confidence, raised to `PROBABLE` when the
-  extension names the format. A probe that returns a bool, `None` or `CERTAIN` counts as
-  no match and logs a warning; replace `True` with `DetectionConfidence.PROBABLE` and
-  `False` with `DetectionConfidence.REJECTED`.
-- RAR5: a header whose size field is longer than 3 bytes is refused with
-  `CorruptionError`, as the RAR5 technical note requires ("must not be longer than 3
-  bytes") and as salvage's header search already did; it was read as a header.
+- **Breaking:** `open_archive` reads a source that can't seek (a pipe, a socket, an HTTP
+  response, a `stream_members()` stream) only with the new `pipe=True`.
+  `streaming=True` alone now raises `StreamNotSeekableError` for such a source. The CLI
+  opens a piped stdin this way by itself.
+- **Breaking:** `ArchiveyConfig.recover_partial_data` takes a `PartialDataRecovery`:
+  `True` is now `BEFORE_DAMAGE` and `False` is `OFF`.
+- **Breaking:** `extract_all()` takes one setting for problems, `on_problem=`:
+  `"stop"`, `"finish"` (the default), `"continue"` or `"keep_partial"`. A damaged member
+  no longer stops the run at once; pass `on_problem="stop"` for that.
 - **Breaking:** with `concurrent_operations=True`, `stream_members()`, `extract_all()`
-  and `verify_all()` no longer run beside other calls: while a pass runs, `open()`,
-  `read()`, `get()`, `members()`, `members_report()`, iteration or another pass raises
-  `ArchiveyUsageError`, as without the flag, and a pass started while one of those calls
-  runs or a member stream from `open()` is open raises too. `info`, `format`, `cost`
-  and `members_report_if_available()` stay readable beside a pass. Without the flag,
-  `extract_all()` and `verify_all()` beside an open member stream now raise too, as
-  `stream_members()` did. Several open member streams, and `open()`, `read()`, `get()`
-  and `members()` from several threads, work as before.
-- **Breaking:** `reader.close()` never waits for another thread and never raises
-  because of one: it marks the reader closed and returns. A reader call still running
-  raises `ArchiveyUsageError` at its next check, and a member stream still open reports
-  `closed` at once and raises `ValueError` on its next call, also a read already
-  running; an error a call was already raising is kept. The archive is released when
-  the last running call returns. `close()` from a callback of the reader's own call
-  (`on_progress`, `on_diagnostic`, a password provider) no longer raises: it stops that
-  call, which is how to cancel an `extract_all()`. Closing a member stream from such a
-  callback raises `ArchiveyUsageError`, and `info` read there gives its last value
-  without reading the archive.
-- **Breaking:** `extract_all()` takes one setting for problems, `on_problem=`
-  (`archivey.OnProblem`): `"stop"`, `"finish"`, `"continue"` or `"keep_partial"`. The
-  default, `"finish"`, tries every member and then raises the first problem's error with
-  the full report as its `report` attribute. A damaged member no longer stops the run at
-  once: pass `on_problem="stop"` for that, which also stops at the first refused member.
-  `archivey extract --stop-on-error` now stops at a refused member too.
+  and `verify_all()` no longer run beside other calls on the same reader; such a call
+  raises `ArchiveyUsageError`. Several open member streams, and `open()`, `read()`,
+  `get()` and `members()` from several threads, work as before.
+- **Breaking:** `reader.close()` never waits for another thread: it marks the reader
+  closed and returns, and calls still running raise at their next check. `close()` from
+  a callback of the reader's own call stops that call, which is how to cancel an
+  `extract_all()`.
+- **Breaking:** a call on a `stream_members()` stream after the pass has moved on raises
+  `ArchiveyUsageError` in every format; TAR and ZIP raised `ValueError`. A call on a
+  member stream that is already in a call, from another thread or a callback, raises
+  `ArchiveyUsageError` too.
+- **Breaking:** seven diagnostic codes are now three: `SCAN_ENTRY_VANISHED`,
+  `MEMBER_LOCAL_HEADER_DIFFERS` and `MEMBER_DATA_IGNORED`. The old names still work in
+  0.6 (see Deprecated).
+- **Breaking:** `MEMBER_NAME_ENCODING_INFERRED` is now `MEMBER_NAME_FALLBACK_ENCODING`,
+  emitted for any name decoded by the fallback codec; `DiagnosticPolicy.STRICT` no
+  longer refuses it. A ZIP name whose UTF-8 flag is wrong is reported as the new
+  `MEMBER_NAME_ENCODING_MISMATCH`, which `STRICT` refuses.
+- **Breaking:** `from archivey import *` binds only the 31 names the package root keeps
+  (see Deprecated).
+- **Breaking:** a plugin's `probe` returns a `DetectionConfidence`, not a bool: replace
+  `True` with `PROBABLE` and `False` with `REJECTED`.
 - **Breaking:** `ArchiveyConfig.use_rapidgzip` decides bzip2 too, so
-  `use_rapidgzip="off"` alone now keeps rapidgzip away from bzip2 as well.
-- **Breaking:** `DiagnosticCode.MEMBER_NAME_ENCODING_INFERRED` is now
-  `MEMBER_NAME_FALLBACK_ENCODING`, and it means something else: the name was not valid
-  UTF-8 and its archive declared no encoding, so it went through the fallback and a
-  different `fallback_encoding` could change it. Every format emits it, also when no
-  codec was given (its context's `fallback_encoding` names the codec used, or
-  `"surrogateescape"`); a valid UTF-8 name no longer emits it. The context fields
-  `inferred_encoding` and `declared_encoding` became one `fallback_encoding`.
-  `DiagnosticPolicy.STRICT` no longer refuses it. A ZIP name whose UTF-8 flag its bytes
-  refute is reported as the new `MEMBER_NAME_ENCODING_MISMATCH` too, which `STRICT`
-  refuses.
+  `use_rapidgzip="off"` keeps rapidgzip away from bzip2 as well.
 - **Breaking:** the deprecated `ArchiveyConfig` fields `zip_unflagged_fallback_encoding`,
-  `rar_decompressor`, `unrar_path` and `unar_path` always read back as `None`: a value
-  passed to one moves into `fallback_encoding` or `format_options`, so read it there.
-  `use_indexed_bzip2` reads back as `None` unless the caller set it; read
-  `use_rapidgzip`.
-- A streaming pass over a format with an index (a ZIP, 7z, RAR, ISO, CAB and others)
-  reads the whole index before its first member, so `members_report_if_available()`
-  gives the same answer inside the loop as before it.
+  `rar_decompressor`, `unrar_path` and `unar_path` read back as `None`; read the value
+  from `fallback_encoding` or `format_options`.
+- ISO images are read by archivey's own parser, and pycdlib is no longer used.
+- A damaged member header no longer ends the listing of a RAR or TAR archive, or of a
+  ZIP read from a pipe, when the header's sizes lead to an intact header. The damaged
+  member is listed and reports `MEMBER_HEADER_DAMAGED`.
+- A ZIP whose central directory lists entries out of file order lists its members in
+  the order of their data, as a read from a pipe does.
+- A 7z with a zeroed start header, as an interrupted 7-Zip write leaves it, opens as
+  7-Zip opens it.
+- A streaming pass over a format with an index (ZIP, 7z, RAR, ISO, CAB and others) reads
+  the whole index before its first member.
 
 ### Deprecated
 
-- The old names and values of the merged diagnostic codes, such as
-  `DiagnosticCode.SCAN_DIRECTORY_VANISHED` and `"scan_directory_vanished"`, still give
-  the new member in 0.6, with a `DeprecationWarning`, in a `raise_on=` or `ignore=` set
-  too, where they then cover every case merged with them (see Changed). 0.7.0 removes
-  them.
-- The package root keeps 31 names: `open_archive`, `open_stream`, `detect_format`,
-  `format_availability`, the reader, member, format, policy and report types, and the
-  errors callers catch most. The other 67 come from the submodule that defines them,
-  such as `archivey.config.DecoderLimits`, `archivey.types.OverwritePolicy` and
-  `archivey.exceptions.ReadError`; the [API page](docs/api.md) heads each entry with
-  its full name. `archivey.<name>` still works for 65 of them in 0.6 with a
-  `DeprecationWarning` that names the new import, and 0.7.0 removes it. The other two
-  are experimental (see Experimental). `sanitize_names` moved to `archivey.paths`. A
-  reference to `sanitize_names`, `list_known_formats` or `list_supported_formats`
-  pickled by 0.5 or earlier names `archivey`, so it loads in 0.6 with the warning and
-  not in 0.7.0; load and save it again under 0.6 to record the new module.
-  `archivey.core.__all__` keeps only its six functions. `AcceleratorMode`,
-  `DEFAULT_ARCHIVEY_CONFIG`, `ExtractionLimits`, `ListingLimits`, `DetectionConfidence`,
-  `FormatAvailability`, `FormatSupport` and `MissingComponent` still work from it in 0.6
-  with the same warning. `ArchiveyConfig` and `FormatInfo` still import from
-  `archivey.core` with no warning, because its signatures name them, and stay through
-  0.6; import them from `archivey.config` and `archivey.detection`.
-- `extract_all(on_error=, on_blocked=, abort_on=)` and their enums `OnError`,
-  `OnBlocked` and `AbortOn` keep working in 0.6 with a `DeprecationWarning`; use
-  `on_problem=`. The name events have no `on_problem` value: under the default
-  `overwrite="error"`, a member whose name lands on a file already written under
-  another spelling fails (a name stored twice is still `SUPERSEDED`, and directories
-  merge), and `ExtractionResult.rewrites` lists every rewritten name. The old keywords
-  keep their 0.5 meaning, except that an exception raised by `on_progress` or
-  `on_source_read` now stops the run and is raised as itself even under
-  `on_error="continue"` or `"keep_partial"`. `archivey extract --abort-on` is
-  deprecated the same way, and `--abort-on blocked-member` now also stops at a failed
-  member before it, as `--stop-on-error` does. 0.7.0 removes them.
-- `ArchiveyConfig(rar_decompressor=, unrar_path=, unar_path=)` keep working in 0.6 with
-  a `DeprecationWarning`; pass `format_options=[RarOptions(decompressor=...,
-  unrar_path=..., unar_path=...)]` from `archivey.config`. 0.7.0 removes them.
+All of these keep working in 0.6 with a `DeprecationWarning` that names the
+replacement, and 0.7.0 removes them.
+
+- The package root keeps 31 names; the other names come from the submodule that defines
+  them, such as `archivey.config.DecoderLimits` or `archivey.exceptions.ReadError`. The
+  [API page](docs/api.md) heads each entry with its full name.
+- The old names and values of the merged diagnostic codes.
+- `extract_all(on_error=, on_blocked=, abort_on=)` and `archivey extract --abort-on`;
+  use `on_problem=` and `--stop-on-error`.
+- `ArchiveyConfig(rar_decompressor=, unrar_path=, unar_path=)`; use
+  `format_options=[RarOptions(...)]`.
 - `open_archive(encoding=)`, `ArchiveyFileSystem(encoding=)` and
-  `ArchiveyConfig(zip_unflagged_fallback_encoding=)` keep working in 0.6 with a
-  `DeprecationWarning`; pass `config=ArchiveyConfig(fallback_encoding=...)`, or
-  `dataclasses.replace(config, fallback_encoding=...)` to change only that field. 0.7.0
-  removes them.
-- `ArchiveyConfig.use_indexed_bzip2` keeps working in 0.6 with a `DeprecationWarning`,
-  and decides bzip2 alone while it is set; use `use_rapidgzip`. 0.7.0 removes it.
-- `ArchiveyConfig(on_diagnostic=)` keeps working in 0.6 with a `DeprecationWarning`;
-  pass `on_diagnostic=` to `open_archive`, `open_stream`, `detect_format` or
-  `ArchiveyFileSystem` (also as a chained URL's option). A reader opened with `parent=`
-  reports to its parent's callback unless its call passes another, also when it has a
-  `config=` of its own. 0.7.0 removes the field.
+  `ArchiveyConfig(zip_unflagged_fallback_encoding=)`; use
+  `ArchiveyConfig(fallback_encoding=)`.
+- `ArchiveyConfig.use_indexed_bzip2`; use `use_rapidgzip`.
+- `ArchiveyConfig(on_diagnostic=)`; pass `on_diagnostic=` to `open_archive`,
+  `open_stream`, `detect_format` or `ArchiveyFileSystem`.
+- `OptionalLibrary.PYCDLIB`, which no longer has an effect.
 
 ### Removed
 
 - **Breaking:** `ArchiveyConfig.rar_allow_glob_member_concatenation`, deprecated with no
-  effect in 0.4.0. Passing it raises `TypeError`; drop the argument.
+  effect in 0.4.0.
+
+### Security
+
+- Extracting into the current directory (`"."`), a member could be written through a
+  symlink that the same extraction had created. It is refused there, as for any other
+  destination.
+- On Windows, where `a.` and `a` name the same file, a symlink could lead out of the
+  destination through `a.`. It is checked again now.
+
+### Fixed
+
+- Many other bugs, most found by sweeps of the ZIP, extraction, stream and CLI code.
+
+### Performance
+
+Against 0.5.1, reading and listing take about as long: from 1% longer to read TAR and
+ZIP archives to 10% longer for some listings, inside the noise of one benchmark run.
+Reading a solid RAR archive in order takes 15% less time, opening a RAR archive on
+Windows without `unrar` about 50 ms less, and listing an ISO image 9 to 18% less.
+[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table.
 
 ## [0.5.1] - 2026-11-20
 
@@ -886,7 +816,8 @@ What goes in this file, from 0.2.0 on:
 `scripts/release/release.py start` writes the compare links below this comment.
 -->
 
-[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/archivey-dev/archivey/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/archivey-dev/archivey/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/archivey-dev/archivey/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/archivey-dev/archivey/compare/v0.4.0...v0.4.1

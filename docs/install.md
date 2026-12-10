@@ -43,6 +43,17 @@ fixed several memory-safety bugs, so archivey decodes `.bz3` data in a child pro
 set `process_isolation=ProcessIsolation.NONE`
 ([Decoders in a child process](security.md#decoders-in-a-child-process)).
 
+### Faster decoders: archivey-speedups
+
+`pip install archivey-speedups` installs archivey's own Rust versions of decoders that archivey
+otherwise runs in Python: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
+compress (`.Z`), LZO, ZipCrypto, LHA's CRC-16, and LZFSE and LZVN in macOS disk images. archivey
+uses it whenever it is installed, with the same results and the same errors as without it. It is
+a separate package with its own version, not an extra, and has wheels for CPython 3.11 and later
+and for free-threaded 3.14t, on Linux (glibc and musl), macOS and Windows, on x86-64 and ARM64.
+There is no wheel for free-threaded 3.13t, and its source package does not build there: archivey
+runs without it.
+
 ## RAR needs an outside program
 
 RAR is a proprietary format, and there's no self-contained Python decoder for it, so archivey reads
