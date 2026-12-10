@@ -85,6 +85,7 @@ from archivey.internal.streams.verify import (
     MemberVerifier,
     build_member_verifier,
     deferrable_failure,
+    needs_member_verifier,
     note_raised_seek,
     raised_from_corruption,
 )
@@ -594,11 +595,8 @@ class ArchiveStreamImpl(ArchiveStream):
         # builds one such stream per member. A stream built open (``_Opened``)
         # opens nothing.
         needs_open = not lazy and self._inner is None
-        needs_verifier = verifier is None and (
-            bool(expected_hashes)
-            or bool(custom_digests)
-            or expected_size is not None
-            or (fill_size and verify_member is not None)
+        needs_verifier = verifier is None and needs_member_verifier(
+            expected_hashes, expected_size, verify_member, fill_size, custom_digests
         )
         if not needs_open and not needs_verifier:
             return
