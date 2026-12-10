@@ -137,8 +137,11 @@ jobs:
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
     # Windows gets 30: on 2026-11-16 the 3.15 [all] job here took 15m34s in all, and
     # the 3.11 [all] test step in `test-daily` alone took 18m47s, so that job hit a
-    # 20-minute limit.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
+    # 20-minute limit. Linux gets 30 too: on 2026-12-10 the ubuntu 3.15 [all] coverage
+    # leg's test step took 16m58s on a slow runner (13 to 16 minutes for the whole job
+    # on the runs before), and the job hit a 20-minute limit in the property-safety
+    # step after every test had passed.
+    timeout-minutes: 30
     # The full-suite pytest steps below run on all cores (`-n auto`, pytest-xdist): 4 vCPUs
     # on Linux and Windows, 3 on macOS. Measured 2026-10-02 on 4 cores, 3.11: 13m15s serial
     # with coverage, 1m52s with -n 4 and --no-cov, same results. The distro-unar probe and
