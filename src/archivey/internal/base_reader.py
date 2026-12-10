@@ -256,6 +256,7 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
+from archivey.internal.streams.streamtools.locked import CLOSE_NOT_STARTED
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     raise_member_level,
@@ -1248,8 +1249,15 @@ class BaseArchiveReader(ArchiveReader):
         # the same thread reaches the ``_walk_pulling`` check instead of deadlocking.
         # It is taken after the materialization election, never before it. A wait for
         # it from inside a password provider that its holder is waiting for raises
-        # (``ProviderAwareRLock``).
-        self._walk_lock = ProviderAwareRLock(self._state)
+        # (``ProviderAwareRLock``, installed by a reader that registers a password
+        # provider). Readers without one pay only a C ``RLock``.
+        self._walk_lock: AbstractContextManager[object] = threading.RLock()
+        self._level_refresh_fn: Callable[[], None] | None = (
+            self._refresh_member_levels
+            if type(self)._refresh_member_levels
+            is not BaseArchiveReader._refresh_member_levels
+            else None
+        )
         # Until a random-access walk ends, ``_walk_built`` keeps every member object it
         # produced and ``_walk_emits`` a log of what the backend emitted typing each
         # position (see ``_pull_replayable``): a walk started over after a failure
@@ -1712,18 +1720,20 @@ class BaseArchiveReader(ArchiveReader):
         claim makes a second close, such as the pass's wind-down, a no-op.
         """
         previous: ArchiveStreamImpl | None = None
+        has_excluded = bool(self._config.formats.exclude)
         try:
             for member in members:
                 if close_previous and previous is not None:
                     # The pass's own close (``_close_owned``): see _iter_stream_members.
-                    previous._close_owned()
+                    if previous._close_state is CLOSE_NOT_STARTED:
+                        previous._close_owned()
                     previous = None
                 # A member whose method the policy excludes gets a stream that
                 # raises the refusal when read, and the backend's hook is not asked
                 # to open one: its decoder never starts.
                 stream = (
                     self._refused_member_stream(member)
-                    if pass_has_data(member)
+                    if has_excluded and pass_has_data(member)
                     else None
                 )
                 if stream is None:
@@ -1735,7 +1745,7 @@ class BaseArchiveReader(ArchiveReader):
             if after_members is not None:
                 after_members()
         finally:
-            if previous is not None:
+            if previous is not None and previous._close_state is CLOSE_NOT_STARTED:
                 previous._close_owned()
             if cleanup is not None:
                 cleanup()
@@ -1876,6 +1886,8 @@ class BaseArchiveReader(ArchiveReader):
         with that member as its ``link_target_member``) is checked by the member
         whose data is decoded.
         """
+        if not self._config.formats.exclude:
+            return
         decoded = member
         if member.type is MemberType.FILE and member.link_target_member is not None:
             decoded = member.link_target_member
@@ -5277,7 +5289,7 @@ class BaseArchiveReader(ArchiveReader):
                     judged.clear()
                 self._hold_to_ratio(stream, _data_owner(opened[0]), counted_as=member)
                 stream._level_member = self._level_member(opened[0])
-                stream._level_refresh = self._refresh_member_levels
+                stream._level_refresh = self._level_refresh_fn
                 self._apply_recovery_level(stream)
                 # An eager open may have proved the password already.
                 stream._sync_member_level()
@@ -5962,7 +5974,7 @@ class BaseArchiveReader(ArchiveReader):
                         if scope is not None:
                             scope.owner = state
                         stream._level_member = m
-                        stream._level_refresh = self._refresh_member_levels
+                        stream._level_refresh = self._level_refresh_fn
                         if hold_to_ratio:
                             self._hold_to_ratio(stream, _data_owner(m), counted_as=m)
                     current = stream

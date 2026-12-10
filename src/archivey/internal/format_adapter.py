@@ -88,6 +88,7 @@ from archivey.internal import format_args
 from archivey.internal.base_reader import (
     MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
+    ProviderAwareRLock,
     ReadBackend,
     reject_start_offset,
 )
@@ -335,6 +336,7 @@ class _PluginAdapter(BaseArchiveReader):
         self._passwords = passwords if plugin.supports_password else None
         if self._passwords is not None:
             self._state.provider_reentry = self._passwords.in_provider_call_on
+            self._walk_lock = ProviderAwareRLock(self._state)
         # The password that won each request, by where the request came from (a
         # member, the handler's open, the k-th request of a walk) and its place in
         # a ``then`` chain, so a repeat of the request (a rewalk, a respawn) tries it
