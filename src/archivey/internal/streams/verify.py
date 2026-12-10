@@ -125,6 +125,8 @@ def _algo_key(algorithm: HashAlgorithm | str) -> str:
     no hasher, so ``MemberVerifier`` reports ``DIGEST_UNVERIFIABLE`` and does
     not compare the stored digest.
     """
+    if type(algorithm) is HashAlgorithm:
+        return algorithm.value
     return str(algorithm).lower()
 
 
@@ -143,6 +145,7 @@ CustomDigests = Mapping[str, tuple[bytes, Callable[[], _IncrementalHasher]]]
 class _Crc32Hasher:
     """A ``hashlib``-shaped wrapper over ``zlib.crc32`` so all algorithms share an interface."""
 
+    __slots__ = ("_value",)
     digest_size = 4
 
     def __init__(self) -> None:
@@ -155,11 +158,7 @@ class _Crc32Hasher:
         return (self._value & 0xFFFFFFFF).to_bytes(self.digest_size, "big")
 
 
-def hasher_factory(
-    algorithm: HashAlgorithm | str,
-) -> Callable[[], _IncrementalHasher] | None:
-    """Return a zero-arg factory for an incremental hasher, or ``None`` if unavailable."""
-    name = _algo_key(algorithm)
+def _hasher_factory_for_key(name: str) -> Callable[[], _IncrementalHasher] | None:
     if name == "crc32":
         return _Crc32Hasher
     if name == "blake2sp":
@@ -170,6 +169,13 @@ def hasher_factory(
         # refuses MD5 (a .deb's md5sums) and SHA-1 unless the call says so.
         return lambda: hashlib.new(name, usedforsecurity=False)
     return None
+
+
+def hasher_factory(
+    algorithm: HashAlgorithm | str,
+) -> Callable[[], _IncrementalHasher] | None:
+    """Return a zero-arg factory for an incremental hasher, or ``None`` if unavailable."""
+    return _hasher_factory_for_key(_algo_key(algorithm))
 
 
 def _probe_past_declared(inner: BinaryIO) -> bytes | None:
@@ -296,7 +302,7 @@ class MemberVerifier:
         self._hasher_factories: dict[str, Callable[[], _IncrementalHasher]] = {}
         for algorithm, value in expected.items():
             key = _algo_key(algorithm)
-            factory = hasher_factory(key)
+            factory = _hasher_factory_for_key(key)
             if factory is None:
                 message = (
                     f"Cannot verify digest {key!r} (unknown algorithm or backend "
