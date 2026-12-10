@@ -89,14 +89,17 @@ Mutations applied to the code under test, one run each at the CI budget:
 
 The two that are not caught are each one of two layers that guard the same promise;
 taking out both layers is caught. The state machine reaches a verdict in only a few
-of its 100 CI examples, because a random call sequence rarely opens a damaged member
+of its 40 CI examples, because a random call sequence rarely opens a damaged member
 and reads it to the end; `test_verdict_sequence` exists so that CI does not depend on
 that draw. A deep run (`ARCHIVEY_FUZZ_EXAMPLES`) reaches it in the state machine too.
 
 ## Running and extending
 
 The tests use the shared `archivey` Hypothesis profile (`tests/conftest.py`): 100
-derandomized examples in CI, about seven seconds for all three. For a deeper run, set
+derandomized examples in CI. `ReaderLifecycle` costs the most, so in CI it runs 40
+examples of 15 steps; `test_lifecycle_ci_budget` keeps that budget small, because on a
+loaded runner the old 100 x 25 took over 30 seconds. All three take about four seconds
+alone. For a deeper run, set
 `ARCHIVEY_FUZZ_EXAMPLES` (1,500 examples take about two minutes); a deeper run turns
 off the per-test timeout. Long runs go to GitHub CI from a pushed branch.
 
