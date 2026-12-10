@@ -12,11 +12,13 @@ from __future__ import annotations
 import contextlib
 import gzip
 import io
+import random
+import sys
 import tarfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -25,12 +27,15 @@ from archivey import (
     ArchiveyError,
     CorruptionError,
     DiagnosticCode,
+    ResourceLimitError,
+    UnsupportedFeatureError,
     detect_format,
     open_archive,
     open_stream,
 )
 from archivey.internal.caller_stop import CallerStop
 from archivey.internal.overrides import override
+from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.types import SourceProgress
 
 _BODY = bytes(range(256)) * 512  # 128 KiB: reading it takes source reads of its own
@@ -57,6 +62,10 @@ def _tar(*, duplicate: bool = False) -> bytes:
             info.size = len(_BODY)
             archive.addfile(info, io.BytesIO(_BODY))
     return data.getvalue()
+
+
+class _ChecksumStop(StreamChecksumError):
+    """The caller's own exception: a ``StreamChecksumError`` it met elsewhere."""
 
 
 class _ArmedStop:
@@ -540,6 +549,284 @@ def test_a_public_call_a_callers_source_makes_unwraps_for_it() -> None:
                 if stream is not None:
                     stream.read()
     assert seen and seen[0] is stop
+
+
+class _Forwarding(io.RawIOBase):
+    """A caller's own source object: forwards every read to ``stream`` and lets
+    whatever it raises pass, as most wrappers do."""
+
+    def __init__(self, stream: Any) -> None:
+        self.stream = stream
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def readinto(self, b: Any) -> int:
+        data = self.stream.read(len(b))
+        b[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "caller_wrapper"])
+def test_a_stop_through_a_callers_wrapper_into_another_reader_stays_a_stop(
+    wrapped: bool,
+) -> None:
+    """A stop out of stream A, read by reader B through a source object of the
+    caller's that lets it pass, reaches B's caller as itself. A's public read unwraps
+    it for the wrapper (caller code), so B meets it as a plain exception from its
+    source: B must carry it again, not take a ``StreamChecksumError`` stop for its
+    own checksum failure."""
+    stop = _ChecksumStop("caller stop")
+
+    def on_trailing(diagnostic: Any) -> None:
+        if diagnostic.code is DiagnosticCode.ARCHIVE_TRAILING_DATA:
+            raise stop
+
+    outer_bytes = gzip.compress(_tar()) + b"JUNKJUNK" * 10
+
+    with open_stream(io.BytesIO(outer_bytes), on_diagnostic=on_trailing) as member:
+        source: Any = _Forwarding(member) if wrapped else member
+        with (
+            pytest.raises(StreamChecksumError) as caught,
+            open_archive(source, pipe=True) as b,
+        ):
+            b.verify_all()
+    assert caught.value is stop
+
+
+class _RaisingSource(io.RawIOBase):
+    """A caller's source object that lets a stop out of another archive pass on
+    every read and seek: the exception it raises carries the caller-stop mark."""
+
+    def __init__(self, stop: Exception, *, seekable: bool) -> None:
+        self.stop = stop
+        self._seekable = seekable
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return self._seekable
+
+    @override
+    def readinto(self, b: Any) -> int:
+        raise self.stop
+
+    @override
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if offset == 0 and whence == 0:
+            return 0  # the probes at construction
+        raise self.stop
+
+    @override
+    def tell(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("seekable", "call"),
+    [
+        pytest.param(True, lambda s: s.read(10), id="read"),
+        pytest.param(True, lambda s: s.read(), id="read_all"),
+        pytest.param(True, lambda s: s.readinto(bytearray(10)), id="readinto"),
+        pytest.param(True, lambda s: s.seek(5), id="seek"),
+        pytest.param(False, lambda s: s.peek(10), id="peek"),
+        pytest.param(False, lambda s: s.peek_arrived(10), id="peek_arrived"),
+        pytest.param(False, lambda s: s.read_arrived(10), id="read_arrived"),
+    ],
+)
+def test_the_source_carries_again_a_stop_its_caller_object_lets_pass(
+    seekable: bool, call: Callable[[Any], Any]
+) -> None:
+    """Each read and seek of the source carries a marked exception from the caller's
+    object in a new ``CallerStop``, so the reader above it does not take it for
+    damage (one row per guarded method); an unmarked one passes as itself."""
+    from archivey.internal.source import ArchiveSource
+    from archivey.internal.streams.callers_source import mark_diagnostic_delivery
+
+    stop = _CallerStop("caller stop")
+    mark_diagnostic_delivery(stop)
+    source = ArchiveSource.for_stream(
+        cast("BinaryIO", _RaisingSource(stop, seekable=seekable))
+    )
+    with pytest.raises(CallerStop) as caught:
+        call(source)
+    assert caught.value.error is stop
+
+    plain = _CallerStop("source damage")
+    source = ArchiveSource.for_stream(
+        cast("BinaryIO", _RaisingSource(plain, seekable=seekable))
+    )
+    with pytest.raises(_CallerStop) as raised:
+        call(source)
+    assert raised.value is plain
+
+
+# Under PyPy the source fills a buffer with the caller's ``read``, never its
+# ``readinto`` (``source._readinto_or_stall``), so the guarded call is not made.
+_READINTO_NOT_CALLED_UNDER_PYPY = pytest.mark.skipif(
+    sys.implementation.name == "pypy",
+    reason="PyPy: ArchiveSource does not call the caller's readinto",
+)
+
+
+class _OneShotStop(io.BufferedIOBase):
+    """A caller's buffered source object that lets one marked stop pass from the
+    named method, then serves ``data``. Records each call, so a fallback read after
+    the stop shows."""
+
+    def __init__(self, stop: Exception, method: str, data: bytes = b"") -> None:
+        self.stop: Exception | None = stop
+        self.method = method
+        self.calls: list[str] = []
+        self._data = io.BytesIO(data)
+
+    def _maybe_stop(self, name: str) -> None:
+        self.calls.append(name)
+        if name == self.method and self.stop is not None:
+            stop, self.stop = self.stop, None
+            raise stop
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return False
+
+    @override
+    def read(self, size: int | None = -1) -> bytes:
+        self._maybe_stop("read")
+        return self._data.read(size)
+
+    @override
+    def read1(self, size: int = -1) -> bytes:
+        self._maybe_stop("read1")
+        return self._data.read1(size)
+
+    @override
+    def readinto(self, b: Any) -> int:
+        self._maybe_stop("readinto")
+        return self._data.readinto(b)
+
+
+@pytest.mark.parametrize(
+    ("error", "method", "call"),
+    [
+        pytest.param(
+            NotImplementedError,
+            "readinto",
+            lambda s: s.readinto(bytearray(10)),
+            id="readinto-NotImplementedError",
+            marks=_READINTO_NOT_CALLED_UNDER_PYPY,
+        ),
+        pytest.param(
+            io.UnsupportedOperation,
+            "readinto",
+            lambda s: s.readinto(bytearray(10)),
+            id="readinto-UnsupportedOperation",
+            marks=_READINTO_NOT_CALLED_UNDER_PYPY,
+        ),
+        pytest.param(
+            io.UnsupportedOperation,
+            "read1",
+            lambda s: s.read_arrived(10),
+            id="read_arrived-UnsupportedOperation",
+        ),
+        pytest.param(
+            io.UnsupportedOperation,
+            "read1",
+            lambda s: s.peek_arrived(10),
+            id="peek_arrived-UnsupportedOperation",
+        ),
+    ],
+)
+def test_a_stop_of_a_refusal_type_is_not_taken_for_a_missing_method(
+    error: type[Exception], method: str, call: Callable[[Any], Any]
+) -> None:
+    """A marked stop whose type also means "no such method" (``NotImplementedError``
+    from ``readinto``, ``io.UnsupportedOperation`` from ``readinto`` or ``read1``)
+    reaches the caller as a stop, with no fallback read of the caller's object."""
+    from archivey.internal.source import ArchiveSource
+    from archivey.internal.streams.callers_source import mark_diagnostic_delivery
+
+    stop = error("caller stop")
+    mark_diagnostic_delivery(stop)
+    caller = _OneShotStop(stop, method, data=b"0123456789")
+    source = ArchiveSource.for_stream(cast("BinaryIO", caller))
+    with pytest.raises(CallerStop) as caught:
+        call(source)
+    assert caught.value.error is stop
+    assert caller.calls == [method]
+
+
+class _StopOnSecondRead(io.RawIOBase):
+    """A caller's seekable source object over ``data`` that lets a marked stop pass
+    on its second read."""
+
+    def __init__(self, data: bytes, stop: Exception) -> None:
+        self._data = io.BytesIO(data)
+        self.stop = stop
+        self.reads = 0
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._data.seek(offset, whence)
+
+    @override
+    def tell(self) -> int:
+        return self._data.tell()
+
+    @override
+    def readinto(self, b: Any) -> int:
+        self.reads += 1
+        if self.reads == 2:
+            raise self.stop
+        return self._data.readinto(b)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ResourceLimitError, UnsupportedFeatureError, MemoryError],
+    ids=lambda e: e.__name__,
+)
+def test_detect_format_raises_a_stop_its_probes_would_take_for_cant_tell(
+    error: type[Exception],
+) -> None:
+    """``detect_format`` of a caller's stream raises a marked stop out of the
+    inner-container probe's read as itself, not as the probe's "can't tell" (the
+    answer GZ). The stream is not wrapped in an ``ArchiveSource`` there, so the
+    probe's own arms must carry it."""
+    from archivey.internal.streams.callers_source import mark_diagnostic_delivery
+
+    # Incompressible, so the gzip outgrows detection's first read and the probe
+    # reads the stream again.
+    payload = random.Random(0).randbytes(300_000)
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as tf:
+        info = tarfile.TarInfo("a.bin")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    stop = error("caller stop")
+    mark_diagnostic_delivery(stop)
+    with pytest.raises(error) as caught:
+        detect_format(
+            cast("BinaryIO", _StopOnSecondRead(gzip.compress(tar.getvalue()), stop))
+        )
+    assert caught.value is stop
 
 
 class _OSErrorStop(TimeoutError):
