@@ -1241,6 +1241,11 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def _verify_seek(self, pos: int) -> None:
+        # Not on a stream whose reader closed: verify()'s unwind would seek and
+        # re-decode a closed stream.
+        calls = self._calls
+        if calls is not None:
+            self._stop_if_closed(calls, "verify()")
         self._rewind_quiet = True
         try:
             self._seek(pos, io.SEEK_SET)
@@ -1805,9 +1810,13 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def _verify_read(self, n: int) -> bytes:
-        # What ``read()`` does inside its claim: ``tell()`` counts these bytes too.
+        # What ``read()`` does inside its claim: ``tell()`` counts these bytes too,
+        # and a ``reader.close()`` that came during the chunk stops verify() here.
         out = self._read(n)
         self._delivered += len(out)
+        calls = self._calls
+        if calls is not None:
+            self._stop_if_closed(calls, "verify()")
         return out
 
     @override
