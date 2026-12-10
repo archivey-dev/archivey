@@ -17,6 +17,7 @@ site: everything under `docs/` is for users, and everything here is not.
 | [tar-minefield results](tar-minefield-results.md) | Archivey's TAR reader on the 81 tar-minefield cases next to GNU tar and tar-codec, per policy, with the reason for each difference. Generated and kept current by `tests/test_tar_minefield_corpus.py` |
 | [Known issues](known-issues.md) | Live archivey defects and live upstream bugs archivey works around: symptom, what archivey does, what remains, and a link to the evidence |
 | [Writing English](writing-english.md) | Plain-English guidance for repo prose, PR text and comments. Advice, not a gate |
+| [Invariants](invariants.md) | Properties that hold for every archive and call sequence, each with its source rule and the Hypothesis test that checks it; open questions the tests found |
 | [Fuzzing](fuzzing.md) | The Atheris coverage-guided fuzz: CI cadence, local smoke, deepening one target |
 | [`archivey-dev` reference repo](archivey-dev.md) | The v1 codebase v2 ported from: how to clone it and which paths are worth reading |
 | [Maintenance runbook](maintenance.md) | What to do when a scheduled job goes red, a dependency breaks, a new CPython ships, a security report or an issue arrives; which jobs use AI quota |

@@ -790,6 +790,35 @@ def test_a_global_header_replaces_the_earlier_global_records() -> None:
     assert b"size" not in entries[0].pax
 
 
+def test_each_chain_holds_the_global_records_in_force_where_it_starts() -> None:
+    """``[a][g k=v][b][c][d]``: ``chain_records`` names the records in force where
+    each member's chain starts. ``b``'s chain starts at the ``g`` header, so it holds
+    the records from before it; ``c`` and ``d`` share one record object (kept while
+    the walker's dictionaries are the same); a restored record is held again."""
+    data = (
+        _member(b"a", b"A")
+        + _pax({"comment": "v"}, typeflag=b"g")
+        + _member(b"b", b"B")
+        + _member(b"c", b"C")
+        + _member(b"d", b"D")
+        + _member(b"e", b"E")
+        + _END
+    )
+    walker = TarWalker(io.BytesIO(data), seekable=True)
+    held = {}
+    for name in (b"a", b"b", b"c", b"d"):
+        entry = walker.next_entry()
+        assert isinstance(entry, TarEntry) and entry.name == name
+        held[name] = walker.chain_records
+    assert held[b"a"].records == {} and held[b"b"].records == {}
+    assert set(held[b"c"].records) == {b"comment"}
+    assert held[b"d"] is held[b"c"]
+    walker.restore_global_records(held[b"a"])
+    entry = walker.next_entry()
+    assert isinstance(entry, TarEntry) and entry.name == b"e"
+    assert walker.chain_records.records is held[b"a"].records
+
+
 def test_a_global_hdrcharset_outlives_a_later_global_header() -> None:
     data = (
         _pax({"hdrcharset": "BINARY"}, typeflag=b"g")

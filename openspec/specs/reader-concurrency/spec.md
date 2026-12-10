@@ -104,18 +104,22 @@ callback re-entry) SHALL NOT collect.
 
 **`stream_members()` is separate.** A `stream_members()` pass owns the reader's
 one-pass data path. Advancing the iterator closes/invalidates the previously yielded
-stream before yielding the next; this iterator-owned lifecycle does not apply to
-independent streams returned by random `open()`. The yielded stream carries a child
-scope so its I/O is permitted during the pass. Exhaustion, exceptions, explicit
-generator close, and generator abandonment/finalization SHALL close the current yielded
-stream and release the pass scope/token exactly once. While the generator is suspended
-at a yield the pass is not executing: `reader.close()` closes the reader, winds the
-backend's pass down (last yielded stream, then pass-scoped resources), closes any other
-open member stream, and only then tears the archive down, holding a lease from the close
-transition until the member streams are closed, so no stream close can start teardown
-early. Teardown runs even when the wind-down fails, and the failure then propagates out
-of whatever finished the step. A `close()` interrupted inside that step
-(`KeyboardInterrupt`) leaves it to the next `close()`, or, when none comes, to the
+stream before its walk moves, and a later call on that stream raises
+`ArchiveyUsageError` in every format (maintainer, 2026-12-09). Advancing it while
+another thread is in a call of that stream SHALL raise `ArchiveyUsageError` from
+`next()` before the walk moves, and end the pass; a `close()` of that stream already
+under way is waited for. This iterator-owned lifecycle is the same in every format and
+mode, and does not apply to independent streams returned by random `open()`. The yielded
+stream carries a child scope so its I/O is permitted during the pass. Exhaustion,
+exceptions, explicit generator close, and generator abandonment/finalization SHALL close
+the current yielded stream and release the pass scope/token exactly once. While the
+generator is suspended at a yield the pass is not executing: `reader.close()` closes the
+reader, winds the backend's pass down (last yielded stream, then pass-scoped resources),
+closes any other open member stream, and only then tears the archive down, holding a
+lease from the close transition until the member streams are closed, so no stream close
+can start teardown early. Teardown runs even when the wind-down fails, and the failure
+then propagates out of whatever finished the step. A `close()` interrupted inside that
+step (`KeyboardInterrupt`) leaves it to the next `close()`, or, when none comes, to the
 generator's own close or finalization; a concurrent `close()` that returned while
 another was in the step does not stop either. A failure in a step finished that way
 comes out of that `close()`, out of the generator's own `close()`, or, when the
@@ -141,14 +145,17 @@ streams, so truncation produces a short view rather than a construction failure.
 **Callbacks and lock scope.** Password providers, selectors/filters, progress
 callbacks, logging handlers, diagnostic formatting/stamping,
 `sys.unraisablehook`, and user-visible close/finalizer hooks MUST execute
-without any Archivey lock held. Decode/password candidate validation is not a
+without any Archivey lock held, except a member stream's call claim, which no callback
+can wait on. Decode/password candidate validation is not a
 callback: it MUST run without lifecycle/operation, materialization, or password
 locks, but MAY hold the narrowly required backend/source lock around an atomic
 decoder/handle operation. Nested reader-state order is lifecycle/operation →
 materialization → password. Backend/source locks are leaves. Individual stream
-state uses claim/call/publish and MUST be released before invoking lazy
-`open_fn`, inner I/O/close, backend/source operations, or lifecycle lease
-release.
+state uses a call claim that no call waits on (`acquire(False)`); the claim MAY be held
+across lazy `open_fn`, inner I/O and close; it MUST be released before backend/source
+cleanup outside the stream, lifecycle lease release and user-visible close hooks. The
+one blocking acquire is a pass moving on, which waits for a close of its current stream
+already under way.
 
 #### Scenario: concurrency matrix
 
@@ -196,11 +203,14 @@ or a source blocked inside one call is not interrupted. A lookup call past its l
 checkpoint returns its result.
 
 **Physical cleanup by the last call out.** One reader-wide count covers the running
-calls: worker and pass tokens, `info`, and member-stream calls. While it is above zero,
-`close()` does nothing physical. The last call out runs the cleanup once, in one order:
-the inner close of every member stream still open, the wind-down of a suspended pass,
-then archive and source teardown. Every step is attempted even if an earlier one fails.
-No inner stream close and no teardown ever runs beside a call that may use it. The
+reader calls: worker and pass tokens and `info`. While it is above zero, `close()` does
+nothing physical; the last call out runs the cleanup once, in one order: the wind-down
+of a suspended pass, the inner close of every member stream still open, then archive and
+source teardown. Every step is attempted even if an earlier one fails. A member-stream
+call is not in that count: each stream has its own call claim, and a close that finds a
+stream in a call hands its inner close (and a pass's cleanup, when the stream is the
+pass's current one) to that call's way out, with a lease that holds teardown back until
+then. No inner stream close and no teardown ever runs beside a call that may use it. The
 stream shutdown holds the streams it will close strongly from the close transition, so
 the collector does not close one beside a running call.
 
@@ -211,26 +221,36 @@ is propagating: when the call raises the closed error, the teardown error is its
 have returned normally raises the teardown error. With nothing running, `close()`
 raises it, as before.
 
-**Member-stream closes.** A member stream's own `close()` on an open reader is
-synchronous: it closes its inner stream before it returns, and where the reader's
-streams share a handle lock it takes that lock, waiting only for the sibling read calls
-holding or queued on it. It counts as a running call, so a `reader.close()` meanwhile
-defers teardown to it. Two closes of one stream at once, or a close and the shutdown,
-run one inner close. A stream `close()` from a callback that runs inside a call of the
-same reader on the same thread SHALL raise `ArchiveyUsageError` before it takes any
-lock: the call may hold the handle lock, and a close beside it would run under the
-call. To stop a call from its callback, close the reader. Once the reader is closed, a
-stream's `close()` returns at once and leaves the inner close to the shutdown.
+**Member-stream closes.** A member stream's own `close()` on an open reader, on an idle
+stream, is synchronous: it closes its inner stream before it returns, and where the
+reader's streams share a handle lock it takes that lock, waiting only for the sibling
+operation holding it. It holds the stream's call claim while it closes, so a call on
+the stream meanwhile raises the closed-file error. On a stream in a call on another
+thread it returns at once, with `closed` True, and the call's way out runs the inner
+close; a lease holds teardown back until then. Two closes of one stream at once, or a
+close and the shutdown, run one inner close. A stream `close()` from a callback that
+runs inside a call of the same reader on the same thread SHALL raise
+`ArchiveyUsageError` before it takes any lock: the call may hold the handle lock, and a
+close beside it would run under the call. To stop a call from its callback, close the
+reader. The reader's stream shutdown never waits: where a sibling holds the handle
+lock, the handle-level part of a stream's close is queued and runs on that sibling's
+release, and a failure of it is raised with teardown's.
+
+**One call at a time on a stream.** A call on a member stream (`read`, `seek`, `tell`,
+`verify()`, the proof queries) while the stream is already in a call, on another thread
+or from a callback or logging handler inside its own call, SHALL raise
+`ArchiveyUsageError` at once (maintainer, 2026-12-09). It never waits.
 
 **Collector closes.** A member stream the garbage collector frees closes as above. When
 it is freed inside a call of the same reader on the same thread (a callback dropping the
 last reference to a sibling), its close SHALL be queued, not run under that call: the
-thread's last call out runs it, or the shutdown if the reader closes first. Where the
-collector finalizes each layer of a stream on its own (a reference cycle, a
-free-threaded build), the layer that takes the shared handle lock defers its close in
-the same way until the thread releases the lock. A stream the collector frees after the
-close, whose weak registration it cleared first, is still closed once: handed to the
-shutdown if that has not run, closed by its finalizer otherwise.
+thread's last call out runs it, or the shutdown if the reader closes first. The
+finalizer decides it, from the thread's diagnostic scopes and the reader's running
+calls. Where the collector finalizes each layer of a stream on its own (a reference
+cycle, a free-threaded build), the layer that takes the shared handle lock queues its
+close in the same way until the thread releases the lock. A stream the collector frees
+after the close, whose weak registration it cleared first, is still closed once: handed
+to the shutdown if that has not run, closed by its finalizer otherwise.
 
 **Once.** A second `close()` returns without doing anything, also when two threads call
 it at once. Stream shutdown and teardown each run once and are not retried; an
@@ -246,6 +266,8 @@ interrupt inside the stream shutdown leaves it to the next `close()`.
 | Member stream still open, idle, when `close()` runs | `closed` is True at once; its next call raises `ValueError`; inner close once |
 | `reader.read()` overtaken by `close()` | The closed error naming `read()`, not the stream's `ValueError`; a caller's own `ValueError` from a callback escapes as raised |
 | A stream's `close()` from `on_source_read` inside a read of the same reader | `ArchiveyUsageError`; the read completes; the stream stays usable |
+| A second call on a member stream while it is in a call (another thread, or a callback or logging handler inside its own call) | `ArchiveyUsageError` at once; the running call is untouched |
+| A stream's `close()` on another thread while it is in a read | Returns at once, `closed` True; the inner close runs once, after the read; the read returns its bytes |
 | A callback drops the last reference to an idle sibling during a read | No deadlock; the sibling closes once, after the read releases the handle |
 | Teardown fails on the last call out, which raises the closed error | The teardown error is its `__cause__` |
 | Two threads `close()` / `__exit__` | Stream shutdown once **and** teardown once; both return |

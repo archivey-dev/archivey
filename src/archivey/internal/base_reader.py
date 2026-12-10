@@ -1192,6 +1192,10 @@ class BaseArchiveReader(ArchiveReader):
         # belongs to the reader, and a bound method would make a cycle that keeps a
         # closed reader (and its listing) alive until the cyclic collector runs.
         self._state.teardown_hook = WeakMethod(self._teardown_after_call)
+        # The same teardown for a member stream's close that drops the last lease.
+        self._state.teardown_now = WeakMethod(self._maybe_teardown)
+        # Its scope stack tells whether a thread is inside a member-stream call.
+        self._state.scopes = self._diagnostics_collector.scope_local()
         self._closed = False
         # Run once, right after teardown completes, on whichever path ran it: close(),
         # the last call out, or a pass's own end. Internal; each must not raise. The
@@ -1544,19 +1548,20 @@ class BaseArchiveReader(ArchiveReader):
         # then wait for the cyclic collector to be closed, holding its file descriptor
         # until it ran.
         stream_id = id(stream)
+        state = self._state
 
-        def _on_close() -> None:
-            if self._state.release_live_stream_id(stream_id):
-                self._maybe_teardown()
+        def _lease_drop() -> bool:
+            return state.release_live_stream_id(stream_id)
 
-        # The hook goes on before the stream is published: a close() on another thread
-        # (or from a callback) right after the bind closes the stream, and its lease
-        # must go with it. Before the bind the hook is a no-op: the stream is not
-        # registered, so there is no lease to release.
-        stream._on_close = _on_close
-        # Each call on the stream that may reach its inner layers is counted, so
-        # close() closes no inner stream under it (ReaderState.enter_stream_call).
-        stream._calls = self._state
+        # The lease drop goes on before the stream is published: a close() on another
+        # thread (or from a callback) right after the bind closes the stream, and its
+        # lease must go with it. Before the bind it is a no-op: the stream is not
+        # registered, so there is no lease to release. The stream's close runs it
+        # once, after the inner close (``ArchiveStreamImpl._finish``).
+        stream._lease_drop = _lease_drop
+        # Each call on the stream that may reach its inner layers takes the stream's
+        # call claim, so no close runs the inner close under it.
+        stream._bind_reader(state)
         if token is None:
             self._state.acquire_live_stream(stream)
         else:
@@ -1627,6 +1632,15 @@ class BaseArchiveReader(ArchiveReader):
             if pending is not None:
                 raise pending
             return
+        # The failures of closes no caller asked for (a close handed to another
+        # call, queued on the shared handle, a pass's cleanup run on another call's
+        # way out): raised here, with what this close raises.
+        for failure in self._state.take_close_failures():
+            pending = (
+                failure
+                if pending is None
+                else combined(pending, failure, "closing member streams failed")
+            )
         teardown_exc: Exception | None = None
         try:
             try:
@@ -1694,14 +1708,15 @@ class BaseArchiveReader(ArchiveReader):
 
         The driver **always** closes the last still-open stream in its ``finally``
         before running ``cleanup`` — never tear down a solid block / pipe under a live
-        member wrapper. Double-close with ``stream_members``'s ``finally`` is fine:
-        ``ArchiveStream.close`` is idempotent.
+        member wrapper. It closes as the stream's owner (``_close_owned``), whose close
+        claim makes a second close, such as the pass's wind-down, a no-op.
         """
         previous: ArchiveStreamImpl | None = None
         try:
             for member in members:
                 if close_previous and previous is not None:
-                    previous.close()
+                    # The pass's own close (``_close_owned``): see _iter_stream_members.
+                    previous._close_owned()
                     previous = None
                 # A member whose method the policy excludes gets a stream that
                 # raises the refusal when read, and the backend's hook is not asked
@@ -1721,7 +1736,7 @@ class BaseArchiveReader(ArchiveReader):
                 after_members()
         finally:
             if previous is not None:
-                previous.close()
+                previous._close_owned()
             if cleanup is not None:
                 cleanup()
 
@@ -5878,23 +5893,37 @@ class BaseArchiveReader(ArchiveReader):
             else self._state.acquire_child(parent, "stream_members")
         )
         call_name = f"{(parent or token).name}()"
+        # Each read is a checkpoint: a close() stops the pass's reads within one
+        # chunk, with the error naming the public call. One for every stream.
+        checkpoint = partial(self._state.check_open, call_name)
+        state = self._state
         current: ArchiveStreamImpl | None = None
         source_closer: Callable[[], None] | None = None
         pinned = False
 
+        def cleanup() -> None:
+            # The backend's pass, whose finally frees what the pass holds (a solid
+            # block, an unrar pipe).
+            if source_closer is not None:
+                source_closer()
+
         def wind_down() -> None:
             # The pass's pass_closer, run by close() while the pass is suspended at a
-            # yield: close the stream the caller may still hold (``current``; nothing
-            # else will, as it is not registered), then the backend's pass, whose
-            # finally frees what the pass holds (a solid block, an unrar pipe).
+            # yield, and by the pass's own finally: close the stream the caller may
+            # still hold (``current``; nothing else will, as it is not registered),
+            # then the backend's pass. The pass's cleanup runs once that stream is out
+            # of every call: now, or on the way out of a call of it on another thread
+            # (``ArchiveStreamImpl._close_or_hand_off``).
             nonlocal current
             stream, current = current, None
-            try:
-                if stream is not None:
-                    stream._close_owned()
-            finally:
-                if source_closer is not None:
-                    source_closer()
+            if stream is None or stream._calls is None:
+                try:
+                    if stream is not None:
+                        stream._close_owned()
+                finally:
+                    cleanup()
+                return
+            stream._close_or_hand_off(then=cleanup)
 
         try:
             if self._streaming:
@@ -5903,9 +5932,6 @@ class BaseArchiveReader(ArchiveReader):
             source_closer = _closer_of(source)
             self._state.set_pass_closer(token, wind_down)
             for m, stream in source:
-                if current is not None:
-                    current.close()
-                    current = None
                 if not pinned:
                     # The pass's startup (an upfront drain, the random-access list
                     # build) has run by its first member.
@@ -5929,10 +5955,12 @@ class BaseArchiveReader(ArchiveReader):
                         # some formats only is a per-format accident callers would
                         # come to rely on. seekable_members=True is for open().
                         stream._make_forward_only()
-                        # Each read is a checkpoint: a close() stops the pass's reads
-                        # within one chunk, with the error naming the public call.
-                        stream._checkpoint = partial(self._state.check_open, call_name)
-                        stream._calls = self._state
+                        stream._checkpoint = checkpoint
+                        # ``stream._bind_reader(state)``, written out: per member.
+                        stream._calls = state
+                        scope = stream._diagnostics_scope
+                        if scope is not None:
+                            scope.owner = state
                         stream._level_member = m
                         stream._level_refresh = self._refresh_member_levels
                         if hold_to_ratio:
@@ -5951,15 +5979,20 @@ class BaseArchiveReader(ArchiveReader):
                         raise
                     # close() may have closed the reader while the pass was suspended.
                     self._state.resume(token, "stream_members()")
+                    if current is not None:
+                        # Before the walk moves (stepping ``source`` reads the next
+                        # header, or drains this member's data): the pass closes
+                        # the stream it handed out, or refuses to move on while
+                        # another thread is in a call of it. No callback check:
+                        # ``resume()`` refused a callback inside a read of it.
+                        current._move_on()
+                        current = None
                 elif stream is not None:
                     stream.close()
             # Only a pass that reached the end has offered every member. A caller
             # that stops early never gets here (the generator is closed at a yield).
-            # Close the last stream first, so a diagnostic its close emits comes
-            # before the unmatched ones.
-            if current is not None:
-                current.close()
-                current = None
+            # The last stream closed as the pass moved past it, so a diagnostic its
+            # close emits comes before the unmatched ones.
             if report is not None:
                 report.report_unmatched(self._diagnostics_collector, self._archive_name)
         finally:
@@ -5968,8 +6001,9 @@ class BaseArchiveReader(ArchiveReader):
             # solid RAR) then ends now, and not only when an interpreter without
             # reference counting (PyPy) collects it. When close() found the pass
             # suspended at a yield, it took the wind-down: its stream-shutdown step
-            # closes both, after the last running call (a read of that stream on
-            # another thread) is out, so nothing here closes under that read.
+            # closes both at once, or, while a read of that stream runs on another
+            # thread, hands the close and the pass cleanup to that read's way out
+            # (``_close_or_hand_off(then=cleanup)``), so nothing closes under it.
             try:
                 if self._state.keep_own_closer(token):
                     wind_down()
@@ -6210,8 +6244,8 @@ class BaseArchiveReader(ArchiveReader):
             if stream._inner_closed():
                 continue
             try:
-                # The shutdown owns the inner close: the reader is closed, so the
-                # stream's own close() would leave it to the shutdown.
+                # As the owner: unlike the stream's own close(), no callback check
+                # (``refuse_callback_close``).
                 stream._close_owned()
             except BaseException as exc:  # noqa: BLE001 - report every failure, not the first
                 failures.append(exc)
@@ -6347,7 +6381,8 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
         """
         reader = self._reader
         while self._pos >= len(reader._listed):
-            if reader._pull_member() is None:
+            # ``_walk_lock`` is held already (``__next__``).
+            if reader._pull_members_locked(1) is None:
                 return None
         member = reader._listed[self._pos]
         self._pos += 1

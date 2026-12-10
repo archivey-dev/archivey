@@ -187,8 +187,9 @@ OUTCOME_LABELS = {
 #: this workflow's: the gate still reads only the markers. A round that approves puts it
 #: on and any other finished round takes it off; the implementer also takes it off
 #: after a significant change (`address-review-findings` §7). The round marker names
-#: the commit approved. A round that approves a commit that is no longer the head (a
-#: push during the round) takes it off: nothing reviewed the head it would cover.
+#: the commit approved, which is the commit the reviewer was pinned to even when someone
+#: pushed during the round: those commits came after the approval, as fixes pushed
+#: after the round do, and the dashboard counts them (+N) without failing the status.
 APPROVAL_LABEL = "ok:opus"
 APPROVING_VERDICTS = frozenset({"clean", "approved", "conditional"})
 
@@ -495,6 +496,13 @@ def finish(event: dict) -> Finish:
     unseen = (
         f"\n\n**Pushed during the round.** The review read `{sha[:8]}`; the branch is "
         f"now at `{live[:8]}`, and nothing reviewed the commits in between."
+        + (
+            " The approval still stands, for the commit the review read. If those "
+            "commits are more than the review's fixes, take `ok:opus` off and add the "
+            f"`{REVIEW_LABEL}` label again (`address-review-findings` §7)."
+            if v.verdict in APPROVING_VERDICTS
+            else ""
+        )
         if sha and live and live != sha
         else ""
     )
@@ -604,8 +612,9 @@ def finish(event: dict) -> Finish:
         v.reason,
         outcome,
         tuple(sorted(o for o in set(OUTCOME_LABELS.values()) if o != outcome)),
-        # A push during the round left a head nothing reviewed: no approval for it.
-        "add" if v.verdict in APPROVING_VERDICTS and not unseen else "remove",
+        # A push during the round still gets the approval: it is of the commit the
+        # marker names, and the commits after it count as made since (`APPROVAL_LABEL`).
+        "add" if v.verdict in APPROVING_VERDICTS else "remove",
     )
 
 

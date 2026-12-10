@@ -257,7 +257,7 @@ def test_a_stream_reads_nothing_once_the_walk_has_moved_on() -> None:
         _member, first = next(passes)
         assert first is not None
         next(passes)
-        with pytest.raises(ValueError, match="closed"):
+        with pytest.raises(archivey.ArchiveyUsageError, match="moved on"):
             first.read()
 
 

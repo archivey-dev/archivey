@@ -245,7 +245,7 @@ class ArchiveStream(ReadOnlyIOStream):
             raise ValueError("I/O operation on closed file.")
         check_bool(password_only, call="verify(password_only=…)")
         level = Verification.UNLOCKED if password_only else Verification.CHECKSUM
-        if not self.seekable():
+        if not self._verify_seekable():
             if self._verify_consumed():
                 self._verify_raise_again()
             elif self._verify_done(level):
@@ -270,10 +270,10 @@ class ArchiveStream(ReadOnlyIOStream):
                     raise
                 finally:
                     self._mark_verify_consumed()
-            return self.verified
+            return self._verify_verified()
         if self._verify_done(level):
-            return self.verified
-        start = self.tell()
+            return self._verify_verified()
+        start = self._verify_tell()
         try:
             self._verify_read_on(level)
             if not self._verify_done(level) and start > 0:
@@ -286,7 +286,27 @@ class ArchiveStream(ReadOnlyIOStream):
                 self._verify_seek(start)
             raise
         self._verify_seek(start)
+        return self._verify_verified()
+
+    # The operations ``verify()`` runs, one hook each. These defaults call the public
+    # methods, so a subclass that defines only the abstract API keeps a working
+    # ``verify()``; a stream that guards each public call (archivey's own) overrides
+    # them with its private operations, so ``verify()`` is one call of its own.
+
+    def _verify_read(self, n: int) -> bytes:
+        return self.read(n)
+
+    def _verify_tell(self) -> int:
+        return self.tell()
+
+    def _verify_seekable(self) -> bool:
+        return self.seekable()
+
+    def _verify_verified(self) -> Verification:
         return self.verified
+
+    def _verify_verifiable(self) -> Verification:
+        return self.verifiable
 
     def _verify_seek(self, pos: int) -> None:
         """Seek for ``verify()``: a seek the caller did not make, so it reports nothing.
@@ -323,8 +343,11 @@ class ArchiveStream(ReadOnlyIOStream):
         A ceiling of ``NONE`` (a weak password with nothing to confirm it) is never
         reached this way, so the read still runs its length checks to the end.
         """
-        reached = self.verified
-        return reached >= min(level, self.verifiable) and reached > Verification.NONE
+        reached = self._verify_verified()
+        return (
+            reached >= min(level, self._verify_verifiable())
+            and reached > Verification.NONE
+        )
 
     def _verify_read_on(self, level: Verification | None) -> None:
         """Read and discard until ``level`` is reached or the stream ends (``None``: end).
@@ -333,7 +356,7 @@ class ArchiveStream(ReadOnlyIOStream):
         grow to ``_VERIFY_CHUNK`` so a read to the end pays little per call.
         """
         step = _VERIFY_FIRST_CHUNK
-        while self.read(step):
+        while self._verify_read(step):
             if level is not None and self._verify_done(level):
                 return
             step = min(step * 2, _VERIFY_CHUNK)
@@ -653,7 +676,10 @@ class ForwardArchiveReader(ABC):
         """Yield ``(member, stream)`` pairs in archive order with bounded memory.
         ``members`` is an optional selector: a predicate, any iterable of names or
         members (read once, so a generator works), or ``None`` for all. The yielded
-        stream is valid only until the iterator advances.
+        stream is valid only until the iterator advances: a call on it after that
+        raises :class:`~archivey.ArchiveyUsageError`. Advancing the iterator while
+        another thread is in a call of that stream raises ``ArchiveyUsageError`` too,
+        and ends the pass; a ``close()`` of it on another thread is waited for.
 
         **A yielded member may not be final.** The pass hands it over before archivey
         has read the rest of the archive, and it is updated in place when archivey

@@ -3037,7 +3037,10 @@ class ZipReader(BaseArchiveReader):
         differ = encryption_differences(
             header.flags,
             local_method,
-            parse_winzip_aes_extra(header.extra),
+            # Compared only when both sides are AES (method 99).
+            parse_winzip_aes_extra(header.extra)
+            if local_method == _WINZIP_AES_METHOD
+            else None,
             loc.flags,
             loc.method,
             loc.aes,
