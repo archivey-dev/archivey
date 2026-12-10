@@ -1338,8 +1338,11 @@ modes: any other call beside it raises, so nothing moves the walk under a pass s
 that reads through it. A library-internal scope (an extraction's own opens, link-data
 reads) is filed under that pass. `close()` only marks the reader closed: no inner
 stream close and no teardown runs beside a call that may use it, in either mode. One
-count of running calls (reader calls and member-stream calls) holds the physical
-cleanup back, and the last call out runs it once (`reader_state.py`). Everything else on
+count of running reader calls (worker and pass tokens, `info`) holds the physical
+cleanup back, and the last call out runs it once (`reader_state.py`). A member-stream
+call holds its own stream's inner close back with the stream's call claim, and holds
+teardown back with a hand-off lease that a close takes when it finds the stream busy
+(`archive_stream.py` `_close_or_hand_off`). Everything else on
 a reader without `CONCURRENT` stays single-owner. Stream leases defer backend teardown
 until the last stream closes, because an accelerator must close before it is finalized
 ([`investigations/rapidgzip-upstream-report.md`](investigations/rapidgzip-upstream-report.md)

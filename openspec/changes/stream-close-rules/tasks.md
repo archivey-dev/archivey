@@ -5,32 +5,44 @@
 - [x] 1.2 Q2: no `LockedStream` on a streaming reader without `concurrent_operations`;
   a pass refuses to move on while another thread is in a call of its stream
   (design.md §3.5; maintainer, 2026-12-09)
-- [ ] 1.3 Q3: two implementation PRs (design.md §5)
+- [x] 1.3 Q3: two implementation PRs (design.md §5)
 - [x] 1.4 Q4: the call claim held during callbacks inside a read (design.md §3.5b;
   maintainer, 2026-12-09: yes)
 
 ## 2. Checks before code (test-first)
 
-- [ ] 2.1 A test per callback that can run inside a member-stream call (source read,
+- [x] 2.1 A test per callback that can run inside a member-stream call (source read,
   diagnostic, log handler, password provider) proving it runs under the stream's
   diagnostic scope; plus K5/K6/collector-queue tests for callbacks inside `open()`,
   a listing, a pass step and `info`, and `extract_all()` / `verify_all()` on ZIP and
-  TAR moving on and closing streams with no refusal (design.md §3.3)
-- [ ] 2.2 The busy-path test: `reader.close()` from another thread while a read is in
+  TAR moving on and closing streams with no refusal (design.md §3.3). Done in
+  `tests/test_stream_close_orders.py`; callbacks inside `open()` and `info` were
+  already covered by `test_close_deferred.py`, and a pass step's own re-entry is
+  refused by the generator. Open: a listing's callback. No test found a member stream
+  of a reader open while that reader's listing runs a callback (the gated plugin and
+  ZIP/TAR list at open, before any stream exists), so that case has no test
+- [x] 2.2 The busy-path test: `reader.close()` from another thread while a read is in
   its inner layer; inner close after the read, teardown after that, 1,000 runs,
   CPython and free-threaded CPython (design.md §6)
-- [ ] 2.3 Per backend: every lock a dropped stream's close can take
+- [x] 2.3 Per backend: every lock a dropped stream's close can take
   (`_LEVEL_LOCK`, TAR `_level_lock`, RAR spool lock, adapter `_data_walk_lock`, the
-  handle lock), each with a collector test inside a sibling's read (design.md §3.4)
-- [ ] 2.4 The orders of design.md §3.2, each forced with `threading.Event`s: one
+  handle lock), each with a collector test inside a sibling's read (design.md §3.4).
+  ZIP, TAR, 7z, RAR (`compressed.rar`, whose member close takes the spool lock; needs
+  `unrar`, which CI's Linux `all` legs install) and the plugin adapter
+- [x] 2.4 The orders of design.md §3.2, each forced with `threading.Event`s: one
   closer against a running call; two closers against a running call (one lease
   taken, none leaked); a closer against a closer (stream `close()` while the
   reader's shutdown closes it, retry before and after the first closer's release:
   no lease left, teardown runs); a third call during a close (closed error, `closed`
   True); a call and `next()` during an inline `close()` on another thread (closed
   error; `next()` waits and goes on); `next()` while a read runs on another thread
-  (`ArchiveyUsageError`, no hand-off)
-- [ ] 2.4a Pass cleanup (design.md §3.2, C1): with a read of a 7z solid pass's
+  (`ArchiveyUsageError`, no hand-off). Known failure before PR 2 (review K6): a
+  seekable TAR with `concurrent_operations=True`, `next()` on thread A while thread B
+  is inside the current stream's `read()`, raises `CorruptionError` (the next member
+  header "does not parse") on a valid archive. The `next()` refusal and the refused
+  `next()` of 2.4a are PR 2's (`tests/test_pass_move_on.py`); 2.4a uses the plugin's
+  solid pass (`is_solid`) in place of a 7z one, as the gated plugin can block a read
+- [x] 2.4a Pass cleanup (design.md §3.2, C1): with a read of a 7z solid pass's
   current stream held open on another thread by an event, `reader.close()`, an
   explicit pass close and a refused `next()` each return with `source_closer()` not
   yet run and the folder open; when the gate opens, the decoder finishes its
@@ -43,7 +55,7 @@
   `reader.close()`. Each: cleanup runs once, teardown runs. And an early `break`
   on an open reader whose cleanup raises, with the stream idle: the error comes out
   of `gen.close()` and the following `reader.close()` raises nothing (K30)
-- [ ] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
+- [x] 2.4b Shared handle (design.md §3.2, C4): under `concurrent_operations`, a read
   on stream A holds the `HandleLock`; `reader.close()` on another thread returns at
   once; B's inner close runs on A's way out, teardown after it; A's read raises the
   reader's closed error once its handle operation ends (K2). B's own `close()` on
@@ -62,7 +74,7 @@
   handle); and the queued close raising (B's `_close` ran once, each lease drops
   once, teardown runs, and the failure comes out with any teardown failure as the
   matrix's `ExceptionGroup`, C8)
-- [ ] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
+- [x] 2.4c `verify()` (C2) in seekable and forward-only modes reaches its level on a
   fresh member of each format; a callback inside the verify that reads the stream
   gets `ArchiveyUsageError`
 - [ ] 2.4d Close reason (C5): read after a successful `next()` raises
@@ -78,7 +90,7 @@
 
 ## 3. PR 1: per-stream call lock (deep tier)
 
-- [ ] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_hand_off_leased`;
+- [x] 3.1 `ArchiveStreamImpl._call_lock`, `_close_pending`, `_hand_off_leased`;
   `_close_locked()` and `_release()` as the only close and release paths;
   `_close_or_hand_off()`; `_close_pending` never cleared once set (task 2.4's
   closer-against-closer order, retry after the first release, is its red test);
@@ -87,29 +99,29 @@
   `_inner` states and `_finish()` with the three run-once obligations (test: close
   a stream, then `read()` it three times; the reader's lease count drops once);
   the pass cleanup as the `then` tail of the current stream's close (§3.2)
-- [ ] 3.1a Composite calls: list every public stream method that calls another
+- [x] 3.1a Composite calls: list every public stream method that calls another
   public method of the same stream (`verify()` first; IOBase `readline`,
   `readlines`, iteration); each takes the claim once and uses private operations
   (design.md §3.1); a test calls each public method once on a fresh stream; and a
   complete subclass of `ArchiveStream` that defines only the abstract API still
   verifies (C7)
-- [ ] 3.1b `HandleLock`: one stable deque, release-then-check deferred closes from
+- [x] 3.1b `HandleLock`: one stable deque, release-then-check deferred closes from
   the shutdown and the collector, on any thread; member `close()` and the move-on
   keep the blocking take; deferred failures join the close-time failures
   (design.md §3.2, C4, C6, C8); the layer queues when this thread holds the lock or
   the reader is closing (`HandleLock` given `ReaderState.closing`), else blocks; a
   lone `LockedStream` layer closed on the thread that holds the lock queues
   (`test_a_close_under_its_own_handle_lock_waits_for_the_release` stays, K29)
-- [ ] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
+- [x] 3.2 Remove `_stream_calls`, `enter_stream_call`, `exit_stream_call`,
   `enter_stream_close`, `claim_stream_close`, `_close_claimed`; `_running_locked`
   without stream calls
-- [ ] 3.3 `DiagnosticScope.owner` on member-stream scopes only; the walk replaces
+- [x] 3.3 `DiagnosticScope.owner` on member-stream scopes only; the walk replaces
   only `ident in _stream_calls` in K5, `resume`, `enter_info`, `_inside_call_locked`
   and `defer_implicit_close`, walked only when the stack is not empty; the token,
   info and `callback_depth()` parts stay
-- [ ] 3.4 The collector-close queue kept, decided from `__del__` by the scope walk,
+- [x] 3.4 The collector-close queue kept, decided from `__del__` by the scope walk,
   drained by the outermost call's way out
-- [ ] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:
+- [x] 3.5 `openspec/specs/reader-concurrency/spec.md`, same commit as the code:
   "Member-stream closes" (a stream `close()` no longer counts as a running call; the
   hand-off of design.md §3.2), "Collector closes" (queued as before, decided in
   `__del__`), the misuse cases of design.md §4, and both "Callbacks

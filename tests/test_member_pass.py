@@ -149,23 +149,22 @@ def test_a_selector_closing_its_own_pass_raises_usage_error() -> None:
     assert "selector is closing its own pass" in str(errors[0])
 
 
-def test_a_pass_closes_the_streams_it_hands_out_without_a_counted_stream_call(
+def test_a_pass_closes_the_streams_it_hands_out_as_their_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The pass closes each stream it moves past as its owner (``_close_owned``):
-    the running pass holds its token, so a ``close()`` meanwhile already defers
-    teardown to it, and no callback can be the caller. A counted close took the
-    reader-state lock twice more per member."""
+    no callback check, as ``resume()`` already refuses a callback that moves the
+    pass on."""
     from archivey.internal.reader_state import ReaderState
 
-    counted: list[bool] = []
-    enter_close = ReaderState.enter_stream_close
+    checked: list[object] = []
+    refuse = ReaderState.refuse_callback_close
 
-    def spy(self: ReaderState, *, finalizing: bool = False) -> object:
-        counted.append(finalizing)
-        return enter_close(self, finalizing=finalizing)
+    def spy(self: ReaderState) -> None:
+        checked.append(self)
+        refuse(self)
 
-    monkeypatch.setattr(ReaderState, "enter_stream_close", spy)
+    monkeypatch.setattr(ReaderState, "refuse_callback_close", spy)
     with open_archive(_zip(), streaming=True) as reader:
         streams = []
         for _member, stream in reader.stream_members():
@@ -173,7 +172,7 @@ def test_a_pass_closes_the_streams_it_hands_out_without_a_counted_stream_call(
             stream.read()
             streams.append(stream)
         assert all(s.closed for s in streams)
-    assert counted == []
+    assert checked == []
 
 
 def test_a_pass_refuses_to_move_on_from_inside_a_read_of_its_stream(
