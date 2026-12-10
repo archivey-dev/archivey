@@ -2,7 +2,7 @@
 
 archivey-speedups has its own version and its own releases, tagged `speedups-vX.Y.Z`.
 
-## 0.1.0 - 2026-12-08
+## 0.1.0 - 2026-12-10
 
 - First version: Rust ports of archivey's LZX, Unix `compress` (LZW), LZO1X,
   ZipCrypto, BCJ2, ARM64 and RISC-V decoders, from the 2026-11-09 prototype, brought up

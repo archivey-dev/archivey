@@ -13,6 +13,13 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+A minor release: macOS disk images, salvage mode for damaged archives, a smaller
+package root and a tidier configuration, and archivey-speedups, a separate package of
+faster decoders. Several changes are breaking; reading from a pipe now needs
+`pipe=True`. Each one is marked **Breaking** below.
+
 ### Added
 
 - archivey reads macOS disk images (`.dmg`, UDIF): HFS+ and APFS volumes, with a GPT, an
@@ -948,7 +955,8 @@ What goes in this file, from 0.2.0 on:
 `scripts/release/release.py start` writes the compare links below this comment.
 -->
 
-[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/archivey-dev/archivey/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/archivey-dev/archivey/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/archivey-dev/archivey/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/archivey-dev/archivey/compare/v0.4.0...v0.4.1
