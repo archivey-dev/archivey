@@ -1307,7 +1307,7 @@ and the evidence in front of him (review round A):
   would change shape again when a plugin needs options).
 
 **Rulings of 2026-12-11** (maintainer, thread "Settle plugin plan open questions"),
-which close Open Questions 6, 8 and 9 and spell the hooks of R15:
+which close Open Questions 2, 6, 8 and 9 and spell the hooks of R15:
 
 - **R25. One `NativeError` for a codec's native library, in both places** (§6,
   Open Question 8). Rejected: the library's own exception in this process and a
@@ -1344,6 +1344,9 @@ which close Open Questions 6, 8 and 9 and spell the hooks of R15:
   per cipher, where AES-XTS, GCM or ChaCha20 for later formats need none now); a
   broad facade. A cipher-neutral seekable CBC stream (7z's `AesDecryptStream`, taking
   a decryptor factory) is parked with random access for makeself.
+- **R31. `archivey-legacy-formats` keeps its name, and `.Z` stays in it** (§7, Open
+  Question 2): Shrink shares `.Z`'s LZW decoder, so the two ship together. Rejected:
+  `.Z` in `archivey-compressors`, which would make legacy-formats depend on it.
 - **R30. The spanning check is public as it is** (§5): `ReaderContext.spanning_check(
   key)` with `cover(member, proves_data=True)`, `passed()`, `failed(message)` and
   `did_not_run(cause)`. Rejected: a smaller version without `proves_data` and
@@ -1447,9 +1450,7 @@ For the next rounds of this plan. None blocks the start of step 0.
 
 1. Field names of the manifest file, and whether `FormatHandler` keeps its declaring
    class attributes or reads them from its entry.
-2. The package name `archivey-legacy-formats`. The plan places `.Z` there, because
-   Shrink shares its LZW decoder; that placement is the plan's proposal and stands
-   unless the maintainer moves it to the compressors.
+2. ~~The package name `archivey-legacy-formats`, and `.Z` in it.~~ Ruled R31: kept.
 3. Whether a known name with no installed package may be detected by signature, or by
    extension only, when the signature needs a probe (the last point of §4 Probes).
 4. The exact spelling of the off switch and of the provider query.
