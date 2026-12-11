@@ -335,6 +335,20 @@ def readinto_via_read(src: ReadableStream, b: WriteableBuffer) -> int:
         return len(data)
 
 
+def readinto_or_read(stream: ReadableStream, b: WriteableBuffer) -> int:
+    """Fill ``b`` from ``stream``: its ``readinto`` when usable, else its ``read``.
+
+    :func:`try_readinto` then :func:`readinto_via_read` on the same object, with the
+    contracts of both. A wrapper that must run its own ``read`` on the fallback (a
+    :class:`DelegatingStream` whose subclass overrides ``read``) calls
+    :func:`try_readinto` itself instead.
+    """
+    n = try_readinto(stream, b)
+    if n is None:
+        return readinto_via_read(stream, b)
+    return n
+
+
 def read_exact(stream: ReadableStream, n: int) -> bytes:
     """Read up to ``n`` bytes, treating a short non-empty return as "ask again".
 
@@ -978,10 +992,7 @@ class BinaryIOWrapper(io.RawIOBase, BinaryIO):
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         self._checkClosed()
-        n = try_readinto(self._raw, b)
-        if n is not None:
-            return n
-        return readinto_via_read(self, b)
+        return readinto_or_read(self._raw, b)
 
     @override
     def write(self, data: object, /) -> int:
