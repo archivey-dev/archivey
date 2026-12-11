@@ -90,10 +90,14 @@ bytes (`ARCHIVE_TRAILING_DATA`); `0x00` and the DOS end-of-file byte `0x1A` are 
 **ARJ-SECURITY envelope.** A registered ARJ can sign an archive (`-hk`): main-header flag
 `0x40`, and the envelope right after the end header. The main header's size field (offset
 16, the archive's size) is then where the envelope starts, and its mode field (offset 26)
-the envelope's length. When the flag is set and the size field is the end header's end,
-the trailing-data check starts past the envelope. The envelope is not checked: ARJ 3.10
-for Unix cannot check ARJ 2.41a's own (it reports it damaged), and 7-Zip ignores it with
-a warning. Nothing in it changes what the members hold.
+the envelope's length. The size field counts from the main header, so past a
+self-extracting stub too; the CRC field (offset 20) holds the same position counted from
+the start of the file, stub included (`arj241a.exe` below: 206 777 and 223 736, main
+header at 16 959; open-source ARJ 3.10 writes them the same way, `arj_user.c`). When the
+flag is set and the size field is the end header's end, the trailing-data check starts
+past the envelope. The envelope is not checked: ARJ 3.10 for Unix cannot check ARJ
+2.41a's own (it reports it damaged), and 7-Zip ignores it with a warning. Nothing in it
+changes what the members hold.
 
 ## 4. Detection
 
