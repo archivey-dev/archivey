@@ -601,15 +601,15 @@ stream logs, later ones only escalate, and a caller who wants a rewind to fail s
 code to `RAISE`. A listing ends at the far end of the stream, so the first `open()`
 after `members()` is already a backward seek. `stream_members()` decodes the stream once
 and is the path `docs/formats.md` tells callers to use. On a random-access reader whose
-walk has not ended it is one pass (`_iter_with_data_through_walk`): the walk parses one
-header at a time, registers the member as it arrives (so `members()` afterwards serves
-the same list), and the member's data is read from where its header left the stream,
-before the next header. On a plain tar that read is clamped to the file's length and
-issued once, and a read larger than the 8 KiB buffer rewinds the prefetched tail so the
-file's own buffer is what comes back. A compressed tar keeps stepped reads: rewinding a
-codec would decode the tail again. After a full listing it reads the members' data in
-archive order, one forward sweep after a single seek back to the first member.
-`extract_all()` takes the one-pass path too (§2.4).
+walk has not ended it is one pass through the walk (`_iter_with_data`): the walk parses
+one header at a time, registers the member as it arrives (so `members()` afterwards
+serves the same list), and the member's data is read from where its header left the
+stream, before the next header. On a plain tar that read is clamped to the file's length
+and issued once, and a read larger than the 8 KiB buffer rewinds the prefetched tail so
+the file's own buffer is what comes back. A compressed tar keeps stepped reads:
+rewinding a codec would decode the tail again. After a full listing it reads the
+members' data in archive order, one forward sweep after a single seek back to the first
+member. `extract_all()` takes the one-pass path too (§2.4).
 
 **`streaming=True` hands each member out as the pass reaches it.** A member's stream is
 good only until the pass moves on, because the walk reads through whatever the consumer

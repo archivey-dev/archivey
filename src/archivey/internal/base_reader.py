@@ -1767,18 +1767,31 @@ class BaseArchiveReader(ArchiveReader):
     ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
         """Yield (member, stream) pairs in archive order; backs ``stream_members``.
 
-        The members come from one of three places: a streaming reader's shared
-        progressive pass (``_begin_forward_pass``, members and data together, nothing
-        materialized first); on a random-access reader whose listing is a scan of the
-        data and whose walk has not ended, the walk itself
-        (:meth:`_iter_with_data_through_walk`); otherwise the materialized listing
-        (``_materialize_members()``). The yielded stream is only valid until the
-        iterator advances (see the ``stream_members`` contract in ``archive-reading``);
-        it is ``None`` for every member :func:`pass_has_data` rejects.
+        The members come from one of three places:
+
+        - A streaming reader's shared progressive pass (``_begin_forward_pass``):
+          members and data together, nothing materialized first.
+        - The walk itself, on a random-access reader whose listing is a scan of the
+          data (:meth:`_pass_reads_through_walk`) and whose walk has not ended. The
+          walk and the data share one pass: each member is registered and yielded,
+          and its data is read through the walk (:meth:`_open_member_in_walk`) before
+          the walk parses the next header, so every read goes forward. Members are
+          registered as they arrive, so ``members()`` afterwards serves the same list,
+          and a hardlink links to an earlier member only, as in the streaming pass.
+        - Otherwise the materialized listing (``_materialize_members()``), with its
+          links finalized first; its data is read in archive order, one forward sweep
+          after one seek back to the first member.
+
+        The yielded stream is only valid until the iterator advances (see the
+        ``stream_members`` contract in ``archive-reading``); it is ``None`` for every
+        member :func:`pass_has_data` rejects. A member with data gets
+        :meth:`_pass_member_stream`'s stream, except in a pass through the walk.
 
         A backend whose members share one decoder or process across the pass (7z's
-        folders, RAR's ``unrar`` pipe) overrides this: its pass owns that decoder.
-        A backend that only needs another stream per member overrides
+        folders, RAR's ``unrar`` pipe) overrides this: its pass owns that decoder,
+        and walks :meth:`_listed_members` rather than the materialized listing, so
+        links are finalized after the pass and link bytes the pass reads are not
+        decoded twice. A backend that only needs another stream per member overrides
         :meth:`_pass_member_stream`. That hook may also serve members from a resource
         the backend's own override sets up for the pass before it delegates here
         (RAR's nonsolid batches): only this method calls the hook.
@@ -1795,16 +1808,19 @@ class BaseArchiveReader(ArchiveReader):
         ``copies`` matters only to a backend with file copies (RAR, which overrides
         this); ``_iter_stream_members`` applies ``copies.streams`` for every backend.
         """
-        if (
-            not self._streaming
-            and not self._walk_done
-            and self._pass_reads_through_walk()
-        ):
-            yield from self._iter_with_data_through_walk()
-            return
         report: MemberListReport | None = None
-        members = self._begin_forward_pass() if self._streaming else None
-        if members is None:
+        members: Iterator[ArchiveMember]
+        # Where a random-access pass that reads through the walk opens its data
+        # (``_open_member_in_walk``); None for the other two sources.
+        in_walk: Callable[[ArchiveMember], MemberStreamParts] | None = None
+        if self._streaming:
+            members = self._begin_forward_pass()
+        elif not self._walk_done and self._pass_reads_through_walk():
+            # Its own cursor over the reader's one walk: a pass abandoned early does
+            # not make the next one start part-way.
+            members = _ProgressivePassIterator(self)
+            in_walk = self._open_member_in_walk
+        else:
             report = self._materialize_members().report
             members = iter(report.members)
 
@@ -1812,9 +1828,11 @@ class BaseArchiveReader(ArchiveReader):
             # Only a symlink whose target may be its data has a target to read.
             if self._LINK_TARGETS_IN_DATA and member.type is MemberType.SYMLINK:
                 self._read_pass_link_target(member)
-            if pass_has_data(member):
-                return self._pass_member_stream(member)
-            return None
+            if not pass_has_data(member):
+                return None
+            if in_walk is not None:
+                return self._lazy_member_stream(member, in_walk, register=False)
+            return self._pass_member_stream(member)
 
         def _raise_report_error() -> None:
             if report is not None and report.error is not None:
@@ -1831,35 +1849,6 @@ class BaseArchiveReader(ArchiveReader):
         default (see :meth:`_iter_with_data`). A streaming backend whose open is a
         cheap window on the walk may open it now instead."""
         return self._lazy_member_stream(member, register=False)
-
-    def _iter_with_data_through_walk(
-        self,
-    ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
-        """``stream_members()`` on a random-access reader, in one forward pass.
-
-        Until the walk has ended, the walk and the data share one pass: the member is
-        registered and yielded, and its data is read through the walk before the walk
-        parses the next header, so every read goes forward. Members are registered as
-        they arrive, as the base's walk registers them, so ``members()`` afterwards
-        serves the same list, and the pass links a hardlink to an earlier member only,
-        as the streaming pass does. The pass has its own cursor over the reader's one
-        walk, so a pass abandoned early does not make the next one start part-way. A
-        pass over a listing that is already complete is the default's, which reads the
-        members' data in archive order: one forward sweep too, after one seek back to
-        the first member.
-        """
-
-        def _open(member: ArchiveMember) -> ArchiveStreamImpl | None:
-            self._read_pass_link_target(member)
-            if not pass_has_data(member):
-                return None
-            return self._lazy_member_stream(
-                member, self._open_member_in_walk, register=False
-            )
-
-        yield from self._drive_pass_streams(
-            _ProgressivePassIterator(self), open_member=_open
-        )
 
     def _read_pass_link_target(self, member: ArchiveMember) -> None:
         """A data pass has reached ``member``: read its link target before yielding it.
