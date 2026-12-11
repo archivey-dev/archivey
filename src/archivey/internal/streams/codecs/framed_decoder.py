@@ -523,6 +523,10 @@ class FramedDecoder(BaseDecoder):
                 points.append(self._pending_point)
                 self._pending_point = None
             if produced:
+                if type(produced) is not bytes:
+                    # Count what is handed on: a view of wider items has more bytes
+                    # than items. ``join`` would copy such a piece anyway.
+                    produced = memoryview(produced).tobytes()
                 parts.append(produced)
                 got += len(produced)
             points += self._block_points(self._produced + got)
