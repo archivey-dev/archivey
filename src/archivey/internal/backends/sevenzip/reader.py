@@ -55,6 +55,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
+from archivey.internal import kernels
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
@@ -2630,6 +2631,10 @@ class SevenZipReader(BaseArchiveReader):
             # garbage) remaps below: ``attempt`` advances only on EncryptionError.
             raise
         except ArchiveyError as exc:
+            if kernels.caused_by_panic(exc):
+                # A speedups kernel panic is a kernel bug: neither the key nor the cap
+                # can cause it, so it is neither a wrong password nor INCONCLUSIVE.
+                raise
             # Any decoder error once the cap is spent, not only ``TruncatedError``: a
             # decoder cut mid-block does not reliably say so (indexed_bzip2 raises a
             # bare ``RuntimeError``, mapped to ``CorruptionError``), so the error type

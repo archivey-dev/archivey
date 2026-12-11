@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import random
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
@@ -25,7 +26,12 @@ import archivey
 import archivey.internal.backends.sevenzip.reader as sevenzip_reader_mod
 from archivey import open_archive
 from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import ArchiveyError, EncryptionError, ResourceLimitError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    EncryptionError,
+    ResourceLimitError,
+)
 from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
     PasswordConfirmPlan,
@@ -481,6 +487,53 @@ def test_input_cap_bounds_the_packed_bytes_and_running_out_is_inconclusive(
     counters.clear()
     _first_member_read(archive, _PASSWORD)
     assert counters[1].bytes_read > _SMALL_CAP
+
+
+class _PanicException(BaseException):
+    """Stands in for PyO3's ``pyo3_runtime.PanicException``."""
+
+
+_PanicException.__name__ = "PanicException"
+_PanicException.__module__ = "pyo3_runtime"
+
+
+@pytest.mark.parametrize("cap_spent", [True, False], ids=["cap-spent", "cap-unspent"])
+def test_a_kernel_panic_in_the_confirm_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap_spent: bool
+) -> None:
+    """A speedups kernel panic is a kernel bug, never the key's doing nor a cut at the
+    input cap: it propagates as the ``CorruptionError`` that names it, neither
+    ``INCONCLUSIVE`` (cap spent) nor a wrong-password ``EncryptionError``.
+
+    Mutation check: deleting the ``caused_by_panic`` re-raise in
+    ``_confirm_folder_password`` makes the cap-spent case read the member and the
+    cap-unspent case raise ``EncryptionError``.
+    """
+    import random
+
+    data = random.Random(7).randbytes(3 * 1024 * 1024)
+    archive = _build(tmp_path, "bzip2", {"big.bin": data}, method="BZip2", solid=True)
+    if cap_spent:
+        monkeypatch.setattr(
+            sevenzip_reader_mod, "PASSWORD_CONFIRM_MAX_INPUT_BYTES", _SMALL_CAP
+        )
+    original = sevenzip_reader_mod.run_password_confirm_plan
+
+    def panicking(stream: BinaryIO, plan: PasswordConfirmPlan, **kwargs: object):  # type: ignore[no-untyped-def]
+        # Decode as the real confirm does, so the cap is (or is not) spent when the
+        # panic surfaces. bzip2 cut at the cap raises a decoder error of its own.
+        with suppress(ArchiveyError):
+            original(stream, plan, **kwargs)  # type: ignore[arg-type]
+        assert kwargs["input_exhausted"]() is cap_spent  # type: ignore[operator]
+        error = CorruptionError("archivey-speedups' bzip2 decoder failed on this data")
+        error.__cause__ = _PanicException("index out of bounds")
+        raise error
+
+    monkeypatch.setattr(sevenzip_reader_mod, "run_password_confirm_plan", panicking)
+    with pytest.raises(CorruptionError, match="speedups") as raised:
+        _first_member_read(archive, _PASSWORD)
+    assert not isinstance(raised.value, EncryptionError)
+    assert isinstance(raised.value.__cause__, _PanicException)
 
 
 def test_the_trial_decodes_draw_the_decoded_byte_budget(tmp_path: Path) -> None:
