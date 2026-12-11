@@ -601,7 +601,7 @@ stream logs, later ones only escalate, and a caller who wants a rewind to fail s
 code to `RAISE`. A listing ends at the far end of the stream, so the first `open()`
 after `members()` is already a backward seek. `stream_members()` decodes the stream once
 and is the path `docs/formats.md` tells callers to use. On a random-access reader whose
-walk has not ended it is one pass (`_iter_with_data_random_access`): the walk parses one
+walk has not ended it is one pass (`_iter_with_data_through_walk`): the walk parses one
 header at a time, registers the member as it arrives (so `members()` afterwards serves
 the same list), and the member's data is read from where its header left the stream,
 before the next header. On a plain tar that read is clamped to the file's length and

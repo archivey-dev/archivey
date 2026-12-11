@@ -22,9 +22,9 @@ are there and then ``b""``. The caller must compare the bytes read with the memb
 size (the ``ArchiveStream`` verifier does this when it has an ``expected_size``).
 
 The closed / superseded / same-offset guards on :class:`_MemberSlice` are
-defence-in-depth for this primitive's own contract. Current backends serialize
-member access via ``_drive_pass_streams(close_previous=True)``, so no public
-``open_archive`` path holds two live slices at once.
+defence-in-depth for this primitive's own contract. A data pass closes each member
+stream before it moves on (``_iter_stream_members`` and ``_drive_pass_streams``), so no
+public ``open_archive`` path holds two live slices at once.
 """
 
 from __future__ import annotations
@@ -164,9 +164,9 @@ class SolidBlockReader:
     :class:`_MemberSlice` type — no extra wrapper layer.
 
     Closed / superseded / same-offset guards on the returned handle are
-    defence-in-depth for this primitive. Current backends serialize member access via
-    ``_drive_pass_streams(close_previous=True)``, so no public path holds two live
-    slices at once.
+    defence-in-depth for this primitive. A data pass closes each member stream before
+    it moves on (``_iter_stream_members`` and ``_drive_pass_streams``), so no public
+    path holds two live slices at once.
     """
 
     def __init__(self, block: BinaryIO, *, close_block: bool = True) -> None:

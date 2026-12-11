@@ -1786,7 +1786,6 @@ class SevenZipReader(BaseArchiveReader):
         yield from self._drive_pass_streams(
             self._listed_members(),
             open_member=_open,
-            close_previous=True,
             cleanup=_cleanup,
         )
 

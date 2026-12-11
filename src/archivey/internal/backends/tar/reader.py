@@ -119,11 +119,9 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
     open_at_script_payload,
-    pass_has_data,
 )
 from archivey.internal.callback_scope import is_own_refusal
 from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES, metadata_limit_error
 from archivey.internal.logs import (
     backends as backends_logger,
@@ -2649,30 +2647,6 @@ class TarReader(BaseArchiveReader):
                 draw_budget=self._member_draws(member),
             )
 
-    @override
-    def _iter_with_data(
-        self, copies: FileCopyPass = DEFAULT_FILE_COPY_PASS
-    ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
-        if not self._streaming:
-            yield from super()._iter_with_data(copies)
-            return
-        # Pull from the shared instance-held progressive pass so __iter__,
-        # stream_members, and members_report share one cursor and finalization.
-        # close_previous=False: the walk's next header leaves the previous member's
-        # stream unreadable, and the walk reads through whatever it left.
-        with self._translated_errors():
-
-            def _open(member: ArchiveMember) -> ArchiveStreamImpl | None:
-                if not pass_has_data(member):
-                    return None
-                return self._streamed_member_stream(member)
-
-            yield from self._drive_pass_streams(
-                self._begin_forward_pass(),
-                open_member=_open,
-                close_previous=False,
-            )
-
     def _verify_tar_eof(
         self,
         walker: TarWalker,
@@ -3784,13 +3758,14 @@ class TarReader(BaseArchiveReader):
             return data
         return self._independent_data(span)
 
-    def _streamed_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
-        """Open ``member``'s data for a streaming pass. A bad sparse map raises on the
-        first read: a forward-only consumer that skips the member does not read the
-        bad map, and the walk moves on to the next header by the member's stored size.
-
-        A random-access pass does not come through here: it opens the raw body
-        (see :meth:`_member_body`) and wraps it once."""
+    @override
+    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
+        """Streaming: a window on the walk, opened now, which costs less than a lazy
+        handle. A bad sparse map raises on the first read: a forward-only consumer
+        that skips the member does not read the bad map, and the walk moves on by the
+        member's stored size."""
+        if not self._streaming:
+            return super()._pass_member_stream(member)
         span = member._raw
         assert isinstance(span, TarSpan), "TAR member is missing its span"
         if span.sparse is not None:

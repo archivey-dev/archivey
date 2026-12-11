@@ -114,10 +114,8 @@ from archivey.internal.backends.zip.zipcrypto import (
 from archivey.internal.base_reader import (
     MAX_LINK_TARGET_BYTES,
     _apply_last_entry_wins_is_current,
-    pass_has_data,
 )
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
-from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.logs import backends as logger
@@ -2885,20 +2883,9 @@ class ZipForwardReader(ZipReader):
     # -- data ----------------------------------------------------------------------
 
     @override
-    def _iter_with_data(
-        self, copies: FileCopyPass = DEFAULT_FILE_COPY_PASS
-    ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
-        # close_previous=False: moving to the next header reads past the previous
-        # member's data, and its stream reads nothing after that.
-
-        def _open(member: ArchiveMember) -> ArchiveStreamImpl | None:
-            if not pass_has_data(member):
-                return None
-            return self._open_member_handle(member)
-
-        yield from self._drive_pass_streams(
-            self._begin_forward_pass(), open_member=_open, close_previous=False
-        )
+    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
+        # The data is the walk's own stream at this member, opened now.
+        return self._open_member_handle(member)
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
