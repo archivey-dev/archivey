@@ -324,16 +324,16 @@ reports both where the OS has them (`ctime` from `st_ctime`, except on Windows).
 format spec says which writers store which.
 
 `name_encoding` SHALL name the fallback codec that decoded `name` (the caller's
-`fallback_encoding`, the format's own fallback such as ZIP's `cp437`, or
-`"surrogateescape"`) when the stored bytes are not valid UTF-8 and declare no encoding or
-break the one they declare, and SHALL be `None` when no fallback decoded the name,
-including a name no decode of the stored bytes produced (an ISO Rock Ridge name taken
-from Joliet). A format that decodes a path one component at a time SHALL give the codec
-of the deepest component a fallback decoded. A member with `name_encoding` set SHALL get a
-`MEMBER_NAME_FALLBACK_ENCODING` report naming the same codec, kept on the member as the
-diagnostic policy and `max_retained_diagnostic_references` allow; the field does not
-depend on that. A ZIP member listed from its local header alone, with no central
-directory entry, carries the field without the report.
+`fallback_encoding`, the guessed codec, the format's own fallback such as ZIP's `cp437`,
+or `"surrogateescape"`) when the stored bytes are not valid UTF-8 and declare no
+encoding or break the one they declare, and SHALL be `None` when no fallback decoded the
+name, including a name no decode of the stored bytes produced (an ISO Rock Ridge name
+taken from Joliet). A format that decodes a path one component at a time SHALL give the
+codec of the deepest component a fallback decoded. A member with `name_encoding` set
+SHALL get a `MEMBER_NAME_FALLBACK_ENCODING` report naming the same codec, kept on the
+member as the diagnostic policy and `max_retained_diagnostic_references` allow; the
+field does not depend on that. A ZIP member listed from its local header alone, with no
+central directory entry, carries the field without the report.
 
 `is_anti` SHALL be derived (`type == MemberType.ANTI`); there is no `is_anti` field.
 `is_current` SHALL mean “live for default extract / path identity”: last-entry-wins

@@ -409,25 +409,27 @@ listing accounts for.
 
 When the caller does not pass `fallback_encoding`, the TAR backend SHALL decode ustar and GNU
 long-name fields, and the other header strings (`uname`, `gname`, `linkname`), as UTF-8
-with `errors="surrogateescape"`. The result MUST NOT depend on the process locale or
+with `errors="surrogateescape"`, except that a member name that fails UTF-8 SHALL try
+the archive guess before surrogate escapes. A link target SHALL reuse an established
+guess but SHALL NOT choose one. The result MUST NOT depend on the process locale or
 `sys.getfilesystemencoding()`. These fields do not declare an encoding, so a field whose
-bytes are valid UTF-8 SHALL be decoded as UTF-8
-whatever `fallback_encoding` says, and a caller-passed `fallback_encoding` SHALL replace the
-surrogate-escaped UTF-8 decode, with the same error handler, only for a field whose bytes
-are not valid UTF-8. A member whose name is not valid UTF-8, and so went through that
-fallback, SHALL carry `MEMBER_NAME_FALLBACK_ENCODING` naming the codec used: the caller's
-encoding, or `"surrogateescape"`. A PAX record SHALL be decoded strictly as UTF-8 first; when that
-fails it SHALL be decoded with the same archive codec and error handler, so `fallback_encoding`
-(or the UTF-8 default) applies to a PAX record only when its bytes are not UTF-8. A PAX
-record under `hdrcharset=BINARY`, in its own header or in a global header before it that
-no later global header reset, declares no encoding and is decoded as a ustar field is.
-A field of ASCII bytes is valid UTF-8, so `fallback_encoding` never applies to it. A
-caller-passed codec that cannot decode a field's bytes (`utf-16` on an odd byte count,
-`utf-32` on a code point out of range, `utf-7` on a `+` shift that ends badly, `idna`,
-which has no `surrogateescape`) SHALL
-NOT fail the open or the listing: the field SHALL decode as with no `fallback_encoding`, as in ZIP,
-RAR and ISO. `extra["tar.pax_headers"]` SHALL decode each record value by the same rule
-as the member's name.
+bytes are valid UTF-8 SHALL be decoded as UTF-8 whatever `fallback_encoding` says, and a
+caller-passed `fallback_encoding` SHALL replace the surrogate-escaped UTF-8 decode, with
+the same error handler, only for a field whose bytes are not valid UTF-8. A member whose
+name is not valid UTF-8, and so went through that fallback, SHALL carry
+`MEMBER_NAME_FALLBACK_ENCODING` naming the codec used: the caller's encoding, the guess
+or `"surrogateescape"`. A PAX record SHALL be decoded strictly as UTF-8 first; when that
+fails it SHALL be decoded with the same archive codec and error handler, so
+`fallback_encoding` (or the UTF-8 default) applies to a PAX record only when its bytes
+are not UTF-8. A PAX record under `hdrcharset=BINARY`, in its own header or in a global
+header before it that no later global header reset, declares no encoding and is decoded
+as a ustar field is. A field of ASCII bytes is valid UTF-8, so `fallback_encoding` never
+applies to it. A caller-passed codec that cannot decode a field's bytes (`utf-16` on an
+odd byte count, `utf-32` on a code point out of range, `utf-7` on a `+` shift that ends
+badly, `idna`, which has no `surrogateescape`) SHALL NOT fail the open or the listing:
+the field SHALL decode as with no `fallback_encoding`, as in ZIP, RAR and ISO.
+`extra["tar.pax_headers"]` SHALL decode each record value by the same rule as the
+member's name, except that metadata SHALL NOT use the guess.
 
 #### Scenario: TAR default name decoding
 

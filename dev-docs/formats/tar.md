@@ -342,10 +342,10 @@ Names keep their bytes until `_to_member` decodes them, once, knowing where each
 from. A ustar or GNU field (name, link target, `uname`, `gname`) declares no encoding, so
 it is read as UTF-8 when its bytes are valid UTF-8, as every format reads an undeclared
 name (design rules, ruled 2026-10-07), and with the caller's `fallback_encoding`
-otherwise. Without `fallback_encoding` the fallback is UTF-8 with `surrogateescape`, not
-the process locale's codec, so a listing does not depend on the locale. A name that
-went through the fallback emits `MEMBER_NAME_FALLBACK_ENCODING` naming the codec used
-(`"surrogateescape"` when none was given), as every format does: a different
+otherwise. Without `fallback_encoding`, try the guess from the first legacy member name
+before UTF-8 with `surrogateescape`. A link target can reuse a guess that a member name
+has already established. A name that went through the fallback emits
+`MEMBER_NAME_FALLBACK_ENCODING` naming the codec used as every format does: a different
 `fallback_encoding` could change that name and no other. A PAX record is decoded
 strictly as UTF-8 first and falls back to the archive codec (with `surrogateescape`)
 only when that fails, so `fallback_encoding` changes a PAX name only when its bytes are

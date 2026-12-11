@@ -127,6 +127,7 @@ from archivey.internal.logs import (
     backends as backends_logger,
     integrity as integrity_logger,
 )
+from archivey.internal.name_guess import LegacyNames
 from archivey.internal.naming import (
     COMPRESSED_TAR_SHORT_SUFFIXES,
     emit_member_name_normalized,
@@ -950,6 +951,7 @@ class TarReader(BaseArchiveReader):
             open_site=open_site,
         )
         self._encoding = encoding
+        self._legacy_names = LegacyNames()
         # The codec for header and GNU name fields that are not valid UTF-8, and for
         # PAX values that are not.
         self._codec = encoding if encoding is not None else "utf-8"
@@ -3138,18 +3140,16 @@ class TarReader(BaseArchiveReader):
         except UnicodeError:
             return raw.decode("utf-8", "surrogateescape")
 
-    def _decode_name(self, raw: bytes) -> tuple[str, str | None]:
+    def _decode_name(
+        self, raw: bytes, *, use_guess: bool = False
+    ) -> tuple[str, str | None]:
         """A name, link name, user or group name as text, and the codec the fallback
-        decoded it with (``None`` when it is UTF-8): the caller's fallback encoding, or
-        ``"surrogateescape"``.
+        decoded it with (``None`` when it is UTF-8): the caller's fallback encoding, a
+        guess for member names or ``"surrogateescape"``.
 
-        A PAX value is UTF-8 unless its block says ``hdrcharset=BINARY``; one that is
-        not valid UTF-8 falls back to the archive codec. A ustar or GNU field, or a
-        ``BINARY`` PAX value, declares no encoding: it is UTF-8 when its bytes are
-        valid UTF-8, else the caller's fallback encoding (UTF-8 with surrogateescape by
-        default), the rule every format follows. Whether the field was PAX or a
-        header does not matter here: valid UTF-8 wins either way. This repeats
-        ``_decode_not_utf8``'s step because it also returns the codec it used.
+        Try UTF-8 first for PAX and header fields alike. Only a member name
+        can choose the guess. A link can use an earlier choice to refer to that
+        member. User and group fields keep the ordinary archive codec.
         """
         # UTF-8 is tried before the codec, ASCII included: ``fallback_encoding="cp037"``
         # would otherwise turn the ASCII name ``abc`` into ``/ÂÄ``.
@@ -3162,6 +3162,10 @@ class TarReader(BaseArchiveReader):
                 return raw.decode(self._encoding, "surrogateescape"), self._encoding
             except UnicodeError:
                 pass
+        elif use_guess:
+            guessed = self._legacy_names.decode(raw)
+            if guessed is not None:
+                return guessed
         return raw.decode("utf-8", "surrogateescape"), "surrogateescape"
 
     def _to_member(self, entry: TarEntry, index: int) -> ArchiveMember:
@@ -3174,7 +3178,7 @@ class TarReader(BaseArchiveReader):
         (:meth:`_report_member_findings`).
         """
         member_type = _member_type(entry)
-        presented, fallback = self._decode_name(entry.name)
+        presented, fallback = self._decode_name(entry.name, use_guess=True)
         if entry.name_source is NameSource.PAX or member_type == MemberType.DIRECTORY:
             # A PAX path is read with its trailing slashes removed, as tarfile reads
             # it; a directory's slash is its type.
@@ -3186,7 +3190,9 @@ class TarReader(BaseArchiveReader):
 
         link_target: str | None = None
         if entry.linkname is not None:
-            link_target, _ = self._decode_name(entry.linkname)
+            link_target, _ = self._decode_name(
+                entry.linkname, use_guess=self._legacy_names.codec is not None
+            )
 
         timestamp_issues: list[TimestampIssue] = []
         modified = _modified_time(entry, presented, timestamp_issues)

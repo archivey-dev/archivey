@@ -204,8 +204,11 @@ def test_a_code_page_name_decodes_with_encoding() -> None:
             "表だよ/一覧表.txt",
         ]
     with open_archive(path) as reader:
-        # Not UTF-8 and no encoding: the bytes survive as surrogates.
-        assert "\udc95" in reader.members()[0].name
+        # The second byte of 表 is 0x5c. Only a decoded backslash separates folders.
+        assert [(m.name, m.name_encoding) for m in reader.members()] == [
+            ("表だよ/漢字.txt", "cp932"),
+            ("表だよ/一覧表.txt", "cp932"),
+        ]
 
 
 def test_members_open_in_any_order_and_seek() -> None:

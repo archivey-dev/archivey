@@ -242,6 +242,7 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_provenance import confirm_format, format_confirmed
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.logs import backends as logger, integrity as integrity_logger
+from archivey.internal.name_guess import LegacyNames
 from archivey.internal.naming import (
     emit_member_name_normalized,
     normalize_member_name,
@@ -623,8 +624,8 @@ class _DecodedName(NamedTuple):
     fallback_encoding: str | None
     """The codec the fallback decoded ``text`` with, because the bytes are not valid
     UTF-8 and nothing usable declares their encoding (an unflagged name, or one whose
-    UTF-8 flag the bytes refute): the caller's fallback encoding or cp437. ``None``
-    for a name read as UTF-8 or from a Unicode Path field. For the diagnostic."""
+    UTF-8 flag the bytes refute): the caller's fallback encoding, a guess or cp437.
+    ``None`` for a name read as UTF-8 or from a Unicode Path field."""
     declared_encoding: str | None
     """``"utf-8"`` when the UTF-8 flag is set over bytes that are not UTF-8, so the
     name and its comment decode as unflagged ones; ``None`` otherwise."""
@@ -825,6 +826,7 @@ class ZipReader(BaseArchiveReader):
         self._source = source
         self._passwords = passwords or _PasswordCandidates()
         self._encoding = encoding
+        self._legacy_names = LegacyNames()
         self._stream_config = stream_config_from_archivey(
             self._config,
             streaming=streaming,
@@ -1877,7 +1879,7 @@ class ZipReader(BaseArchiveReader):
         self, raw_name: bytes, cp437_decoded: str
     ) -> tuple[str, str | None]:
         """Decode an unflagged ZIP name: prefer valid UTF-8, else the caller's fallback
-        encoding, else cp437, ZIP's own fallback.
+        encoding, else the archive guess or cp437.
 
         Returns ``(name, fallback_encoding)``: the codec the fallback used when the bytes
         are not valid UTF-8 (for the diagnostic), else ``None``. UTF-8 is
@@ -1891,13 +1893,13 @@ class ZipReader(BaseArchiveReader):
             return self._decode_unflagged_legacy(raw_name, lambda: cp437_decoded)
 
     def _decode_unflagged_legacy(
-        self, raw: bytes, cp437_decoded: Callable[[], str]
+        self, raw: bytes, cp437_decoded: Callable[[], str], *, comment: bool = False
     ) -> tuple[str, str]:
         """Decode unflagged bytes that are not valid UTF-8: the caller's fallback
-        encoding, else cp437.
+        encoding, else the archive guess for names, else cp437.
 
         ``cp437_decoded`` is called only when the cp437 reading is the answer. Returns
-        ``(text, codec)``: ``codec`` is the caller's fallback encoding or ``"cp437"``,
+        ``(text, codec)``: ``codec`` is the fallback encoding, guess or ``"cp437"``,
         whichever decoded ``text``. A byte the chosen codec does not define survives as
         a lone surrogate.
         """
@@ -1911,11 +1913,15 @@ class ZipReader(BaseArchiveReader):
                 # A codec that refuses the surrogateescape handler outright
                 # (``idna``): fall through to ZIP's own cp437 fallback.
                 pass
+        elif not comment:
+            guessed = self._legacy_names.decode(raw)
+            if guessed is not None:
+                return guessed
         return cp437_decoded(), "cp437"
 
     def _decode_unflagged_comment(self, raw: bytes) -> str:
         """Decode a comment with no UTF-8 flag, or one whose name's bytes refute the flag,
-        the way an unflagged name is decoded.
+        without using the guess for member names.
 
         A comment is not a name, so no ``member_name_fallback_encoding`` is reported.
         As for a name, ASCII skips the sniff (UTF-8 and cp437 agree on it), and the
@@ -1926,7 +1932,9 @@ class ZipReader(BaseArchiveReader):
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError:
-            return self._decode_unflagged_legacy(raw, lambda: raw.decode("cp437"))[0]
+            return self._decode_unflagged_legacy(
+                raw, lambda: raw.decode("cp437"), comment=True
+            )[0]
 
     def _decode_member_name(
         self, entry: CentralEntry, fields: Sequence[ExtraField] | None = None
@@ -2006,7 +2014,7 @@ class ZipReader(BaseArchiveReader):
         # Many tools write UTF-8 names without setting the UTF-8 flag (APPNOTE says cp437),
         # so cp437 would yield mojibake. With no authoritative signal (flag clear and no
         # Unicode Path field), prefer UTF-8 when the stored bytes are valid UTF-8, else
-        # the caller's fallback encoding or cp437. A set flag over valid
+        # the caller's fallback encoding, a guess or cp437. A set flag over valid
         # UTF-8 is honored as-is (one the bytes refute returned above). ASCII bytes
         # decode identically under UTF-8 and cp437 — skip the sniff.
         fallback_encoding: str | None = None

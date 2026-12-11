@@ -1653,11 +1653,11 @@ class ArchiveMember:
     A fallback decodes a name whose stored bytes are not valid UTF-8 and either
     declare no encoding or break the one they declare (a ZIP name with its UTF-8 flag
     set whose bytes are not UTF-8): the codec is the caller's ``fallback_encoding``,
-    the format's own fallback (``cp437`` for a ZIP name), or ``"surrogateescape"``
-    (UTF-8, each byte that is not valid UTF-8 kept as an escape). ``None`` for a name
-    read as UTF-8 or in an encoding the bytes keep, and for a name no decode of the
-    stored bytes produced (an ISO Rock Ridge name taken from the Joliet tree). A
-    format that decodes a path one component at a time gives the codec of the
+    an archive guess, the format's own fallback (such as ``cp437``), or
+    ``"surrogateescape"`` (UTF-8, each byte that is not valid UTF-8 kept as an escape).
+    ``None`` for a name read as UTF-8 or in an encoding the bytes keep, and for a name
+    no decode of the stored bytes produced (an ISO Rock Ridge name taken from the Joliet
+    tree). A format that decodes a path one component at a time gives the codec of the
     deepest component a fallback decoded, so the joined bytes may decode differently.
 
     The member also gets a ``MEMBER_NAME_FALLBACK_ENCODING`` report naming the same

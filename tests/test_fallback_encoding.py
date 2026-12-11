@@ -18,7 +18,9 @@ import pytest
 
 import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError
+from archivey.config import ListingLimits
 from archivey.exceptions import DiagnosticRaisedError
+from tests.streams_util import NonSeekableBytesIO
 
 
 def _zip_with_name(raw: bytes) -> bytes:
@@ -681,3 +683,108 @@ def test_two_iso_placeholders_of_one_directory_keep_their_own_codecs() -> None:
     prefix = "/".join(f"l{depth}" for depth in range(1, 8))
     assert names[f"{prefix}/x\udce9/"] == ("surrogateescape", ["surrogateescape"])
     assert names[f"{prefix}/yy/"] == (None, [])
+
+
+@pytest.mark.parametrize("build", [_zip_with_name, _tar_with_name], ids=["zip", "tar"])
+@pytest.mark.parametrize(
+    ("text", "codec"),
+    [
+        ("日本語の資料.txt", "cp932"),
+        ("カタログ.txt", "euc_jp"),
+        ("中文文件.txt", "gbk"),
+        ("中文檔案.txt", "big5"),
+        ("한국어.txt", "cp949"),
+        ("Привет.txt", "cp866"),
+        ("résumé.txt", "cp1252"),
+        ("Grüße.txt", "cp437"),
+    ],
+)
+def test_guess_legacy_member_name(build, text: str, codec: str) -> None:
+    raw = text.encode(codec)
+    data = build(raw)
+    with archivey.open_archive(io.BytesIO(data)) as reader:
+        (member,) = reader.members()
+        assert member.name == text
+        assert member.raw_name == raw
+        assert member.name_encoding == codec
+        assert reader.read(member) == b"data"
+    config = ArchiveyConfig(fallback_encoding="latin-1")
+    assert _names(data, config=config) == [raw.decode("latin-1")]
+
+
+def _zip_with_raw_names(raw_names: list[bytes]) -> bytes:
+    buf = io.BytesIO()
+    replacements = []
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i, raw in enumerate(raw_names):
+            placeholder = chr(65 + i) * len(raw)
+            zf.writestr(placeholder, b"")
+            replacements.append((placeholder.encode(), raw))
+    data = buf.getvalue()
+    for placeholder, raw in replacements:
+        data = data.replace(placeholder, raw)
+    return data
+
+
+@pytest.mark.parametrize("pipe", [True, False])
+def test_zip_guess_is_shared_only_by_names_that_need_it(pipe: bool) -> None:
+    raw_names = [
+        b"plain",
+        "雪.txt".encode(),
+        "résumé.txt".encode("cp1252"),
+        b"caf\xe9.txt",
+        "café.txt.utf8".encode(),
+    ]
+    data = _zip_with_raw_names(raw_names)
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with archivey.open_archive(source, pipe=pipe) as reader:
+        members = [m for m, _ in reader.stream_members()] if pipe else reader.members()
+        assert [(m.name, m.name_encoding) for m in members] == [
+            ("plain", None),
+            ("雪.txt", None),
+            ("résumé.txt", "cp1252"),
+            ("café.txt", "cp1252"),
+            ("café.txt.utf8", None),
+        ]
+
+
+def test_zip_guess_ignores_limits_and_recovers_after_a_mixed_name() -> None:
+    raw = "テスト.txt".encode("cp932")
+    data = _zip_with_raw_names([raw, b"bad\x81.txt", "日本語.txt".encode("cp932")])
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=3))
+    for cfg in (ArchiveyConfig(), config):
+        with archivey.open_archive(io.BytesIO(data), config=cfg) as reader:
+            assert [(m.name, m.name_encoding) for m in reader.members()] == [
+                ("テスト.txt", "cp932"),
+                ("badü.txt", "cp437"),
+                ("日本語.txt", "cp932"),
+            ]
+
+
+def test_zip_abstention_is_stable_and_bounded() -> None:
+    later = "résumé.txt".encode("cp1252")
+    for first in (b"caf\xe9.txt", b"x" * 512 + later):
+        data = _zip_with_raw_names([first, later])
+        assert _name_encodings(data) == ["cp437", "cp437"]
+
+
+def test_valid_utf8_wins_even_when_it_is_a_plausible_legacy_name() -> None:
+    # The Korean syllable 홈 in cp949 also spells Ȩ in UTF-8.
+    data = _zip_with_raw_names(["한국어.txt".encode("cp949"), "홈.md".encode("cp949")])
+    assert _names(data) == ["한국어.txt", "Ȩ.md"]
+
+
+def test_tar_link_can_use_but_cannot_choose_the_archive_guess() -> None:
+    buf = io.BytesIO()
+    target = "日本語.txt"
+    with tarfile.open(
+        fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT, encoding="cp932"
+    ) as tf:
+        tf.addfile(tarfile.TarInfo(target))
+        link = tarfile.TarInfo("link")
+        link.type = tarfile.LNKTYPE
+        link.linkname = target
+        tf.addfile(link)
+    with archivey.open_archive(io.BytesIO(buf.getvalue())) as reader:
+        actual, alias = reader.members()
+        assert actual.name == alias.link_target == target

@@ -54,6 +54,7 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
+from archivey.internal.name_guess import LegacyNames
 from archivey.internal.streams.codecs.lzx_decoder import (
     FRAME_SIZE,
     MAX_WINDOW_BITS,
@@ -221,6 +222,7 @@ class CabReader(IndexedReader[_Location]):
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         self._source = source
         self._context = context
+        self._legacy_names = LegacyNames()
         header = self._read(0, _HEADER.size, "the cabinet header")
         (
             _magic,
@@ -427,6 +429,14 @@ class CabReader(IndexedReader[_Location]):
                 _Record(size, offset, folder, date << 16 | time, attribs, raw)
             )
 
+    def _decode_name(self, raw: bytes) -> tuple[str, str | None]:
+        # Duplicate detection visits records in table order, before any reordering
+        # for extraction. Use the same names for that pass and the listing.
+        decoded = self._context.decode_name_and_encoding(raw)
+        if decoded[1] is not None and self._context.encoding is None:
+            return self._legacy_names.decode(raw) or decoded
+        return decoded
+
     def _repeated_names(self, records: list[_Record]) -> tuple[set[int], set[int]]:
         """The table positions of the records whose name, normalized as the listing
         presents it, an earlier record has, and of those a later record has (the
@@ -437,7 +447,7 @@ class CabReader(IndexedReader[_Location]):
         superseded: set[int] = set()
         for index, record in enumerate(records):
             name = context.normalize_name(
-                context.decode_name(record.raw).replace("\\", "/"), MemberType.FILE
+                self._decode_name(record.raw)[0].replace("\\", "/"), MemberType.FILE
             )
             earlier = last.get(name)
             if earlier is not None:
@@ -447,7 +457,7 @@ class CabReader(IndexedReader[_Location]):
         return repeated, superseded
 
     def _record(self, record: _Record, *, repeated: bool) -> MemberRecord[_Location]:
-        name, name_encoding = self._context.decode_name_and_encoding(record.raw)
+        name, name_encoding = self._decode_name(record.raw)
         member = ArchiveMember(
             type=MemberType.FILE,
             name=name.replace("\\", "/"),
