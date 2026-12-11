@@ -445,8 +445,6 @@ def test_input_cap_bounds_the_packed_bytes_and_running_out_is_inconclusive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The compressed half of the budget: a block codec reads at most the cap."""
-    import random
-
     data = random.Random(7).randbytes(3 * 1024 * 1024)
     archive = _build(tmp_path, "bzip2", {"big.bin": data}, method="BZip2", solid=True)
     monkeypatch.setattr(
@@ -497,6 +495,13 @@ _PanicException.__name__ = "PanicException"
 _PanicException.__module__ = "pyo3_runtime"
 
 
+def _kernel_panic_corruption() -> CorruptionError:
+    """The ``CorruptionError`` a speedups kernel panic becomes, the panic its cause."""
+    error = CorruptionError("archivey-speedups' bcj2 decoder failed on this data")
+    error.__cause__ = _PanicException("index out of bounds")
+    return error
+
+
 @pytest.mark.parametrize("cap_spent", [True, False], ids=["cap-spent", "cap-unspent"])
 def test_a_kernel_panic_in_the_confirm_propagates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap_spent: bool
@@ -509,8 +514,6 @@ def test_a_kernel_panic_in_the_confirm_propagates(
     ``_confirm_folder_password`` makes the cap-spent case read the member and the
     cap-unspent case raise ``EncryptionError``.
     """
-    import random
-
     data = random.Random(7).randbytes(3 * 1024 * 1024)
     archive = _build(tmp_path, "bzip2", {"big.bin": data}, method="BZip2", solid=True)
     if cap_spent:
@@ -525,13 +528,44 @@ def test_a_kernel_panic_in_the_confirm_propagates(
         with suppress(ArchiveyError):
             original(stream, plan, **kwargs)  # type: ignore[arg-type]
         assert kwargs["input_exhausted"]() is cap_spent  # type: ignore[operator]
-        error = CorruptionError("archivey-speedups' bzip2 decoder failed on this data")
-        error.__cause__ = _PanicException("index out of bounds")
-        raise error
+        raise _kernel_panic_corruption()
 
     monkeypatch.setattr(sevenzip_reader_mod, "run_password_confirm_plan", panicking)
     with pytest.raises(CorruptionError, match="speedups") as raised:
         _first_member_read(archive, _PASSWORD)
+    assert not isinstance(raised.value, EncryptionError)
+    assert isinstance(raised.value.__cause__, _PanicException)
+
+
+def test_a_kernel_panic_decoding_the_encrypted_header_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The encrypted-header password trial follows the same rule as the folder
+    confirm: a speedups kernel panic is not a rejected password.
+
+    Mutation check: deleting the ``caused_by_panic`` re-raise in the header's
+    ``decrypt`` makes this raise the header's rejected-password ``EncryptionError``.
+    """
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.txt").write_bytes(b"hello")
+    archive = tmp_path / "enc-header.7z"
+    subprocess.run(
+        ["7z", "a", "-t7z", f"-p{_PASSWORD}", "-mhe=on", str(archive), "a.txt"],
+        cwd=src,
+        check=True,
+        capture_output=True,
+    )
+
+    def panicking(*args: object, **kwargs: object) -> bytes:
+        raise _kernel_panic_corruption()
+
+    monkeypatch.setattr(sevenzip_reader_mod, "decode_encoded_header", panicking)
+    with (
+        pytest.raises(CorruptionError, match="speedups") as raised,
+        open_archive(archive, password=_PASSWORD) as reader,
+    ):
+        reader.members()
     assert not isinstance(raised.value, EncryptionError)
     assert isinstance(raised.value.__cause__, _PanicException)
 

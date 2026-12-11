@@ -602,10 +602,13 @@ def _decode_encoded_header_block(
         # told from a wrong key, so they read as a rejected password.
         # UnsupportedFeatureError / PackageNotInstalledError from decode (hostile
         # NumCyclesPower, missing cryptography) are not about the password and
-        # pass through.
+        # pass through, as does a speedups kernel panic: a kernel bug, which no
+        # key can cause.
         try:
             decoded = decode(_password_to_kdf_bytes(password))
         except CorruptionError as exc:
+            if kernels.caused_by_panic(exc):
+                raise
             raise EncryptionError(HEADER_PASSWORD_REJECTED) from exc
         try:
             plain = parse_decoded_header(decoded, max_members=max_members)
