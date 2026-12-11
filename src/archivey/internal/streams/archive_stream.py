@@ -322,6 +322,15 @@ class MemberStreamParts:
         Call it inside the scope of the handle that serves the member, so a digest the
         verifier cannot check is reported on that handle.
         """
+        # Most members have nothing to check: skip the builder's keyword call.
+        if not needs_member_verifier(
+            self.expected_hashes,
+            self.expected_size,
+            self.verify_member,
+            self.fill_size,
+            self.custom_digests,
+        ):
+            return None
         return build_member_verifier(
             self.expected_hashes,
             expected_size=self.expected_size,
@@ -761,7 +770,11 @@ class ArchiveStreamImpl(ArchiveStream):
         # run ``open_fn`` outside it.
         open_fn: MemberOpener | None
         if self._calls is not None:
-            open_fn = self._claim_open_fn()
+            # The common case inline: nothing claimed it and no close started.
+            open_fn = self._open_fn
+            if open_fn is None or self._closing:
+                open_fn = self._claim_open_fn()  # raises the reason
+            self._open_fn = None
         else:
             with self._open_lock:
                 if self._inner is not None:

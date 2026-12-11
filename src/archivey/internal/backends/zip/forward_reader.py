@@ -128,7 +128,6 @@ from archivey.internal.password_confirm import (
 )
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
-    ArchiveStreamImpl,
     MemberStreamParts,
 )
 from archivey.internal.streams.codecs import open_codec_stream
@@ -2854,11 +2853,6 @@ class ZipForwardReader(ZipReader):
         self._index_member_name(member)
 
     # -- data ----------------------------------------------------------------------
-
-    @override
-    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
-        # The data is the walk's own stream at this member, opened now.
-        return self._open_member_handle(member)
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
