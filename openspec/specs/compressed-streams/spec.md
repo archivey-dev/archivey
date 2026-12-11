@@ -278,7 +278,9 @@ reader in front (at the source boundary, the `ArchiveSource`) rather than a gath
 at the public surface. `read(0)` is a no-op, never EOF: it SHALL return `b""` (and
 `readinto` of an empty buffer `0`) without opening the member or reading the source, and
 SHALL NOT raise a content error, a waiting one or a kept verdict; the next read that
-asks for bytes raises it. A closed stream still refuses it with `ValueError`.
+asks for bytes raises it. A closed stream still refuses it with `ValueError`, and a
+stream that `verify()` consumed, or whose `stream_members()` pass moved on, with
+`ArchiveyUsageError`.
 
 `VerifyingStream` / fused `MemberVerifier` SHALL verify digests (CRC and other
 expected hashes) when a read **reaches the member's end**:
