@@ -1772,6 +1772,15 @@ class RarReader(BaseArchiveReader):
         # The synthetic archives kept for ``unrar`` reads, charged to the spool and
         # under its lock.
         self._synthetics = RarSyntheticFiles(self._spool, self._translated_errors)
+        # The nonsolid pass's batches while it runs: each batched member's slot, and
+        # the opener that serves it from its batch's run (``_pass_member_stream``).
+        self._pass_batched: (
+            tuple[
+                dict[int, tuple[_NonsolidBatch, int, int, _DictionaryCost]],
+                Callable[[ArchiveMember], MemberStreamParts],
+            ]
+            | None
+        ) = None
         self._open_archive(
             source,
             start_offset=start_offset,
@@ -3790,28 +3799,24 @@ class RarReader(BaseArchiveReader):
                     view.close()
             return self._open_member(member)
 
-        previous: ArchiveStreamImpl | None = None
+        # The base pass asks ``_pass_member_stream`` for each member's stream; a
+        # member in a batch gets one served from its batch's run.
+        self._pass_batched = (slots, batched_open)
         try:
-            for member, stream in super()._iter_with_data(copies):
-                if previous is not None:
-                    previous.close()
-                    previous = None
-                if stream is None or id(member) not in slots:
-                    yield member, stream
-                    continue
-                # Never opened, so closing it costs nothing.
-                stream.close()
-                previous = self._lazy_member_stream(
-                    member, batched_open, register=False
-                )
-                self._apply_recovery_level(previous)
-                yield member, previous
+            yield from super()._iter_with_data(copies)
         finally:
-            try:
-                if previous is not None:
-                    previous.close()
-            finally:
-                end_run()
+            self._pass_batched = None
+            end_run()
+
+    @override
+    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
+        """A member in a batch of the nonsolid pass (:meth:`_iter_nonsolid_with_batches`)
+        is served from its batch's run, opened on the first read; any other as the base
+        pass serves it."""
+        batched = self._pass_batched
+        if batched is not None and id(member) in batched[0]:
+            return self._lazy_member_stream(member, batched[1], register=False)
+        return super()._pass_member_stream(member)
 
     def _whole_copy_fits(self) -> bool:
         """Whether the copy of the whole stream source for ``unrar`` fits the spool
