@@ -695,7 +695,10 @@ class _PassData:
         keyed: bool,
         note_limit: bool = True,
     ) -> BinaryIO:
-        """``source`` (the member's data, decrypted) through its codec.
+        """``source`` (the member's data, decrypted) through its codec. A sized,
+        unencrypted deflate member of at most ``SMALL_MEMBER_MAX`` bytes is inflated
+        whole by ``inflate_whole`` instead, and anything it doubts is replayed into
+        the codec.
 
         ``keyed``: ZipCrypto decrypted the codec's settings, so settings a wrong key
         could produce read as corruption, and a decoder limit they trip may be a
@@ -709,11 +712,16 @@ class _PassData:
         deferred = self._deferred()
         if method == 0:
             return source
+        # A small member skips the codec layer, as the file reader's
+        # ``_speculative_small_member`` does. Not for a bit-3 member: its data has no
+        # stated end to read whole. Not for an encrypted one (ZipCrypto or AES). Not
+        # under rapidgzip ``ON``: a caller who names it gets it, or the error that says
+        # it is missing (DR-11), and only the codec layer makes that choice. A doubt
+        # changes nothing the caller sees: nothing has reached them yet, and ``_Replay``
+        # hands the codec layer the same bytes.
         if (
             method == _METHOD_DEFLATE
             and not deferred
-            and not keyed
-            and loc.aes is None
             and not _is_encrypted_entry(header.flags, header.method)
             and 0 <= header.compressed_size <= SMALL_MEMBER_MAX
             and 0 <= header.file_size <= SMALL_MEMBER_MAX

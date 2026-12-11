@@ -46,7 +46,8 @@ def _zip_bytes() -> bytes:
 
 
 def _outcome(data: bytes) -> list[object]:
-    """Everything a caller can see: each member's bytes or error, by a pass and by
+    """Everything a caller can see: each member's bytes, or its error
+    with the bytes read before it, by a pass and by
     name, each member's verification level, and the reader's diagnostics."""
     seen: list[object] = []
 
@@ -101,8 +102,9 @@ class _Pipe(io.RawIOBase):
 
 
 def _pipe_outcome(data: bytes) -> list[object]:
-    """What a caller sees reading ``data`` from a pipe: each member's bytes or error,
-    whole and in small reads, each member's verification level, and the diagnostics."""
+    """What a caller sees reading ``data`` from a pipe: each member's bytes, or its
+    error with the bytes read before it, whole and in small reads, each member's
+    verification level, and the diagnostics."""
     seen: list[object] = []
     for label, size in (("pass", -1), ("chunks", 37)):
         try:
@@ -120,7 +122,13 @@ def _pipe_outcome(data: bytes) -> list[object]:
                                     break
                         except Exception as exc:  # noqa: BLE001 - compared
                             seen.append(
-                                (label, member.name, type(exc).__name__, str(exc))
+                                (
+                                    label,
+                                    member.name,
+                                    hashlib.sha256(out).hexdigest(),
+                                    type(exc).__name__,
+                                    str(exc),
+                                )
                             )
                         else:
                             seen.append(

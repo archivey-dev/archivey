@@ -117,7 +117,8 @@ _METHOD_DEFLATE = 8
 
 # The largest member (stored and decoded size) a reader decodes whole, in one call, in
 # place of opening the codec layer for it (``inflate_whole``). Bounds the memory one
-# open member stream holds, and what a member that falls back reads twice.
+# open member stream holds, and what a member that falls back reads twice (from a
+# file) or holds while the codec layer replays it (from a pipe).
 SMALL_MEMBER_MAX = 64 * 1024
 
 
