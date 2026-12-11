@@ -274,6 +274,69 @@ def test_streaming_sparse_map_backward_seek_is_typed(case: str) -> None:
         _drain(ar)
 
 
+class _PipeRaw(io.RawIOBase):
+    """A non-seekable byte source, as a pipe is."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:  # type: ignore[no-untyped-def]
+        return self._data.readinto(buffer)
+
+
+def _bad_sparse_then_secret() -> bytes:
+    return (
+        _gnu_sparse("a", [(0, 1024)], 1024, b"A" * 512)
+        + _member("b", b"SECRET")
+        + _TRAILER
+    )
+
+
+def test_open_of_a_bad_sparse_member_names_the_member() -> None:
+    """``open()`` is TAR's one eager open, and its translation boundary is the one in
+    ``TarReader._open_member_handle``: without it the error loses its member and
+    format."""
+    with (
+        open_archive(io.BytesIO(_bad_sparse_then_secret())) as ar,
+        pytest.raises(CorruptionError) as excinfo,
+    ):
+        ar.open("a")
+    assert excinfo.value.member_name == "a"
+    assert excinfo.value.source_format is ArchiveFormat.TAR
+
+
+@pytest.mark.parametrize("mode", ["random-access", "streaming", "pipe"])
+def test_pass_refuses_a_bad_sparse_member_on_first_read_only(mode: str) -> None:
+    """A pass's stream opens on the first read: reading the bad map's member raises
+    the member's own stamped error, and a pass that skips it never reads the map and
+    still serves the next member."""
+
+    def opened():  # type: ignore[no-untyped-def]
+        data = _bad_sparse_then_secret()
+        if mode == "pipe":
+            return open_archive(io.BufferedReader(_PipeRaw(data)), pipe=True)
+        return open_archive(io.BytesIO(data), streaming=mode == "streaming")
+
+    with opened() as ar:
+        for member, stream in ar.stream_members():
+            if member.name == "a":
+                assert stream is not None
+                with pytest.raises(CorruptionError) as excinfo:
+                    stream.read()
+                assert excinfo.value.member_name == "a"
+                assert excinfo.value.source_format is ArchiveFormat.TAR
+    with opened() as ar:
+        served = {
+            member.name: stream.read()
+            for member, stream in ar.stream_members()
+            if stream is not None and member.name != "a"
+        }
+    assert served == {"b": b"SECRET"}
+
+
 def test_sparse_map_past_packed_data_is_not_served_silently() -> None:
     """A member's bytes come from its own data area; reading past it into the next
     header is damage (tar(1) refuses such a map). Random access returns 1024 bytes
