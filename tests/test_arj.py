@@ -749,10 +749,15 @@ def test_a_stub_cut_inside_the_main_header_is_truncated() -> None:
         open_archive(io.BytesIO(data), format=ArchiveFormat.ARJ)
 
 
-def _secured(envelope: bytes, *, at_end: bool = True) -> bytes:
+def _secured(envelope: bytes, *, at_end: bool = True, stub: bytes = b"") -> bytes:
     """An archive with an ARJ-SECURITY envelope after its end header, as a registered
     ARJ writes one: the main header's flag, the envelope's start in its size field and
-    its length in its mode field."""
+    its length in its mode field.
+
+    The size field counts from the main header and the CRC field holds the same
+    position counted from the start of the file, ``stub`` included: ARJ 2.41a's own
+    self-extracting ``arj241a.exe`` has 206 777 and 223 736 there, with its main
+    header at byte 16 959."""
     member = _header(b"a.txt", file_type=0, stored=5, size=5, crc=zlib.crc32(b"alpha"))
     plain_main = _header(b"test.arj", file_type=2)
     end = len(plain_main) + len(member) + 5 + 4
@@ -761,14 +766,26 @@ def _secured(envelope: bytes, *, at_end: bool = True) -> bytes:
         file_type=2,
         flags=0x40,
         size=end if at_end else end + 1,
+        crc=len(stub) + end,
         mode=len(envelope),
     )
-    return main + member + b"alpha" + b"\x60\xea\0\0" + envelope
+    return stub + main + member + b"alpha" + b"\x60\xea\0\0" + envelope
 
 
 def test_a_security_envelope_after_the_end_header_is_not_trailing_data() -> None:
     data = _secured(bytes(8) + b"\xa5\x63" * 56)
     with open_archive(io.BytesIO(data)) as reader:
+        assert [m.name for m in reader.members()] == ["a.txt"]
+        assert not reader.diagnostics.retained
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
+def test_a_security_envelope_behind_a_stub_is_not_trailing_data(forced: bool) -> None:
+    # Behind a stub, the size field still counts from the main header, and only the
+    # CRC field counts from the start of the file.
+    data = _secured(b"\xa5" * 120, stub=_STUBS["dos"])
+    fmt = ArchiveFormat.ARJ if forced else None
+    with open_archive(io.BytesIO(data), format=fmt) as reader:
         assert [m.name for m in reader.members()] == ["a.txt"]
         assert not reader.diagnostics.retained
 
