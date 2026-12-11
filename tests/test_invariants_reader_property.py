@@ -585,8 +585,8 @@ class ReaderLifecycle(RuleBasedStateMachine):
         assert m is not None
         if m.verdict is not None and not m.seeked_since_verdict:
             if n == 0:
-                # Open question Q2 in dev-docs/invariants.md: read(0) after a verdict
-                # returns b"" today, as io does for read(0); the spec says "every read".
+                # Q2 (dev-docs/invariants.md): read(0) is a no-op, as on any io
+                # stream; the verdict waits for the next read that asks for bytes.
                 assert self.stream.read(0) == b""
                 return
             with pytest.raises(type(m.verdict)) as info:

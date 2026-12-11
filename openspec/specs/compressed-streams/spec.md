@@ -275,7 +275,12 @@ pull a decoder's deferred truncation into the call. The `n`-or-terminal guarante
 therefore rests on inners being fill-or-EOF (`DecompressorStream`, `ZipExtFile`,
 `BytesIO`); an inner that may short mid-stream SHALL be read through a full-count
 reader in front (at the source boundary, the `ArchiveSource`) rather than a gather loop
-at the public surface. `read(0)` is a no-op, never EOF.
+at the public surface. `read(0)` is a no-op, never EOF: it SHALL return `b""` (and
+`readinto` of an empty buffer `0`) without opening the member or reading the source, and
+SHALL NOT raise a content error, a waiting one or a kept verdict; the next read that
+asks for bytes raises it. A closed stream still refuses it with `ValueError`, and a
+stream that `verify()` consumed, or whose `stream_members()` pass moved on, with
+`ArchiveyUsageError`.
 
 `VerifyingStream` / fused `MemberVerifier` SHALL verify digests (CRC and other
 expected hashes) when a read **reaches the member's end**:
@@ -366,27 +371,27 @@ MAY delegate to `inner.read(-1)` and then run the EOF verdict.
 
 Once the public `ArchiveStream` has raised a content verdict (`CorruptionError` or
 `TruncatedError`, or an error raised from one, such as ZipCrypto's password-or-damage
-`EncryptionError`), every later `read` / `readinto` SHALL raise that verdict again until
-the caller seeks: an error of the same type and arguments, whose `__cause__` shows where
-it was first raised as text, rather than a traceback that grows per call. The raise
-SHALL NOT be the instance the stream keeps, and the stream SHALL NOT keep a traceback:
-a kept traceback holds the stream's frames, a cycle that keeps the stream and its
-decoder (a leased decoder process among them) alive until the garbage collector runs.
-The one exception is an error whose type the stream cannot copy: it is raised again as
-itself, and that stream waits for the collector. A seek SHALL succeed and restart the
-decode, so the prefix reads again, as a truncated `DecompressorStream` does; the read that then reaches the
-end SHALL raise the verdict again and return no bytes, whether or not a seek forfeited
-the digest check (a seek to 0 re-arms it, and the damage found again raises the first
-verdict again). A read reaches the end when it returns short or empty, is `read(-1)`, or
-leaves the stream at or past the member's declared size; a full-length
-`read(member.size)` after `seek(0)` is one. A caller who catches the verdict and seeks
-back SHALL NOT read the damaged member as complete, clean data. `tell()`, `seekable()`
-and `close()` are not gated by the verdict, and `close()` still does not raise it.
-After a read that raised a content verdict, and until a seek, `tell()` SHALL be the
-position the caller's received bytes reach, on every stream: a read that raised
-returned nothing, so bytes it took from the inner and withheld do not count, and a
-`seek(offset, SEEK_CUR)` counts from that position.
-Opening the member again gives a fresh stream.
+`EncryptionError`), every later `read` / `readinto` that asks for bytes SHALL raise that
+verdict again until the caller seeks: an error of the same type and arguments, whose
+`__cause__` shows where it was first raised as text, rather than a traceback that grows
+per call. The raise SHALL NOT be the instance the stream keeps, and the stream SHALL NOT
+keep a traceback: a kept traceback holds the stream's frames, a cycle that keeps the
+stream and its decoder (a leased decoder process among them) alive until the garbage
+collector runs. The one exception is an error whose type the stream cannot copy: it is
+raised again as itself, and that stream waits for the collector. A seek SHALL succeed
+and restart the decode, so the prefix reads again, as a truncated `DecompressorStream`
+does; the read that then reaches the end SHALL raise the verdict again and return no
+bytes, whether or not a seek forfeited the digest check (a seek to 0 re-arms it, and the
+damage found again raises the first verdict again). A read reaches the end when it
+returns short or empty, is `read(-1)`, or leaves the stream at or past the member's
+declared size; a full-length `read(member.size)` after `seek(0)` is one. A caller who
+catches the verdict and seeks back SHALL NOT read the damaged member as complete, clean
+data. `tell()`, `seekable()` and `close()` are not gated by the verdict, and `close()`
+still does not raise it. After a read that raised a content verdict, and until a seek,
+`tell()` SHALL be the position the caller's received bytes reach, on every stream: a
+read that raised returned nothing, so bytes it took from the inner and withheld do not
+count, and a `seek(offset, SEEK_CUR)` counts from that position. Opening the member
+again gives a fresh stream.
 
 An accelerated decoder (the rapidgzip decoder process, for the DEFLATE family and bzip2)
 SHALL leave `tell()` at the bytes the caller received after a read that raised,

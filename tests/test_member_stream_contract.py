@@ -243,6 +243,40 @@ def test_content_verdict_keeps_raising_after_a_seek_back(compression: int) -> No
         stream.close()
 
 
+@pytest.mark.parametrize("streaming", [False, True], ids=["open", "stream_members"])
+def test_read_zero_is_a_no_op_that_never_raises_a_verdict(streaming: bool) -> None:
+    """``read(0)`` returns ``b""`` and ``readinto`` of an empty buffer ``0``, as on any
+    ``io`` stream, before the first read and after a content verdict. The verdict
+    waits for the next read that asks for bytes, which raises it again with the same
+    arguments. On a lazy ``stream_members()`` stream, ``read(0)`` does not open the
+    member (no password prompt); ``read(1)`` does."""
+    payload = os.urandom(3000)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.bin", payload)
+    blob = bytearray(buf.getvalue())
+    blob[blob.index(b"PK\x03\x04") + 30 + len("a.bin")] ^= 0xFF  # first data byte
+    with open_archive(io.BytesIO(bytes(blob)), streaming=streaming) as ar:
+        members = iter(ar.stream_members()) if streaming else None
+        stream = next(members)[1] if members is not None else ar.open("a.bin")
+        assert stream.read(0) == b""
+        assert stream.readinto(bytearray()) == 0
+        if streaming:
+            # A stream primitive's state: the lazy open has not run.
+            assert stream._inner is None
+        with raises_corruption_not_truncation() as first:
+            stream.read(1)
+        assert stream.read(0) == b""
+        assert stream.readinto(bytearray()) == 0
+        with raises_corruption_not_truncation() as again:
+            stream.read(1)
+        assert again.value.args == first.value.args
+        assert stream._inner is not None
+        stream.close()
+        with pytest.raises(ValueError):
+            stream.read(0)
+
+
 @pytest.mark.parametrize(
     "compression",
     [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
