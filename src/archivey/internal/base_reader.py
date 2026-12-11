@@ -1966,7 +1966,9 @@ class BaseArchiveReader(ArchiveReader):
         """A pass's stream for ``member`` that runs :meth:`_report_member_read` on its
         first read and then reads ``inner``, which it takes over
         (:meth:`ArchiveStreamImpl._collapse_nested`). Closed unread, it reports
-        nothing, and ``inner``, never opened either, holds nothing to free."""
+        nothing and does not close ``inner``. A lazy ``inner`` was never opened and
+        holds nothing; an eager one (a backend's :meth:`_pass_member_stream`) is
+        closed by the pass (:meth:`_drive_pass_streams`)."""
 
         def _open() -> BinaryIO:
             self._report_member_read(member)
