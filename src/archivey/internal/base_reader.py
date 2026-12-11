@@ -2030,7 +2030,10 @@ class BaseArchiveReader(ArchiveReader):
             )
         else:
             # ``_wrap_member_stream`` with none of its options, built directly: one
-            # such stream per member of a pass. ``_open_member`` already counts the
+            # such stream per member of a pass. Saves about 2% of a 2,000-member pass
+            # (Ir, 12-11: stored ZIP streaming 970M -> 950M, TAR random access 963M ->
+            # 942M). Keep the arguments in step with ``_wrap_member_stream``'s
+            # ``ArchiveStreamImpl(...)`` call. ``_open_member`` already counts the
             # bytes, in ``_member_parts``.
             stream = ArchiveStreamImpl(
                 _open,
@@ -2327,6 +2330,8 @@ class BaseArchiveReader(ArchiveReader):
         skips verify on close, so solid unread members stay cheap.
 
         A stream already open is served by ``_member_stream(_member_parts(...))``.
+        :meth:`_lazy_member_stream` builds the option-free case itself: keep its
+        ``ArchiveStreamImpl(...)`` call in step with the one here.
         """
         if track_output:
 
