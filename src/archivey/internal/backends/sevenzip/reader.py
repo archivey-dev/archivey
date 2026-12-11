@@ -55,6 +55,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
+from archivey.internal import kernels
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
@@ -601,10 +602,13 @@ def _decode_encoded_header_block(
         # told from a wrong key, so they read as a rejected password.
         # UnsupportedFeatureError / PackageNotInstalledError from decode (hostile
         # NumCyclesPower, missing cryptography) are not about the password and
-        # pass through.
+        # pass through, as does a speedups kernel panic: a kernel bug, which no
+        # key can cause.
         try:
             decoded = decode(_password_to_kdf_bytes(password))
         except CorruptionError as exc:
+            if kernels.caused_by_panic(exc):
+                raise
             raise EncryptionError(HEADER_PASSWORD_REJECTED) from exc
         try:
             plain = parse_decoded_header(decoded, max_members=max_members)
@@ -2630,6 +2634,10 @@ class SevenZipReader(BaseArchiveReader):
             # garbage) remaps below: ``attempt`` advances only on EncryptionError.
             raise
         except ArchiveyError as exc:
+            if kernels.caused_by_panic(exc):
+                # A speedups kernel panic is a kernel bug: neither the key nor the cap
+                # can cause it, so it is neither a wrong password nor INCONCLUSIVE.
+                raise
             # Any decoder error once the cap is spent, not only ``TruncatedError``: a
             # decoder cut mid-block does not reliably say so (indexed_bzip2 raises a
             # bare ``RuntimeError``, mapped to ``CorruptionError``), so the error type
