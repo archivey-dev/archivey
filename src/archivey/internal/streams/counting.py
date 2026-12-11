@@ -29,8 +29,8 @@ from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
     read_blocking,
+    readinto_or_read,
     readinto_via_read,
-    try_readinto,
 )
 
 if TYPE_CHECKING:
@@ -74,13 +74,7 @@ class CountingReader(DelegatingStream):
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         self._checkClosed()
-        n = try_readinto(self._inner, b)
-        if n is None:
-            # No usable inner readinto (missing, or advertised and refused): fill from
-            # self.read(), which already counts, so nothing is added here. Calling it
-            # directly rather than through super() keeps the inner from being probed a
-            # second time.
-            return readinto_via_read(self, b)
+        n = readinto_or_read(self._inner, b)
         self._bytes_read += n
         return n
 
@@ -110,10 +104,7 @@ class OutputCountingStream(DelegatingStream):
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         self._checkClosed()
-        n = try_readinto(self._inner, b)
-        if n is None:
-            # Same fallback as CountingReader: self.read() already counts.
-            return readinto_via_read(self, b)
+        n = readinto_or_read(self._inner, b)
         self._counter.add(n)
         return n
 

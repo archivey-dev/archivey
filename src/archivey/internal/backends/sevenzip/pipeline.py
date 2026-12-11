@@ -113,8 +113,7 @@ from archivey.internal.streams.streamtools import SlicingStream, read_exact
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     read_blocking,
-    readinto_via_read,
-    try_readinto,
+    readinto_or_read,
 )
 
 if TYPE_CHECKING:
@@ -866,9 +865,7 @@ class _DecodedPastSizeCheck(DelegatingStream):
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         self._checkClosed()
-        n = try_readinto(self._inner, b)
-        if n is None:
-            return readinto_via_read(self, b)  # read() counts
+        n = readinto_or_read(self._inner, b)
         self._count(n)
         return n
 
