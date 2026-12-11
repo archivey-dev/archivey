@@ -1130,7 +1130,9 @@ class ArchiveStreamImpl(ArchiveStream):
             out = self._in_scope(self._read, n)
             self._delivered += len(out)
             return out
-        # ``_counted``, written out: this is the hot path.
+        # ``_counted``, written out: this is the hot path. Calling it costs 1.5 to 1.7%
+        # of a 2,000-member pass (valgrind instructions, 2026-12-11). A copy by hand
+        # stays only where it saves about 1% of such a pass or more.
         if not self._call_lock.acquire(False):
             self._refuse_busy("read()")
         try:
@@ -2105,7 +2107,8 @@ class ArchiveStreamImpl(ArchiveStream):
             self._release(closer=True)
             raise
         # ``_release(closer=True)``, written out, with the common case first: the
-        # close is done and leaves nothing to run (a pass's stream moved past).
+        # close is done and leaves nothing to run (a pass's stream moved past). The
+        # call costs 1.1 to 1.6% of a 2,000-member pass (as for ``read()``'s copy).
         self._call_lock.release()
         calls = self._calls
         if (
