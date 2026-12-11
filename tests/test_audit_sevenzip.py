@@ -1028,6 +1028,34 @@ def test_past_size_check_counts_readinto() -> None:
         over.readinto(bytearray(6))
 
 
+class _ReadOnlyRaw(io.RawIOBase):
+    """``read`` only: the inherited ``readinto`` refuses, so readers fall back."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        return self._data.read(n)
+
+
+def test_past_size_check_counts_readinto_when_the_inner_refuses_it() -> None:
+    # The fallback path counts each byte once: no double count, no missed count.
+    from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
+
+    exact = _DecodedPastSizeCheck(_ReadOnlyRaw(b"0123456789"), size=10, label="Test")
+    assert exact.readinto(bytearray(4)) == 4
+    assert exact.readinto(bytearray(6)) == 6
+    assert exact._position == 10
+    assert exact._checked  # the probe ran at the declared size
+    over = _DecodedPastSizeCheck(_ReadOnlyRaw(b"0123456789a"), size=10, label="Test")
+    with pytest.raises(CorruptionError, match="Test coder decodes past"):
+        over.readinto(bytearray(11))
+
+
 @requires_binary("7z")
 @pytest.mark.parametrize(
     "encrypted",
