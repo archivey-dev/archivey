@@ -127,11 +127,11 @@ depends on the format.
 - **Sequential formats, random access** (TAR from a file, CPIO, ar). Listing *is* a scan
   through the data. Doing it twice (once to list, once to read) would read a
   `.tar.gz` twice. So until the walk has finished, a pass reads each member's data
-  *through the walk* (`_iter_with_data_through_walk`): the member is yielded, the caller
-  reads it, and only then does the walk parse the next header. If the walk has to move
-  on before the caller finished a member, the member's stream switches to a view of its
-  own from where it stopped (`internal/walk_handoff.py`). On a compressed tar, that is
-  what makes `stream_members()` decode the archive once.
+  *through the walk* (`_iter_with_data`, with `_open_member_in_walk`): the member is
+  yielded, the caller reads it, and only then does the walk parse the next header. If
+  the walk has to move on before the caller finished a member, the member's stream
+  switches to a view of its own from where it stopped (`internal/walk_handoff.py`). On a
+  compressed tar, that is what makes `stream_members()` decode the archive once.
 - **Streaming** (`streaming=True`, any format). There is only one pass, and it *is* the
   walk: the *progressive pass* (`_begin_forward_pass`). Members are registered as they
   arrive and links are resolved when the pass ends. `members_report()` can finish a pass
