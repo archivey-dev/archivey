@@ -29,7 +29,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import fields, replace
 from typing import BinaryIO, Literal, NamedTuple, cast
 
-from archivey.config import ListingLimits
+from archivey.config import AcceleratorMode, ListingLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.diagnostics import DiagnosticCode, UnlistedDataContext
 from archivey.exceptions import (
@@ -70,10 +70,13 @@ from archivey.internal.backends.zip.local_walk import (
     descriptor_by_crc,
 )
 from archivey.internal.backends.zip.methods import (
+    _METHOD_DEFLATE,
     _WINZIP_AES_METHOD,
     _ZIP_MASK_COMPRESSED_PATCHED_DATA,
     _ZIP_MASK_LZMA_EOS_MARKER,
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
+    SMALL_MEMBER_MAX,
+    inflate_whole,
 )
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
@@ -689,7 +692,10 @@ class _PassData:
         keyed: bool,
         note_limit: bool = True,
     ) -> BinaryIO:
-        """``source`` (the member's data, decrypted) through its codec.
+        """``source`` (the member's data, decrypted) through its codec. A sized,
+        unencrypted deflate member of at most ``SMALL_MEMBER_MAX`` bytes is inflated
+        whole by ``inflate_whole`` instead, and anything it doubts is replayed into
+        the codec.
 
         ``keyed``: ZipCrypto decrypted the codec's settings, so settings a wrong key
         could produce read as corruption, and a decoder limit they trip may be a
@@ -703,6 +709,27 @@ class _PassData:
         deferred = self._deferred()
         if method == 0:
             return source
+        # A small member skips the codec layer, as the file reader's
+        # ``_speculative_small_member`` does. Not for a bit-3 member: its data has no
+        # stated end to read whole. Not for an encrypted one (ZipCrypto or AES). Not
+        # under rapidgzip ``ON``: a caller who names it gets it, or the error that says
+        # it is missing (DR-11), and only the codec layer makes that choice. A doubt
+        # changes nothing the caller sees: nothing has reached them yet, and ``_Replay``
+        # hands the codec layer the same bytes.
+        if (
+            method == _METHOD_DEFLATE
+            and not deferred
+            and not _is_encrypted_entry(header.flags, header.method)
+            and 0 <= header.compressed_size <= SMALL_MEMBER_MAX
+            and 0 <= header.file_size <= SMALL_MEMBER_MAX
+            and reader._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
+        ):
+            raw = source.read(header.compressed_size)
+            data = inflate_whole(raw, method, header.file_size)
+            if data is not None:
+                return io.BytesIO(data)
+            # A doubt: the codec layer decodes it from the bytes already read.
+            source = _Replay(raw, source)
         codec = reader._member_codec(
             method,
             member.name,

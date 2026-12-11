@@ -67,7 +67,6 @@ import lzma
 import stat
 import struct
 import threading
-import zlib
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -178,6 +177,8 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_MASK_LZMA_EOS_MARKER,
     _ZIP_MASK_UTF8,
     _ZIP_METHOD_CODECS,
+    SMALL_MEMBER_MAX,
+    inflate_whole,
 )
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
@@ -278,7 +279,6 @@ from archivey.internal.streams.codecs import (
     open_codec_raw,
     open_codec_stream,
 )
-from archivey.internal.streams.codecs.base import RAW_DEFLATE_WBITS
 from archivey.internal.streams.crypto import note_crypto_use
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
@@ -409,10 +409,6 @@ _LOCAL_HEADER_ERRORS: tuple[type[Exception], ...] = (
     ArchiveyError,
     *_ZIP_MEMBER_READ_ERRORS,
 )
-# The largest member (stored and decoded size) that ``ZipReader._speculative_small_member``
-# reads whole at open. Bounds the memory one open member stream holds, and what a
-# member that falls back to the general path reads twice.
-_SPECULATIVE_MAX = 64 * 1024
 #: The code each ``LocalHeaderContext.field`` reports under.
 _LOCAL_HEADER_CODES: dict[str, DiagnosticCode] = {
     "name": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
@@ -4203,7 +4199,7 @@ class ZipReader(BaseArchiveReader):
 
         Opening a member through the codec layer costs about a hundred microseconds,
         against about two for the checks themselves. A member of at most
-        ``_SPECULATIVE_MAX`` bytes, read under no seek demand, is read in one call and
+        ``SMALL_MEMBER_MAX`` bytes, read under no seek demand, is read in one call and
         decoded with the general path's checks: the whole payload in the file, a
         deflate stream that ends exactly at the payload's end and the declared size. The
         member stream then serves the bytes, through the same verifier (which checks the
@@ -4213,15 +4209,15 @@ class ZipReader(BaseArchiveReader):
         ``None`` and the general path opens the member from scratch, with its own
         result, error and diagnostics: nothing has reached the caller yet, so the
         outcome is the general path's in every case. A doubt costs one more read of at
-        most ``_SPECULATIVE_MAX`` bytes.
+        most ``SMALL_MEMBER_MAX`` bytes.
 
         Called after :meth:`_with_local_method`, so the local header has been read,
         checked and reported, and ``loc`` carries its data start and method.
         """
         if (
             loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
-            or not 0 <= loc.compressed_size <= _SPECULATIVE_MAX
-            or not 0 <= loc.file_size <= _SPECULATIVE_MAX
+            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
+            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
             or loc.size_unknown is not None
             or loc.data_start is None
             or self._stream_config.seekable
@@ -4250,20 +4246,11 @@ class ZipReader(BaseArchiveReader):
                 return None
         if len(raw) != loc.compressed_size:
             return None
-        if loc.method == _METHOD_STORED:
-            data = raw
-        else:
-            decoder = zlib.decompressobj(RAW_DEFLATE_WBITS)
-            try:
-                data = decoder.decompress(raw, loc.file_size + 1)
-            except zlib.error:
-                return None
-            if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
-                return None
         # The CRC is left to the member's verifier, which checks it as the caller's
         # reads reach the end, as on the general path: a mismatch fails there with
         # the same error, so it is no doubt to hand over.
-        if len(data) != loc.file_size:
+        data = inflate_whole(raw, loc.method, loc.file_size)
+        if data is None:
             return None
         return self._verified_member_parts(
             io.BytesIO(data),
