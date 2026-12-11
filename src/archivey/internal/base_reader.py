@@ -1007,13 +1007,9 @@ class BaseArchiveReader(ArchiveReader):
       once-per-reader re-decode record; the default (``None``) never logs.
     - ``_pass_member_stream(member)`` — the stream a data pass yields for a member
       with data. Lazy by default; a streaming backend whose open is a cheap view of the
-<<<<<<< HEAD
       walk's position may open it at once (TAR streaming, the ZIP pipe reader), or
       serve the member from a resource the backend's own ``_iter_with_data`` sets up
       for the pass before it delegates to the default (RAR's nonsolid batches).
-=======
-      walk's position may open it at once (TAR streaming, the ZIP pipe reader).
->>>>>>> origin/main
     - ``_iter_with_data()`` — see its own docstring. The default serves both access
       modes; a backend whose members share one decoder or process across the pass
       (7z, solid RAR) overrides it, because the pass owns that decoder. Overrides
@@ -1783,13 +1779,9 @@ class BaseArchiveReader(ArchiveReader):
         A backend whose members share one decoder or process across the pass (7z's
         folders, RAR's ``unrar`` pipe) overrides this: its pass owns that decoder.
         A backend that only needs another stream per member overrides
-<<<<<<< HEAD
         :meth:`_pass_member_stream`. That hook may also serve members from a resource
         the backend's own override sets up for the pass before it delegates here
         (RAR's nonsolid batches): only this method calls the hook.
-=======
-        :meth:`_pass_member_stream`.
->>>>>>> origin/main
 
         The default's streams are **lazy**: the member's data is opened on the first
         read, not at yield time. A consumer that skips a member (a ``stream_members``
