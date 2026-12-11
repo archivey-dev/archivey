@@ -505,6 +505,10 @@ class ArchiveStreamImpl(ArchiveStream):
     # password doubt, so ``_close`` can skip a redundant sync when ``_level_refresh``
     # is ``None``.
     _level_synced_final = False
+    # Set by a lazy open inside ``_read`` (``_ensure_open(defer_sync=True)``): the
+    # member is told what the open proved when that read returns, or when its inner
+    # read raises. Until then the member shows its level from before the open.
+    _open_sync_due = False
 
     @property
     def _open_lock(self) -> threading.Lock:
@@ -742,7 +746,11 @@ class ArchiveStreamImpl(ArchiveStream):
         """The inner's ``try_get_size()`` (or ``size``), as an int or ``None``."""
         return ask_cheap_size(self._inner)
 
-    def _ensure_open(self) -> BinaryIO:
+    def _ensure_open(self, *, defer_sync: bool = False) -> BinaryIO:
+        """The inner stream, opened now if the handle is lazy. An open can prove the
+        password and settle the member's ``verifiable`` (``_sync_member_level``).
+        ``defer_sync``: the caller, ``_read``, tells the member itself when it
+        returns or its inner read raises (``_open_sync_due``)."""
         if self._inner_closed():
             raise ValueError("I/O operation on closed file.")
         if self._inner is not None:
@@ -803,7 +811,10 @@ class ArchiveStreamImpl(ArchiveStream):
             raise ValueError("I/O operation on closed file.")
         # An open can prove the password (a reliable check value): tell the member.
         # Outside ``_open_lock``: the level lock is a leaf.
-        self._sync_member_level()
+        if defer_sync:
+            self._open_sync_due = self._level_member is not None
+        else:
+            self._sync_member_level()
         return inner
 
     def _keep_open_failure(self, e: BaseException) -> None:
@@ -1187,7 +1198,14 @@ class ArchiveStreamImpl(ArchiveStream):
         # pull a decoder's deferred truncation into this call. An inner that shorts
         # mid-stream needs a full-count layer in front (the ``ArchiveSource`` at the
         # boundary is one), not a loop here.
-        inner = self._ensure_open()  # a closed stream's ValueError comes first
+        # A lazy open here leaves telling the member to the end of this read, which
+        # syncs anyway when it reaches the end of the data (a small member's only
+        # read): one walk of the layers instead of two. Until this read returns or its
+        # inner read raises, the member shows its level from before the open: another
+        # thread on a concurrent reader, or a callback during the read, sees that. A
+        # reader closed under the call raises at the checkpoint below and leaves the
+        # sync to this stream's close.
+        inner = self._ensure_open(defer_sync=True)  # a closed stream's ValueError first
         checkpoint = self._checkpoint
         if checkpoint is not None:
             checkpoint()
@@ -1215,8 +1233,12 @@ class ArchiveStreamImpl(ArchiveStream):
                 deferred = None
         except CallerStop as stop:
             self._caller_stop = KeptError.of(stop)
+            if self._open_sync_due:
+                self._sync_after_failed_read()
             raise
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
+            if self._open_sync_due:
+                self._sync_after_failed_read()
             self._fail_unless_closed(e)
         if (
             verdict is None
@@ -1237,10 +1259,10 @@ class ArchiveStreamImpl(ArchiveStream):
             # (``return_failed_chunks``).
             self._ended_from_start = True
         if self._level_member is not None:
-            if not data or self._reached_end(n, data):
+            if not data or self._reached_end(n, data) or self._open_sync_due:
                 # The read reached the end (EOF, a short return, or a full count landing
-                # at the declared size), where the end-of-data checks run: tell the
-                # member.
+                # at the declared size), where the end-of-data checks run, or it
+                # opened the stream: tell the member.
                 self._sync_member_level()
             elif self._frames_pending:
                 self._sync_frame_unchecked()
@@ -1604,6 +1626,7 @@ class ArchiveStreamImpl(ArchiveStream):
         member = self._level_member
         if member is None:
             return
+        self._open_sync_due = False
         if self._level_refresh is not None:
             self._level_refresh()
         if self._inner is None:
@@ -1636,6 +1659,13 @@ class ArchiveStreamImpl(ArchiveStream):
         # this stream's own contribution any further.
         if self._ended_from_start and not proofs.key_in_doubt:
             self._level_synced_final = True
+
+    def _sync_after_failed_read(self) -> None:
+        """The open's sync, owed by a read that opened the stream and then failed:
+        what the open proved (a password) stays on the member. Its own failure
+        must not replace the read's."""
+        with contextlib.suppress(Exception):
+            self._sync_member_level()
 
     def _sync_frame_unchecked(self) -> None:
         """Tell the member when a read or seek found a frame with no check.

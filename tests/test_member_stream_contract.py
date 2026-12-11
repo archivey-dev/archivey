@@ -1869,3 +1869,111 @@ def test_close_runs_level_refresh_even_after_clean_eof_sync() -> None:
     before_close = refreshes
     stream.close()
     assert refreshes == before_close + 1
+
+
+def _lazy_proving_stream(
+    payload: bytes, *, fail_read: str | None = None
+) -> tuple[Any, Any]:
+    """A lazy member stream whose open proves the key (no doubt) and whose layers can
+    check no content: its first sync raises ``verified`` to ``UNLOCKED`` and settles
+    ``verifiable``. ``fail_read``: the inner's reads raise ``OSError`` (``"error"``)
+    or a caller's stop (``"stop"``)."""
+    from archivey.exceptions import CorruptionError
+    from archivey.internal.caller_stop import CallerStop
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+    from archivey.internal.streams.verification import NO_PROOFS, VerificationProofs
+    from archivey.types import ArchiveMember, MemberType, Verification
+
+    class _Inner(io.BytesIO):
+        def _verification_proofs(self) -> VerificationProofs:
+            return NO_PROOFS
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if fail_read == "error":
+                raise OSError("damaged")
+            if fail_read == "stop":
+                raise CallerStop(RuntimeError("caller stopped"))
+            return super().read(n)
+
+    member = ArchiveMember(type=MemberType.FILE, name="k.bin", size=len(payload))
+    member._verified = Verification.NONE  # encrypted, password not confirmed yet
+    stream = ArchiveStreamImpl(
+        lambda: _Inner(payload),
+        translate=lambda e: CorruptionError(str(e)) if isinstance(e, OSError) else None,
+        lazy=True,
+    )
+    stream._level_member = member
+    return stream, member
+
+
+def test_a_lazy_open_inside_a_short_read_tells_the_member_before_it_returns() -> None:
+    """The first read opens the stream and stops short of the end: what the open
+    proved (the key, the member's settled ``verifiable``) is on the member when that
+    read returns, before any later read or close. Later short reads owe no sync."""
+    from archivey.types import Verification
+
+    stream, member = _lazy_proving_stream(b"x" * 100)
+    asked: list[int] = []
+    real = stream._sync_member_level
+
+    def counting() -> None:
+        asked.append(1)
+        real()
+
+    stream._sync_member_level = counting  # type: ignore[method-assign]
+    assert member._verifiable is None
+    assert stream.read(10) == b"x" * 10
+    assert member.verified is Verification.UNLOCKED
+    assert member._verifiable is not None
+    assert len(asked) == 1
+    assert stream.read(10) == b"x" * 10
+    assert len(asked) == 1
+    stream.close()
+
+
+def test_a_lazy_open_whose_read_fails_still_tells_the_member() -> None:
+    """The first read opens the stream, which proves the key, and then fails: the
+    member keeps what the open proved, before the stream is closed."""
+    from archivey.exceptions import CorruptionError
+    from archivey.types import Verification
+
+    stream, member = _lazy_proving_stream(b"x" * 100, fail_read="error")
+    with pytest.raises(CorruptionError):
+        stream.read(10)
+    assert member.verified is Verification.UNLOCKED
+    assert member._verifiable is not None
+    stream.close()
+
+
+def test_a_lazy_open_whose_read_a_caller_stops_still_tells_the_member() -> None:
+    """The first read opens the stream, which proves the key, and then a caller's
+    stop ends it (the stream raises the caller's own error): the member keeps what
+    the open proved."""
+    from archivey.types import Verification
+
+    stream, member = _lazy_proving_stream(b"x" * 100, fail_read="stop")
+    with pytest.raises(RuntimeError, match="caller stopped"):
+        stream.read(10)
+    assert member.verified is Verification.UNLOCKED
+    assert member._verifiable is not None
+    stream.close()
+
+
+def test_a_short_member_read_whole_syncs_its_level_once() -> None:
+    """A lazy open inside a read that reaches the end asks the layers once, not once
+    for the open and again for the end."""
+    from archivey.types import Verification
+
+    stream, member = _lazy_proving_stream(b"x" * 100)
+    asked: list[int] = []
+    real = stream._sync_member_level
+
+    def counting() -> None:
+        asked.append(1)
+        real()
+
+    stream._sync_member_level = counting  # type: ignore[method-assign]
+    assert stream.read() == b"x" * 100
+    assert len(asked) == 1
+    assert member.verified is Verification.LENGTH
+    stream.close()

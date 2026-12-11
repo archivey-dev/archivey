@@ -296,13 +296,13 @@ def _hold_the_second_read(
     real = ArchiveStreamImpl._ensure_open
     calls: list[int] = []
 
-    def ensure_open(self: ArchiveStreamImpl) -> object:
+    def ensure_open(self: ArchiveStreamImpl, **kwargs: bool) -> object:
         if threading.current_thread() is not threading.main_thread():
             calls.append(1)
             if len(calls) == 2:
                 held.set()
                 assert release.wait(5)
-        return real(self)
+        return real(self, **kwargs)
 
     monkeypatch.setattr(ArchiveStreamImpl, "_ensure_open", ensure_open)
     return held, release, calls
