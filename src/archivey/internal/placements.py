@@ -313,9 +313,9 @@ def _dir_id(path: Path) -> tuple[int, int] | None:
 
 
 def _long_name(path: Path) -> str | None:
-    """The long name of the entry ``path`` reaches when its last component is an 8.3
-    short name, as Windows expands it (``GetLongPathNameW``); else ``None``. Only
-    Windows has short names, so elsewhere this is always ``None``."""
+    """The last component of ``path`` as Windows expands it (``GetLongPathNameW``):
+    the long name an 8.3 short name stands for, or the name itself when it is already
+    long. ``None`` off Windows, which has no short names, or when the call fails."""
     # Checked here, not only through ``os.name``, so a type checker on another system
     # skips the Windows-only names below.
     if sys.platform != "win32":

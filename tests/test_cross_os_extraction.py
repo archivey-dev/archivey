@@ -1535,13 +1535,17 @@ def test_short_name_of_a_hard_linked_file_does_not_reach_its_other_link(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the alias is simulated with a hard link")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
 def test_short_name_of_a_hard_linked_file_revises_the_result_of_the_entry_it_names(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, policy: ExtractionPolicy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Windows expands ``LONGFI~1.TXT`` to ``longfilename.txt``, so the short name
     reaches that entry and not ``other.txt``, a hard link of the same file. Under
     ``REPLACE`` the write revises the first member's result, as it does when the file
-    has one entry."""
+    has one entry. ``TRUSTED`` defers to the local OS, as for a file with one entry:
+    no collision, no revision."""
     dest = tmp_path / "out"
     first = dest / "longfilename.txt"
     monkeypatch.setattr(
@@ -1563,15 +1567,21 @@ def test_short_name_of_a_hard_linked_file_revises_the_result_of_the_entry_it_nam
         filter=_alias_after_first(
             dest, "longfilename.txt", "LONGFI~1.TXT", monkeypatch
         ),
+        policy=policy,
         overwrite=OverwritePolicy.REPLACE,
         on_problem="continue",
     )
     one, link, three = report.results
-    assert three.collided_with == first
-    assert one.status is ExtractionStatus.OVERWRITTEN
     assert three.status is ExtractionStatus.EXTRACTED
-    assert three.path == first
-    assert first.read_bytes() == b"2"
+    if policy is ExtractionPolicy.TRUSTED:
+        assert three.collided_with is None
+        assert one.status is ExtractionStatus.EXTRACTED
+        assert first.read_bytes() == b"1"
+    else:
+        assert three.collided_with == first
+        assert one.status is ExtractionStatus.OVERWRITTEN
+        assert three.path == first
+        assert first.read_bytes() == b"2"
     assert link.status is ExtractionStatus.EXTRACTED
     assert (dest / "other.txt").read_bytes() == b"1"
 
