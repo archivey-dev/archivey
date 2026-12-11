@@ -2372,7 +2372,7 @@ class _BlockingReads:
 
 # What one read of header bytes may ask the walk's stream for at a time. A header read
 # larger than this is served in steps of it, so a size field that lies costs at most
-# one step more than the bytes the stream really has (``tar_parser.READ_STEP`` is the
+# one step more than the bytes the stream really has (``tar.parser.READ_STEP`` is the
 # same size).
 _HEADER_READ_STEP = 64 * 1024
 

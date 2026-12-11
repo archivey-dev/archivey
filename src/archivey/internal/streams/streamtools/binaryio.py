@@ -657,7 +657,7 @@ def _under_buffer(stream: object) -> object:
 
 #: What one ``read`` may ask for when the source's length is unknown: the step
 #: ``ArchiveSource`` passes to :func:`read_within_reach`. The TAR walker passes a
-#: smaller one of its own (``tar_parser.READ_STEP``) for the header data it reads.
+#: smaller one of its own (``tar.parser.READ_STEP``) for the header data it reads.
 #:
 #: A request past this is split and rejoined, which is the *normal* case for a read
 #: larger than the step on such a source, not an exception — a caller that reads a

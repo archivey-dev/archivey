@@ -1028,7 +1028,7 @@ def test_trailing_data_scan_is_bounded(tmp_path: Path) -> None:
     It is an effort bound, not a ceiling: a byte beyond it goes unseen, which is the
     documented trade for not reading an arbitrarily long zero tail to EOF.
     """
-    from archivey.internal.backends.tar_reader import _MAX_TRAILING_SCAN
+    from archivey.internal.backends.tar.reader import _MAX_TRAILING_SCAN
 
     # Header, one data block and the two trailer blocks, without tarfile's record
     # padding, so the offsets below are measured from the end of the trailer.

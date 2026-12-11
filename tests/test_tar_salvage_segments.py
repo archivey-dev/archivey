@@ -30,7 +30,7 @@ from archivey import ArchiveFormat, ArchiveyConfig, DiagnosticCode, open_archive
 from archivey.config import ListingLimits, SalvageLimits
 from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
-from archivey.internal.backends.tar_parser import BLOCKSIZE
+from archivey.internal.backends.tar.parser import BLOCKSIZE
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from tests.salvage_util import SALVAGE, salvage_kwargs
 
@@ -585,7 +585,7 @@ def test_a_tar_inside_a_member_does_not_hide_the_members_after_it() -> None:
 
 
 def test_the_unaligned_search_finds_a_header_with_magic_at_any_byte() -> None:
-    from archivey.internal.backends.tar_parser import (
+    from archivey.internal.backends.tar.parser import (
         tar_header_search,
         tar_unaligned_header_search,
     )
@@ -693,8 +693,8 @@ def test_the_clean_end_span_takes_a_member_at_any_phase() -> None:
     """``clean_end_span`` holds every offset from the first zero byte, at whatever
     phase: a member ending where the zeros start, in a later segment whose phase a
     search has forgotten, is confirmed by the clean end."""
-    from archivey.internal.backends import tar_parser
-    from archivey.internal.backends.tar_parser import SearchSpace, TarWalker
+    from archivey.internal.backends.tar import parser as tar_parser
+    from archivey.internal.backends.tar.parser import SearchSpace, TarWalker
 
     data = b"x" * 1000 + bytes(3000)
     walker = TarWalker(io.BytesIO(data), seekable=True)
@@ -955,7 +955,7 @@ class _DamagedAfter(io.RawIOBase):
 def test_a_segment_read_keeps_the_steps_before_codec_damage() -> None:
     # The walker reads a long request in steps: a step that meets the damage must
     # not drop the full steps read before it.
-    from archivey.internal.backends.tar_parser import (
+    from archivey.internal.backends.tar.parser import (
         READ_STEP,
         SearchSpace,
         TarWalker,

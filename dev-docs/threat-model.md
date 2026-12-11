@@ -528,9 +528,9 @@ data its pass keeps for link targets beside it.
   ([Allocations sized by a header field](#allocations-sized-by-a-header-field)). Path
   tables are not read to list; a source that takes read hints reads at most 4 MiB of one
   per tree, which never raises.
-- TAR has no member table, so the caps bind the header walk: `tar_reader.py` registers
+- TAR has no member table, so the caps bind the header walk: `tar/reader.py` registers
   each member, PAX keywords and values included, before the walker
-  (`internal/backends/tar_parser.py` `TarWalker`) parses the next header, so the walk
+  (`internal/backends/tar/parser.py` `TarWalker`) parses the next header, so the walk
   stops at the member that crosses a cap. The walker charges each member's headers to a
   budget before it reads them: an extended header (PAX `x` or `g`, GNU `L` or `K`) at
   its declared size, each distinct keyword of a PAX header at 256 bytes more as it is
@@ -691,7 +691,7 @@ the source really has.
 extent both declare their own size, straight from the archive. Measured without a bound,
 read with one `read(size)` as stdlib `tarfile` and `pycdlib` read them: a 10 KB tar
 asked for 6 GiB and a 51 KB ISO for 4 GiB, both dying on a bare `MemoryError`.
-archivey's TAR walker (`internal/backends/tar_parser.py` `TarWalker`) charges an
+archivey's TAR walker (`internal/backends/tar/parser.py` `TarWalker`) charges an
 extended header's declared size to the member's `max_metadata_bytes` budget before it
 reads anything ([Listing](#listing)), then reads it with
 `streams/streamtools/binaryio.py` `read_within_reach` in 64 KiB steps. A forward-only

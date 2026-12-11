@@ -209,7 +209,7 @@ def test_tar_extract_all_enforces_listing_limits(
 
 def _count_header_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Count the headers the TAR walk parses, one entry per ``next_entry`` call."""
-    from archivey.internal.backends.tar_parser import TarWalker
+    from archivey.internal.backends.tar.parser import TarWalker
 
     calls: list[int] = []
     original = TarWalker.next_entry

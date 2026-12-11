@@ -154,16 +154,15 @@ the whole chain.
 (all RAR3/4; small RAR5; `-qo-`; header-encrypted RAR5) the parser starts at MAIN and
 visits each header in turn, using the declared packed size to seek over the data to the
 next one. That is O(members) seeks — the same shape `ListingCost.REQUIRES_SCANNING` names,
-which is what `tar_reader` reports for uncompressed tar, and what RAR reports too: the
-value names the work, not when it is paid (here, at open). With a usable `QO`, listing
-reads those copies first, seeks back to after MAIN, and skips matching FILE headers on
-the walk (§1.1).
-A walk whose last skip lands past the end of the file lists what it found and then
-reports `TruncatedError` as `members_report().error` (`members()` raises it), as TAR
-does for a member whose data runs past the end. **A file that ends part-way through a
-plain header is the same**: after the header's first byte and before its last, which
-for RAR5 includes its CRC and its size vint, the walk lists the members before that
-header and reports `TruncatedError`. Measured 2026-10-01 on unrar 7.00 with
+which is what `tar/reader.py` reports for uncompressed tar, and what RAR reports too:
+the value names the work, not when it is paid (here, at open). With a usable `QO`,
+listing reads those copies first, seeks back to after MAIN, and skips matching FILE
+headers on the walk (§1.1). A walk whose last skip lands past the end of the file lists
+what it found and then reports `TruncatedError` as `members_report().error` (`members()`
+raises it), as TAR does for a member whose data runs past the end. **A file that ends
+part-way through a plain header is the same**: after the header's first byte and before
+its last, which for RAR5 includes its CRC and its size vint, the walk lists the members
+before that header and reports `TruncatedError`. Measured 2026-10-01 on unrar 7.00 with
 `basic_nonsolid__rar4.rar` cut to 140 or 190 bytes: `unrar` lists the members before the
 cut, prints "Unexpected end of archive" and exits nonzero. Until then archivey raised
 `CorruptionError` at open ("Unexpected EOF while reading RAR3 block header" or "… header

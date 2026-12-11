@@ -1,4 +1,4 @@
-"""Unit tests for the native TAR header parser and walker (``tar_parser.py``).
+"""Unit tests for the native TAR header parser and walker (``tar/parser.py``).
 
 The archives here are written by stdlib ``tarfile`` (the fixture writer for TAR) or
 built block by block where only a crafted archive has the shape. The differential
@@ -29,7 +29,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.tar_parser import (
+from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
     PAX_KEYWORD_BYTES,
     Ambiguity,
@@ -1841,7 +1841,7 @@ def test_forward_only_data_stream() -> None:
 def test_numeric_field_split_matches_the_field_table() -> None:
     # parse_header_block cuts the numeric fields with one struct unpack; it must cut
     # the same bytes as the _FIELDS table the error message reads.
-    from archivey.internal.backends import tar_parser
+    from archivey.internal.backends.tar import parser as tar_parser
 
     block = bytes(i % 251 for i in range(BLOCKSIZE))
     assert tar_parser._split_numbers(block) == tuple(
@@ -1888,7 +1888,7 @@ def test_a_mtime_field_with_no_digit_is_none(
 
 
 def test_number_cache_is_bounded_and_agrees_with_the_parse() -> None:
-    from archivey.internal.backends import tar_parser
+    from archivey.internal.backends.tar import parser as tar_parser
 
     cache = tar_parser._cached_number
     cache.cache_clear()

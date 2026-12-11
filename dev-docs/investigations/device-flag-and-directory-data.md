@@ -128,7 +128,7 @@ Paths are under `src/archivey/`; lines as of `a5aba3e`.
 - Type: `internal/backends/zip/reader.py:999-1002`,
   `internal/backends/sevenzip/reader.py:849-861`,
   `internal/backends/rar/reader.py:2850-2857`,
-  `internal/backends/tar_reader.py:455-465`,
+  `internal/backends/tar/reader.py:455-465`,
   `internal/backends/iso_reader.py:1626-1632`; shared test `internal/unix_mode.py:16-28`
   ("`OTHER`, whatever bytes it stores").
 - `open()` refuses by type: `internal/base_reader.py:2756-2760`. Extraction refuses `OTHER`
@@ -137,11 +137,11 @@ Paths are under `src/archivey/`; lines as of `a5aba3e`.
 - The file-type bits are dropped: `ArchiveMember.mode` is `S_IMODE` only
   (`types.py:677-678`; `internal/backends/zip/reader.py:975`,
   `internal/backends/sevenzip/reader.py:735`, `internal/backends/rar/reader.py:2602`,
-  `internal/backends/tar_reader.py:1525`, `internal/backends/iso_reader.py:1656`). The
+  `internal/backends/tar/reader.py:1525`, `internal/backends/iso_reader.py:1656`). The
   only format that keeps *which* special type is TAR, through `extra["tar.type"]`,
   `tar.devmajor`, `tar.devminor` (`types.py:563-569`). `size` is kept for ZIP/7z/RAR
   `OTHER` (spec `openspec/specs/archive-data-model/spec.md:109`) but `None` for TAR
-  `OTHER` (`internal/backends/tar_reader.py:1520`), a small DR-5 gap of its own.
+  `OTHER` (`internal/backends/tar/reader.py:1520`), a small DR-5 gap of its own.
 - Rulings: `design-rules.md`, the "Is the tool's result useful?" factor under "When
   consistency and the official tool disagree", and the DR-5 ruling list ("useless as
   files", 2026-10-06, PR 610).
@@ -306,7 +306,7 @@ are open and listed in `design-rules.md` §Open gaps.
    is to set it only when the type was decided by data, which makes the key's presence
    mean two things.
 3. **TAR `OTHER` `size` is `None`, ZIP/7z/RAR keep the stored value**
-   (`tar_reader.py:1520` vs spec row `archive-data-model/spec.md:109`). Pick one; `None`
+   (`tar/reader.py:1520` vs spec row `archive-data-model/spec.md:109`). Pick one; `None`
    is the better fit for TAR, where the size of a device entry is not data (GNU tar and
    libarchive ignore it), and the stored value is right where it is data.
 4. **TAR `REGTYPE` `d/` with data becomes a directory** (GNU tar, 7-Zip; today a `FILE`).

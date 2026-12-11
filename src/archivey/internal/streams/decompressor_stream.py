@@ -705,7 +705,7 @@ def redecodes_before_damage() -> bool:
 
 
 # The step of large bounded reads over a decompressed stream; this module does not
-# use it. ``verify._SIZED_DRAIN_CHUNK`` and ``tar_parser.DATA_READ_STEP`` follow it,
+# use it. ``verify._SIZED_DRAIN_CHUNK`` and ``tar.parser.DATA_READ_STEP`` follow it,
 # and the latter is TAR's stated allocation bound (``tar.md``, ``threat-model.md``
 # O15 say 1 MiB): change those docs with it.
 _LARGE_READ_STEP = 1 << 20

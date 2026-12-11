@@ -219,7 +219,7 @@ appended to a JPEG is found from the front by step 7, within its window (§5).
 Some formats have no magic, but their first block checks itself. Today that is TAR without
 `ustar`: a v7 tar (`tar --format=v7`), and the old bsdtar and star outputs that leave the
 magic out. The backend declares the check as data (`HEADER_CHECKS`, aggregated as
-`registry.header_checks()`), and TAR's is `tar_parser.starts_with_header`. Its first
+`registry.header_checks()`), and TAR's is `tar.parser.starts_with_header`. Its first
 512 bytes must parse as the walker parses a header: the checksum field parses as a number
 equal to the unsigned or signed sum of the block, with the field itself counted as eight
 spaces, every numeric field is octal or base-256, and the name is non-empty. A zero block

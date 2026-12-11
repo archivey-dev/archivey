@@ -3,7 +3,7 @@
 Current maintainer truth for the TAR backend, plain and compressed. A tar file is a run of
 512-byte headers, each followed by that member's data, ended by zero blocks. There is no
 index, no per-member compression and no checksum over data. archivey parses it with its
-own header walker (`tar_parser.py`), reading either the source itself or a decompressor
+own header walker (`tar/parser.py`), reading either the source itself or a decompressor
 archivey built. Most of what is peculiar here follows from those two facts. Registers
 keep the status; this page states the behaviour and links the row.
 
@@ -11,7 +11,7 @@ keep the status; this page states the behaviour and links the row.
 
 | | |
 | --- | --- |
-| Read | Yes, with archivey's own header parser and walker (`internal/backends/tar_parser.py`), in random access and with `streaming=True`. It reads the source for a plain tar and archivey's own decompressor for a compressed one |
+| Read | Yes, with archivey's own header parser and walker (`internal/backends/tar/parser.py`), in random access and with `streaming=True`. It reads the source for a plain tar and archivey's own decompressor for a compressed one |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | Seekable for random access. Any source, a pipe included, with `pipe=True` |
 | Listing cost | `REQUIRES_SCANNING` for a plain tar, `REQUIRES_DECOMPRESSION` for a compressed one |
@@ -111,7 +111,7 @@ cover it, detection reports the bare compressor, and a `.tar.gz` extension over 
 
 A **v7 tar**, written before POSIX added the magic (`tar --format=v7`, old bsdtar,
 star), has none. Detection finds it by its first header instead
-(`TarReadBackend.HEADER_CHECKS`, `tar_parser.starts_with_header`): the first 512 bytes
+(`TarReadBackend.HEADER_CHECKS`, `tar.parser.starts_with_header`): the first 512 bytes
 must parse as the walker parses a header, so the stored checksum equals the block's
 unsigned or signed sum and every numeric field is a number, and the name must be
 non-empty. A hit is `PROBABLE` / `content_probe`, from any source, named or not, and the
@@ -130,15 +130,16 @@ so a tar behind a stub is not found or opened.
 
 ### 2.2 Open and list
 
-**archivey parses the headers itself.** `TarWalker` (`internal/backends/tar_parser.py`)
+**archivey parses the headers itself.** `TarWalker` (`internal/backends/tar/parser.py`)
 reads one 512-byte block at a time and returns one member per call, with the extended
-headers before it (`x`, `X`, `g`, `L`, `K`) applied, or a `TarEnd` that says why the walk
-stopped. It is a loop, so a chain of extended headers cannot recurse. It reads v7, ustar
-and old GNU headers, base-256 numbers, PAX records and the four GNU sparse encodings, and
-joins the ustar `prefix` to the name only under the ustar magic, as GNU tar does. Where
-GNU tar and `tarfile` read a malformed archive differently, it follows GNU tar (DR-6)
-unless a comment there says otherwise. `tar_reader.py` maps each `TarEntry` to an
-`ArchiveMember`, which keeps only the entry's `TarSpan` (where its data is), and owns the end-of-archive policy. Nothing in the walk depends on the
+headers before it (`x`, `X`, `g`, `L`, `K`) applied, or a `TarEnd` that says why the
+walk stopped. It is a loop, so a chain of extended headers cannot recurse. It reads v7,
+ustar and old GNU headers, base-256 numbers, PAX records and the four GNU sparse
+encodings, and joins the ustar `prefix` to the name only under the ustar magic, as GNU
+tar does. Where GNU tar and `tarfile` read a malformed archive differently, it follows
+GNU tar (DR-6) unless a comment there says otherwise. `tar/reader.py` maps each
+`TarEntry` to an `ArchiveMember`, which keeps only the entry's `TarSpan` (where its data
+is), and owns the end-of-archive policy. Nothing in the walk depends on the
 Python version, so the listing is the same on every supported one.
 
 **What the walker reads.** For a plain tar, the `ArchiveSource` itself. For a compressed
@@ -791,7 +792,7 @@ ours.
 
 | Choice | Why | Rejected |
 | --- | --- | --- |
-| Parse headers with archivey's own walker (`tar_parser.py`) | `tarfile` does not say why a walk stopped, overwrites a sparse member's stored size with its logical size, decides on directories before it knows the final name with a check that differs between Python patch releases; about a third of the backend worked around it. The walker reports why it stopped, keeps exact sizes and name bytes, and lists the same on every Python version ([ADR 0021](../decisions/0021-native-tar-reader.md), [design](../../openspec/changes/archive/2026-10-10-native-tar-reader/design.md)) | Keeping `tarfile` behind overrides of its private methods and copies of its function bodies |
+| Parse headers with archivey's own walker (`tar/parser.py`) | `tarfile` does not say why a walk stopped, overwrites a sparse member's stored size with its logical size, decides on directories before it knows the final name with a check that differs between Python patch releases; about a third of the backend worked around it. The walker reports why it stopped, keeps exact sizes and name bytes, and lists the same on every Python version ([ADR 0021](../decisions/0021-native-tar-reader.md), [design](../../openspec/changes/archive/2026-10-10-native-tar-reader/design.md)) | Keeping `tarfile` behind overrides of its private methods and copies of its function bodies |
 | Detect a tar with no magic by its first header's checksum, on any source (davi chose it 2026-10-28, thread "Compare with Apache Commons Compress") | 6 of Apache Commons Compress's 86 `.tar` test files have no `ustar`, two of them from users' bug reports; `tarfile.is_tarfile`, Commons Compress and GNU tar all accept them. The check is arithmetic over the window, and a scan of 200 333 local files found no block outside a real tar that passes it | Extension-only, which refused these tars from a pipe and opened them gzipped as bare `GZ`; running the check only for a `.tar` name, as the content probes run, which would leave nameless sources where they were |
 | Read a compressed tar through archivey's own codec stream | One codec layer for every format: the same seek points, accelerators, ratio guard, diagnostics and error translation as a bare `.gz` | A decompression path of the TAR backend's own |
 | Follow a header that fails its checksum by its size, when it has the `ustar` magic and the block its size points at confirms it: an intact header with the magic, or the trailer with only zeros to the end of the archive (maintainer, 2026-11-07, "for consistency with the rar behavior"; `salvage-step-2-tar`). The member is listed with `MEMBER_HEADER_DAMAGED` on each read and the pass ends in `CorruptionError`. Up to 8 in a row; a forward-only walk (a pipe, or a file opened with `streaming=True`) looks ahead at most 4 MiB, the RAR pipe's span (2026-11-21) | A flipped name byte lost every later member. The magic on the damaged header keeps member data out: a data block where a header was expected also fails its checksum, and its NUL numeric fields parse as zeros. So a v7 archive is never followed. Any failure inside the damaged chain stops the walk at its first damaged header with today's reason | GNU tar's block scan for the next header that passes ("Skipping to next header"), which does not list the damaged member: a deliberate DR-6 departure. The scan is salvage mode's (`ArchiveyConfig(salvage=SalvageLimits())`, `salvage-mode` design decision 6): it starts where this walk stops, checks the checksum and the `ustar` magic, or, on a block with no magic, that it is a plausible v7 header, and lists each member it finds flagged with `MEMBER_FOUND_BY_SCAN` |
@@ -922,8 +923,8 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
   [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md)
 - Registers: [`threat-model.md`](../threat-model.md) O1, O15 ·
   [ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)
-- Code: `internal/backends/tar_parser.py` (header parser and walker) ·
-  `internal/backends/tar_reader.py` (members, member streams, the end-of-archive checks)
+- Code: `internal/backends/tar/parser.py` (header parser and walker) ·
+  `internal/backends/tar/reader.py` (members, member streams, the end-of-archive checks)
   · `internal/streams/streamtools/sparse.py` (`SparseStream`) · `internal/detection.py`
   (`_probe_inner_tar`) · `internal/streams/codecs/` (the decompressors the walker
   reads) · `internal/extraction.py` (hardlinks) · `internal/bomb_tracker.py` (the

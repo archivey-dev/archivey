@@ -81,7 +81,7 @@ None.
   `zstd_framing.py`, `lz4_codec.py`: each codec's finder, header check and structure
   step.
 - `src/archivey/internal/backends/single_file_reader.py`: segment members, lazy listing.
-- `src/archivey/internal/backends/tar_reader.py`, `tar_parser.py`, `cpio_reader.py`,
+- `src/archivey/internal/backends/tar/reader.py`, `tar/parser.py`, `cpio_reader.py`,
   `ar_reader.py`: walks over segments; `TarSpan.segment`.
 - `src/archivey/internal/salvage.py`: the step and phase passed to the search driver.
 - `src/archivey/diagnostics.py`: the context fields.

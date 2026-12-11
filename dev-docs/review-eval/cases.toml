@@ -114,7 +114,7 @@ round = 5
 head = "12b428a912c3bde2740a3ff56e29997b7bbc11a3"
 base = "6641c86c959128a338354d95650a374504d3f5c3"
 fixed_by = "#850 (e0bf370a)"
-files = ["src/archivey/internal/backends/tar_parser.py:1005-1050"]
+files = ["src/archivey/internal/backends/tar/parser.py:1005-1050"]
 bug = """
 The PAX sparse encoding is chosen by which records are present, in the order
 GNU.sparse.map (0.1), then GNU.sparse.size or GNU.sparse.offset/numbytes (0.0),

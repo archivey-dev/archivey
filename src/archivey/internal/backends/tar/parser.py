@@ -1,7 +1,7 @@
 """Native TAR header parser and header walker (structure only: no member mapping).
 
 Reads TAR headers one at a time from a byte stream and returns small data objects;
-``tar_reader.py`` maps them to members. Its tests compare it with ``tarfile`` and GNU
+``tar/reader.py`` maps them to members. Its tests compare it with ``tarfile`` and GNU
 tar.
 
 One member goes through these steps, all driven by :meth:`TarWalker.next_entry`:
@@ -157,7 +157,7 @@ EXTENDED_TYPES = PAX_MEMBER_TYPES | {PAX_GLOBAL_TYPE, LONG_NAME_TYPE, LONG_LINK_
 # "Skipping to next header". Data declared on one of them is read as the next header,
 # as both tools read it. The size field of every other typeflag announces a data area,
 # whatever either tool makes of the type: the regular types, ``D``, ``M``, ``V``, and
-# typeflags the reader does not know (``tar_reader._KNOWN_TYPES``) all have their data
+# typeflags the reader does not know (``tar.reader._KNOWN_TYPES``) all have their data
 # skipped by size.
 NO_DATA_TYPES = frozenset((b"1", b"2", b"3", b"4", b"5", b"6"))
 # A link (``1`` or ``2``) with a size is the exception, ruled by the maintainer over GNU

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from archivey.internal.backends.tar_parser import BLOCKSIZE
+from archivey.internal.backends.tar.parser import BLOCKSIZE
 
 
 def octal(value: int, width: int) -> bytes:

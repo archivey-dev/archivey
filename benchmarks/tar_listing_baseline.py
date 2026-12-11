@@ -31,7 +31,7 @@ import timeit
 from pathlib import Path
 
 from archivey import open_archive
-from archivey.internal.backends.tar_parser import parse_header_block
+from archivey.internal.backends.tar.parser import parse_header_block
 
 
 def _make_tar(path: Path, members: int, size: int) -> None:

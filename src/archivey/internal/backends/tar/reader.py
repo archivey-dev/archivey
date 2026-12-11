@@ -1,4 +1,4 @@
-"""TAR backend on the v2 ABC, over archivey's own header parser (``tar_parser.py``).
+"""TAR backend on the v2 ABC, over archivey's own header parser (``tar/parser.py``).
 
 On-disk layout::
 
@@ -6,7 +6,7 @@ On-disk layout::
     [ 512 zero bytes ][ 512 zero bytes ]   # two null end-of-archive trailers
 
 There is no central directory: listing is a header walk (``REQUIRES_SCANNING``) or a
-progressive forward pass. :class:`~archivey.internal.backends.tar_parser.TarWalker`
+progressive forward pass. :class:`~archivey.internal.backends.tar.parser.TarWalker`
 does the walk and applies each member's extended headers; this module turns each
 ``TarEntry`` it returns into an :class:`~archivey.ArchiveMember`
 (:meth:`TarReader._to_member`), reports what the walk found, and opens member data
@@ -21,7 +21,7 @@ non-seekable source) walks one progressive pass, via ``_iter_with_data()`` /
 consumer left.
 
 After a full walk, :meth:`TarReader._verify_tar_eof` checks the end, from the
-:class:`~archivey.internal.backends.tar_parser.TarEnd` the walk stopped on:
+:class:`~archivey.internal.backends.tar.parser.TarEnd` the walk stopped on:
 
 - A header that does not parse → ``CorruptionError``, in both access modes and
   whatever follows it.
@@ -95,7 +95,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.tar_parser import (
+from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
     MAX_OFFSET,
     SPARSE_ENTRY_BYTES,
@@ -661,7 +661,7 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     def jumps(self, target: int) -> bool:
         """Whether a seek to ``target`` would jump a restart point past where the
-        stream stands (``tar_parser.RestartPoints``)."""
+        stream stands (``tar.parser.RestartPoints``)."""
         return target > self._inner.tell() and self._resume_ahead(target) is not None
 
     def _resume_ahead(self, target: int) -> int | None:

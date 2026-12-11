@@ -429,7 +429,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         password_confirm,
         walk_handoff,
     )
-    from archivey.internal.backends import tar_parser, tar_reader
     from archivey.internal.backends.rar import (
         copy_sources as rar_copy_sources,
         forward as rar_forward,
@@ -439,6 +438,10 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     from archivey.internal.backends.sevenzip import (
         pipeline as sevenzip_pipeline,
         reader as sevenzip_reader,
+    )
+    from archivey.internal.backends.tar import (
+        parser as tar_parser,
+        reader as tar_reader,
     )
     from archivey.internal.backends.zip import (
         aes as zip_aes,
