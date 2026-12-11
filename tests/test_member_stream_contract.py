@@ -1909,14 +1909,25 @@ def _lazy_proving_stream(
 def test_a_lazy_open_inside_a_short_read_tells_the_member_before_it_returns() -> None:
     """The first read opens the stream and stops short of the end: what the open
     proved (the key, the member's settled ``verifiable``) is on the member when that
-    read returns, before any later read or close."""
+    read returns, before any later read or close. Later short reads owe no sync."""
     from archivey.types import Verification
 
     stream, member = _lazy_proving_stream(b"x" * 100)
+    asked: list[int] = []
+    real = stream._sync_member_level
+
+    def counting() -> None:
+        asked.append(1)
+        real()
+
+    stream._sync_member_level = counting  # type: ignore[method-assign]
     assert member._verifiable is None
     assert stream.read(10) == b"x" * 10
     assert member.verified is Verification.UNLOCKED
     assert member._verifiable is not None
+    assert len(asked) == 1
+    assert stream.read(10) == b"x" * 10
+    assert len(asked) == 1
     stream.close()
 
 
