@@ -626,7 +626,13 @@ What the ten readers import from `archivey.internal` today, and how each is reso
   match. The package's validator starts from the same function, published in
   `archivey.formats`.
 - AES and key-derivation primitives and the password error, used by makeself, DMG, ARJ:
-  a small public crypto facade beside `charge_key_derivation` and `NeedsPassword`.
+  no crypto facade (ruling R29). A package checks for `cryptography` with the generic
+  `ReaderContext.require_library("cryptography", purpose=...)` and then calls it
+  itself; key derivation stays its own through `hashlib` and `charge_key_derivation`.
+  ARJ's garble is pure Python and needs neither.
+- makeself's payload digests, which cover every file of a payload:
+  `ReaderContext.spanning_check(key)`, today's private hook made public (ruling R30).
+  DMG's whole-image checksum uses it when DMG moves.
 - Nested-archive helpers (`HeldInnerData`, `DependencyIndex`), used by deb and pkg:
   folded into `ReaderContext.open_nested` (done, the deb port). `read_nested(span)`
   reads an inner member whole and serves it again, counted once. The borders deb drew
@@ -921,8 +927,17 @@ So a package gets isolation without writing any of it:
   or, by default, `native_decoders`. bzip3 declares `known_crashes`. Under
   `ProcessIsolation.NONE` nothing is isolated, as today. The declaration can only
   add isolation, so it needs no consent.
-- An error raised in the child reaches the codec's `translate_exception` as something
-  it can recognise. The mapping rule is settled with the implementation.
+- An error the native library raises reaches the codec's `translate_exception` as one
+  public `archivey.formats.NativeError(type_name, message)`, the same whether the
+  object ran in this process or in the child, so a codec writes and tests one branch
+  (ruling R25). The entry lists the library's error type names (`native_errors`); the
+  match is by name, as core's LZO matching is, because the raising module differs by
+  build. Any other exception from the child stays `DecoderChildReportedError`. A Rust
+  panic (a `BaseException`) becomes `CorruptionError` and the object is not used
+  again, as `speedup()` does.
+- Package codecs share core's one pool of decoder children under core's rules: up to
+  four idle, any child serves any library, a child ends after 64 decoders or on any
+  error (ruling R26). pyppmd's special cases stay with 7z in core.
 - A codec with no `native` is pure Python and never pays for a process.
 - The dotted path is loaded only for a provider and a format that the call's policy
   allows, like every other path of a manifest.
@@ -979,6 +994,11 @@ the name `speedup` over `kernel`). The interface of each kernel is public in
 member stream or the reader closes. Core (ZIP, 7z), `archivey-dmg` (LZFSE, LZVN),
 `archivey-package-formats` (CAB's LZX) and `archivey-legacy-formats` (LHA's CRC-16,
 `.Z`'s LZW) call the same helper, and each Python twin moves with its format.
+Kernels added later for package codecs (LHA and ARJ's LZH, the legacy ZIP methods,
+ADC) go in `archivey-speedups` the same way: the Rust code there, a `SpeedupName` and
+its interface in `archivey.speedups`, a `MIN_REVISIONS` entry in core, and the Python
+twin in the package. An outside package does not add kernels to `speedup()`: it ships
+its native code as a library and declares it with `native=` (ruling R27).
 
 Other rules:
 
@@ -1271,6 +1291,49 @@ and the evidence in front of him (review round A):
   (untyped, and a typo shows late), and a group for core's options only (ZIP and RAR
   would change shape again when a plugin needs options).
 
+**Rulings of 2026-12-11** (maintainer, thread "Settle plugin plan open questions"),
+which close Open Questions 6, 8 and 9 and spell the hooks of R15:
+
+- **R25. One `NativeError` for a codec's native library, in both places** (§6,
+  Open Question 8). Rejected: the library's own exception in this process and a
+  stand-in from the child (two branches per codec); archivey mapping the listed
+  errors itself (no codec wording). `NativeError` is one shared class, matched by
+  `type_name`. Rejected: a subclass per codec (a public name per package, and the
+  child must know each class).
+- **R26. Package codecs use core's decoder-child pool and rules** (§6, Open
+  Question 8). Rejected: a pool per library (more processes and starts, and no gain,
+  since an installed package already runs in the caller's process); a fresh child per
+  stream.
+- **R27. `speedup()` serves `archivey-speedups` only** (§6, Open Question 9). Outside
+  native code goes through `native=` and `call.native`, which give it the child, the
+  panic guard and `NativeError`. `speedup()` stays for our own kernels because most
+  are not decoder objects (a checksum, block functions, LZX, LZW with snapshots),
+  because `archivey-speedups` is released on its own and each kernel has its own
+  revision, and because core (ZIP, 7z) uses it anyway. Rejected: letting a package
+  register kernel names and revisions.
+- **R28. A codec reports header metadata as a record** (§5, R15).
+  `stored_metadata(head) -> StoredMetadata | None` returns the stored name bytes and
+  their encoding, mtime, mode, size and `extra`; core decodes the name by its one rule
+  and fills the member. The stored name stays report-only (`raw_name`, `extra`), as on
+  main. Rejected: a public twin of `extract_metadata` that writes the member. The
+  other three hooks take the names `frame_check`, `further_stream` and `speedups`
+  (with `call.native(optional=True)`). A later option to ignore stored names or times
+  would be one core `SingleFileOptions`, since core fills the member.
+- **R29. No crypto facade** (§5, Open Question 6). `ReaderContext.require_library(
+  name, purpose=...)` returns nothing; it raises `PackageNotInstalledError` with the
+  standard message when the library is missing or the policy turns it off, and
+  records it in `backends_used`. It serves any library a package needs for some
+  members only, which `requires` cannot say. Packages call `cryptography` directly and
+  map a cut-short last block (`ValueError` from `finalize`) to `TruncatedError`.
+  Rejected: narrow calls (`aes_cbc_decryptor`, `triple_des_cbc_decrypt`: a core name
+  per cipher, where AES-XTS, GCM or ChaCha20 for later formats need none now); a
+  broad facade. A cipher-neutral seekable CBC stream (7z's `AesDecryptStream`, taking
+  a decryptor factory) is parked with random access for makeself.
+- **R30. The spanning check is public as it is** (§5): `ReaderContext.spanning_check(
+  key)` with `cover(member, proves_data=True)`, `passed()`, `failed(message)` and
+  `did_not_run(cause)`. Rejected: a smaller version without `proves_data` and
+  `did_not_run`; keeping it private (makeself could not move).
+
 Changed without a ruling to revise, because the plan contradicted a spec or the code:
 `CompressionAlgorithm` stays a non-string type, no extra is named after a package, and
 the format packages join `[free-threaded]`.
@@ -1377,15 +1440,12 @@ For the next rounds of this plan. None blocks the start of step 0.
 4. The exact spelling of the off switch and of the provider query.
 5. How a method namespace is declared by a plugin container, and whether 7z coder ids
    are bytes or their hex spelling in an entry.
-6. The crypto facade's size: which primitives, and whether it requires `cryptography`
-   as core does today.
+6. ~~The crypto facade's size.~~ Ruled R29: no facade; `require_library`.
 7. The public name and layout of the test kit when it is published at the pilot
    (R19).
-8. For the decoder child of package codecs (R4): how an error from the child is handed
-   to `translate_exception`, and the process-pool and memory-limit rules, which have
-   special cases for pyppmd today.
-9. Whether a package may bring a kernel of its own or only use those of
-   `archivey-speedups`. The helper's shape is settled (§6, "Kernels").
+8. ~~For the decoder child of package codecs: errors and the pool.~~ Ruled R25 and
+   R26.
+9. ~~Whether a package may bring a kernel of its own.~~ Ruled R27: no; `native=`.
 10. Parallel decoding for readers on `IndexedReader`. Today every stream such a reader
     returns is read under the per-reader lock. A stream that archivey itself builds
     over the shared source (a slice, or a decoder over one) touches no reader state
