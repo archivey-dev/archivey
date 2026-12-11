@@ -37,7 +37,7 @@ from archivey.internal.password_confirm import (
     PasswordConfirmPlan,
     plan_password_confirm,
 )
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, run_7z
 from tests.corruption_util import raises_corruption_not_truncation
 
 pytestmark = [requires("cryptography"), requires_binary("7z")]
@@ -550,11 +550,10 @@ def test_a_kernel_panic_decoding_the_encrypted_header_propagates(
     src.mkdir()
     (src / "a.txt").write_bytes(b"hello")
     archive = tmp_path / "enc-header.7z"
-    subprocess.run(
-        ["7z", "a", "-t7z", f"-p{_PASSWORD}", "-mhe=on", str(archive), "a.txt"],
+    run_7z(
+        ["a", "-t7z", f"-p{_PASSWORD}", "-mhe=on", str(archive), "a.txt"],
         cwd=src,
         check=True,
-        capture_output=True,
     )
 
     def panicking(*args: object, **kwargs: object) -> bytes:
