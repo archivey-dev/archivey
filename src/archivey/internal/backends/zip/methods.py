@@ -6,7 +6,10 @@ A leaf module: it imports nothing else from the ZIP backend.
 
 from __future__ import annotations
 
+import zlib
+
 from archivey.internal.streams.codecs import Codec
+from archivey.internal.streams.codecs.base import RAW_DEFLATE_WBITS
 from archivey.types import CompressionAlgorithm, CompressionMethod
 
 # ZIP general-purpose bit 3: data descriptor follows the member; verification byte is
@@ -110,3 +113,28 @@ _ZIP_EMPTY_BODY_SIZES: dict[int, int] = {
 _WINZIP_AES_METHOD = 99
 _METHOD_STORED = 0
 _METHOD_DEFLATE = 8
+
+
+# The largest member (stored and decoded size) a reader decodes whole, in one call, in
+# place of opening the codec layer for it (``inflate_whole``). Bounds the memory one
+# open member stream holds, and what a member that falls back reads twice.
+SMALL_MEMBER_MAX = 64 * 1024
+
+
+def inflate_whole(raw: bytes, method: int, file_size: int) -> bytes | None:
+    """A small STORED or DEFLATE member's content from all of its data, or ``None``
+    on any doubt, for the codec layer to decode it from scratch.
+
+    Checked as the codec layer checks it: a deflate stream that ends exactly at the
+    data's end, and the declared size. The CRC is left to the reader's verifier."""
+    if method == _METHOD_STORED:
+        data = raw
+    else:
+        decoder = zlib.decompressobj(RAW_DEFLATE_WBITS)
+        try:
+            data = decoder.decompress(raw, file_size + 1)
+        except zlib.error:
+            return None
+        if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+            return None
+    return data if len(data) == file_size else None
