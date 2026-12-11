@@ -572,11 +572,15 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.fixture
 def zip_general_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """Open every ZIP member through the codec layer: no small member is read whole at
-    open (``ZipReader._speculative_small_member``). For tests that inject faults into,
-    or count, what that layer builds."""
-    from archivey.internal.backends.zip import reader as zip_reader
+    open (``ZipReader._speculative_small_member``, or the pipe reader's ``_decode``).
+    For tests that inject faults into, or count, what that layer builds."""
+    from archivey.internal.backends.zip import (
+        forward_reader as zip_forward_reader,
+        reader as zip_reader,
+    )
 
-    monkeypatch.setattr(zip_reader, "_SPECULATIVE_MAX", -1)
+    monkeypatch.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
+    monkeypatch.setattr(zip_forward_reader, "SMALL_MEMBER_MAX", -1)
 
 
 @pytest.fixture

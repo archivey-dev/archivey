@@ -1,9 +1,10 @@
 """A small ZIP member read whole at open gives what the codec layer gives.
 
-``ZipReader._speculative_small_member`` reads and checks a small stored or deflated
-member in one go, and hands every doubt to the general path. These tests hold the
-outcome to the general path's: the same bytes, the same error type and message, the
-same verification level and the same diagnostics, on intact archives and on damaged
+``ZipReader._speculative_small_member`` (a file) and the pipe reader's ``_decode`` (a
+source that cannot seek, deflate members) read and check a small member in one go,
+through ``methods.inflate_whole``, and hand every doubt to the general path. These tests
+hold the outcome to the general path's: the same bytes, the same error type and message,
+the same verification level and the same diagnostics, on intact archives and on damaged
 copies of them.
 """
 
@@ -22,7 +23,10 @@ import pytest
 from archivey import ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode
 from archivey.exceptions import PackageNotInstalledError, SourceChangedError
-from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.backends.zip import (
+    forward_reader as zip_forward_reader,
+    reader as zip_reader,
+)
 from archivey.internal.streams.codecs import deflate_family_codec
 
 
@@ -42,7 +46,8 @@ def _zip_bytes() -> bytes:
 
 
 def _outcome(data: bytes) -> list[object]:
-    """Everything a caller can see: each member's bytes or error, by a pass and by
+    """Everything a caller can see: each member's bytes, or its error
+    with the bytes read before it, by a pass and by
     name, each member's verification level, and the reader's diagnostics."""
     seen: list[object] = []
 
@@ -83,10 +88,76 @@ def _read_in_chunks(ar: object, member: object) -> bytes:
     return bytes(out)
 
 
+class _Pipe(io.RawIOBase):
+    """A source that cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: memoryview) -> int:  # type: ignore[override]
+        return self._data.readinto(buffer)
+
+
+def _pipe_outcome(data: bytes) -> list[object]:
+    """What a caller sees reading ``data`` from a pipe: each member's bytes, or its
+    error with the bytes read before it, whole and in small reads, each member's
+    verification level, and the diagnostics."""
+    seen: list[object] = []
+    for label, size in (("pass", -1), ("chunks", 37)):
+        try:
+            with (
+                open_archive(io.BufferedReader(_Pipe(data)), pipe=True) as ar,
+                ar.stream_members() as members,
+            ):
+                for member, stream in members:
+                    if stream is not None:
+                        try:
+                            out = bytearray()
+                            while chunk := stream.read(size):
+                                out += chunk
+                                if size < 0:
+                                    break
+                        except Exception as exc:  # noqa: BLE001 - compared
+                            seen.append(
+                                (
+                                    label,
+                                    member.name,
+                                    hashlib.sha256(out).hexdigest(),
+                                    type(exc).__name__,
+                                    str(exc),
+                                )
+                            )
+                        else:
+                            seen.append(
+                                (label, member.name, hashlib.sha256(out).hexdigest())
+                            )
+                    seen.append((member.name, member.verified, member.verifiable))
+                seen.append(
+                    sorted((c.value, n) for c, n in ar.diagnostics.counts.items())
+                )
+        except Exception as exc:  # noqa: BLE001 - an open or pass that fails is one too
+            seen.append((label, "pass", type(exc).__name__, str(exc)))
+    return seen
+
+
+def _general_path(m: pytest.MonkeyPatch) -> None:
+    m.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
+    m.setattr(zip_forward_reader, "SMALL_MEMBER_MAX", -1)
+
+
 def _general(monkeypatch: pytest.MonkeyPatch, data: bytes) -> list[object]:
     with monkeypatch.context() as m:
-        m.setattr(zip_reader, "_SPECULATIVE_MAX", -1)
+        _general_path(m)
         return _outcome(data)
+
+
+def _pipe_general(monkeypatch: pytest.MonkeyPatch, data: bytes) -> list[object]:
+    with monkeypatch.context() as m:
+        _general_path(m)
+        return _pipe_outcome(data)
 
 
 def test_the_fast_path_runs_on_small_members(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,6 +178,29 @@ def test_the_fast_path_runs_on_small_members(monkeypatch: pytest.MonkeyPatch) ->
 def test_an_intact_archive_reads_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
     data = _zip_bytes()
     assert _outcome(data) == _general(monkeypatch, data)
+
+
+def test_the_fast_path_runs_on_small_members_from_a_pipe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taken: list[bool] = []
+    real = zip_forward_reader.inflate_whole
+
+    def spy(raw: bytes, method: int, file_size: int) -> bytes | None:
+        data = real(raw, method, file_size)
+        taken.append(data is not None)
+        return data
+
+    monkeypatch.setattr(zip_forward_reader, "inflate_whole", spy)
+    _pipe_outcome(_zip_bytes())
+    assert any(taken)
+
+
+def test_an_intact_archive_reads_the_same_from_a_pipe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = _zip_bytes()
+    assert _pipe_outcome(data) == _pipe_general(monkeypatch, data)
 
 
 def _damaged_copies() -> list[tuple[str, bytes]]:
@@ -133,6 +227,15 @@ def test_a_damaged_archive_fails_the_same(
     monkeypatch: pytest.MonkeyPatch, label: str, data: bytes
 ) -> None:
     assert _outcome(data) == _general(monkeypatch, data), label
+
+
+@pytest.mark.parametrize(
+    ("label", "data"), _damaged_copies(), ids=lambda v: v if isinstance(v, str) else ""
+)
+def test_a_damaged_archive_fails_the_same_from_a_pipe(
+    monkeypatch: pytest.MonkeyPatch, label: str, data: bytes
+) -> None:
+    assert _pipe_outcome(data) == _pipe_general(monkeypatch, data), label
 
 
 def _deflate_member_zip(body: bytes, decoded: bytes) -> bytes:
@@ -181,6 +284,7 @@ def test_a_payload_that_is_not_one_deflate_stream_reads_the_same(
 ) -> None:
     data = _deflate_member_zip(body, _TEXT)
     assert _outcome(data) == _general(monkeypatch, data)
+    assert _pipe_outcome(data) == _pipe_general(monkeypatch, data)
 
 
 def test_a_declared_size_one_short_reads_the_same(
@@ -188,6 +292,7 @@ def test_a_declared_size_one_short_reads_the_same(
 ) -> None:
     data = _deflate_member_zip(_raw_deflate(_TEXT), _TEXT[:-1])
     assert _outcome(data) == _general(monkeypatch, data)
+    assert _pipe_outcome(data) == _pipe_general(monkeypatch, data)
 
 
 @pytest.mark.parametrize(
@@ -236,7 +341,7 @@ def test_an_error_from_the_source_reads_the_same(
 
     fast = outcome()
     with monkeypatch.context() as m:
-        m.setattr(zip_reader, "_SPECULATIVE_MAX", -1)
+        _general_path(m)
         general = outcome()
     assert fast == general
     assert general[2] == "x.txt"
@@ -257,6 +362,16 @@ def test_a_small_deflate_member_honours_rapidgzip_on(
         pytest.raises(PackageNotInstalledError),
     ):
         ar.read("tiny")
+    with (
+        open_archive(
+            io.BufferedReader(_Pipe(buf.getvalue())), config=config, pipe=True
+        ) as ar,
+        ar.stream_members() as members,
+        pytest.raises(PackageNotInstalledError),
+    ):
+        for _, stream in members:
+            assert stream is not None
+            stream.read()
 
 
 def test_the_fast_path_checks_the_crc_once(monkeypatch: pytest.MonkeyPatch) -> None:
