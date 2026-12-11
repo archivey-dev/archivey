@@ -485,13 +485,17 @@ class FramedDecoder(BaseDecoder):
         self._max_length = max_length
         self._fed = self._fed or bool(data)
         self._fed_end += len(chunk)
-        output = bytearray()
+        # The pieces are joined once at the end: ``b"".join`` hands a lone piece back
+        # as it is, and most feeds are one piece of up to a megabyte, so staging them
+        # in a ``bytearray`` would cost two more passes over those bytes.
+        parts: list[bytes] = []
+        got = 0
         points: list[SeekPoint] = []
         while True:
-            if max_length >= 0 and len(output) >= max_length:
+            if max_length >= 0 and got >= max_length:
                 self._held = data
                 break
-            limit = max_length - len(output) if max_length >= 0 else -1
+            limit = max_length - got if max_length >= 0 else -1
             try:
                 if self._between:
                     self._after_stream = self._fed_end - len(data)
@@ -499,10 +503,10 @@ class FramedDecoder(BaseDecoder):
                     if self._between or self._done:
                         break
                     self._stream_comp = self._fed_end - len(data)
-                    self._stream_dec = self._produced + len(output)
+                    self._stream_dec = self._produced + got
                     if self._index is not None and self._index.resumes_at(data):
                         self._pending_point = SeekPoint(
-                            self._produced + len(output), self._fed_end - len(data)
+                            self._produced + got, self._fed_end - len(data)
                         )
                 if self._head_pending and data:
                     self._take_head(data)
@@ -511,26 +515,28 @@ class FramedDecoder(BaseDecoder):
                 # Bytes decoded before an error are handed back, not lost with it
                 # (spec ``compressed-streams``): the next feed raises. That covers a
                 # damaged next stream's start too, after an earlier stream's output.
-                if not output:
+                if not got:
                     raise
                 self._raise_next = exc
                 break
             if produced and self._pending_point is not None:
                 points.append(self._pending_point)
                 self._pending_point = None
-            output.extend(produced)
-            points += self._block_points(self._produced + len(output))
+            if produced:
+                parts.append(produced)
+                got += len(produced)
+            points += self._block_points(self._produced + got)
             data = b""
             if self._decomp.eof:
-                self._end_held_blocks(self._produced + len(output))
+                self._end_held_blocks(self._produced + got)
                 # lz4 reports no leftover as None rather than b"".
                 data = self._decomp.unused_data or b""
                 self._between = True
                 continue
             if self._decomp.needs_input or not produced:
                 break
-        self._produced += len(output)
-        return DecodeOut(bytes(output), points)
+        self._produced += got
+        return DecodeOut(b"".join(parts), points)
 
     def flush(self) -> DecodeOut:
         # An error held back behind earlier output raises here too, should the input end
