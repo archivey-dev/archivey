@@ -38,7 +38,7 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | ID | Invariant | Source | Status |
 | --- | --- | --- | --- |
 | INV-4 | A member stream returns the member's bytes from its position, a bounded read returns `min(n, remaining)` bytes, and `tell()` follows | compressed-streams "full-count" reads | **tested**: `ReaderLifecycle` |
-| INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | compressed-streams "close vs read matrix" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs (see Q2) |
+| INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | compressed-streams "close vs read matrix" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs (`read(0)` exempt, Q2) |
 | INV-7 | A second `open()` while a stream is open, without `concurrent_operations=True`, raises `ArchiveyUsageError` and leaves the first stream readable at the same position | error-handling "usage error matrix" | **tested**: `ReaderLifecycle` |
 | INV-8 | `close()` on a stream never raises a verdict and can repeat; a closed stream's `read` raises `ValueError` | compressed-streams, reader-concurrency | **tested**: `ReaderLifecycle` |
 | INV-11 | A stream that failed in `close()` stays closed: repeated `close()` neither retries nor re-raises | error-handling "Close teardown failures preserve state" | next (needs a fault-injecting source) |
@@ -72,9 +72,11 @@ the test follows the code and names the question.
   2026-12-08): `tell()` is the bytes the caller received, on every stream, as the
   accelerated decoder already did. A stored ZIP member with a bad CRC used to report
   the declared size after `read(-1)` raised. Fixed; the state machine now checks it.
-- **Q2. `read(0)` after a verdict.** It returns `b""`. The spec says "every later `read`
-  / `readinto` SHALL raise that verdict again". `io` streams answer `read(0)` with `b""`
-  without looking at the stream, so the spec could exempt it.
+- **Q2. `read(0)` after a verdict.** Settled (davi, 2026-12-11): `read(0)` is a no-op
+  on every stream, as on any `io` stream. It returns `b""` and never raises a content
+  error, before or after a verdict; the next read that asks for bytes raises it. So it
+  cannot serve as a health check (a wrong password or a damaged first block shows on
+  the first `read(1)`). A separate check call stays an idea until someone needs it.
 
 ## What the tests catch
 
