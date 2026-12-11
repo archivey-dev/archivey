@@ -1344,13 +1344,13 @@ which close Open Questions 2, 6, 8 and 9 and spell the hooks of R15:
   per cipher, where AES-XTS, GCM or ChaCha20 for later formats need none now); a
   broad facade. A cipher-neutral seekable CBC stream (7z's `AesDecryptStream`, taking
   a decryptor factory) is parked with random access for makeself.
-- **R31. `archivey-legacy-formats` keeps its name, and `.Z` stays in it** (§7, Open
-  Question 2): Shrink shares `.Z`'s LZW decoder, so the two ship together. Rejected:
-  `.Z` in `archivey-compressors`, which would make legacy-formats depend on it.
 - **R30. The spanning check is public as it is** (§5): `ReaderContext.spanning_check(
   key)` with `cover(member, proves_data=True)`, `passed()`, `failed(message)` and
   `did_not_run(cause)`. Rejected: a smaller version without `proves_data` and
   `did_not_run`; keeping it private (makeself could not move).
+- **R31. `archivey-legacy-formats` keeps its name, and `.Z` stays in it** (§7, Open
+  Question 2): Shrink shares `.Z`'s LZW decoder, so the two ship together. Rejected:
+  `.Z` in `archivey-compressors`, which would make legacy-formats depend on it.
 
 Changed without a ruling to revise, because the plan contradicted a spec or the code:
 `CompressionAlgorithm` stays a non-string type, no extra is named after a package, and
