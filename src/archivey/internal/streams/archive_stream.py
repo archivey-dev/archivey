@@ -1240,6 +1240,12 @@ class ArchiveStreamImpl(ArchiveStream):
             if self._open_sync_due:
                 self._sync_after_failed_read()
             self._fail_unless_closed(e)
+        except BaseException:
+            # An interrupt (Ctrl-C) during the opening read: the open's proof is
+            # still the member's when control returns; the interrupt goes on as is.
+            if self._open_sync_due:
+                self._sync_after_failed_read()
+            raise
         if (
             verdict is None
             and (

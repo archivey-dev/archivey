@@ -1877,7 +1877,7 @@ def _lazy_proving_stream(
     """A lazy member stream whose open proves the key (no doubt) and whose layers can
     check no content: its first sync raises ``verified`` to ``UNLOCKED`` and settles
     ``verifiable``. ``fail_read``: the inner's reads raise ``OSError`` (``"error"``)
-    or a caller's stop (``"stop"``)."""
+    or a caller's stop (``"stop"``) or ``KeyboardInterrupt`` (``"interrupt"``)."""
     from archivey.exceptions import CorruptionError
     from archivey.internal.caller_stop import CallerStop
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -1893,10 +1893,15 @@ def _lazy_proving_stream(
                 raise OSError("damaged")
             if fail_read == "stop":
                 raise CallerStop(RuntimeError("caller stopped"))
+            if fail_read == "interrupt":
+                raise KeyboardInterrupt
             return super().read(n)
 
-    member = ArchiveMember(type=MemberType.FILE, name="k.bin", size=len(payload))
+    member = ArchiveMember(
+        type=MemberType.FILE, name="k.bin", size=len(payload), is_encrypted=True
+    )
     member._verified = Verification.NONE  # encrypted, password not confirmed yet
+    assert member.verified is Verification.NONE
     stream = ArchiveStreamImpl(
         lambda: _Inner(payload),
         translate=lambda e: CorruptionError(str(e)) if isinstance(e, OSError) else None,
@@ -1953,6 +1958,20 @@ def test_a_lazy_open_whose_read_a_caller_stops_still_tells_the_member() -> None:
 
     stream, member = _lazy_proving_stream(b"x" * 100, fail_read="stop")
     with pytest.raises(RuntimeError, match="caller stopped"):
+        stream.read(10)
+    assert member.verified is Verification.UNLOCKED
+    assert member._verifiable is not None
+    stream.close()
+
+
+def test_a_lazy_open_whose_read_is_interrupted_still_tells_the_member() -> None:
+    """The first read opens the stream, which proves the key, and then an interrupt
+    (Ctrl-C) ends it: the interrupt goes on unchanged, and the member keeps what the
+    open proved before the stream is closed."""
+    from archivey.types import Verification
+
+    stream, member = _lazy_proving_stream(b"x" * 100, fail_read="interrupt")
+    with pytest.raises(KeyboardInterrupt):
         stream.read(10)
     assert member.verified is Verification.UNLOCKED
     assert member._verifiable is not None
