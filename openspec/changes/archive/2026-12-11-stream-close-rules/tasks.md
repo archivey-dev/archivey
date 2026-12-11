@@ -141,7 +141,9 @@
 - [x] 4.2 ~~`_stop_if_closed` folded into the call exit~~ (measured under 0.3% of a
   pass: left out under the readability rule); scope push inlined into `read()` by
   PR 2020, with the lifecycle check
-- [x] 4.3 Measure; the gate of design.md §6 passes on TAR and ZIP. Instructions per
+- [x] 4.3 Measure; the instruction and benchmark rows of the gate of design.md §6 pass
+  on TAR and ZIP. The wall-time A/B row (`curve.sh`) was not run: the release
+  benchmark-compare run below took its place. Instructions per
   pass at the v0.6.0 tag, 2,000 members of 1 KiB: TAR 833M (0.5.1 936M, −11%), stored
   ZIP 992M (1,058M, −6%), deflate ZIP 1,042M (1,107M, −6%). The ZIP gap the maintainer
   accepted on 2026-12-10 (+6%) was closed by PRs 2018 to 2020. The release
