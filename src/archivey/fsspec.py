@@ -1195,8 +1195,9 @@ class _ArchiveyMap(FSMap):
 
 
 class _ArchiveyItems(ItemsView[str, bytes]):
-    """``_ArchiveyMap.items()``: each method, ``in`` and iteration included, is a
-    boundary, so a ``KeyError`` stop passes the view's own ``except KeyError``."""
+    """``_ArchiveyMap.items()``: ``in`` is a boundary, so a ``KeyError`` stop passes
+    the view's own ``except KeyError``. Iteration needs none: its steps catch
+    nothing, and the mapper's ``__getitem__`` they call raises the stop itself."""
 
 
 public_methods(_ArchiveyItems, inherited=True)
