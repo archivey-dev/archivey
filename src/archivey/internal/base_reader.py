@@ -1005,10 +1005,13 @@ class BaseArchiveReader(ArchiveReader):
     - ``_solid_run(member)`` — where ``open()`` starts decoding for ``member``, for a
       backend whose every open decodes a shared run from its start. Feeds the
       once-per-reader re-decode record; the default (``None``) never logs.
-    - ``_iter_with_data()`` — see its own docstring. The default is correct for
-      random-access / indexed backends only; **streaming / solid backends MUST override
-      it** (correctness, not just efficiency). Streaming backends that override
-      ``_iter_with_data()`` **MUST** route their forward metadata pass through the shared
+    - ``_pass_member_stream(member)`` — the stream a data pass yields for a member
+      with data. Lazy by default; a streaming backend whose open is a cheap view of the
+      walk's position may open it at once (TAR streaming, the ZIP pipe reader).
+    - ``_iter_with_data()`` — see its own docstring. The default serves both access
+      modes; a backend whose members share one decoder or process across the pass
+      (7z, solid RAR) overrides it, because the pass owns that decoder. Overrides
+      **MUST** route their forward metadata pass through the shared
       instance-held progressive pass (``_begin_forward_pass``) so
       ``members_report()`` can finish an interrupted pass and the resolved cache is
       finalized on completion. A backend whose own pass walks a cached list (7z, solid
@@ -1701,7 +1704,6 @@ class BaseArchiveReader(ArchiveReader):
         members: Iterator[ArchiveMember],
         *,
         open_member: Callable[[ArchiveMember], ArchiveStreamImpl | None],
-        close_previous: bool = True,
         cleanup: Callable[[], None] | None = None,
         after_members: Callable[[], None] | None = None,
     ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
@@ -1709,8 +1711,13 @@ class BaseArchiveReader(ArchiveReader):
 
         Backends supply an ``open_member`` hook (return ``None`` for non-file members)
         and an optional ``cleanup`` for pass-scoped resources (solid block, ``unrar``
-        pipe). ``close_previous=False`` is for TAR streaming, where the walk invalidates
-        the prior member stream on advance.
+        pipe).
+
+        The previous member's stream is normally closed already when the next member
+        is pulled: ``_iter_stream_members`` closes each stream it hands out before the
+        walk moves (``_move_on``). The close here catches the one it does not reach, a
+        stream another wrapper took over and closed unread (``_reporting_stream``), so
+        no stream the pass opened outlives it.
 
         The driver **always** closes the last still-open stream in its ``finally``
         before running ``cleanup`` — never tear down a solid block / pipe under a live
@@ -1721,7 +1728,7 @@ class BaseArchiveReader(ArchiveReader):
         has_excluded = bool(self._config.formats.exclude)
         try:
             for member in members:
-                if close_previous and previous is not None:
+                if previous is not None:
                     # The pass's own close (``_close_owned``): see _iter_stream_members.
                     previous._close_owned()
                     previous = None
@@ -1758,31 +1765,28 @@ class BaseArchiveReader(ArchiveReader):
     ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
         """Yield (member, stream) pairs in archive order; backs ``stream_members``.
 
-        This default is for **random-access / fully-indexed** backends only (ZIP,
-        directory): it calls ``_materialize_members()``, which eagerly drains
-        ``_iter_members()`` and builds the name map *before* yielding anything.
+        The members come from one of three places: a streaming reader's shared
+        progressive pass (``_begin_forward_pass``, members and data together, nothing
+        materialized first); on a random-access reader whose listing is a scan of the
+        data and whose walk has not ended, the walk itself
+        (:meth:`_iter_with_data_through_walk`); otherwise the materialized listing
+        (``_materialize_members()``). The yielded stream is only valid until the
+        iterator advances (see the ``stream_members`` contract in ``archive-reading``);
+        it is ``None`` for every member :func:`pass_has_data` rejects.
 
-        Streaming / forward-only / solid backends **must override** this — it is a
-        correctness requirement, not just an optimization. A non-seekable TAR or a solid
-        7z/RAR cannot enumerate every member before reading data, so the override must
-        produce ``(member, stream)`` pairs progressively from a single forward pass and
-        must **not** call ``_materialize_members()``. The yielded stream is only valid
-        until the iterator advances (see the ``stream_members`` contract in
-        ``archive-reading``); it is ``None`` for every member :func:`pass_has_data`
-        rejects.
+        A backend whose members share one decoder or process across the pass (7z's
+        folders, RAR's ``unrar`` pipe) overrides this: its pass owns that decoder.
+        A backend that only needs another stream per member overrides
+        :meth:`_pass_member_stream`.
 
-        When ``streaming=True`` and the backend does not override, this default pulls
-        from the shared instance-held progressive pass and opens each file member on
-        demand.
-
-        The yielded streams are **lazy**: the member's data is opened on the first read,
-        not at yield time. A consumer that skips a member (a ``stream_members`` selector,
-        a filtered extraction) therefore pays nothing for it — no seek to its data, no
-        decompressor setup — and an open-time error (e.g. a wrong password) surfaces only
-        if the member is actually read, not merely iterated past. The exception is a
-        symlink under ``read_link_targets``: its target is read when the pass reaches
-        it, before the selector runs (link finalization read the same bytes at EOF
-        before), so a strict policy can raise its target diagnostics there.
+        The default's streams are **lazy**: the member's data is opened on the first
+        read, not at yield time. A consumer that skips a member (a ``stream_members``
+        selector, a filtered extraction) therefore pays nothing for it — no seek to its
+        data, no decompressor setup — and an open-time error (e.g. a wrong password)
+        surfaces only if the member is actually read, not merely iterated past. The
+        exception is a symlink under ``read_link_targets``: its target is read when the
+        pass reaches it, before the selector runs (link finalization read the same bytes
+        at EOF before), so a strict policy can raise its target diagnostics there.
 
         ``copies`` matters only to a backend with file copies (RAR, which overrides
         this); ``_iter_stream_members`` applies ``copies.streams`` for every backend.
@@ -1801,9 +1805,11 @@ class BaseArchiveReader(ArchiveReader):
             members = iter(report.members)
 
         def _open(member: ArchiveMember) -> ArchiveStreamImpl | None:
-            self._read_pass_link_target(member)
+            # Only a symlink whose target may be its data has a target to read.
+            if self._LINK_TARGETS_IN_DATA and member.type is MemberType.SYMLINK:
+                self._read_pass_link_target(member)
             if pass_has_data(member):
-                return self._lazy_member_stream(member, register=False)
+                return self._pass_member_stream(member)
             return None
 
         def _raise_report_error() -> None:
@@ -1813,9 +1819,14 @@ class BaseArchiveReader(ArchiveReader):
         yield from self._drive_pass_streams(
             members,
             open_member=_open,
-            close_previous=True,
             after_members=_raise_report_error,
         )
+
+    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
+        """The stream a data pass yields for ``member``, which has data. Lazy by
+        default (see :meth:`_iter_with_data`). A streaming backend whose open is a
+        cheap window on the walk may open it now instead."""
+        return self._lazy_member_stream(member, register=False)
 
     def _iter_with_data_through_walk(
         self,
