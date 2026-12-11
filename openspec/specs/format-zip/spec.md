@@ -1140,19 +1140,20 @@ confirms nothing for a lone password.
 
 The ZIP backend SHALL decode a member name whose general-purpose bit 11 (UTF-8/EFS flag) is
 **clear** by first attempting UTF-8, and only when the bytes are not valid UTF-8 falling
-back to the caller's `fallback_encoding` when one is set, else to cp437, per APPNOTE. The
-caller's codec SHALL decode with `surrogateescape`; a codec that refuses that handler
-(`idna`) gives way to cp437, which decodes every byte. This sniff SHALL apply only in the
-absence of an authoritative encoding signal: a set bit 11 SHALL be honored as UTF-8 when
-the bytes are valid UTF-8. A name whose bit 11 is set over bytes that are not valid UTF-8
-SHALL decode as an unflagged name that is not valid UTF-8 does, with no Unicode Path field
-consulted. Every name that went past UTF-8 to that fallback, flagged or not, SHALL emit
-`MEMBER_NAME_FALLBACK_ENCODING` on its member, naming the codec used, so the decision is
-observable and escalatable via `DiagnosticPolicy`; a name read as UTF-8 emits none, since
-no setting could change it. A name whose bit 11 its bytes refute SHALL also emit
-`MEMBER_NAME_ENCODING_MISMATCH`, which `DiagnosticPolicy.STRICT` refuses: the header
-contradicts itself. A valid UTF-8 name with bit 11 clear SHALL NOT emit it. Decoding SHALL
-NOT raise a bare `UnicodeDecodeError`.
+back to the caller's `fallback_encoding` when one is set, else to the archive guess,
+then cp437 per APPNOTE. The caller's codec SHALL decode with `surrogateescape`; a codec
+that refuses that handler (`idna`) gives way to cp437, which decodes every byte. This
+sniff SHALL apply only in the absence of an authoritative encoding signal: a set bit 11
+SHALL be honored as UTF-8 when the bytes are valid UTF-8. A name whose bit 11 is set
+over bytes that are not valid UTF-8 SHALL decode as an unflagged name that is not valid
+UTF-8 does, with no Unicode Path field consulted. Every name that went past UTF-8 to
+that fallback, flagged or not, SHALL emit `MEMBER_NAME_FALLBACK_ENCODING` on its member,
+naming the codec used, so the decision is observable and escalatable via
+`DiagnosticPolicy`; a name read as UTF-8 emits none, since no setting could change it. A
+name whose bit 11 its bytes refute SHALL also emit `MEMBER_NAME_ENCODING_MISMATCH`,
+which `DiagnosticPolicy.STRICT` refuses: the header contradicts itself. A valid UTF-8
+name with bit 11 clear SHALL NOT emit it. Decoding SHALL NOT raise a bare
+`UnicodeDecodeError`.
 
 An Info-ZIP Unicode Path extra field (`0x7075`) in the central directory outranks both the
 sniff and the fallback for an unflagged name: when the field is version 1, its
@@ -1183,8 +1184,8 @@ UTF-8 flag is set. `name` is always `raw_name` decoded and normalized.
 
 - **WHEN** an unflagged member name is not valid UTF-8
 - **THEN** it is decoded with the caller's `fallback_encoding` when one is set, else with
-  cp437, `MEMBER_NAME_FALLBACK_ENCODING` names the codec used, and no bare
-  `UnicodeDecodeError` escapes
+  the archive guess or cp437, `MEMBER_NAME_FALLBACK_ENCODING` names the codec used, and
+  no bare `UnicodeDecodeError` escapes
 
 #### Scenario: Authoritative signal disables the sniff
 
@@ -1207,7 +1208,7 @@ UTF-8 flag is set. `name` is always `raw_name` decoded and normalized.
 | --- | --- |
 | Unflagged cp866 name `Привет.txt`, central `0x7075` version 1 with a matching CRC | `name == "Привет.txt"`; `raw_name` is its UTF-8 bytes; `extra["alternate_raw_name"]` is the cp866 bytes; no diagnostic |
 | The same, `fallback_encoding="latin-1"` | The same: the field outranks `fallback_encoding` |
-| The field's CRC does not match the stored bytes, or its version is not 1 | Field ignored: cp437 decode (or `fallback_encoding`), `raw_name` is the stored bytes, no `alternate_raw_name` |
+| The field's CRC does not match the stored bytes, or its version is not 1 | Field ignored: normal unflagged decode, `raw_name` is the stored bytes, no `alternate_raw_name` |
 | The field in the local header only | Field ignored |
 | The field is 0 to 4 bytes long, whatever its first byte, or the CRC matches and the name is empty, not valid UTF-8, or cut short by the end of the extra field | The archive opens on every Python version; field dropped: the name decoded as above, no `alternate_raw_name`, `MEMBER_HEADER_RECORD_SKIPPED` attached to that member only, no Python warning; `DiagnosticPolicy.STRICT` refuses |
 | The same malformed field on a name with the UTF-8 flag set | Field not consulted: no diagnostic |
@@ -1217,8 +1218,8 @@ UTF-8 flag is set. `name` is always `raw_name` decoded and normalized.
 APPNOTE puts a member comment under the same bit 11 as its name, and gives the archive
 comment no flag. A member comment whose bit 11 is clear or set over a name that is not
 valid UTF-8 (a flag the name's bytes refute), and the archive comment, SHALL decode as
-an unflagged name does: UTF-8 when the bytes are valid UTF-8, else the caller's
-`fallback_encoding`, else cp437. The fallback steps SHALL be the ones a name uses. A
+UTF-8 when the bytes are valid UTF-8, else the caller's
+`fallback_encoding`, else cp437. Comments SHALL neither use nor influence the guess. A
 byte the chosen codec leaves undefined SHALL survive as a lone surrogate, as it does in
 a name. Any other member comment whose bit 11 is set SHALL decode as UTF-8, with cp437
 for bytes that are not valid UTF-8, and SHALL ignore `fallback_encoding`. A comment is

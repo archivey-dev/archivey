@@ -24,21 +24,21 @@ decoded by archivey's own decoder, in Python. The format handbook is
 
 The CAB backend SHALL list one `FILE` member per `CFFILE` record, in table order (sorted
 by folder and offset instead when reading in table order would decode a block twice),
-named as stored with `\` turned into `/` after decoding, with its size, the DOS date and
-time as a naive `modified`, its attributes as `windows_attrs` (without the cabinet-only bits
-`0x40` and `0x80`), and its folder's method as
-`compression`. It SHALL read stored, MSZIP and LZX folders (LZX windows 2^15 to 2^21),
-check each data block's checksum when it is not 0, and report a member whose blocks from
-the folder start through its end all carry one as `Verification.CHECKSUM` once read to the
-end. The listing SHALL estimate `verifiable` as `CHECKSUM` for a non-empty member of a
-stored, MSZIP or LZX folder, settled at `LENGTH` on the first open when one of its blocks
-has no checksum. A file whose name, normalized, an earlier file has SHALL report
-`MEMBER_NAME_DUPLICATE_UNEXPECTED`, since a cabinet has no way to repeat a name. The
-file the table lists last under a name SHALL be the current one; when the table is
-sorted, the files a later record supersedes SHALL come first, so each block decodes at
-most twice. `ArchiveInfo.format_version` SHALL be `major.minor` from the header, and
-`ArchiveInfo.is_solid` SHALL be true when any folder is compressed. A pipe SHALL be refused
-with `StreamNotSeekableError`.
+named as stored with `\` turned into `/` after decoding (including the archive guess),
+with its size, the DOS date and time as a naive `modified`, its attributes as
+`windows_attrs` (without the cabinet-only bits `0x40` and `0x80`), and its folder's
+method as `compression`. It SHALL read stored, MSZIP and LZX folders (LZX windows 2^15
+to 2^21), check each data block's checksum when it is not 0, and report a member whose
+blocks from the folder start through its end all carry one as `Verification.CHECKSUM`
+once read to the end. The listing SHALL estimate `verifiable` as `CHECKSUM` for a
+non-empty member of a stored, MSZIP or LZX folder, settled at `LENGTH` on the first open
+when one of its blocks has no checksum. A file whose name, normalized, an earlier file
+has SHALL report `MEMBER_NAME_DUPLICATE_UNEXPECTED`, since a cabinet has no way to
+repeat a name. The file the table lists last under a name SHALL be the current one; when
+the table is sorted, the files a later record supersedes SHALL come first, so each block
+decodes at most twice. `ArchiveInfo.format_version` SHALL be `major.minor` from the
+header, and `ArchiveInfo.is_solid` SHALL be true when any folder is compressed. A pipe
+SHALL be refused with `StreamNotSeekableError`.
 
 #### Scenario: CAB listings
 

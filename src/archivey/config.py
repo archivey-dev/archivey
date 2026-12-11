@@ -1275,15 +1275,15 @@ class ArchiveyConfig:
 
     A name whose bytes are valid UTF-8 is decoded as UTF-8 whatever this says, and a
     name whose archive declares its encoding (a ZIP name with the UTF-8 flag, a RAR5
-    name) is decoded as declared. ``None`` keeps each format's own fallback: cp437 for
-    ZIP, as the ZIP specification says, the host's code page for RAR 1.5-4, and
-    surrogate escapes for the others, which keep every stored byte as a lone surrogate.
-    Set a code page (``"cp1252"``, ``"cp866"``, ``"shift_jis"``) for archives known to
-    come from one. A byte the codec does not define survives as a lone surrogate, and
-    ``member.raw_name`` keeps the stored bytes. Each name decoded by a fallback is
-    reported as ``MEMBER_NAME_FALLBACK_ENCODING``, naming the codec it used, since a
-    different setting could change it. 7z, directory and single-file sources decode
-    names another way and do not read it.
+    name) is decoded as declared. With ``None``, ZIP, TAR and CAB try a guess from the
+    first member name that needs a fallback. The remaining defaults are cp437 for ZIP,
+    the host's code page for RAR 1.5-4, and surrogate escapes for the others, which keep
+    every stored byte as a lone surrogate. Set a code page (``"cp1252"``, ``"cp866"``,
+    ``"shift_jis"``) for archives known to come from one. A byte the codec does not
+    define survives as a lone surrogate, and ``member.raw_name`` keeps the stored bytes.
+    Each name decoded by a fallback is reported as ``MEMBER_NAME_FALLBACK_ENCODING``,
+    naming the codec it used, since a different setting could change it. 7z, directory
+    and single-file sources decode names another way and do not read it.
     """
 
     if TYPE_CHECKING:

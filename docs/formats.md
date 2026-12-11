@@ -79,8 +79,8 @@ directly.
   MiB/s.
 - **Names:** a name not flagged as UTF-8 is still read as UTF-8 when it is valid UTF-8, because
   many tools write UTF-8 without setting the flag. Otherwise archivey uses `fallback_encoding`, or
-  cp437 by default. Unlike `zipfile`'s `metadata_encoding`, `fallback_encoding` applies only to
-  names that are not valid UTF-8.
+  a [guess](opening.md#names-in-other-encodings), then cp437. Unlike `zipfile`'s
+  `metadata_encoding`, `fallback_encoding` applies only to names that are not valid UTF-8.
 - **Archives from macOS:** in a ZIP over 4 GiB that Finder wrote without ZIP64, which 7-Zip and
   `zipfile` can't read, a member's size can be listed as `None` until a full read fills it in.
   Finder also adds `__MACOSX/` sidecar files ([macOS sidecar
@@ -453,9 +453,9 @@ LZX is decoded by archivey itself, in Python, at a few megabytes a second.
 - **Solid folders:** a cabinet groups its files into folders, each one compressed stream.
   Reaching a file decodes its folder from the start. Reading the files in listed order, as
   `stream_members()` does, decodes each folder once.
-- **Names** are UTF-8 when valid, otherwise decoded with `fallback_encoding`. A Japanese cabinet
-  from `makecab` is usually `fallback_encoding="cp932"`. A cabinet stores paths, not folders, and
-  `\` becomes `/`.
+- **Names** are UTF-8 when valid, otherwise decoded with `fallback_encoding` or a
+  [guess](opening.md#names-in-other-encodings). A Japanese cabinet from `makecab` is usually
+  `fallback_encoding="cp932"`. A cabinet stores paths, not folders, and `\` becomes `/`.
 - **Checksums:** each data block stores a checksum, checked as it is read, so a member read to its
   end is checked when its blocks carry one (some writers store 0, meaning none).
 

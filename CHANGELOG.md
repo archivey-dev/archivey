@@ -13,6 +13,11 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Changed
+
+- ZIP, TAR and CAB readers now guess the encoding of legacy member names. To choose the
+  codec yourself, set `ArchiveyConfig(fallback_encoding=...)`. Valid UTF-8 still wins.
+
 ### Performance
 
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one

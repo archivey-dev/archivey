@@ -1412,15 +1412,19 @@ one differs.
 `fallback_encoding` SHALL name the codec for a member name that declares no encoding its
 bytes fit and whose bytes are not valid UTF-8, in every format that reads it (ZIP, TAR,
 ISO, RAR 1.5-4 and the formats whose readers decode names with
-`ReaderContext.decode_name`); `None` SHALL keep each format's own fallback. An unknown or
-text-only codec SHALL raise `ArchiveyUsageError` at construction. A reader opened with
-`open_archive(parent=)` and no `config=` uses its parent's config, so it SHALL use the
-same fallback. The deprecated `zip_unflagged_fallback_encoding` (0.6.0, removed in
-0.7.0) SHALL warn at the caller's line, move its value into `fallback_encoding` and read
-back as unset; beside a different `fallback_encoding` it SHALL raise
-`ArchiveyUsageError`. The deprecated `open_archive(encoding=)` and
-`ArchiveyFileSystem(encoding=)` SHALL warn at the caller's line and replace
-`fallback_encoding` for that call.
+`ReaderContext.decode_name`); with `None`, ZIP, TAR and CAB SHALL try a single guess
+from the first member name that needs a fallback (data order for ZIP and TAR, table
+order for CAB). The reader SHALL keep that decision, including abstention, without
+reading ahead. It SHALL skip samples over 512 bytes. Only member names contribute. Each
+name that the guess cannot decode strictly SHALL retain its format's own fallback, as
+SHALL names in other formats. An unknown or text-only codec SHALL raise
+`ArchiveyUsageError` at construction. A reader opened with `open_archive(parent=)` and
+no `config=` uses its parent's config, so it SHALL use the same fallback. The deprecated
+`zip_unflagged_fallback_encoding` (0.6.0, removed in 0.7.0) SHALL warn at the caller's
+line, move its value into `fallback_encoding` and read back as unset; beside a different
+`fallback_encoding` it SHALL raise `ArchiveyUsageError`. The deprecated
+`open_archive(encoding=)` and `ArchiveyFileSystem(encoding=)` SHALL warn at the caller's
+line and replace `fallback_encoding` for that call.
 
 `max_retained_diagnostic_references` SHALL be non-negative. `max_read_through` is the
 longest forward gap, in bytes, that a remote fetch planner reads through rather than

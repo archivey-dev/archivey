@@ -130,10 +130,13 @@ quiet the warning.
 
 Archives made by current tools either say which encoding their names use or store them as UTF-8, and
 archivey decodes them that way. It has to guess only for older formats, or archives made by older
-tools. Then it uses UTF-8 if the bytes are valid UTF-8, and otherwise the format's traditional
-encoding, such as cp437 for ZIP. Where there isn't one, it keeps each byte it can't decode as an
-escape, the way Python's `surrogateescape` does. An escape is a placeholder character between U+DC80
-and U+DCFF.
+tools. Valid UTF-8 always wins. For ZIP, TAR and CAB, archivey uses the first member name that
+needs a fallback to guess one encoding for the archive. It checks for Western European, Russian,
+Japanese, Korean and Chinese text. A short name can mislead it, especially if the archive mixes
+encodings. Check `member.name_encoding` for the codec and `member.raw_name` for the bytes.
+
+If the evidence is weak or the guessed codec cannot read a name, ZIP uses cp437. TAR and CAB keep
+each undecodable byte as an escape between U+DC80 and U+DCFF, as Python's `surrogateescape` does.
 
 If you know the encoding, set it as `ArchiveyConfig(fallback_encoding=...)`, and archivey uses it
 in place of that default for names that aren't valid UTF-8: a Latin-1 `café.txt` in a TAR is listed
