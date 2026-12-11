@@ -93,7 +93,6 @@ from archivey.exceptions import (
     ReadError,
     ResourceLimitError,
     TruncatedError,
-    UnsupportedFeatureError,
 )
 from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
@@ -2638,14 +2637,13 @@ class TarReader(BaseArchiveReader):
     @override
     def _open_member_in_walk(self, member: ArchiveMember) -> MemberStreamParts:
         # The raw body, not another ArchiveStream: the pass's lazy handle adopts the
-        # parts and is the one wrapper.
-        with self._translated_errors(member.name):
-            return self._member_parts(
-                self._member_body(member, in_walk=True),
-                member.name,
-                size=member.size,
-                draw_budget=self._member_draws(member),
-            )
+        # parts, is the one wrapper, and translates what this raises.
+        return self._member_parts(
+            self._member_body(member, in_walk=True),
+            member.name,
+            size=member.size,
+            draw_budget=self._member_draws(member),
+        )
 
     def _verify_tar_eof(
         self,
@@ -3551,13 +3549,19 @@ class TarReader(BaseArchiveReader):
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
+        # No translation boundary here: a lazy member stream translates what its
+        # open raises, and an eager open goes through ``_open_member_handle``.
+        return self._member_parts(
+            self._member_body(member, in_walk=False),
+            member.name,
+            size=member.size,
+            draw_budget=self._member_draws(member),
+        )
+
+    @override
+    def _open_member_handle(self, member: ArchiveMember) -> ArchiveStreamImpl:
         with self._translated_errors(member.name):
-            return self._member_parts(
-                self._member_body(member, in_walk=False),
-                member.name,
-                size=member.size,
-                draw_budget=self._member_draws(member),
-            )
+            return super()._open_member_handle(member)
 
     def _track_member_level(self, member: ArchiveMember) -> None:
         """Keep ``member``'s data range, so the codec's block checks can raise it."""
@@ -3757,37 +3761,6 @@ class TarReader(BaseArchiveReader):
         if data.in_place():
             return data
         return self._independent_data(span)
-
-    @override
-    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
-        """Streaming: a window on the walk, opened now, which costs less than a lazy
-        handle. A bad sparse map raises on the first read: a forward-only consumer
-        that skips the member does not read the bad map, and the walk moves on by the
-        member's stored size."""
-        if not self._streaming:
-            return super()._pass_member_stream(member)
-        span = member._raw
-        assert isinstance(span, TarSpan), "TAR member is missing its span"
-        if span.sparse is not None:
-            sparse_error = validate_sparse_map(
-                span.sparse, span.size, span.stored_size, quoted(member.name)
-            )
-            if sparse_error is not None:
-
-                def _refuse(
-                    error: CorruptionError | UnsupportedFeatureError = sparse_error,
-                ) -> BinaryIO:
-                    raise error
-
-                return self._wrap_member_stream(member.name, _refuse, size=member.size)
-        return self._member_stream(
-            self._member_parts(
-                self._member_body(member, in_walk=False),
-                member.name,
-                size=member.size,
-                draw_budget=self._member_draws(member),
-            )
-        )
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:
