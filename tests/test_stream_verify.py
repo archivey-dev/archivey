@@ -29,6 +29,7 @@ from archivey.exceptions import (
     EncryptionError,
     TruncatedError,
 )
+from archivey.internal.streams.verify import _Owed
 from archivey.types import Verification
 
 _DATA = b"verify me\n" * 20000
@@ -782,15 +783,14 @@ def test_a_raised_seek_that_did_not_move_warns_of_no_rewind() -> None:
         verifier = impl._verifier  # type: ignore[attr-defined]
         here = inner.tell()
         # As a read that failed after taking 100,000 bytes leaves it: held for the
-        # retry, with a seek started from where the inner is.
-        verifier._held = payload[50_000:150_000]
-        verifier._seek_from = here
+        # retry. A seek that then raised without moving the inner keeps them.
+        verifier._owed = _Owed(held=payload[50_000:150_000])
         warned: list[tuple[int, int]] = []
         impl._maybe_warn_rewind = lambda before, after: warned.append((before, after))  # type: ignore[attr-defined]
         impl._rewind_quiet = False  # type: ignore[attr-defined]
         impl._note_raised_seek(inner, here)  # type: ignore[attr-defined]
         assert warned == [(here, here)]
-        assert verifier._held
+        assert verifier._owed.held
 
 
 def test_tell_after_a_failed_final_seek_of_a_read_through_is_the_target() -> None:
@@ -888,7 +888,7 @@ def test_a_conclusion_retried_at_the_declared_size_forgets_its_restore_target() 
         with pytest.raises(OSError, match="transient source failure"):
             stream.read(1)
         assert stream.read(1) == b""
-        assert stream._verifier._conclude_resume is None
+        assert stream._verifier._owed is None
         assert stream.seek(2) == 2
         assert stream.tell() == 2
 

@@ -86,7 +86,7 @@ from archivey.internal.streams.verify import (
     build_member_verifier,
     deferrable_failure,
     needs_member_verifier,
-    note_raised_seek,
+    position_after_raised_seek,
     raised_from_corruption,
 )
 from archivey.reader import ArchiveStream
@@ -1219,9 +1219,9 @@ class ArchiveStreamImpl(ArchiveStream):
         data_inner = self._data(inner)
         try:
             if verifier is not None:
-                waiting = verifier._deferred
+                waiting = verifier.deferred
                 data = verifier.read(data_inner, n)
-                deferred = verifier._deferred
+                deferred = verifier.deferred
                 if waiting is None and deferred is not None:
                     self._note_deferred(deferred)
             else:
@@ -1488,13 +1488,13 @@ class ArchiveStreamImpl(ArchiveStream):
     ) -> int | None:
         """Keep the bookkeeping true to where a seek that raised left ``inner``.
 
-        The verifier learns the new position (:func:`note_raised_seek`). The seek's
+        The verifier follows the inner itself (``MemberVerifier.seek``). The seek's
         own error is the one that propagates, so a rewind report that would raise
         here is dropped. ``caller_at`` is the caller's position when a verdict put it
         behind the inner (``_tell_after_verdict``): a rewind is reported from there.
         Returns the caller's position the seek left, or ``None`` when it is unknown.
         """
-        after = note_raised_seek(self._verifier, inner)
+        after = position_after_raised_seek(self._verifier, inner)
         # ``before`` is ``None`` only when the ``tell()`` ahead of the seek raised, so
         # the seek never ran and the flag stands. Otherwise the rule of ``_seek``
         # applies, moved or not: the inner may have taken a shortcut before raising.

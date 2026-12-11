@@ -59,7 +59,7 @@ import io
 import zlib
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from typing import TYPE_CHECKING, BinaryIO, Protocol
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
 from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
@@ -228,13 +228,75 @@ def raised_from_corruption(exc: BaseException) -> bool:
     return False
 
 
+class _Owed(NamedTuple):
+    """What a call that failed, deferred or held something back leaves for the next
+    call. :class:`MemberVerifier` keeps one of these, or ``None`` when nothing is owed.
+
+    Immutable: a call works out the record it leaves and assigns it once, after the
+    inner call it made returned, or last in the handler of the error it re-raises
+    (``MemberVerifier._leave``). A call that fails before that point leaves the record
+    it found.
+    """
+
+    held: bytes = b""
+    """Bytes a read took through the hashers and then withheld, because an error that
+    says nothing about them (the caller's source failing once) stopped it. The caller
+    never got them: the next read returns them first. The caller's position is
+    ``len(held)`` behind the inner's."""
+
+    held_before_verdict: bool = False
+    """The held bytes are the rest of a failed chunk returned under
+    ``returns_failed_chunk``: they come before its deferred verdict."""
+
+    deferred: Exception | None = None
+    """The error a read deferred under ``returns_failed_chunk``, raised by the next
+    read."""
+
+    kept: KeptError | None = None
+    """A length or digest verdict this verifier raised. Every later read that asks for
+    bytes raises it again, as a fresh copy, until the caller seeks: the member's bytes
+    do not change, so neither does the verdict (``_keep_verdict``). After a seek
+    (:attr:`rewound`) reads pass through, as on a member stream (the compressed-streams
+    content verdict rule), and the read that reaches the end raises it again. A rewind
+    to 0 re-arms the checks instead."""
+
+    rewound: bool = False
+    """A seek followed the kept verdict."""
+
+    read_through: tuple[int, int] | None = None
+    """A forward seek whose skipped bytes the next read hashes first: the seek's target
+    (the verifier's position already holds it) and where the inner was left."""
+
+    resume: int | None = None
+    """Where the caller was when a conclusion that reads a seek-skipped gap first
+    started, kept while that conclusion is owed or its restore seek failed: the retry
+    restores the same position, and ``tell()`` reports it."""
+
+
+_NOTHING_OWED = _Owed()
+
+
 class MemberVerifier:
     """Incremental digest/length checker over bytes read from an inner stream.
 
     Not a ``BinaryIO`` itself — :class:`VerifyingStream` and
     :class:`~archivey.internal.streams.archive_stream.ArchiveStreamImpl` own one and
-    call :meth:`read` / :meth:`note_seek` / :meth:`finish_on_close` against their
-    inner handle.
+    call :meth:`read` / :meth:`seek` / :meth:`finish_on_close` against their inner
+    handle.
+
+    State, in three parts:
+
+    - **Positions** (``_pos``, ``_furthest_read_pos``, ``_hashed_to``) and the hashers.
+      The read frontier and the hashing frontier move only over bytes an inner call
+      returned, as it returns them; the caller's position moves with a read that
+      returns or a seek that lands.
+    - **Verdicts** (``_concluded``, ``_digest_checked`` and the proofs): set when the
+      verdict is given, after every inner call of the conclusion returned.
+    - **What the next call owes** (``_owed``, an immutable :class:`_Owed`): held bytes,
+      a deferred or kept verdict, a deferred seek, a conclusion's restore target.
+      ``None`` while nothing is owed, so a read tests one field to take the plain
+      path. A call replaces the record once it knows the outcome of its inner call,
+      so a failed call cannot leave half of a change behind.
     """
 
     # ``PartialDataRecovery.ALL``: a sized read whose check fails returns its bytes,
@@ -242,22 +304,24 @@ class MemberVerifier:
     # owns the verifier (``ArchiveStreamImpl.return_failed_chunks``), which reads to
     # the end in sized steps, so a read to the end here still withholds.
     returns_failed_chunk = False
-    # The error a read deferred under ``returns_failed_chunk``, raised by the next read.
-    _deferred: Exception | None = None
-    # A length or digest verdict this verifier raised. Every later read that asks for
-    # bytes raises it again, as a fresh copy, until the caller seeks: the member's
-    # bytes do not change, so neither does the verdict (``_keep_verdict``). After a
-    # seek (``_failed_rewound``) reads pass through, as on a member stream (the
-    # compressed-streams content verdict rule), and the read that reaches the end
-    # raises it again. A rewind to 0 re-arms the checks instead.
-    _failed: KeptError | None = None
-    _failed_rewound = False
+    # What the next call owes the caller; ``None`` while nothing is owed (``_Owed``).
+    _owed: _Owed | None = None
 
     @property
     def deferred(self) -> Exception | None:
         """The error a read deferred under :attr:`returns_failed_chunk`, which the next
         read raises, or ``None``."""
-        return self._deferred
+        owed = self._owed
+        return None if owed is None else owed.deferred
+
+    def _owing(self) -> _Owed:
+        """The record of what is owed, an empty one while nothing is."""
+        owed = self._owed
+        return _NOTHING_OWED if owed is None else owed
+
+    def _leave(self, owed: _Owed) -> None:
+        """Commit ``owed`` as what the next call owes: the one place it changes."""
+        self._owed = None if owed == _NOTHING_OWED else owed
 
     def __init__(
         self,
@@ -350,22 +414,6 @@ class MemberVerifier:
         # jumped over bytes without decoding them; it then stays put, and a read that
         # starts at or behind it moves it on again (ADR 0014).
         self._hashed_to = 0
-        # Where the caller's inner position was when a conclusion that reads a
-        # seek-skipped gap first started: kept while an error from the inner leaves
-        # that conclusion owed, so the retry restores the same position.
-        self._conclude_resume: int | None = None
-        # Bytes a read took through the hashers and then withheld, because an error
-        # that says nothing about them (the caller's source failing once) stopped it.
-        # The caller never got them: the retry returns them first. The caller's
-        # position is ``len(_held)`` behind the inner's.
-        self._held = b""
-        # The held bytes are the rest of a failed chunk returned under
-        # ``returns_failed_chunk``: they come before its deferred verdict.
-        self._held_before_verdict = False
-        # Where the inner was when a seek started, taken only while ``_held`` or
-        # ``_conclude_resume`` records where the caller is: a seek that raised and left
-        # the inner there moved nothing, and keeps them (``note_raised_seek``).
-        self._seek_from: int | None = None
         # What the checks have proved, kept across a rewind (``_rearm``): the member's
         # bytes do not change, so a check that passed once stays passed. Read by the
         # stream's verification level (``proofs``).
@@ -378,10 +426,6 @@ class MemberVerifier:
         # Where a size-unknown member was seen to end, once a read reached its end at
         # the read frontier. ``None`` until then, and unused with a declared size.
         self._end_seen: int | None = None
-        # A forward seek whose skipped bytes the next read will hash first: the target
-        # (``_pos`` already holds it) and where the inner was left. ``None`` when no
-        # read-through is due.
-        self._read_through_due: tuple[int, int] | None = None
 
     def _rearm(self) -> None:
         """Put every check back to its state before the first read.
@@ -398,18 +442,13 @@ class MemberVerifier:
         self._pos = 0
         self._furthest_read_pos = 0
         self._hashed_to = 0
-        self._conclude_resume = None
-        self._held = b""
-        self._held_before_verdict = False
         self._end_seen = None
-        self._read_through_due = None
-        self._deferred = None
-        self._failed = None
-        self._failed_rewound = False
         self._probe_found_end = False
+        self._leave(_NOTHING_OWED)
 
-    def _note_end_seen(self) -> None:
-        """Record that a read at the read frontier found the end of a size-unknown member.
+    def _note_end_seen(self, end: int) -> None:
+        """Record that a read at the read frontier found the end of a size-unknown
+        member, at ``end``.
 
         With ``fill_size``, the member's ``size`` becomes that position when every
         byte before it passed the hashers in order (the hashing frontier is there), the
@@ -419,16 +458,16 @@ class MemberVerifier:
         seek back to the frontier and a read on to the end. The decoder's own end
         checks passed, since an error raises before the empty read that brings us here.
         """
-        self._end_seen = self._pos
+        self._end_seen = end
         member = self._fill_member
         # A member with a digest is filled once the digest matches instead
         # (``_check_digests_if_complete``).
-        if member is None or self._expected or self._hashed_to != self._pos:
+        if member is None or self._expected or self._hashed_to != end:
             return
         if self._end_check is not None:
-            self._end_check(self._pos)
+            self._end_check(end)
         if member.size is None:
-            member.size = self._pos
+            member.size = end
         member._size_unread = False
 
     @property
@@ -482,10 +521,11 @@ class MemberVerifier:
         """
         if not self._expected:
             return None
+        owed = self._owed
         if (
             self._digest_checked
             or self._pos <= self._hashed_to
-            or self._read_through_due is not None
+            or (owed is not None and owed.read_through is not None)
         ):
             return True
         end = self._end()
@@ -530,11 +570,14 @@ class MemberVerifier:
         """The caller's position: the seek target while a read-through is due, the
         caller's position while a conclusion owes its restore seek, and behind the
         inner by the bytes held for a retry."""
-        if self._read_through_due is not None:
+        owed = self._owed
+        if owed is None:
+            return inner.tell()
+        if owed.read_through is not None:
             return self._pos
-        if self._conclude_resume is not None:
-            return self._conclude_resume
-        return inner.tell() - len(self._held)
+        if owed.resume is not None:
+            return owed.resume
+        return inner.tell() - len(owed.held)
 
     def _verify_digests(self) -> None:
         """Check every computable digest; raise on the first mismatch."""
@@ -622,7 +665,7 @@ class MemberVerifier:
 
     def _keep_verdict(self, exc: Exception) -> None:
         """Keep a verdict on the member's bytes, for every later read to raise again
-        (``_failed``): a length or digest verdict, also one that ``digest_error``
+        (``_Owed.kept``): a length or digest verdict, also one that ``digest_error``
         raised from the mismatch (``raised_from_corruption``). An error that says
         nothing about the bytes, such as an ``OSError`` from the caller's source, is
         not kept: the conclusion stays owed (``_conclude_now``), and the retry runs it
@@ -631,8 +674,9 @@ class MemberVerifier:
         The callers catch and re-raise themselves, not through a context manager:
         both run on every member's read path (once per member on a sequential
         read)."""
-        if self._failed is None and raised_from_corruption(exc):
-            self._failed = KeptError.of(exc)
+        owed = self._owing()
+        if owed.kept is None and raised_from_corruption(exc):
+            self._leave(owed._replace(kept=KeptError.of(exc)))
 
     def _conclude(self, inner: BinaryIO) -> None:
         try:
@@ -665,87 +709,87 @@ class MemberVerifier:
         the member ends. One at a position past it (a seek past the end) did not: the
         digests then wait, as they do after a read that skipped bytes.
         """
-        self._concluded = True
         expected_size = self._expected_size
+        owed = self._owing()
         resume: int | None = None
-        if (
-            expected_size is None
-            and self._end_seen is None
-            and self._pos == self._furthest_read_pos
-        ):
-            self._note_end_seen()
         if (
             expected_size is not None
             and self._furthest_read_pos <= expected_size <= self._pos
             and self._furthest_read_pos != self._pos
         ):
             # The inner is not at the read frontier: a seek jumped to or past the
-            # declared size. Read the gap left (none when every byte was read and
-            # only the probe is owed), so the probe runs at the declared size.
-            try:
-                resume = self._conclude_resume
-                if resume is None:
-                    resume = inner.tell()
-                    self._conclude_resume = resume
-                inner.seek(self._furthest_read_pos)
-                while self._furthest_read_pos < expected_size:
-                    want = min(
-                        _SIZED_DRAIN_CHUNK, expected_size - self._furthest_read_pos
-                    )
-                    piece = inner.read(want)
-                    if not piece:
-                        break
-                    self._hash_span(self._furthest_read_pos, piece)
-                    self._furthest_read_pos += len(piece)
-            except BaseException:
-                # The length and digest checks are still owed: an error from the inner
-                # may be the caller's source failing once. The retry runs this
-                # conclusion again from the read frontier, which the loop advanced one
-                # hashed piece at a time, and restores the first attempt's position.
-                # A decoder's verdict raises again on the retry (``_keep_verdict``).
-                self._concluded = False
-                raise
-        delivered = self._furthest_read_pos
-        probe_found_end = False
-        if expected_size is not None and delivered >= expected_size:
-            # Delivered the declared size; the underlying must have nothing more. Any
-            # trailing byte is corruption independent of the checksum, so a seek that
-            # reached the size must not silence it. This probe also drains post-payload
-            # authenticators (e.g. WinZip AES HMAC).
-            try:
+            # declared size. The gap left is read first (none when every byte was
+            # read and only the probe is owed), so the probe runs at the declared size,
+            # and the caller's position is restored last. A retry restores the first
+            # attempt's position.
+            resume = owed.resume if owed.resume is not None else inner.tell()
+        try:
+            if resume is not None and expected_size is not None:
+                self._read_gap(inner, expected_size)
+            past: bytes | None = None
+            if expected_size is not None and self._furthest_read_pos >= expected_size:
+                # Delivered the declared size; the underlying must have nothing more.
+                # Any trailing byte is corruption independent of the checksum, so a
+                # seek that reached the size must not silence it. This probe also
+                # drains post-payload authenticators (e.g. WinZip AES HMAC).
                 past = None if self._bounded else _probe_past_declared(inner)
-            except BaseException:
-                # As for the gap read: the over-run check stays owed, so the retry
-                # probes again. A decoder's verdict raises again on every later read.
-                self._concluded = False
-                raise
-            probe_found_end = past == b""
+            # Every inner call of the conclusion returned: the verdicts are given now.
+            # An error from the inner before this point may be the caller's source
+            # failing once, so the checks stay owed and the retry runs them again from
+            # the read frontier, which the gap read advanced one hashed piece at a time.
+            self._concluded = True
+            if (
+                expected_size is None
+                and self._end_seen is None
+                and self._pos == self._furthest_read_pos
+            ):
+                self._note_end_seen(self._pos)
+            delivered = self._furthest_read_pos
+            if expected_size is not None and delivered < expected_size:
+                # Short of declared size by actual reads — TruncatedError even when a
+                # hash is present (best-effort verdict). Seek alone cannot satisfy this
+                # check. After a gap read the inner sits at that EOF (no restore — we
+                # are raising).
+                raise TruncatedError(
+                    f"Decompressed content ended after {delivered} of "
+                    f"{expected_size} expected bytes."
+                )
             if past:
                 raise CorruptionError(
                     "Decompressed content exceeds its declared size of "
                     f"{expected_size} bytes."
                 )
-        elif expected_size is not None:
-            # Short of declared size by actual reads — TruncatedError even when a hash
-            # is present (best-effort verdict). Seek alone cannot satisfy this check.
-            # After a gap read the inner sits at that EOF (no restore — we are raising).
-            raise TruncatedError(
-                f"Decompressed content ended after {delivered} of "
-                f"{expected_size} expected bytes."
-            )
-        self._check_digests_if_complete()
-        # Committed with the clean end: a digest that fails leaves the flag unset.
-        self._probe_found_end = probe_found_end
-        self._ended_clean = True
-        if resume is not None:
-            # Last, after every verdict: a restore that fails leaves only the inner's
-            # position off, past the declared size, where bounded reads return b""
-            # without asking the inner, and ``tell()`` reports ``_conclude_resume``
-            # until a seek replaces it. A verdict that fails skips it (we are raising).
-            inner.seek(resume)
-        # Also when a retry found no gap left (a seek to exactly the declared size
-        # whose probe failed): the caller's position is the inner's again.
-        self._conclude_resume = None
+            self._check_digests_if_complete()
+            # Committed with the clean end: a digest that fails leaves the flag unset.
+            self._probe_found_end = past == b""
+            self._ended_clean = True
+            if resume is not None:
+                # Last, after every verdict: a restore that fails leaves only the
+                # inner's position off, past the declared size, where bounded reads
+                # return b"" without asking the inner, and ``tell()`` reports the
+                # restore target until a seek replaces it.
+                inner.seek(resume)
+        except BaseException:
+            if resume is not None:
+                self._leave(self._owing()._replace(resume=resume))
+            raise
+        if owed.resume is not None:
+            # Also when a retry found no gap left (a seek to exactly the declared size
+            # whose probe failed): the caller's position is the inner's again.
+            self._leave(self._owing()._replace(resume=None))
+
+    def _read_gap(self, inner: BinaryIO, expected_size: int) -> None:
+        """Read ``[_furthest_read_pos, expected_size)`` for a conclusion after a seek
+        that skipped it, through the hashers when the hashing frontier sits at its
+        start. Bounded by the declared size (a decompression-bomb cap)."""
+        inner.seek(self._furthest_read_pos)
+        while self._furthest_read_pos < expected_size:
+            want = min(_SIZED_DRAIN_CHUNK, expected_size - self._furthest_read_pos)
+            piece = inner.read(want)
+            if not piece:
+                break
+            self._hash_span(self._furthest_read_pos, piece)
+            self._furthest_read_pos += len(piece)
 
     def _after_conclusion(self, data: bytes, *, at_eof: bool) -> bytes:
         """Record a read made after the length verdict; it may complete the hash.
@@ -765,7 +809,7 @@ class MemberVerifier:
             and self._end_seen in (None, self._pos)
             and self._pos == self._furthest_read_pos
         ):
-            self._note_end_seen()
+            self._note_end_seen(self._pos)
         try:
             self._check_digests_if_complete()
         except BaseException as exc:
@@ -788,17 +832,18 @@ class MemberVerifier:
         ):
             return False
         # Without its traceback: the frames it names hold the chunk returned.
-        self._deferred = exc.with_traceback(None)
+        self._leave(self._owing()._replace(deferred=exc.with_traceback(None)))
         return True
 
     def _hold_unless_verdict(self, exc: BaseException, data: bytes) -> None:
         """Keep ``data``, recorded and now withheld by ``exc``, for the retry to return
         first, unless ``exc`` is a verdict on the member's bytes."""
         if data and not raised_from_corruption(exc):
-            self._held += data
+            owed = self._owing()
+            self._leave(owed._replace(held=owed.held + data))
 
-    def _serve_held(self, inner: BinaryIO, n: int) -> bytes:
-        """Return the held bytes first, then read on for the rest of ``n``.
+    def _serve_held(self, inner: BinaryIO, n: int, held: bytes) -> bytes:
+        """Return the ``held`` bytes first, then read on for the rest of ``n``.
 
         Bytes held from a read that reached the declared size wait for the owed
         conclusion, as that read withheld them for it: a verdict withholds them for
@@ -813,28 +858,31 @@ class MemberVerifier:
                 self._conclude(inner)
             except BaseException as exc:
                 if raised_from_corruption(exc):
-                    held = self._held
-                    self._held = b""
+                    self._leave(self._owing()._replace(held=b""))
                     if self._defer(exc, held):
                         if 0 < n < len(held):
-                            self._held = held[n:]
-                            self._held_before_verdict = True
+                            self._leave(
+                                self._owing()._replace(
+                                    held=held[n:], held_before_verdict=True
+                                )
+                            )
                             return held[:n]
                         return held
                     del held  # withheld: the kept traceback must not pin it
                 raise
-        held = self._held
-        self._held = b""
         if 0 < n <= len(held):
-            self._held = held[n:]
+            self._leave(self._owing()._replace(held=held[n:]))
             return held[:n]
         try:
-            rest = self.read(inner, -1 if n < 0 else n - len(held))
+            # The plain path, not ``read``: the held bytes stay owed until it returns,
+            # and bytes it holds on a failure go after them, in order.
+            rest = self._read_plain(inner, -1 if n < 0 else n - len(held))
         except BaseException as exc:
-            if not raised_from_corruption(exc):
-                # Before what the failed read held: the caller gets them in order.
-                self._held = held + self._held
+            if raised_from_corruption(exc):
+                # A verdict withholds the held bytes for good.
+                self._leave(self._owing()._replace(held=b""))
             raise
+        self._leave(self._owing()._replace(held=b""))
         return held + rest
 
     def _read_sized_all(self, inner: BinaryIO) -> bytes:
@@ -871,9 +919,9 @@ class MemberVerifier:
                 self._conclude(inner)
         except BaseException as exc:
             # The raise withholds these bytes. A verdict on them withholds them for
-            # good; any other error keeps them for the retry (``_held``). Either way
-            # its traceback keeps this frame alive for as long as the caller keeps the
-            # error: let the list and the last piece go.
+            # good; any other error keeps them for the retry (``_Owed.held``). Either
+            # way its traceback keeps this frame alive for as long as the caller keeps
+            # the error: let the list and the last piece go.
             self._hold_unless_verdict(exc, b"".join(chunks))
             chunks.clear()
             piece = b""
@@ -881,32 +929,31 @@ class MemberVerifier:
         return b"".join(chunks)
 
     def _read_toward_kept_verdict(
-        self, inner: BinaryIO, n: int, failed: KeptError
+        self, inner: BinaryIO, n: int, owed: _Owed, kept: KeptError
     ) -> bytes:
         """Read after a seek that followed a kept verdict: pass the bytes through, and
         raise the verdict again from the read that reaches the end, withholding its
         bytes (under :attr:`returns_failed_chunk`, return them, and the next read
-        raises it)."""
-        self._failed = None
+        raises it).
+
+        The kept verdict stands through the read: a verdict the read finds is not
+        kept in its place (``_keep_verdict``), and one it defers is dropped for it."""
         try:
-            data = self.read(inner, n)
+            data = self._read_on(inner, n, owed)
         except BaseException as exc:
             if not raised_from_corruption(exc):
                 raise
-            # The kept verdict stands: a read past it may hash bytes the verdict
-            # already refused (an over-run's tail) and find a mismatch of its own.
-            self._failed_rewound = False
-            failed.raise_again()
-        finally:
-            self._failed = failed
-            # Any verdict the nested read deferred is replaced by the kept one.
-            self._deferred = None
-        if n < 0 or len(data) < n or self._at_end():
-            self._failed_rewound = False
+            # A read past the verdict may hash bytes it already refused (an
+            # over-run's tail) and find a mismatch of its own: raise the kept one.
+            self._leave(self._owing()._replace(deferred=None, rewound=False))
+            kept.raise_again()
+        reached_end = n < 0 or len(data) < n or self._at_end()
+        self._leave(self._owing()._replace(deferred=None, rewound=not reached_end))
+        if reached_end:
             if self.returns_failed_chunk and data:
                 return data
             del data  # withheld: the raise's traceback must not pin it
-            self._failed.raise_again()
+            kept.raise_again()
         return data
 
     def _at_end(self) -> bool:
@@ -928,26 +975,43 @@ class MemberVerifier:
         # read(0) is a no-op — never treat it as EOF (stdlib file / BytesIO contract).
         if n == 0:
             return b""
-        if self._held_before_verdict:
+        owed = self._owed
+        if owed is not None:
+            return self._read_owed(inner, n, owed)
+        return self._read_plain(inner, n)
+
+    def _read_owed(self, inner: BinaryIO, n: int, owed: _Owed) -> bytes:
+        """A read while something is owed: first what a failed or deferred call left,
+        in the order the caller is owed it, then the plain path."""
+        if owed.held_before_verdict:
             # The rest of a failed chunk, before the verdict deferred for it.
-            held = self._held
+            held = owed.held
             chunk = held if n < 0 else held[:n]
-            self._held = held[len(chunk) :]
-            self._held_before_verdict = bool(self._held)
+            rest = held[len(chunk) :]
+            self._leave(owed._replace(held=rest, held_before_verdict=bool(rest)))
             return chunk
-        deferred = self._deferred
+        deferred = owed.deferred
         if deferred is not None:
-            self._deferred = None
+            self._leave(owed._replace(deferred=None))
             raise deferred
-        failed = self._failed
-        if failed is not None:
-            if not self._failed_rewound:
-                failed.raise_again()
-            return self._read_toward_kept_verdict(inner, n, failed)
-        if self._held:
-            return self._serve_held(inner, n)
-        if self._read_through_due is not None:
-            self._settle_read_through(inner)
+        kept = owed.kept
+        if kept is not None:
+            if not owed.rewound:
+                kept.raise_again()
+            return self._read_toward_kept_verdict(inner, n, owed, kept)
+        return self._read_on(inner, n, owed)
+
+    def _read_on(self, inner: BinaryIO, n: int, owed: _Owed) -> bytes:
+        """A read past any verdict owed: held bytes first, then a deferred seek's
+        read-through, then the plain path."""
+        if owed.held:
+            return self._serve_held(inner, n, owed.held)
+        if owed.read_through is not None:
+            self._settle_read_through(inner, owed.read_through)
+        return self._read_plain(inner, n)
+
+    def _read_plain(self, inner: BinaryIO, n: int) -> bytes:
+        """A read with nothing owed before it (``n`` is not 0)."""
         if n < 0:
             # Complete-stream read: include the EOF verdict in this call.
             if self._expected_size is not None and not self._concluded:
@@ -1071,17 +1135,18 @@ class MemberVerifier:
         pauses the checksum once a read skips the gap (``_record_read``): a seek back
         to the frontier or behind it, then a read on to the end, completes it.
         """
-        self._seek_from = None
-        if self._held or self._conclude_resume is not None:
+        owed = self._owing()
+        seek_from: int | None = None
+        if owed.held or owed.resume is not None:
             # The inner is not where the caller is: a relative seek is the caller's.
             # The held bytes and the restore target go once the inner has moved
             # (``note_seek``); a seek that raised without moving keeps them.
             if whence == 1:
                 offset, whence = self.tell(inner) + offset, 0
             with suppress(Exception):
-                self._seek_from = inner.tell()
+                seek_from = inner.tell()
         target = self._seek_target(offset, whence)
-        due = self._read_through_due
+        due = owed.read_through
         end = self._end()
         planned: BaseException | None = None
         if (
@@ -1098,14 +1163,17 @@ class MemberVerifier:
             resume, planned = ask_seek_resume_offset(inner, target)
             if resume is not None and resume <= self._hashed_to:
                 left_at = due[1] if due is not None else self._pos
-                self._read_through_due = (target, left_at)
                 self._pos = target
-                # ``read`` serves held bytes before it settles a read-through.
-                self._held = b""
-                self._held_before_verdict = False
-                self._conclude_resume = None
-                self._seek_from = None
-                self._failed_rewound = self._failed is not None
+                # ``read`` serves held bytes before it settles a read-through: they go.
+                self._leave(
+                    owed._replace(
+                        held=b"",
+                        held_before_verdict=False,
+                        resume=None,
+                        read_through=(target, left_at),
+                        rewound=owed.kept is not None,
+                    )
+                )
                 if planned is not None:
                     raise planned
                 return target
@@ -1118,8 +1186,11 @@ class MemberVerifier:
                 offset = target - due[1]
             else:
                 offset, whence = target, 0
-        self._read_through_due = None
-        result = inner.seek(offset, whence)
+        try:
+            result = inner.seek(offset, whence)
+        except (Exception, CallerStop):  # a stop too: the state follows the inner
+            self._note_raised_seek(inner, seek_from)
+            raise
         self.note_seek(result)
         if planned is not None:
             raise planned
@@ -1133,8 +1204,11 @@ class MemberVerifier:
         no length verdict is given: like a seek, this move reads nothing the caller
         gets. A read that reaches the end afterwards gives the verdicts.
         """
-        self._read_through_due = None
-        result = decode_to(inner, target)
+        try:
+            result = decode_to(inner, target)
+        except (Exception, CallerStop):  # a stop too: the state follows the inner
+            self._note_raised_seek(inner, None)
+            raise
         self.note_seek(result)
         return result
 
@@ -1148,7 +1222,7 @@ class MemberVerifier:
             return self._expected_size + offset
         return None
 
-    def _settle_read_through(self, inner: BinaryIO) -> None:
+    def _settle_read_through(self, inner: BinaryIO, due: tuple[int, int]) -> None:
         """Read and hash from the frontier up to a deferred seek's target.
 
         The target is short of the declared size (``seek`` sends the rest to
@@ -1161,37 +1235,30 @@ class MemberVerifier:
         frontier may have been read once already, by a read that skipped bytes before
         them; they are hashed now all the same.
         """
-        due = self._read_through_due
-        assert due is not None
-        target, left_at = due
-        self._read_through_due = None
-        self._pos = left_at
+        target, at = due
         try:
-            if self._pos < self._hashed_to:
+            if at < self._hashed_to:
                 # Behind the frontier after a backward seek: let the inner reach the
                 # frontier its own cheapest way, then read on from there.
-                self._pos = inner.seek(self._hashed_to)
-            while self._pos < target:
-                piece = inner.read(min(_SIZED_DRAIN_CHUNK, target - self._pos))
+                at = inner.seek(self._hashed_to)
+            while at < target:
+                piece = inner.read(min(_SIZED_DRAIN_CHUNK, target - at))
                 if not piece:
-                    if self._pos == self._furthest_read_pos:
-                        self._note_end_seen()
+                    if at == self._furthest_read_pos:
+                        self._note_end_seen(at)
                     break
-                self._record_read(piece)
+                self._furthest_read_pos = max(self._furthest_read_pos, at + len(piece))
+                self._hash_span(at, piece)
+                at += len(piece)
+            result = inner.seek(target)
         except BaseException:
             # Still due: a retry reads the rest of the gap through the hashers, from
-            # where this one stopped, then lands on the caller's target.
-            # ``tell()`` reports the target while a read-through is due.
-            self._read_through_due = (target, self._pos)
-            self._pos = target
+            # where this one stopped, then lands on the caller's target (also when
+            # only the last seek failed). ``tell()`` reports the target meanwhile.
+            self._leave(self._owing()._replace(read_through=(target, at)))
             raise
-        try:
-            self._pos = inner.seek(target)
-        except BaseException:
-            # As above: nothing more to read, but the seek is still owed.
-            self._read_through_due = (target, self._pos)
-            self._pos = target
-            raise
+        self._pos = result
+        self._leave(self._owing()._replace(read_through=None))
 
     def note_seek(self, result: int) -> None:
         """Update the position after a successful (or raised but moved) inner seek.
@@ -1208,18 +1275,36 @@ class MemberVerifier:
         at conclusion (``_conclude``), so ``seek(declared_size)`` cannot silence
         truncation (short) or over-run (long) (ADR 0014).
         """
-        self._read_through_due = None
-        # The caller's new position replaces a failed conclusion's restore target,
-        # and the bytes held for a retry.
-        self._conclude_resume = None
-        self._held = b""
-        self._held_before_verdict = False
-        self._seek_from = None
         if result == 0:
             self._rearm()
             return
-        self._failed_rewound = self._failed is not None
+        owed = self._owed
+        if owed is not None:
+            # The caller's new position replaces a deferred seek, a failed
+            # conclusion's restore target and the bytes held for a retry. A deferred
+            # verdict still raises from the next read, and a kept one is rewound.
+            self._leave(
+                _Owed(
+                    deferred=owed.deferred,
+                    kept=owed.kept,
+                    rewound=owed.kept is not None,
+                )
+            )
         self._pos = result
+
+    def _note_raised_seek(self, inner: BinaryIO, seek_from: int | None) -> None:
+        """Follow the inner after its seek raised: a seek can raise after it moved (a
+        decompressor stream raises an escalated report once its own seek has
+        finished), and a caller that catches the error reads on from there. One that
+        left the inner at ``seek_from``, where it started, moved nothing and keeps
+        what is owed. An inner that cannot say where it is changes nothing either;
+        the seek's own error is the one that propagates."""
+        try:
+            after = inner.tell()
+        except Exception:  # noqa: BLE001 - the seek's own error propagates instead
+            return
+        if after != seek_from:
+            self.note_seek(after)
 
     def finish_on_close(self, inner: BinaryIO) -> None:
         """Close ``inner`` — teardown only, never a content-fault surface.
@@ -1235,34 +1320,21 @@ class MemberVerifier:
         inner.close()
 
 
-def note_raised_seek(verifier: MemberVerifier | None, inner: BinaryIO) -> int | None:
-    """Tell ``verifier`` where a seek that raised left ``inner``; return that position.
+def position_after_raised_seek(
+    verifier: MemberVerifier | None, inner: BinaryIO
+) -> int | None:
+    """The caller's position after a seek on ``inner`` raised, or ``None`` when
+    ``inner`` cannot say where it is.
 
-    A seek can raise after it moved: a decompressor stream raises an escalated
-    report once its own seek has finished (see ``DecompressorStream``), so a caller
-    that catches it reads on from the new position. The verifier must know, or it
-    keeps hashing as if the read were still linear and checks length against a
-    frontier the stream has left. Both wrappers that drive a verifier
-    (:class:`VerifyingStream` and ``ArchiveStream``) call this from their seek.
-    Returns ``None`` when ``inner`` cannot say where it is; the seek's own error is
-    the one that propagates. A seek the verifier deferred (``MemberVerifier.seek``)
-    raised after it moved, with the inner left where it was: the verifier's position
-    stands.
+    A seek can raise after it moved: a decompressor stream raises an escalated report
+    once its own seek has finished (see ``DecompressorStream``), so a caller that
+    catches it reads on from the new position. ``verifier`` has already followed the
+    inner (``MemberVerifier.seek``); its position is the caller's (``tell``).
     """
-    if verifier is not None and verifier._read_through_due is not None:
-        return verifier.pos
     try:
-        after = inner.tell()
+        return inner.tell() if verifier is None else verifier.tell(inner)
     except Exception:  # noqa: BLE001 - the seek's own error propagates instead
         return None
-    if verifier is not None:
-        if verifier._seek_from is not None and after == verifier._seek_from:
-            # The inner did not move: the caller is where it was, and the bytes held
-            # for a retry or a conclusion's restore target stand.
-            verifier._seek_from = None
-            return verifier.tell(inner)
-        verifier.note_seek(after)
-    return after
 
 
 def ask_digest_intact(stream: object) -> bool | None:
@@ -1419,19 +1491,11 @@ class VerifyingStream(ReadOnlyIOStream):
             # Before the verifier plans the seek: a forward seek over an inner with a
             # resume point is otherwise only recorded, and would be accepted.
             raise io.UnsupportedOperation("seek on a stream that cannot seek")
-        try:
-            return self._verifier.seek(self._inner, offset, whence)
-        except (Exception, CallerStop):  # a stop too: the state follows the inner
-            note_raised_seek(self._verifier, self._inner)
-            raise
+        return self._verifier.seek(self._inner, offset, whence)
 
     def decode_to(self, target: int) -> int:
         self._checkClosed()
-        try:
-            return self._verifier.decode_to(self._inner, target)
-        except (Exception, CallerStop):  # a stop too: the state follows the inner
-            note_raised_seek(self._verifier, self._inner)
-            raise
+        return self._verifier.decode_to(self._inner, target)
 
     def _digest_intact(self) -> bool | None:
         return self._verifier.digest_intact
