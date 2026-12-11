@@ -629,7 +629,8 @@ What the ten readers import from `archivey.internal` today, and how each is reso
   no crypto facade (ruling R29). A package checks for `cryptography` with the generic
   `ReaderContext.require_library("cryptography", purpose=...)` and then calls it
   itself; key derivation stays its own through `hashlib` and `charge_key_derivation`.
-  ARJ's garble is pure Python and needs neither.
+  ARJ's garble is pure Python and needs neither. Core's `TripleDES` import shim
+  (`cryptography.hazmat.decrepit` from cryptography 43 on) moves with DMG.
 - makeself's payload digests, which cover every file of a payload:
   `ReaderContext.spanning_check(key)`, today's private hook made public (ruling R30).
   DMG's whole-image checksum uses it when DMG moves.
@@ -668,8 +669,14 @@ bzip3, Snappy and `.Z` each subclass the internal `StreamCodec`
   `stream_index` (restart points for seeking: lz4, lzop, bzip3, Snappy), `frame_check`
   and `stream_start` (lz4), `extract_metadata` (the stored name and time: lzop,
   mozlz4), `missing_speedups` (the slow-path notice: lzop, Snappy), and `open`, the
-  full decoder (Brotli, `.Z`, raw LZO1X). Ruling R15: the four small hooks become
-  optional members of `CodecHandler`, and `open` stays private. None of the three
+  full decoder (Brotli, `.Z`, raw LZO1X). Ruling R15: the small hooks become
+  optional members of `CodecHandler`, and `open` stays private. Their public names
+  (ruling R28 and Open Question 11): `stream_index` became `restart_points`,
+  `frame_check` keeps its name, `stream_start` becomes `further_stream`,
+  `extract_metadata` becomes `stored_metadata` (a record, core fills the member), and
+  `missing_speedups` becomes the `speedups` list, the same list as a codec entry's
+  `speedups` in the manifest (§6), read as a `CodecHandler` class attribute until the
+  manifest lands. None of the three
   needs `open` itself: each returns core's own decompressor stream around a
   richer decoder (`BaseDecoder`), which reports restart points while it decodes, can
   be built again at one, holds an error back until the bytes before it are read,
@@ -705,7 +712,8 @@ bzip3, Snappy and `.Z` each subclass the internal `StreamCodec`
 Private attributes of public objects that the readers use today, each of which
 becomes a public call or goes:
 
-- `context._spanning_check`, `_spanning_pass` (makeself digests, DMG `verify_all()`).
+- `context._spanning_check`, `_spanning_pass` (makeself digests, DMG `verify_all()`):
+  `ReaderContext.spanning_check(key)` (ruling R30, task 0.7).
 - `context._decompress_coder` (xar: one stream, bytes after it are damage): an option
   of `ReaderContext.decompress` (§6), `one_stream=True` (done, pull request 1855).
 - `context._nest`, `_track_decoded`, `_usage` (decoded-byte and decoder-use accounting
@@ -932,7 +940,14 @@ So a package gets isolation without writing any of it:
   object ran in this process or in the child, so a codec writes and tests one branch
   (ruling R25). The entry lists the library's error type names (`native_errors`); the
   match is by name, as core's LZO matching is, because the raising module differs by
-  build. Any other exception from the child stays `DecoderChildReportedError`. A Rust
+  build. One ordered rule applies in both places: a listed name becomes `NativeError`
+  (a listed builtin too, such as lz4.frame's `RuntimeError`); an unlisted builtin type
+  keeps today's rule and is rebuilt as itself (`_BUILTIN_ERRORS` in
+  `decoder_child.py`); anything else from the child becomes
+  `DecoderChildReportedError`. `NativeError` is a plain `Exception` subclass, not an
+  `ArchiveyError`: one that `translate_exception` does not map propagates unchanged,
+  as a bug, which is what `DecoderChildReportedError` means today. Its `message` is
+  `str()` of the original, and in this process the original is its `__cause__`. A Rust
   panic (a `BaseException`) becomes `CorruptionError` and the object is not used
   again, as `speedup()` does.
 - Package codecs share core's one pool of decoder children under core's rules: up to

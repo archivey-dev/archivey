@@ -53,7 +53,7 @@
   `read_nested`, with `collision_key` and `extracted_segments` public for pkg's
   check of its own XAR members
 - [ ] 0.8a Public calls for each private attribute listed in design.md §5 (spanning
-  checks, decoded-byte and decoder-use accounting, listing budgets, source origin,
+  checks under 0.7, decoded-byte and decoder-use accounting, listing budgets, source origin,
   range hints and progress), each with the reader that needs it. CAB's are done,
   its module on the list of 0.1: `ReaderContext.check_decoder_memory`,
   `metadata_limit_error` (its kept block tables), `skip_decoded` (its folder skip) and
