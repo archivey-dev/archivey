@@ -19,7 +19,9 @@ the spellings this record has to keep apart.
 
 from __future__ import annotations
 
+import ntpath
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -216,11 +218,11 @@ class Placements:
         """The live claim on the directory entry at ``path``, which ``st`` describes:
         the claim of its file made in the same directory under a name that folds to
         this one (case, Unicode normalization, a trailing dot or space), the one
-        spelled exactly so where several are, or else the file's only claim when the
-        file has one directory entry. A file with several entries and no such name (an
-        8.3 short name of one of its hard links, claimed or not) has no answer here:
-        its file cannot tell which entry the name reaches, and a wrong answer would
-        send a write to another one."""
+        spelled exactly so where several are; for an 8.3 short name on Windows, the
+        claim under the long name it expands to; or else the file's only claim when
+        the file has one directory entry. A file with several entries and no such
+        name has no answer here: its file cannot tell which entry the name reaches,
+        and a wrong answer would send a write to another one."""
         if st.st_ino == 0:
             return None
         self._index_new_claims()
@@ -230,13 +232,18 @@ class Placements:
             return None
         parent = _dir_id(path)
         if parent is not None:
-            spellings = entries.get((_folded(path.name), *parent))
-            if spellings:
-                claim = spellings.get(path.name)
-                if claim is None and len(spellings) == 1:
-                    (claim,) = spellings.values()
-                if claim is not None and self.is_live(claim) and _is_file_of(claim, st):
-                    return claim
+            claim = self._claim_named(entries, path.name, parent, st)
+            if claim is not None:
+                return claim
+            # An 8.3 short name folds to none of the claimed names. Windows expands
+            # it to the long name of the entry it reaches; that name's claim answers.
+            # This costs a call only for a file with several entries.
+            if _entry_count(st) > 1 or len(entries) > 1:
+                long = _long_name(path)
+                if long is not None and long != path.name:
+                    claim = self._claim_named(entries, long, parent, st)
+                    if claim is not None:
+                        return claim
         # The file's only claim: one folded entry key, spelled one way, on a file with
         # one directory entry. A file with more (such as a hard-link member whose
         # claim was taken back, its entry still on disk) cannot tell which entry the
@@ -247,6 +254,26 @@ class Placements:
                 (claim,) = spellings.values()
                 if self.is_live(claim) and _is_file_of(claim, st):
                     return claim
+        return None
+
+    def _claim_named(
+        self,
+        entries: dict[_FoldedEntryKey, dict[str, Claim]],
+        name: str,
+        parent: tuple[int, int],
+        st: os.stat_result,
+    ) -> Claim | None:
+        """The live claim of the file ``st`` describes made in the directory
+        ``parent`` under a name that folds to ``name``: the one spelled ``name``
+        where several are."""
+        spellings = entries.get((_folded(name), *parent))
+        if not spellings:
+            return None
+        claim = spellings.get(name)
+        if claim is None and len(spellings) == 1:
+            (claim,) = spellings.values()
+        if claim is not None and self.is_live(claim) and _is_file_of(claim, st):
+            return claim
         return None
 
     def _index_new_claims(self) -> None:
@@ -283,6 +310,33 @@ def _dir_id(path: Path) -> tuple[int, int] | None:
     except OSError:
         return None
     return st.st_dev, st.st_ino
+
+
+def _long_name(path: Path) -> str | None:
+    """The long name of the entry ``path`` reaches when its last component is an 8.3
+    short name, as Windows expands it (``GetLongPathNameW``); else ``None``. Only
+    Windows has short names, so elsewhere this is always ``None``."""
+    # Checked here, not only through ``os.name``, so a type checker on another system
+    # skips the Windows-only names below.
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    # pyrefly: ignore[missing-attribute]  # Windows-only; pyrefly ignores the guard
+    get_long = ctypes.WinDLL("kernel32", use_last_error=True).GetLongPathNameW
+    get_long.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    get_long.restype = wintypes.DWORD
+    target = os.fspath(long_path(path))
+    size = 512
+    while True:
+        buf = ctypes.create_unicode_buffer(size)
+        needed = get_long(target, buf, size)
+        if needed == 0:
+            return None
+        if needed < size:
+            return ntpath.basename(buf.value)
+        size = needed
 
 
 def _entry_count(st: os.stat_result) -> int:

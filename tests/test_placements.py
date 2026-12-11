@@ -127,6 +127,25 @@ def test_a_name_that_folds_to_no_claim_finds_its_file_s_only_claim(
 
 
 @posix_inodes
+def test_a_short_name_finds_the_claim_of_the_long_name_it_expands_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    placements = Placements()
+    first = placements.claim(_file(tmp_path / "A"), "A", tmp_path / "A", 0)
+    _alias(tmp_path / "A", tmp_path / "b")
+    placements.claim(tmp_path / "b", "b", tmp_path / "b", 1)
+    _alias(tmp_path / "A", tmp_path / "c", monkeypatch)
+    # Windows says which entry the short name ``c`` is: ``A``'s.
+    monkeypatch.setattr(
+        placements_module,
+        "_long_name",
+        lambda path: "A" if path.name == "c" else None,
+    )
+    assert placements.owner(tmp_path / "c", "c", occupied=True) is first
+    assert placements.by_identity(tmp_path / "c") is first
+
+
+@posix_inodes
 def test_a_retired_claim_leaves_the_identity_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
