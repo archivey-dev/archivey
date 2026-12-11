@@ -1778,9 +1778,7 @@ class BaseArchiveReader(ArchiveReader):
           and a hardlink links to an earlier member only, as in the streaming pass.
         - Otherwise the materialized listing (``_materialize_members()``), with its
           links finalized first; its data is read in archive order, one forward sweep
-          after one seek back to the first member. A backend that reads link targets
-          as its pass goes by (7z, RAR) walks :meth:`_listed_members` instead, which
-          finalizes links after the pass, so those bytes are not decoded twice.
+          after one seek back to the first member.
 
         The yielded stream is only valid until the iterator advances (see the
         ``stream_members`` contract in ``archive-reading``); it is ``None`` for every
@@ -1788,8 +1786,10 @@ class BaseArchiveReader(ArchiveReader):
         :meth:`_pass_member_stream`'s stream, except in a pass through the walk.
 
         A backend whose members share one decoder or process across the pass (7z's
-        folders, RAR's ``unrar`` pipe) overrides this: its pass owns that decoder.
-        A backend that only needs another stream per member overrides
+        folders, RAR's ``unrar`` pipe) overrides this: its pass owns that decoder,
+        and walks :meth:`_listed_members` rather than the materialized listing, so
+        links are finalized after the pass and link bytes the pass reads are not
+        decoded twice. A backend that only needs another stream per member overrides
         :meth:`_pass_member_stream`.
 
         The default's streams are **lazy**: the member's data is opened on the first
