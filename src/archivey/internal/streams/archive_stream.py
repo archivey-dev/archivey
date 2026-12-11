@@ -506,7 +506,8 @@ class ArchiveStreamImpl(ArchiveStream):
     # is ``None``.
     _level_synced_final = False
     # Set by a lazy open inside ``_read`` (``_ensure_open(defer_sync=True)``): the
-    # member is told what the open proved before that read returns or raises.
+    # member is told what the open proved when that read returns, or when its inner
+    # read raises. Until then the member shows its level from before the open.
     _open_sync_due = False
 
     @property
@@ -748,8 +749,8 @@ class ArchiveStreamImpl(ArchiveStream):
     def _ensure_open(self, *, defer_sync: bool = False) -> BinaryIO:
         """The inner stream, opened now if the handle is lazy. An open can prove the
         password and settle the member's ``verifiable`` (``_sync_member_level``).
-        ``defer_sync``: the caller, ``_read``, tells the member itself before it
-        returns or raises (``_open_sync_due``)."""
+        ``defer_sync``: the caller, ``_read``, tells the member itself when it
+        returns or its inner read raises (``_open_sync_due``)."""
         if self._inner_closed():
             raise ValueError("I/O operation on closed file.")
         if self._inner is not None:
@@ -1199,8 +1200,11 @@ class ArchiveStreamImpl(ArchiveStream):
         # boundary is one), not a loop here.
         # A lazy open here leaves telling the member to the end of this read, which
         # syncs anyway when it reaches the end of the data (a small member's only
-        # read): one walk of the layers instead of two. Nothing outside this call
-        # sees the member between the open and the read.
+        # read): one walk of the layers instead of two. Until this read returns or its
+        # inner read raises, the member shows its level from before the open: another
+        # thread on a concurrent reader, or a callback during the read, sees that. A
+        # reader closed under the call raises at the checkpoint below and leaves the
+        # sync to this stream's close.
         inner = self._ensure_open(defer_sync=True)  # a closed stream's ValueError first
         checkpoint = self._checkpoint
         if checkpoint is not None:

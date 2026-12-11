@@ -1871,11 +1871,15 @@ def test_close_runs_level_refresh_even_after_clean_eof_sync() -> None:
     assert refreshes == before_close + 1
 
 
-def _lazy_proving_stream(payload: bytes, *, fail_read: bool = False) -> tuple[Any, Any]:
+def _lazy_proving_stream(
+    payload: bytes, *, fail_read: str | None = None
+) -> tuple[Any, Any]:
     """A lazy member stream whose open proves the key (no doubt) and whose layers can
     check no content: its first sync raises ``verified`` to ``UNLOCKED`` and settles
-    ``verifiable``. ``fail_read``: the inner's reads raise ``OSError``."""
+    ``verifiable``. ``fail_read``: the inner's reads raise ``OSError`` (``"error"``)
+    or a caller's stop (``"stop"``)."""
     from archivey.exceptions import CorruptionError
+    from archivey.internal.caller_stop import CallerStop
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
     from archivey.internal.streams.verification import NO_PROOFS, VerificationProofs
     from archivey.types import ArchiveMember, MemberType, Verification
@@ -1885,8 +1889,10 @@ def _lazy_proving_stream(payload: bytes, *, fail_read: bool = False) -> tuple[An
             return NO_PROOFS
 
         def read(self, n: int | None = -1, /) -> bytes:
-            if fail_read:
+            if fail_read == "error":
                 raise OSError("damaged")
+            if fail_read == "stop":
+                raise CallerStop(RuntimeError("caller stopped"))
             return super().read(n)
 
     member = ArchiveMember(type=MemberType.FILE, name="k.bin", size=len(payload))
@@ -1920,8 +1926,22 @@ def test_a_lazy_open_whose_read_fails_still_tells_the_member() -> None:
     from archivey.exceptions import CorruptionError
     from archivey.types import Verification
 
-    stream, member = _lazy_proving_stream(b"x" * 100, fail_read=True)
+    stream, member = _lazy_proving_stream(b"x" * 100, fail_read="error")
     with pytest.raises(CorruptionError):
+        stream.read(10)
+    assert member.verified is Verification.UNLOCKED
+    assert member._verifiable is not None
+    stream.close()
+
+
+def test_a_lazy_open_whose_read_a_caller_stops_still_tells_the_member() -> None:
+    """The first read opens the stream, which proves the key, and then a caller's
+    stop ends it (the stream raises the caller's own error): the member keeps what
+    the open proved."""
+    from archivey.types import Verification
+
+    stream, member = _lazy_proving_stream(b"x" * 100, fail_read="stop")
+    with pytest.raises(RuntimeError, match="caller stopped"):
         stream.read(10)
     assert member.verified is Verification.UNLOCKED
     assert member._verifiable is not None
