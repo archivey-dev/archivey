@@ -1774,6 +1774,8 @@ class RarReader(BaseArchiveReader):
         self._synthetics = RarSyntheticFiles(self._spool, self._translated_errors)
         # The nonsolid pass's batches while it runs: each batched member's slot, and
         # the opener that serves it from its batch's run (``_pass_member_stream``).
+        # One pass runs at a time per reader (a second operation is refused while one
+        # is active), so one field serves.
         self._pass_batched: (
             tuple[
                 dict[int, tuple[_NonsolidBatch, int, int, _DictionaryCost]],
