@@ -5971,11 +5971,7 @@ class BaseArchiveReader(ArchiveReader):
                         # come to rely on. seekable_members=True is for open().
                         stream._make_forward_only()
                         stream._checkpoint = checkpoint
-                        # ``stream._bind_reader(state)``, written out: per member.
-                        stream._calls = state
-                        scope = stream._diagnostics_scope
-                        if scope is not None:
-                            scope.owner = state
+                        stream._bind_reader(state)
                         stream._level_member = m
                         stream._level_refresh = self._level_refresh_fn
                         if hold_to_ratio:

@@ -1142,10 +1142,7 @@ class ArchiveStreamImpl(ArchiveStream):
         except BaseException as e:
             self._release(e)
             raise
-        # ``_release``, written out.
-        self._call_lock.release()
-        if self._close_pending or calls._implicit_closes:
-            self._after_release(None)
+        self._release()
         self._delivered += len(out)
         return out
 
@@ -1199,10 +1196,7 @@ class ArchiveStreamImpl(ArchiveStream):
         if verdict is not None and not self._verdict_rewound:
             self._raise_verdict()
         verifier = self._verifier
-        # ``_data(inner)``, inlined: ``Any`` stands in for ``cast("BinaryIO", ratio)``
-        # on the hot path so no runtime ``typing.cast`` call runs per read.
-        ratio = self._ratio
-        data_inner: Any = inner if ratio is None else ratio
+        data_inner = self._data(inner)
         try:
             if verifier is not None:
                 waiting = verifier._deferred
@@ -2051,16 +2045,7 @@ class ArchiveStreamImpl(ArchiveStream):
             if not self._inner_closed():
                 self._close_scoped()
             return
-        # ``_close_or_hand_off()``, written out: a pass runs it for every member.
-        if self._close_state is not CLOSE_NOT_STARTED:
-            return
-        self._close_pending = True
-        lock = self._call_lock
-        if not lock.acquire(False):
-            calls.take_hand_off_lease(self)
-            if not lock.acquire(False):
-                return
-        self._close_held(_CLOSED)
+        self._close_or_hand_off()
 
     def _move_on(self) -> None:
         """A pass's close of its current stream as it moves on, before its walk moves
@@ -2187,8 +2172,8 @@ class ArchiveStreamImpl(ArchiveStream):
     def _release(
         self, raising: BaseException | None = None, *, closer: bool = False
     ) -> tuple[BaseException | None, BaseException | None]:
-        """Release the claim, the only place it is released (``read()`` has its own
-        copy); then, if a close was asked for, finish it or run it
+        """Release the claim, the only place it is released (``_close_held`` has its
+        own copy); then, if a close was asked for, finish it or run it
         (``_after_release``). ``raising``: what the call is raising, if anything. A
         ``closer`` gets back its pass cleanup's and teardown's failures; a call
         raises them, or puts them on ``raising``."""
