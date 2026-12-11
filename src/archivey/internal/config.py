@@ -203,12 +203,13 @@ class StreamConfig:
     from the file's first byte as every other message's does. It is 0 for any other
     source. It changes no decode, so equality leaves it out."""
 
-    on_held_output: Callable[[int], None] | None = field(default=None, compare=False)
-    """Told the count of each piece of output the decoder makes and holds before the
-    stream hands it out: bzip2's, which holds a block until its CRC passes, so one byte
-    read decodes the whole block, up to 46.6 MB. The ZIP forward pass counts it toward
-    ``ListingLimits.max_decoded_bytes``, which the bytes handed out would understate.
-    It must not raise. It changes no decode, so equality leaves it out."""
+    on_decoder_output: Callable[[int], None] | None = field(default=None, compare=False)
+    """Told the size of every piece of output the decoder makes, handed out yet or
+    not, a block that fails its check included. Only bzip2 reports it: its decoder
+    makes a whole block, up to 46.6 MB, before it hands out the block's first byte, so
+    the bytes handed out understate the work. The ZIP forward pass counts it toward
+    ``ListingLimits.max_decoded_bytes``. It must not raise. It changes no decode, so
+    equality leaves it out."""
 
     @property
     def natives(self) -> Natives:

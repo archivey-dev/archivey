@@ -2605,23 +2605,44 @@ def test_the_pass_decodes_a_bit3_member_it_reads_past_only_as_far_as_a_link_need
     assert listing[0].size == size
 
 
+def _zeros_bzip2_members(size: int, count: int, *, bad_crc: bool) -> bytes:
+    """``count`` bit-3 bzip2 members of ``size`` zero bytes, then ``b.txt``. With
+    ``bad_crc`` each block's stored CRC is wrong: ``bz2`` decodes the whole block
+    before it finds that out."""
+    packed = bytearray(bz2.compress(bytes(size), 9))
+    if bad_crc:
+        # The block CRC follows the 4-byte stream header and the 6-byte block magic.
+        packed[10] ^= 0xFF
+    second = zlib.compressobj(9, zlib.DEFLATED, -15)
+    tail = second.compress(b"after") + second.flush()
+    names = [f"bomb{i}.bin" for i in range(count)]
+    return _bit3_deflate_zip(
+        [(name, bytes(packed), bytes(size)) for name in names]
+        + [("b.txt", tail, b"after")],
+        methods=dict.fromkeys(names, 12),
+    )
+
+
+@pytest.mark.parametrize("bad_crc", [False, True], ids=["good", "bad-crc"])
 @pytest.mark.parametrize("extract", [False, True], ids=["listing", "extract"])
 def test_a_bzip2_block_the_pass_decodes_counts_whole_toward_max_decoded_bytes(
-    tmp_path: Path, extract: bool
+    tmp_path: Path, extract: bool, bad_crc: bool
 ) -> None:
     """A bzip2 block's output is held until its CRC passes, so the few KiB the pass
     takes of a bit-3 member it reads past decode the whole first block: up to 46.6 MB
     from a few dozen bytes. The listing's decode cap counts what the decoder made, not
     the bytes the pass kept, so an archive of such members stops at the cap instead of
-    costing a block each, uncounted. A file read decodes nothing of a member nobody
-    reads, so it lists and extracts the archive."""
+    costing a block each, uncounted. A block that fails its CRC was decoded too, and
+    counts as well: the pass would otherwise skip each damaged member and walk on. A
+    file read decodes nothing of a member nobody reads, so it lists and extracts the
+    archive."""
     size = 16 << 20
-    data = _zeros_bit3_zip(size, 12)
+    data = _zeros_bzip2_members(size, 3, bad_crc=bad_crc)
     config = archivey.ArchiveyConfig(
         listing_limits=ListingLimits(max_decoded_bytes=1 << 20)
     )
     with archivey.open_archive(io.BytesIO(data), config=config) as reader:
-        assert [m.name for m in reader.members()] == ["bomb.bin", "b.txt"]
+        assert [m.name for m in reader.members()][-1] == "b.txt"
     with (
         archivey.open_archive(
             NonSeekableBytesIO(data), pipe=True, config=config

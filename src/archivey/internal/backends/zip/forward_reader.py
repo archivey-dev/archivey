@@ -119,6 +119,7 @@ from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.logs import backends as logger
+from archivey.internal.measurement import ByteCounter
 from archivey.internal.overrides import override
 from archivey.internal.password import unverified_data_error, wrong_password_error
 from archivey.internal.password_confirm import (
@@ -134,6 +135,7 @@ from archivey.internal.streams.archive_stream import (
     MemberStreamParts,
 )
 from archivey.internal.streams.codecs import open_codec_stream
+from archivey.internal.streams.counting import OutputCountingStream
 from archivey.internal.streams.crypto import note_crypto_use
 from archivey.internal.streams.decompressor_stream import DataAfterEndError
 from archivey.internal.streams.streamtools import (
@@ -499,10 +501,11 @@ class _PassData:
         self._from_kept = isinstance(data, _KeptData)
         self._crc = 0
         self._size = 0
-        #: What the decoder made and held before handing it out (bzip2 holds each
-        #: block until its CRC passes), and what ``_read_chunk`` has drawn from the
-        #: decode budget: the larger of that and the bytes handed out.
-        self._held = 0
+        #: Every byte the decoder has made, handed out yet or not (bzip2 makes a
+        #: whole block before it hands out its first byte), and what ``_read_chunk``
+        #: has drawn from the decode budget: the larger of that and the bytes handed
+        #: out.
+        self._made = 0
         self._drawn = 0
         self._capture: bytearray | None = bytearray()
         # Once the data is over the target cap: how much of its start the capture
@@ -642,9 +645,9 @@ class _PassData:
         aes = cast("_ZipLocator", self.member._raw).aes
         return self.entry.header.method if aes is None else aes.actual_method
 
-    def _note_held(self, count: int) -> None:
-        """Count output the decoder made and holds (``StreamConfig.on_held_output``)."""
-        self._held += count
+    def _note_made(self, count: int) -> None:
+        """Count output the decoder made (``StreamConfig.on_decoder_output``)."""
+        self._made += count
 
     def _open_decoded(self) -> BinaryIO:
         if self._decoded is not None:
@@ -700,7 +703,7 @@ class _PassData:
         *,
         keyed: bool,
         note_limit: bool = True,
-        trial: bool = False,
+        on_made: Callable[[int], None] | None = None,
     ) -> BinaryIO:
         """``source`` (the member's data, decrypted) through its codec. A sized,
         unencrypted deflate member of at most ``SMALL_MEMBER_MAX`` bytes is inflated
@@ -710,9 +713,10 @@ class _PassData:
         ``keyed``: ZipCrypto decrypted the codec's settings, so settings a wrong key
         could produce read as corruption, and a decoder limit they trip may be a
         wrong password's doing. ``note_limit``: say so on that limit's error; a
-        candidate's probe leaves it raw, for the attempt to note once. ``trial``: a
-        password candidate's probe, which counts its output itself; else what the
-        decoder holds before handing it out is counted (``_note_held``).
+        candidate's probe leaves it raw, for the attempt to note once. ``on_made``:
+        told every byte the decoder makes (``StreamConfig.on_decoder_output``); a
+        password candidate's trial passes its own tally, else ``_note_made`` counts
+        them for ``_read_chunk``'s draw.
         """
         member = self.member
         header = self.entry.header
@@ -756,7 +760,7 @@ class _PassData:
             expected_decompressed_size=size,
             refuse_input_after_end=True,
             seekable=False,
-            on_held_output=None if trial else self._note_held,
+            on_decoder_output=self._note_made if on_made is None else on_made,
         )
         try:
             params = reader._member_codec_params(
@@ -1057,13 +1061,24 @@ class _PassData:
                 return self._judge_deferred(decoded, body, view, spool, whole, ran_out)
             return self._judge_sized(decoded, aes, ran_out)
 
+        # The trial's decoder makes a whole bzip2 block for the few bytes the judge
+        # reads, and ``track`` draws only those: the rest is drawn after the trial,
+        # as ``_read_chunk`` draws it for the member's own decode.
+        made = ByteCounter()
+        handed = ByteCounter()
+
+        def track(decoded: BinaryIO) -> BinaryIO:
+            return OutputCountingStream(
+                self._reader._track_decompressed(decoded), handed
+            )
+
         try:
             verdict = _try_candidate(
                 body,
                 decode=lambda stage: self._decode(
-                    loc, stage, keyed=keyed, note_limit=False, trial=True
+                    loc, stage, keyed=keyed, note_limit=False, on_made=made.add
                 ),
-                track=self._reader._track_decompressed,
+                track=track,
                 judge=judge,
                 failures=failures,
                 keyed_settings=keyed,
@@ -1078,6 +1093,9 @@ class _PassData:
         finally:
             # The stage the trial's decoder borrowed.
             body.close()
+            budget = self._reader._stage_draws
+            if budget is not None and made.total > handed.total:
+                budget._draw_bytes(made.total - handed.total)
         if (
             verdict is PasswordConfirmVerdict.CONFIRMED
             and isinstance(body, WinZipAesForwardStream)
@@ -1283,32 +1301,37 @@ class _PassData:
         budget = self._reader._stage_draws if self._method() != 0 else None
         if budget is not None:
             n = budget._read_cap(n)
+        chunk = b""
         try:
-            chunk = decoded.read(n)
-        except DataAfterEndError:
-            if not self._deferred():
-                raise
-            # The codec ended and its input goes on: the descriptor is next.
-            chunk = b""
-        if declared is not None and self._size + len(chunk) > declared:
-            # The file read's verifier words it (``streams/verify.py``); the
-            # ``_fixtures()`` table in ``test_zip_pipe_encrypted.py`` compares them.
-            error = CorruptionError(
-                f"Decompressed content exceeds its declared size of {declared} bytes."
-            )
-            chunk = chunk[: declared - self._size]
-            # What was counted stops at the declared size: it must not pass
-            # (``_finish``).
-            self._overran = error
-            if not (trim and chunk):
-                raise error
-            self._pending_failure = error
-        if budget is not None:
-            # A bzip2 block is decoded whole for its first byte: what the decoder
-            # made counts, not only what it handed out.
-            made = max(self._drawn + len(chunk), self._held)
-            budget._draw_bytes(made - self._drawn)
-            self._drawn = made
+            try:
+                chunk = decoded.read(n)
+            except DataAfterEndError:
+                if not self._deferred():
+                    raise
+                # The codec ended and its input goes on: the descriptor is next.
+                chunk = b""
+            if declared is not None and self._size + len(chunk) > declared:
+                # The file read's verifier words it (``streams/verify.py``); the
+                # ``_fixtures()`` table in ``test_zip_pipe_encrypted.py`` compares them.
+                error = CorruptionError(
+                    "Decompressed content exceeds its declared size of "
+                    f"{declared} bytes."
+                )
+                chunk = chunk[: declared - self._size]
+                # What was counted stops at the declared size: it must not pass
+                # (``_finish``).
+                self._overran = error
+                if not (trim and chunk):
+                    raise error
+                self._pending_failure = error
+        finally:
+            if budget is not None:
+                # A bzip2 block is decoded whole for its first byte: everything the
+                # decoder made counts, not only what it handed out, and also when the
+                # read that made it raises (a block that failed its CRC was decoded).
+                made = max(self._drawn + len(chunk), self._made)
+                budget._draw_bytes(made - self._drawn)
+                self._drawn = made
         if chunk:
             self._crc = zlib.crc32(chunk, self._crc)
             self._size += len(chunk)
