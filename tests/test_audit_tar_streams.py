@@ -24,6 +24,7 @@ from archivey import (
     ArchiveyConfig,
     ContainerFormat,
     DiagnosticPolicy,
+    ForwardArchiveReader,
     StreamFormat,
     open_archive,
 )
@@ -38,6 +39,7 @@ from archivey.exceptions import (
 )
 from tests.conftest import requires, requires_zstd
 from tests.memory_util import traced_peak
+from tests.streams_util import NonSeekableBytesIO
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -274,19 +276,6 @@ def test_streaming_sparse_map_backward_seek_is_typed(case: str) -> None:
         _drain(ar)
 
 
-class _PipeRaw(io.RawIOBase):
-    """A non-seekable byte source, as a pipe is."""
-
-    def __init__(self, data: bytes) -> None:
-        self._data = io.BytesIO(data)
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buffer) -> int:  # type: ignore[no-untyped-def]
-        return self._data.readinto(buffer)
-
-
 def _bad_sparse_then_secret() -> bytes:
     return (
         _gnu_sparse("a", [(0, 1024)], 1024, b"A" * 512)
@@ -314,20 +303,20 @@ def test_pass_refuses_a_bad_sparse_member_on_first_read_only(mode: str) -> None:
     the member's own stamped error, and a pass that skips it never reads the map and
     still serves the next member."""
 
-    def opened():  # type: ignore[no-untyped-def]
+    def opened() -> ForwardArchiveReader:
         data = _bad_sparse_then_secret()
         if mode == "pipe":
-            return open_archive(io.BufferedReader(_PipeRaw(data)), pipe=True)
+            return open_archive(NonSeekableBytesIO(data), pipe=True)
         return open_archive(io.BytesIO(data), streaming=mode == "streaming")
 
-    with opened() as ar:
-        for member, stream in ar.stream_members():
-            if member.name == "a":
-                assert stream is not None
-                with pytest.raises(CorruptionError) as excinfo:
-                    stream.read()
-                assert excinfo.value.member_name == "a"
-                assert excinfo.value.source_format is ArchiveFormat.TAR
+    with opened() as ar, ar.stream_members() as members:
+        member, stream = next(members)
+        assert member.name == "a"
+        assert stream is not None
+        with pytest.raises(CorruptionError) as excinfo:
+            stream.read()
+        assert excinfo.value.member_name == "a"
+        assert excinfo.value.source_format is ArchiveFormat.TAR
     with opened() as ar:
         served = {
             member.name: stream.read()
