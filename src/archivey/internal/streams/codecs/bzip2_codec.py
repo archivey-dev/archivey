@@ -946,6 +946,7 @@ class Bzip2Codec(StreamCodec):
             config.natives.bz2_decompressor,
             memory_cap=config.decoder_limits.max_decoder_memory,
             restart=params.restart,
+            on_output=config.on_held_output,
         )
 
     @override

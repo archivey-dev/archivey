@@ -2605,6 +2605,36 @@ def test_the_pass_decodes_a_bit3_member_it_reads_past_only_as_far_as_a_link_need
     assert listing[0].size == size
 
 
+@pytest.mark.parametrize("extract", [False, True], ids=["listing", "extract"])
+def test_a_bzip2_block_the_pass_decodes_counts_whole_toward_max_decoded_bytes(
+    tmp_path: Path, extract: bool
+) -> None:
+    """A bzip2 block's output is held until its CRC passes, so the few KiB the pass
+    takes of a bit-3 member it reads past decode the whole first block: up to 46.6 MB
+    from a few dozen bytes. The listing's decode cap counts what the decoder made, not
+    the bytes the pass kept, so an archive of such members stops at the cap instead of
+    costing a block each, uncounted. A file read decodes nothing of a member nobody
+    reads, so it lists and extracts the archive."""
+    size = 16 << 20
+    data = _zeros_bit3_zip(size, 12)
+    config = archivey.ArchiveyConfig(
+        listing_limits=ListingLimits(max_decoded_bytes=1 << 20)
+    )
+    with archivey.open_archive(io.BytesIO(data), config=config) as reader:
+        assert [m.name for m in reader.members()] == ["bomb.bin", "b.txt"]
+    with (
+        archivey.open_archive(
+            NonSeekableBytesIO(data), pipe=True, config=config
+        ) as reader,
+        pytest.raises(ResourceLimitError, match="max_decoded_bytes"),
+    ):
+        if extract:
+            reader.extract_all(tmp_path, members=["b.txt"])
+        else:
+            for _ in reader.stream_members():
+                pass
+
+
 def test_a_descriptor_planted_in_a_bit3_member_nobody_read_fails_it() -> None:
     """The scan matches a descriptor on its size and the signature after it, as on
     ciphertext: one planted in a DEFLATE stored block ends the member early, and the

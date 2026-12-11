@@ -496,7 +496,9 @@ class ListingLimits:
     headers sit between the members' data, so listing it decodes all of it. A
     streaming ZIP decodes the start of each compressed member it passes over (up to
     about 4 KiB, in case the directory makes it a link), so it counts about 4 KiB a
-    member. A solid 7z decodes its folder up to the last symlink whose target it reads
+    member. A bzip2 member counts its whole first block, up to 46.6 MB: the decoder
+    decodes all of a block before it gives out the block's first byte. A solid 7z
+    decodes its folder up to the last symlink whose target it reads
     (``read_link_targets``). That work happens on ``open_archive`` and the first
     listing call, before the caller has read anything, so this caps it. Each reader's
     listing counts from zero, and so does a walk started over after a failure; a reader

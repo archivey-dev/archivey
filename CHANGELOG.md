@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Security
+
+- Reading a ZIP from a pipe, `ListingLimits.max_decoded_bytes` counts all that a bzip2
+  member's decoder decodes. Before, it counted only the few KiB kept of each member the
+  pass skipped, while each one decoded a whole bzip2 block of up to 46.6 MB.
+
 ### Performance
 
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one

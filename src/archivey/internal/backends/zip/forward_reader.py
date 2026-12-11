@@ -499,6 +499,11 @@ class _PassData:
         self._from_kept = isinstance(data, _KeptData)
         self._crc = 0
         self._size = 0
+        #: What the decoder made and held before handing it out (bzip2 holds each
+        #: block until its CRC passes), and what ``_read_chunk`` has drawn from the
+        #: decode budget: the larger of that and the bytes handed out.
+        self._held = 0
+        self._drawn = 0
         self._capture: bytearray | None = bytearray()
         # Once the data is over the target cap: how much of its start the capture
         # keeps, for a Windows reparse buffer (``_declared_reparse_buffer``).
@@ -637,6 +642,10 @@ class _PassData:
         aes = cast("_ZipLocator", self.member._raw).aes
         return self.entry.header.method if aes is None else aes.actual_method
 
+    def _note_held(self, count: int) -> None:
+        """Count output the decoder made and holds (``StreamConfig.on_held_output``)."""
+        self._held += count
+
     def _open_decoded(self) -> BinaryIO:
         if self._decoded is not None:
             return self._decoded
@@ -691,6 +700,7 @@ class _PassData:
         *,
         keyed: bool,
         note_limit: bool = True,
+        trial: bool = False,
     ) -> BinaryIO:
         """``source`` (the member's data, decrypted) through its codec. A sized,
         unencrypted deflate member of at most ``SMALL_MEMBER_MAX`` bytes is inflated
@@ -700,7 +710,9 @@ class _PassData:
         ``keyed``: ZipCrypto decrypted the codec's settings, so settings a wrong key
         could produce read as corruption, and a decoder limit they trip may be a
         wrong password's doing. ``note_limit``: say so on that limit's error; a
-        candidate's probe leaves it raw, for the attempt to note once.
+        candidate's probe leaves it raw, for the attempt to note once. ``trial``: a
+        password candidate's probe, which counts its output itself; else what the
+        decoder holds before handing it out is counted (``_note_held``).
         """
         member = self.member
         header = self.entry.header
@@ -744,6 +756,7 @@ class _PassData:
             expected_decompressed_size=size,
             refuse_input_after_end=True,
             seekable=False,
+            on_held_output=None if trial else self._note_held,
         )
         try:
             params = reader._member_codec_params(
@@ -1048,7 +1061,7 @@ class _PassData:
             verdict = _try_candidate(
                 body,
                 decode=lambda stage: self._decode(
-                    loc, stage, keyed=keyed, note_limit=False
+                    loc, stage, keyed=keyed, note_limit=False, trial=True
                 ),
                 track=self._reader._track_decompressed,
                 judge=judge,
@@ -1291,7 +1304,11 @@ class _PassData:
                 raise error
             self._pending_failure = error
         if budget is not None:
-            budget._draw_bytes(len(chunk))
+            # A bzip2 block is decoded whole for its first byte: what the decoder
+            # made counts, not only what it handed out.
+            made = max(self._drawn + len(chunk), self._held)
+            budget._draw_bytes(made - self._drawn)
+            self._drawn = made
         if chunk:
             self._crc = zlib.crc32(chunk, self._crc)
             self._size += len(chunk)

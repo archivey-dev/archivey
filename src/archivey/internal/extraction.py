@@ -1528,10 +1528,12 @@ class ExtractionCoordinator:
                     # placement. Its data is not staged, and it is not counted as
                     # handled.
                     entry.reported = False
-                    self._verify_unstaged(entry, stream)
+                    self._verify_unstaged(reader, entry, stream)
                     self._close(stream)
                     continue
-                self._stage_member(entry, stream, len(staging) - 1, members_done)
+                self._stage_member(
+                    reader, entry, stream, len(staging) - 1, members_done
+                )
                 members_done += 1
 
         if listing_damage and any(
@@ -1618,7 +1620,12 @@ class ExtractionCoordinator:
             self._unstage(entry, placed=placed)
 
     def _stage_member(
-        self, entry: _Staging, stream: BinaryIO | None, position: int, members_done: int
+        self,
+        reader: BaseArchiveReader,
+        entry: _Staging,
+        stream: BinaryIO | None,
+        position: int,
+        members_done: int,
     ) -> None:
         """Stage ``entry``'s member while the pass holds its data, and report it to
         ``on_progress``.
@@ -1654,7 +1661,7 @@ class ExtractionCoordinator:
 
         def cleanup() -> None:
             if not started:
-                self._verify_unstaged(entry, stream)
+                self._verify_unstaged(reader, entry, stream)
             self._close(stream)
 
         self._current = _MemberState()
@@ -1695,8 +1702,10 @@ class ExtractionCoordinator:
                 entry.staged_bytes = tracker.member_bytes
         self._report_progress(original, members_done + 1, entry.staged_bytes)
 
-    def _verify_unstaged(self, entry: _Staging, stream: BinaryIO | None) -> None:
-        """Read one chunk of a FILE the pass does not stage (its local header gives a
+    def _verify_unstaged(
+        self, reader: BaseArchiveReader, entry: _Staging, stream: BinaryIO | None
+    ) -> None:
+        """Read one byte of a FILE the pass does not stage (its local header gives a
         size of 0, its local name was refused, or the selection waits for the directory)
         when placement may place it as empty: a size of 0, or no size yet (a streamed
         member, whose size the directory gives after the walk). A read that returns
@@ -1707,7 +1716,11 @@ class ExtractionCoordinator:
         further, outside the limits: ``held_data`` records it, and placement fails the
         member if the directory makes it empty. A FILE with a known non-zero size is not
         read: its data is not kept, and placement fails it for that
-        (``_placement_data``)."""
+        (``_placement_data``).
+
+        The read is the reader's own work, as the walk's past a member nobody reads, so
+        it counts toward ``ListingLimits.max_decoded_bytes``: one byte, or a whole
+        bzip2 block, which its decoder holds until the block's CRC passes."""
         member = entry.member
         if (
             stream is None
@@ -1717,7 +1730,8 @@ class ExtractionCoordinator:
         ):
             return
         try:
-            entry.held_data = bool(stream.read(_CHUNK))
+            with reader._listing_work():
+                entry.held_data = bool(stream.read(1))
         except AlwaysStopResourceLimitError:
             raise
         except (ArchiveyError, OSError) as exc:
