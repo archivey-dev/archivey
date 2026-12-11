@@ -896,3 +896,47 @@ def test_no_inherited_fsspec_method_catches_every_exception() -> None:
             ):
                 catching_all.append(name)
     assert catching_all == []
+
+
+class _MissingLikeStop(FileNotFoundError):
+    """The caller's own exception: a ``FileNotFoundError``, which fsspec's mapper turns
+    into a missing key."""
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda m: m["a.bin"], id="getitem"),
+        pytest.param(lambda m: m.get("a.bin"), id="get"),
+        pytest.param(lambda m: m.pop("a.bin", None), id="pop"),
+        pytest.param(lambda m: m.getitems(["a.bin"]), id="getitems"),
+        pytest.param(lambda m: "a.bin" in m, id="contains"),
+        pytest.param(lambda m: list(m), id="iter"),
+        pytest.param(len, id="len"),
+        pytest.param(lambda m: list(m.values()), id="values"),
+        pytest.param(lambda m: list(m.items()), id="items"),
+    ],
+)
+@pytest.mark.parametrize("error", [_CallerStop, _MissingLikeStop])
+def test_a_diagnostic_stop_reaches_each_fsspec_mapper_call_as_itself(
+    call: Callable[[Any], Any], error: type[Exception]
+) -> None:
+    """``get_mapper()`` answers a stop as the caller's exception: fsspec's mapper turns
+    a ``FileNotFoundError`` from the file system into a missing key (``KeyError``, or
+    the default of ``get`` and ``pop``)."""
+    pytest.importorskip("fsspec")
+    from archivey.fsspec import ArchiveyFileSystem
+
+    stop = error("caller stop")
+
+    def on_diagnostic(diagnostic: Any) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+            raise stop
+
+    fs = ArchiveyFileSystem(
+        fo=io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
+    )
+    mapper = fs.get_mapper()
+    with pytest.raises(error) as caught:
+        call(mapper)
+    assert caught.value is stop

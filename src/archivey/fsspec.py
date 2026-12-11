@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal, Self, cast
 import fsspec
 from fsspec.archive import AbstractArchiveFileSystem
 from fsspec.core import OpenFile
+from fsspec.mapping import FSMap
 
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
 from archivey.core import open_archive
@@ -792,6 +793,27 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         except Exception:  # noqa: BLE001 - fsspec's answer for any failure
             return False
 
+    @override
+    def get_mapper(
+        self,
+        root: str = "",
+        check: bool = False,
+        create: bool = False,
+        missing_exceptions: tuple[type[Exception], ...] | None = None,
+    ) -> FSMap:
+        """fsspec's ``get_mapper``, whose mapper turns a ``FileNotFoundError`` from
+        ``cat`` into a missing key: a caller's stop of that type would become a
+        ``KeyError``, or the default of ``get`` and ``pop``. This mapper raises it
+        as itself. ``fsspec.get_mapper("archivey://...")`` builds fsspec's own mapper
+        and does not."""
+        return _ArchiveyMap(
+            root,
+            self,
+            check=check,
+            create=create,
+            missing_exceptions=missing_exceptions,
+        )
+
     def _find(self, path: str) -> _Node:
         """The node ``info(path)`` describes, or ``FileNotFoundError``."""
         tree = self._get_tree()
@@ -1150,3 +1172,20 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
 # answer the caller themselves (``isfile``, ``find``, ``cat``): each raises a caller's
 # callback stop as itself (``caller_stop``), never as False or an omitted path.
 public_methods(ArchiveyFileSystem, private_too=True, inherited=True)
+
+
+class _ArchiveyMap(FSMap):
+    """fsspec's mapper over an :class:`ArchiveyFileSystem`. fsspec's own code calls
+    ``cat`` outside every archivey boundary, and its ``except`` arms would take a
+    caller's stop for a missing key; each method here is a boundary, so the stop
+    passes them as the carrier."""
+
+    @override
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (
+            _ArchiveyMap,
+            (self.root, self.fs, False, False, self.missing_exceptions),
+        )
+
+
+public_methods(_ArchiveyMap, inherited=True)
