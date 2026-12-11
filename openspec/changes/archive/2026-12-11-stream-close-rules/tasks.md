@@ -126,7 +126,8 @@
   hand-off of design.md §3.2), "Collector closes" (queued as before, decided in
   `__del__`), the misuse cases of design.md §4, and both "Callbacks
   and lock scope" sentences quoted in design.md §3.5b
-- [ ] 3.6 Measure (design.md §6) and put the numbers in the PR body
+- [x] 3.6 Measure (design.md §6) and put the numbers in the PR body (PR 2011 body:
+  TAR 957M before, 960M after, neutral; the gain is PR 2)
 
 ## 4. PR 2: the streaming path
 
@@ -137,11 +138,18 @@
   after the walk moves (design.md §3.2, §3.5a)
 - [x] 4.1a A read after the pass moved on raises `ArchiveyUsageError` in TAR and ZIP
   (was `ValueError`), as in the plugin adapter (task 2.6); CHANGELOG Breaking line
-- [ ] 4.2 `_stop_if_closed` folded into the call exit; scope push inlined into `read()`
-  (measured under 0.3% of a pass: left out under the readability rule)
-- [ ] 4.3 Measure; the gate of design.md §6 passes on TAR and ZIP
+- [x] 4.2 ~~`_stop_if_closed` folded into the call exit~~ (measured under 0.3% of a
+  pass: left out under the readability rule); scope push inlined into `read()` by
+  PR 2020, with the lifecycle check
+- [x] 4.3 Measure; the gate of design.md §6 passes on TAR and ZIP. Instructions per
+  pass at the v0.6.0 tag, 2,000 members of 1 KiB: TAR 833M (0.5.1 936M, −11%), stored
+  ZIP 992M (1,058M, −6%), deflate ZIP 1,042M (1,107M, −6%). The ZIP gap the maintainer
+  accepted on 2026-12-10 (+6%) was closed by PRs 2018 to 2020. The release
+  benchmark-compare run against v0.5.1 on the final release head flagged nothing
+  slower beyond noise
 
 ## 5. Close
 
-- [ ] 5.1 Tell the release thread to rerun the benchmark and gates
-- [ ] 5.2 Archive this change
+- [x] 5.1 Tell the release thread to rerun the benchmark and gates (2026-12-10; 0.6.0
+  shipped with this change)
+- [x] 5.2 Archive this change
