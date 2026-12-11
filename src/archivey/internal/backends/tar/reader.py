@@ -127,6 +127,7 @@ from archivey.internal.logs import (
     backends as backends_logger,
     integrity as integrity_logger,
 )
+from archivey.internal.name_encoding import NameEncodingGuess
 from archivey.internal.naming import (
     COMPRESSED_TAR_SHORT_SUFFIXES,
     emit_member_name_normalized,
@@ -950,6 +951,9 @@ class TarReader(BaseArchiveReader):
             open_site=open_site,
         )
         self._encoding = encoding
+        # The guess for member names that are not UTF-8, when the caller gave no
+        # fallback encoding.
+        self._name_guess = NameEncodingGuess() if encoding is None else None
         # The codec for header and GNU name fields that are not valid UTF-8, and for
         # PAX values that are not.
         self._codec = encoding if encoding is not None else "utf-8"
@@ -3138,10 +3142,16 @@ class TarReader(BaseArchiveReader):
         except UnicodeError:
             return raw.decode("utf-8", "surrogateescape")
 
-    def _decode_name(self, raw: bytes) -> tuple[str, str | None]:
+    def _decode_name(
+        self, raw: bytes, *, role: Literal["member", "link", "other"] = "other"
+    ) -> tuple[str, str | None]:
         """A name, link name, user or group name as text, and the codec the fallback
-        decoded it with (``None`` when it is UTF-8): the caller's fallback encoding, or
-        ``"surrogateescape"``.
+        decoded it with (``None`` when it is UTF-8): the caller's fallback encoding, a
+        guessed codec, or ``"surrogateescape"``.
+
+        Only a member's name (``role="member"``) takes part in the guess from the
+        archive's names. A link's target uses the codec the guess has fixed, if any, so
+        it reads like the member it names. A user or group name is never guessed.
 
         A PAX value is UTF-8 unless its block says ``hdrcharset=BINARY``; one that is
         not valid UTF-8 falls back to the archive codec. A ustar or GNU field, or a
@@ -3153,15 +3163,24 @@ class TarReader(BaseArchiveReader):
         """
         # UTF-8 is tried before the codec, ASCII included: ``fallback_encoding="cp037"``
         # would otherwise turn the ASCII name ``abc`` into ``/ÂÄ``.
+        guess = self._name_guess
         try:
-            return raw.decode("utf-8"), None
+            text = raw.decode("utf-8")
         except UnicodeDecodeError:
             pass
+        else:
+            if guess is not None and role == "member" and len(text) != len(raw):
+                guess.note_utf8(raw, text)
+            return text, None
         if self._encoding is not None:
             try:
                 return raw.decode(self._encoding, "surrogateescape"), self._encoding
             except UnicodeError:
                 pass
+        elif guess is not None and role != "other":
+            guessed = guess.decode(raw) if role == "member" else guess.decode_fixed(raw)
+            if guessed is not None:
+                return guessed
         return raw.decode("utf-8", "surrogateescape"), "surrogateescape"
 
     def _to_member(self, entry: TarEntry, index: int) -> ArchiveMember:
@@ -3174,7 +3193,7 @@ class TarReader(BaseArchiveReader):
         (:meth:`_report_member_findings`).
         """
         member_type = _member_type(entry)
-        presented, fallback = self._decode_name(entry.name)
+        presented, fallback = self._decode_name(entry.name, role="member")
         if entry.name_source is NameSource.PAX or member_type == MemberType.DIRECTORY:
             # A PAX path is read with its trailing slashes removed, as tarfile reads
             # it; a directory's slash is its type.
@@ -3186,7 +3205,7 @@ class TarReader(BaseArchiveReader):
 
         link_target: str | None = None
         if entry.linkname is not None:
-            link_target, _ = self._decode_name(entry.linkname)
+            link_target, _ = self._decode_name(entry.linkname, role="link")
 
         timestamp_issues: list[TimestampIssue] = []
         modified = _modified_time(entry, presented, timestamp_issues)

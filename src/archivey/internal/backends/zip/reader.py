@@ -242,6 +242,7 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_provenance import confirm_format, format_confirmed
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.logs import backends as logger, integrity as integrity_logger
+from archivey.internal.name_encoding import NameEncodingGuess
 from archivey.internal.naming import (
     emit_member_name_normalized,
     normalize_member_name,
@@ -825,6 +826,9 @@ class ZipReader(BaseArchiveReader):
         self._source = source
         self._passwords = passwords or _PasswordCandidates()
         self._encoding = encoding
+        # The guess for unflagged names that are not UTF-8. With a fallback encoding
+        # from the caller there is nothing to guess.
+        self._name_guess = NameEncodingGuess() if encoding is None else None
         self._stream_config = stream_config_from_archivey(
             self._config,
             streaming=streaming,
@@ -1877,7 +1881,8 @@ class ZipReader(BaseArchiveReader):
         self, raw_name: bytes, cp437_decoded: str
     ) -> tuple[str, str | None]:
         """Decode an unflagged ZIP name: prefer valid UTF-8, else the caller's fallback
-        encoding, else cp437, ZIP's own fallback.
+        encoding, else the guess from the archive's names, else cp437, ZIP's own
+        fallback.
 
         Returns ``(name, fallback_encoding)``: the codec the fallback used when the bytes
         are not valid UTF-8 (for the diagnostic), else ``None``. UTF-8 is
@@ -1886,20 +1891,27 @@ class ZipReader(BaseArchiveReader):
         risk, and no fallback setting changes those names.
         """
         try:
-            return raw_name.decode("utf-8"), None
+            text = raw_name.decode("utf-8")
         except UnicodeDecodeError:
-            return self._decode_unflagged_legacy(raw_name, lambda: cp437_decoded)
+            return self._decode_unflagged_legacy(
+                raw_name, lambda: cp437_decoded, is_name=True
+            )
+        if self._name_guess is not None:
+            self._name_guess.note_utf8(raw_name, text)
+        return text, None
 
     def _decode_unflagged_legacy(
-        self, raw: bytes, cp437_decoded: Callable[[], str]
+        self, raw: bytes, cp437_decoded: Callable[[], str], *, is_name: bool = False
     ) -> tuple[str, str]:
         """Decode unflagged bytes that are not valid UTF-8: the caller's fallback
-        encoding, else cp437.
+        encoding, else for a member's name (``is_name``) the guess from the archive's
+        names, else cp437.
 
         ``cp437_decoded`` is called only when the cp437 reading is the answer. Returns
-        ``(text, codec)``: ``codec`` is the caller's fallback encoding or ``"cp437"``,
-        whichever decoded ``text``. A byte the chosen codec does not define survives as
-        a lone surrogate.
+        ``(text, codec)``: ``codec`` is the caller's fallback encoding, the guessed
+        codec or ``"cp437"``, whichever decoded ``text``. A byte the chosen codec does
+        not define survives as a lone surrogate. A comment takes no part in the guess:
+        when it is read depends on the caller, and the guess must not.
         """
         if self._encoding is not None:
             try:
@@ -1911,6 +1923,10 @@ class ZipReader(BaseArchiveReader):
                 # A codec that refuses the surrogateescape handler outright
                 # (``idna``): fall through to ZIP's own cp437 fallback.
                 pass
+        elif is_name and self._name_guess is not None:
+            guessed = self._name_guess.decode(raw)
+            if guessed is not None:
+                return guessed
         return cp437_decoded(), "cp437"
 
     def _decode_unflagged_comment(self, raw: bytes) -> str:
@@ -1965,7 +1981,7 @@ class ZipReader(BaseArchiveReader):
                 # and reported (format-zip spec). The Unicode Path field stays unread,
                 # as for any flagged name.
                 text, codec = self._decode_unflagged_legacy(
-                    raw_name, lambda: raw_name.decode("cp437")
+                    raw_name, lambda: raw_name.decode("cp437"), is_name=True
                 )
                 return _DecodedName(
                     text=text,
