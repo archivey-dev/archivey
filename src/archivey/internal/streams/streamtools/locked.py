@@ -22,8 +22,7 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     read_blocking,
-    readinto_via_read,
-    try_readinto,
+    readinto_or_read,
 )
 
 if TYPE_CHECKING:
@@ -231,10 +230,7 @@ class LockedStream(DelegatingStream):
         # LockedStream.read re-acquires this (non-reentrant) lock.
         self._checkClosed()
         with self._lock:
-            n = try_readinto(self._inner, b)
-            if n is not None:
-                return n
-            return readinto_via_read(self._inner, b)
+            return readinto_or_read(self._inner, b)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:

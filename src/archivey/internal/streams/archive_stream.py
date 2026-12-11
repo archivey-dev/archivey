@@ -1227,15 +1227,18 @@ class ArchiveStreamImpl(ArchiveStream):
             else:
                 data = data_inner.read(n)
                 deferred = None
-        except CallerStop as stop:
-            self._caller_stop = KeptError.of(stop)
+        except BaseException as e:
+            if isinstance(e, CallerStop):
+                self._caller_stop = KeptError.of(e)
+            # However the opening read ends (an error, a caller's stop, Ctrl-C), the
+            # open's proof is the member's when control returns: one place, so no
+            # arm can skip it.
             if self._open_sync_due:
                 self._sync_after_failed_read()
+            # Errors are translated; a caller's stop and Ctrl-C go on as they are.
+            if isinstance(e, Exception):
+                self._fail_unless_closed(e)
             raise
-        except Exception as e:  # noqa: BLE001 - re-raised via the translator
-            if self._open_sync_due:
-                self._sync_after_failed_read()
-            self._fail_unless_closed(e)
         if (
             verdict is None
             and (
