@@ -19,7 +19,7 @@ import tempfile
 import threading
 import warnings
 import weakref
-from collections.abc import Iterator
+from collections.abc import ItemsView, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, Self, cast
@@ -1187,5 +1187,17 @@ class _ArchiveyMap(FSMap):
             (self.root, self.fs, False, False, self.missing_exceptions),
         )
 
+    @override
+    def items(self) -> ItemsView[str, bytes]:
+        """A view whose ``in`` is a boundary too: it runs after ``items()`` returned,
+        and the base view takes a ``KeyError`` from the lookup for a missing key."""
+        return _ArchiveyItems(self)
 
+
+class _ArchiveyItems(ItemsView[str, bytes]):
+    """``_ArchiveyMap.items()``: each method, ``in`` and iteration included, is a
+    boundary, so a ``KeyError`` stop passes the view's own ``except KeyError``."""
+
+
+public_methods(_ArchiveyItems, inherited=True)
 public_methods(_ArchiveyMap, inherited=True)

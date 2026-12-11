@@ -940,3 +940,32 @@ def test_a_diagnostic_stop_reaches_each_fsspec_mapper_call_as_itself(
     with pytest.raises(error) as caught:
         call(mapper)
     assert caught.value is stop
+
+
+class _KeyErrorStop(KeyError):
+    """The caller's own exception: a ``KeyError``, which a mapping's views take for a
+    missing key."""
+
+
+def test_a_key_error_stop_reaches_items_view_membership_as_itself() -> None:
+    """``(key, value) in mapper.items()`` raises a ``KeyError`` stop as itself: the
+    view's ``__contains__`` runs after ``items()`` returned, and takes a ``KeyError``
+    from the lookup for a missing key. A key an archive lacks still answers False."""
+    pytest.importorskip("fsspec")
+    from archivey.fsspec import ArchiveyFileSystem
+
+    stop = _KeyErrorStop("caller stop")
+
+    def on_diagnostic(diagnostic: Any) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
+            raise stop
+
+    fs = ArchiveyFileSystem(
+        fo=io.BytesIO(_tar(duplicate=True)), on_diagnostic=on_diagnostic
+    )
+    mapper = fs.get_mapper()
+    with pytest.raises(_KeyErrorStop) as caught:
+        ("a.bin", b"x") in mapper.items()  # noqa: B015 - the membership test raises
+    assert caught.value is stop
+    plain = ArchiveyFileSystem(fo=io.BytesIO(_tar())).get_mapper()
+    assert ("missing.bin", b"x") not in plain.items()
