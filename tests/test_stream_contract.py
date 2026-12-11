@@ -39,7 +39,7 @@ from archivey.internal.backends.rar.forward import ForwardSource
 from archivey.internal.backends.rar.forward_reader import _ForwardMemberStream
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 from archivey.internal.backends.sevenzip.reader import _FolderEndCheck, _ReadAheadStream
-from archivey.internal.backends.tar_reader import _DecodeThroughSkips
+from archivey.internal.backends.tar.reader import _DecodeThroughSkips
 from archivey.internal.backends.zip.forward_reader import _Replay, _SpoolView
 from archivey.internal.backends.zip.local_walk import _HeldBytes
 from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream

@@ -237,7 +237,7 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
 
 - **Compressed TAR, CPIO and ar** (`.tar.gz`, `.cpio.xz`, `.a.bz2`, …). When the walk
   reaches the codec's end and its checksum matched over a decode from the start with no
-  gap, every file member reaches `CHECKSUM` (`tar_reader.py`,
+  gap, every file member reaches `CHECKSUM` (`tar/reader.py`,
   `format_adapter.py` `_raise_members_the_codec_checked`). A sparse TAR member is left
   to its own reads, because its holes are not stored bytes. A file is marked only while
   the codec can still check its content, so an `.xz` whose first stream has no check
@@ -527,7 +527,7 @@ Only the rulings that shape behavior. Naming and wording are not listed.
   `internal/streams/archive_stream.py` (`_level_now`, `_ceiling_now`, `_frame_verdict`),
   `reader.py` (`ArchiveStream.verify`), `internal/base_reader.py` (`verify_all`),
   `internal/backends/sevenzip/reader.py` (folder CRC and key proof),
-  `internal/backends/tar_reader.py` and `internal/format_adapter.py` (compressed
+  `internal/backends/tar/reader.py` and `internal/format_adapter.py` (compressed
   container checksums), `internal/backends/zip/forward_reader.py` (streaming pass),
   `internal/password_confirm.py` (the password watch).
 - Archived OpenSpec changes: `openspec/changes/archive/2026-11-03-verification-level/`

@@ -41,9 +41,9 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     TruncatedError,
 )
-from archivey.internal.backends import tar_reader as tar_reader_module
-from archivey.internal.backends.tar_parser import DATA_READ_STEP, TarWalker
-from archivey.internal.backends.tar_reader import _WALK_BUFFER
+from archivey.internal.backends.tar import reader as tar_reader_module
+from archivey.internal.backends.tar.parser import DATA_READ_STEP, TarWalker
+from archivey.internal.backends.tar.reader import _WALK_BUFFER
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.streams.streamtools import DEFAULT_UNKNOWN_LENGTH_READ_STEP
 from archivey.types import CompressionAlgorithm, CompressionMethod
@@ -3851,7 +3851,7 @@ def test_a_member_keeps_no_parsed_pax_records() -> None:
     """The member's PAX records live on as ``extra["tar.pax_headers"]``; the parsed
     entry that carried them is dropped once the member is built, and the member keeps
     only its data span."""
-    from archivey.internal.backends.tar_parser import TarSpan
+    from archivey.internal.backends.tar.parser import TarSpan
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
@@ -4350,7 +4350,7 @@ def test_a_pass_keeps_no_parsed_entries(streaming: bool) -> None:
     """
     import gc
 
-    from archivey.internal.backends.tar_parser import HeaderBlock, TarEntry, TarSpan
+    from archivey.internal.backends.tar.parser import HeaderBlock, TarEntry, TarSpan
 
     count = 2_000
     buf = io.BytesIO()

@@ -23,7 +23,7 @@ from typing import BinaryIO
 
 import pytest
 
-from archivey.internal.backends.tar_parser import (
+from archivey.internal.backends.tar.parser import (
     TarEndKind,
     TarEntry,
     TarWalker,

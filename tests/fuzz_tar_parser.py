@@ -25,7 +25,7 @@ from random import Random
 import pytest
 
 from archivey import ArchiveyError
-from archivey.internal.backends.tar_parser import (
+from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
     HeaderBlock,
     TarEntry,

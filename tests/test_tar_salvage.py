@@ -46,8 +46,8 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
-from archivey.internal.backends import tar_parser
-from archivey.internal.backends.tar_parser import (
+from archivey.internal.backends.tar import parser as tar_parser
+from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
     TarEnd,
     TarEndKind,
@@ -2220,7 +2220,7 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
     the listing just before that member, as a start of the listing without a limit,
     then raises (review K9, K11 on #1889). No archive built for the review reaches
     this refusal before pass 1 or the gap search refuses, so the test injects it."""
-    from archivey.internal.backends.tar_reader import TarReader
+    from archivey.internal.backends.tar.reader import TarReader
 
     data = _two_gaps({"uname": "zz"})
     if codec == "gzip":
@@ -2300,8 +2300,8 @@ def test_a_dropped_found_offset_ends_the_listing_before_the_member_it_confirmed(
     start of the listing without a limit (review K12 on #1889). No archive built
     for the review drops such an offset before a member's check, so the test
     injects the drop just before the second pass checks that member."""
-    from archivey.internal.backends.tar_parser import TarWalker
-    from archivey.internal.backends.tar_reader import TarReader
+    from archivey.internal.backends.tar.parser import TarWalker
+    from archivey.internal.backends.tar.reader import TarReader
 
     data = _gap_member_past_the_gap()
     if codec == "gzip":
@@ -2376,8 +2376,8 @@ def test_the_second_pass_reads_no_extended_header_past_the_metadata_cap(
     members held after it included; they give way only by being dropped first
     (review C12 on #1889: the held members were left out of the budget, so a
     4,014-byte header was read with 3,974 bytes left)."""
-    from archivey.internal.backends.tar_parser import _Charger
-    from archivey.internal.backends.tar_reader import TarReader
+    from archivey.internal.backends.tar.parser import _Charger
+    from archivey.internal.backends.tar.reader import TarReader
 
     data = _two_gaps({"comment": "x" * 4000})
     if codec == "gzip":
@@ -2439,7 +2439,7 @@ def test_a_rewalk_whose_reached_chain_drops_the_held_tail_lists_a_prefix(
     the limit's error (review C16 on #1889: the re-walk kept its old count of held
     entries and indexed past the list, an ``IndexError``). The drop is made here as
     ``_make_room`` makes it, since no archive built for the review reaches it."""
-    from archivey.internal.backends.tar_reader import TarReader
+    from archivey.internal.backends.tar.reader import TarReader
 
     data = _generated_tar(35, kind="mixed")
     if codec == "gzip":
@@ -2490,7 +2490,7 @@ def test_a_refusal_at_a_reached_chain_past_the_held_entries_keeps_the_confirmed(
     A1 on #1889: the cutoff fell back to the gap's start and dropped every member
     the re-walk had confirmed). The refusal is made here at that read, since no
     archive built for the review reaches it."""
-    from archivey.internal.backends.tar_reader import TarReader
+    from archivey.internal.backends.tar.reader import TarReader
     from archivey.internal.callback_scope import own_refusal
 
     # The global header in the gap changes every member after it, so the re-walk
@@ -3332,7 +3332,7 @@ def test_a_found_global_header_whose_chain_makes_no_member_changes_nothing() -> 
 def test_held_text_weighs_what_its_member_keeps(raw: bytes) -> None:
     """A held entry's text is charged what the decoded text weighs in the listing
     limits, not four bytes per byte; bytes that are not UTF-8 keep the upper bound."""
-    from archivey.internal.backends.tar_reader import _text_weight
+    from archivey.internal.backends.tar.reader import _text_weight
     from archivey.internal.listing_limits import str_retained_bytes
 
     weight = _text_weight(raw)
@@ -4295,7 +4295,7 @@ def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_o
     looking at every held member before them: over many gaps the walk looks at
     each held member a bounded number of times, not once per gap (review C6 on
     #1889)."""
-    from archivey.internal.backends import tar_reader
+    from archivey.internal.backends.tar import reader as tar_reader
 
     rng = random.Random(11)
     gaps, per_gap = 24, 40
@@ -4394,7 +4394,7 @@ def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -
     with a base-256 checksum, which only the ustar scan finds), text and random
     blocks. Fails with the ustar scan disabled (``_ustar_at`` returning ``None``;
     review K2 on #1893)."""
-    from archivey.internal.backends.tar_parser import (
+    from archivey.internal.backends.tar.parser import (
         passes_header_search,
         tar_header_search,
     )

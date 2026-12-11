@@ -21,9 +21,9 @@ import pytest
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
 from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError, TruncatedError
-from archivey.internal.backends import tar_parser
 from archivey.internal.backends.rar.forward import KEEP_BYTES
-from archivey.internal.backends.tar_parser import BLOCKSIZE
+from archivey.internal.backends.tar import parser as tar_parser
+from archivey.internal.backends.tar.parser import BLOCKSIZE
 from tests.streams_util import open_mode
 
 _SIZES = (100, 2000, 3000, 50, 0)

@@ -136,7 +136,7 @@ time.
 - **ZIP** (`zip.extras._zip_created`): a creation time from host FAT, OS/2, NTFS or
   VFAT is `created`. From any other host, unknown included, it goes to
   `ctime`. The UT third time wins over NTFS when both are present.
-- **TAR** (`tar_reader`): PAX `ctime` is `ctime`; libarchive's
+- **TAR** (`tar/reader.py`): PAX `ctime` is `ctime`; libarchive's
   `LIBARCHIVE.creationtime` is `created`.
 - **7z** (`sevenzip.reader._unix_mode`): a Unix file type (`S_IFMT` bits) in
   the attributes' high word marks a Unix writer, so `CTime` goes to

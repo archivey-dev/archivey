@@ -53,7 +53,7 @@ __all__ = ["SEGMENT_SPAN", "SegmentedStream", "max_segments"]
 
 # The offsets each segment has: 256 TiB of decoded bytes. Far more than one segment
 # decodes to, and few enough that 2**15 segments fit below 2**63, the first offset
-# archivey refuses (``tar_parser.MAX_OFFSET`` is one less). No more are mounted
+# archivey refuses (``tar.parser.MAX_OFFSET`` is one less). No more are mounted
 # (:func:`max_segments`).
 SEGMENT_SPAN = 1 << 48
 _OFFSET_CEILING = 1 << 63

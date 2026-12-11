@@ -691,7 +691,7 @@ def test_start_offset_is_believed_rather_than_rescanned(tmp_path: Path) -> None:
 
 
 def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
-    from archivey.internal.backends.tar_reader import TarReadBackend
+    from archivey.internal.backends.tar.reader import TarReadBackend
     from archivey.internal.source import ArchiveSource
 
     path = tmp_path / "x.tar"
@@ -712,7 +712,7 @@ def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
 def test_a_format_without_stubs_refuses_an_end_offset(tmp_path: Path) -> None:
     # Only a signed self-extractor has a payload end, and only RAR, 7z and ZIP are
     # found behind one; an end handed to any other backend is refused, not ignored.
-    from archivey.internal.backends.tar_reader import TarReadBackend
+    from archivey.internal.backends.tar.reader import TarReadBackend
     from archivey.internal.source import ArchiveSource
 
     path = tmp_path / "x.tar"

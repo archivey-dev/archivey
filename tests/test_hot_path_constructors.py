@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import fields
 
-from archivey.internal.backends.tar_parser import HeaderBlock
+from archivey.internal.backends.tar.parser import HeaderBlock
 from archivey.internal.backends.zip.reader import _ZipLocator
 
 

@@ -118,7 +118,7 @@ data:
 | Format | Files | Tier |
 | --- | --- | --- |
 | ZIP | `zip/parser.py` (structure), `zip/reader.py` (seekable), `zip/local_walk.py` + `zip/forward_reader.py` (front to back, for pipes), `zip/zipcrypto.py`, `zip/aes.py`, `zip/detect.py` | internal |
-| TAR | `tar_parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar_reader.py` | internal |
+| TAR | `tar/parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar/reader.py` | internal |
 | 7z | `sevenzip/parser.py`, `sevenzip/pipeline.py` (the coder graph), `sevenzip/reader.py`, `sevenzip/methods.py`, `sevenzip/aes.py`, `sevenzip/detect.py` | internal |
 | RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/diagnostics.py` (the reader's diagnostic emitters), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
 | Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec | internal |
