@@ -28,6 +28,7 @@ from archivey.internal.streams.streamtools import (
     is_stream,
     read_exact,
     read_within_reach,
+    readinto_or_read,
     readinto_via_read,
     resolve_seek,
     source_name,
@@ -85,6 +86,52 @@ def test_readinto_via_read_raises_on_overlong_read() -> None:
     buf = bytearray(4)
     with pytest.raises(ValueError, match=r"read\(4\) returned 6 bytes"):
         readinto_via_read(_OverRead(), buf)
+
+
+# --- readinto_or_read ------------------------------------------------------------------
+
+
+class _RefusingRaw(io.RawIOBase):
+    """Advertises ``readinto`` through ``io.RawIOBase``, whose default refuses it."""
+
+    def __init__(self, data: bytes) -> None:
+        self._inner = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1, /) -> bytes:
+        return self._inner.read(size)
+
+    def readinto(self, b, /) -> int:  # type: ignore[no-untyped-def]  # test double
+        raise io.UnsupportedOperation("readinto")
+
+
+@pytest.mark.parametrize(
+    "make",
+    [ReadIntoStream, OnlyReadStream, _RefusingRaw],
+    ids=["native-readinto", "read-only", "refused-readinto"],
+)
+def test_readinto_or_read_fills_from_the_same_stream(
+    make: Callable[[bytes], object],
+) -> None:
+    # A usable readinto is used; a missing or refused one falls back to read on the
+    # same object. Either way the bytes come out in order and none are skipped.
+    stream = make(DATA)
+    buf = bytearray(4)
+    assert readinto_or_read(stream, buf) == 4  # type: ignore[arg-type]  # duck-typed
+    assert bytes(buf) == DATA[:4]
+    assert readinto_or_read(stream, buf) == 4  # type: ignore[arg-type]  # duck-typed
+    assert bytes(buf) == DATA[4:8]
+
+
+def test_readinto_or_read_refuses_a_non_blocking_none() -> None:
+    class _NotReady:
+        def read(self, n: int = -1) -> bytes | None:
+            return None
+
+    with pytest.raises(BlockingIOError):
+        readinto_or_read(_NotReady(), bytearray(4))  # type: ignore[arg-type]  # duck-typed
 
 
 # --- read_exact ------------------------------------------------------------------------

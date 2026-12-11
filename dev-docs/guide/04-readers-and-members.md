@@ -51,7 +51,8 @@ that reads data as it goes (`_pass_reads_through_walk`) or the listed members. E
 member with data gets the stream `_pass_member_stream()` makes, lazy by default; TAR
 streaming overrides that hook to open the data at once, which costs less there. A format
 whose members share one decoder or process (7z, RAR) overrides `_iter_with_data()`
-itself, because its pass owns that decoder.
+itself, because its pass owns that decoder. RAR's nonsolid pass sets up its batches,
+then runs the default pass with the hook serving the batched members.
 
 The formats written against `archivey.formats` do not write these methods at all: one
 adapter class implements them for every such format ([page 5](05-formats-and-plugins.md)).

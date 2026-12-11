@@ -1534,6 +1534,111 @@ def test_short_name_of_a_hard_linked_file_does_not_reach_its_other_link(
     assert three.path.read_bytes() == b"2"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the alias is simulated with a hard link")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+def test_short_name_of_a_hard_linked_file_revises_the_result_of_the_entry_it_names(
+    tmp_path: Path, policy: ExtractionPolicy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows expands ``LONGFI~1.TXT`` to ``longfilename.txt``, so the short name
+    reaches that entry and not ``other.txt``, a hard link of the same file. Under
+    ``REPLACE`` the write revises the first member's result, as it does when the file
+    has one entry. ``TRUSTED`` defers to the local OS, as for a file with one entry:
+    no collision, no revision."""
+    dest = tmp_path / "out"
+    first = dest / "longfilename.txt"
+    monkeypatch.setattr(
+        placements_module,
+        "_long_name",
+        lambda path: "longfilename.txt" if path.name == "LONGFI~1.TXT" else None,
+    )
+    report = open_and_extract(
+        io.BytesIO(
+            _tar(
+                [
+                    ("file", "longfilename.txt", b"1"),
+                    ("hard", "other.txt", "longfilename.txt"),
+                    ("file", "LONGFI~1.TXT", b"2"),
+                ]
+            )
+        ),
+        dest,
+        filter=_alias_after_first(
+            dest, "longfilename.txt", "LONGFI~1.TXT", monkeypatch
+        ),
+        policy=policy,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    one, link, three = report.results
+    assert three.status is ExtractionStatus.EXTRACTED
+    if policy is ExtractionPolicy.TRUSTED:
+        assert three.collided_with is None
+        assert one.status is ExtractionStatus.EXTRACTED
+        assert first.read_bytes() == b"1"
+    else:
+        assert three.collided_with == first
+        assert one.status is ExtractionStatus.OVERWRITTEN
+        assert three.path == first
+        assert first.read_bytes() == b"2"
+    assert link.status is ExtractionStatus.EXTRACTED
+    assert (dest / "other.txt").read_bytes() == b"1"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="8.3 short names are a Windows feature")
+def test_a_real_short_name_of_a_hard_linked_file_revises_its_entry_s_result(
+    tmp_path: Path,
+) -> None:
+    """The same, with the short name the volume made, where it makes them."""
+    short = _short_name_made_for(tmp_path / "probe", "longfilename.txt")
+    dest = tmp_path / "out"
+    first = dest / "longfilename.txt"
+    report = open_and_extract(
+        io.BytesIO(
+            _tar(
+                [
+                    ("file", "longfilename.txt", b"1"),
+                    ("hard", "other.txt", "longfilename.txt"),
+                    ("file", short, b"2"),
+                ]
+            )
+        ),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    one, link, three = report.results
+    assert one.status is ExtractionStatus.OVERWRITTEN
+    assert three.status is ExtractionStatus.EXTRACTED
+    assert first.read_bytes() == b"2"
+    assert link.status is ExtractionStatus.EXTRACTED
+    assert (dest / "other.txt").read_bytes() == b"1"
+
+
+def _short_name_made_for(directory: Path, name: str) -> str:
+    """The 8.3 short name the volume gives ``name`` as the only file in a new
+    directory; skips the test where the volume makes none."""
+    if sys.platform != "win32":
+        pytest.skip("8.3 short names are a Windows feature")
+    import ctypes
+    from ctypes import wintypes
+
+    directory.mkdir()
+    (directory / name).write_bytes(b"")
+    buf = ctypes.create_unicode_buffer(1024)
+    # pyrefly: ignore[missing-attribute]  # Windows-only; pyrefly ignores the guard
+    get_short = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    get_short.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    get_short.restype = wintypes.DWORD
+    if not get_short(str(directory / name), buf, len(buf)):
+        pytest.skip("the volume reports no short name")
+    short = os.path.basename(buf.value)
+    if short.casefold() == name.casefold():
+        pytest.skip("the volume makes no 8.3 short names")
+    return short
+
+
 @pytest.mark.parametrize("overwrite", [OverwritePolicy.ERROR, OverwritePolicy.REPLACE])
 def test_short_name_alias_is_a_file_already_there_under_trusted(
     tmp_path: Path, overwrite: OverwritePolicy, monkeypatch: pytest.MonkeyPatch

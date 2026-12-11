@@ -700,6 +700,15 @@ def _raw_bytes(data: bytes | bytearray | memoryview) -> bytes:
     return data if type(data) is bytes else memoryview(data).tobytes()
 
 
+def _take(held: memoryview, n: int) -> bytes:
+    """The first ``n`` bytes of ``held``: the bytes object under it when that is all of
+    it, so a step's whole output (up to a megabyte of a zero run) is not copied again."""
+    whole = held.obj
+    if n == len(held) and type(whole) is bytes and len(whole) == n:
+        return whole
+    return bytes(held[:n])
+
+
 class Decompressor:
     """An LZW stream decoder. ``max_width`` and ``block_mode`` describe a stream
     without its 3-byte header (both or neither); ``nine_bit_widens`` fixes the layout
@@ -874,7 +883,7 @@ class Decompressor:
             held = self._held
             if held:
                 n = len(held) if want < 0 else min(len(held), want - got)
-                parts.append(bytes(held[:n]))
+                parts.append(_take(held, n))
                 got += n
                 self._held = held[n:]
             if 0 <= want <= got:
