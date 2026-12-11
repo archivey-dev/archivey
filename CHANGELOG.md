@@ -13,6 +13,15 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Changed
+
+- A member name that is not valid UTF-8 no longer always reads as cp437 (ZIP) or with
+  escaped bytes (TAR and others). When you give no `fallback_encoding`, archivey
+  guesses the code page from the archive's names: Shift-JIS, EUC-JP, GBK, Big5,
+  EUC-KR and the common DOS and Windows pages. When the names do not make the code
+  page clear, the name reads as before. `member.name_encoding` holds the codec that
+  was used. A `fallback_encoding` turns the guess off.
+
 ### Performance
 
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one
