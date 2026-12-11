@@ -59,6 +59,7 @@ Map of this file, in order:
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import sys
 import threading
@@ -1007,9 +1008,9 @@ class BaseArchiveReader(ArchiveReader):
       once-per-reader re-decode record; the default (``None``) never logs.
     - ``_pass_member_stream(member)`` — the stream a data pass yields for a member
       with data. Lazy by default; a streaming backend whose open is a cheap view of the
-      walk's position may open it at once (TAR streaming, the ZIP pipe reader), or
-      serve the member from a resource the backend's own ``_iter_with_data`` sets up
-      for the pass before it delegates to the default (RAR's nonsolid batches).
+      walk's position may open it at once (TAR streaming), or serve the member from a
+      resource the backend's own ``_iter_with_data`` sets up for the pass before it
+      delegates to the default (RAR's nonsolid batches).
     - ``_iter_with_data()`` — see its own docstring. The default serves both access
       modes; a backend whose members share one decoder or process across the pass
       (7z, solid RAR) overrides it, because the pass owns that decoder. Overrides
@@ -2016,14 +2017,30 @@ class BaseArchiveReader(ArchiveReader):
             self._check_member_method(member)
             return opener(member)
 
-        stream = self._wrap_member_stream(
-            member.name,
-            _open,
-            size=member.size,
-            # Default False: ``_open_member`` already counts, in ``_member_parts``.
-            track_output=track_output,
-            seekable=self._seek_declared(),
-        )
+        if track_output:
+            stream = self._wrap_member_stream(
+                member.name, _open, size=member.size, seekable=self._seek_declared()
+            )
+        else:
+            # ``_wrap_member_stream`` with none of its options, built directly: one
+            # such stream per member of a pass. Saves about 2% of a 2,000-member pass
+            # (Ir, 12-11: stored ZIP streaming 970M -> 950M, TAR random access 963M ->
+            # 942M). Keep the arguments in step with ``_wrap_member_stream``'s
+            # ``ArchiveStreamImpl(...)`` call. ``_open_member`` already counts the
+            # bytes, in ``_member_parts``.
+            stream = ArchiveStreamImpl(
+                _open,
+                translate=self._translate_exception,
+                stamp=functools.partial(
+                    self._stamp_error_context, member_name=member.name
+                ),
+                lazy=True,
+                seekable=self._seek_declared(),
+                size=member.size,
+                collector=self._diagnostics_collector,
+                archive_name=self._archive_name,
+                member_name=member.name,
+            )
         return self._register_public_stream(stream) if register else stream
 
     # --- Decompression-ratio limits on the streams the caller reads -------------------
@@ -2306,6 +2323,8 @@ class BaseArchiveReader(ArchiveReader):
         skips verify on close, so solid unread members stay cheap.
 
         A stream already open is served by ``_member_stream(_member_parts(...))``.
+        :meth:`_lazy_member_stream` builds the option-free case itself: keep its
+        ``ArchiveStreamImpl(...)`` call in step with the one here.
         """
         if track_output:
 
