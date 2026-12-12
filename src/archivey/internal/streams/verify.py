@@ -63,7 +63,6 @@ from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
 from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
-from archivey.internal.caller_stop import CallerStop
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     resolve_collector,
@@ -1055,7 +1054,11 @@ class MemberVerifier:
             else:
                 data = inner.read(-1)
             if self._concluded and self._frontier_pending:
-                return self._after_conclusion(data, at_eof=True)
+                try:
+                    return self._after_conclusion(data, at_eof=True)
+                except BaseException:
+                    del data  # withheld: the raise's traceback must not pin it
+                    raise
             if data:
                 self._record_read(data)
             if not self._concluded:
@@ -1081,7 +1084,11 @@ class MemberVerifier:
                 want = min(n, self._expected_size - self._pos)
             data = inner.read(want)
             if self._frontier_pending:
-                return self._after_conclusion(data, at_eof=not data)
+                try:
+                    return self._after_conclusion(data, at_eof=not data)
+                except BaseException:
+                    del data  # withheld: the raise's traceback must not pin it
+                    raise
             # Keep the position, so the cap and the end hold on the next read.
             self._pos += len(data)
             return data
@@ -1200,7 +1207,9 @@ class MemberVerifier:
                 offset, whence = target, 0
         try:
             result = inner.seek(offset, whence)
-        except (Exception, CallerStop):  # a stop too: the state follows the inner
+        except BaseException:
+            # Any raise, Ctrl-C included: the state follows the inner, which may
+            # have moved before the raise.
             self._note_raised_seek(inner, seek_from)
             raise
         self.note_seek(result)
@@ -1219,7 +1228,9 @@ class MemberVerifier:
         seek_from = self._inner_position_if_owing(inner)
         try:
             result = decode_to(inner, target)
-        except (Exception, CallerStop):  # a stop too: the state follows the inner
+        except BaseException:
+            # Any raise, Ctrl-C included: the state follows the inner, which may
+            # have moved before the raise.
             self._note_raised_seek(inner, seek_from)
             raise
         self.note_seek(result)

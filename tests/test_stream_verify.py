@@ -991,3 +991,61 @@ def test_a_verdict_traceback_does_not_pin_the_withheld_bytes() -> None:
                     pinned.append((tb.tb_frame.f_code.co_name, name))
             tb = tb.tb_next
         assert pinned == []
+
+
+def test_an_interrupted_seek_that_moved_the_inner_is_followed() -> None:
+    """A Ctrl-C from an inner seek that already moved: the verifier follows the inner
+    as for any other raise, so a deferred seek is dropped, tell() is where the inner
+    stopped, and the next read hashes the bytes it returns (no false CRC verdict)."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = bytes(range(97, 117))
+
+    class Interrupting(io.BytesIO):
+        armed = False
+
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            if self.armed:
+                self.armed = False
+                super().seek(1)  # restarted and decoded one byte, then Ctrl-C
+                raise KeyboardInterrupt
+            return super().seek(offset, whence)
+
+    src = Interrupting(body)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(body)}) as stream:
+        assert stream.read(4) == body[:4]
+        assert stream.seek(10) == 10  # deferred: the inner stays at 4
+        src.armed = True
+        with pytest.raises(KeyboardInterrupt):
+            stream.seek(2)
+        assert stream.tell() == 1
+        assert stream.read() == body[1:]
+
+
+def test_a_paused_digest_verdict_does_not_pin_the_withheld_read() -> None:
+    """The read after the length verdict that completes a paused hash and finds a
+    mismatch withholds its bytes: no frame on the verdict's traceback keeps them."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = os.urandom(1 << 20)
+    with VerifyingStream(io.BytesIO(body), {HashAlgorithm.CRC32: b"\0" * 4}) as stream:
+        assert stream.read(10) == body[:10]
+        stream.seek(20)  # a jump: the CRC pauses
+        assert stream.read() == body[20:]  # the length concludes
+        stream.seek(10)
+        with pytest.raises(CorruptionError) as caught:
+            stream.read()
+        pinned = []
+        tb = caught.value.__traceback__
+        while tb is not None:
+            if tb.tb_frame.f_code.co_filename != __file__:
+                for name, value in tb.tb_frame.f_locals.items():
+                    if isinstance(value, bytes) and len(value) >= len(body) // 2:
+                        pinned.append((tb.tb_frame.f_code.co_name, name))
+            tb = tb.tb_next
+        assert pinned == []
