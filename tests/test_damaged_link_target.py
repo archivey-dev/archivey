@@ -608,7 +608,7 @@ def _verify(ar: ArchiveReader) -> object:
     "archive",
     [
         pytest.param(lambda tmp_path: _damaged_zip_symlink(), id="zip"),
-        pytest.param(_damaged_7z_symlink, id="7z"),
+        pytest.param(_damaged_7z_symlink, id="7z", marks=requires_binary("7z")),
         pytest.param(lambda tmp_path: _damaged_rar4_symlink(), id="rar4"),
     ],
 )
