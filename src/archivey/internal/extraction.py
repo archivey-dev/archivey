@@ -59,6 +59,7 @@ import errno
 import io
 import os
 import posixpath
+import re
 import stat
 import uuid
 from collections.abc import Callable, Collection, Generator, Iterator
@@ -341,6 +342,70 @@ def _open_new_file(path: Path, mode: int) -> int:
     for extra in ("O_NOFOLLOW", "O_BINARY", "O_NOINHERIT"):
         flags |= getattr(os, extra, 0)
     return os.open(os.fspath(long_path(path)), flags, mode)
+
+
+def _is_entry_at(path: Path, landed: Path) -> bool:
+    """Whether the parked ``path`` names ``landed``'s own entry under another spelling
+    (``A`` reaching ``a``'s entry on a case-insensitive filesystem).
+
+    Both must have one ``(st_dev, st_ino)``. That is one entry for a directory or for
+    anything with one link. A file with several links (a hard link landed) shares it
+    with its other names, so it counts as the same entry only when the two names are
+    one folder (by spelling, or by identity when a caller's symlink or a case
+    variant spells it differently) and one name folded (``_entry_fold``): other
+    names of the file are separate links. Which
+    spelling a case-insensitive filesystem keeps on a replace is its own (Linux
+    casefold keeps the old one), and only a folder listing would show it, one per
+    parked copy, which many copies in one folder make quadratic; this asks two
+    ``lstat`` calls. What it gives up: on a disk that keeps them apart, a filter that
+    sends two copies of one name to two names one fold joins (``A`` and ``a``, NFC and
+    NFD) as hard links to one file keeps the superseded one, a file left over rather
+    than the member's file lost."""
+    try:
+        st = os.lstat(long_path(path))
+        landed_st = os.lstat(long_path(landed))
+    except OSError:
+        return False
+    if not st.st_ino or (st.st_dev, st.st_ino) != (landed_st.st_dev, landed_st.st_ino):
+        return False
+    if stat.S_ISDIR(st.st_mode) or st.st_nlink == 1:
+        return True
+    if _entry_fold(path.name) != _entry_fold(landed.name):
+        return False
+    return path.parent == landed.parent or _same_folder(path.parent, landed.parent)
+
+
+def _same_folder(first: Path, second: Path) -> bool:
+    """Whether two folder spellings reach one folder: a caller's symlink in the
+    destination (``alias`` to ``real``), or a case variant of a folder name."""
+    try:
+        a = os.stat(long_path(first))
+        b = os.stat(long_path(second))
+    except OSError:
+        return False
+    return bool(a.st_ino) and (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+# Unicode's Default_Ignorable_Code_Point property (DerivedCoreProperties.txt), which
+# Linux casefold drops from a name before comparing: ``q`` and ``q`` with a zero-width
+# space or a soft hyphen are one entry there.
+_DEFAULT_IGNORABLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+    "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+
+
+def _entry_fold(name: str) -> str:
+    """``name`` folded at least as widely as any filesystem joins names into one
+    entry: case and Unicode normalization (Linux casefold, APFS), Win32's trailing
+    dot and space (``collision_key`` under STANDARD), ``upper`` first for the
+    letters Windows upper-cases alike and ``casefold`` keeps apart (``ı`` and ``i``),
+    and without the default-ignorable code points Linux casefold drops. Too wide only
+    keeps a superseded file; too narrow loses the member's."""
+    return collision_key(
+        _DEFAULT_IGNORABLE.sub("", name).upper(), ExtractionPolicy.STANDARD
+    )
 
 
 class _AbortExtraction(Exception):
@@ -2106,12 +2171,24 @@ class ExtractionCoordinator:
                     state.written_paths.discard(path)
             else:
                 state.written_paths.discard(path)
-                if physical != path and physical != self._physical_path(path):
-                    # The later copy lands where ``path`` leads now, so it does not
-                    # replace this one: the copy is parked where it is, and removed
-                    # with the other parked copies (``_drop_parked_copies``).
-                    path = physical
-                self._current.parked[path] = index
+                if claim is None or claim.result_index != index:
+                    # Parked only while the entry still holds this copy's claim.
+                    # A later member replaced it otherwise, and its claim is
+                    # retired or that member's: a file under another spelling
+                    # (``A`` over ``a`` on a case-insensitive filesystem), or a
+                    # directory that landed over it. Parked, that member's entry
+                    # would count as free for the next copy (a file swapped over a
+                    # directory), and a link to this copy would take it for this
+                    # copy's bytes (``_parked_copy_of``).
+                    pass
+                else:
+                    if physical != path and physical != self._physical_path(path):
+                        # The later copy lands where ``path`` leads now, so it does
+                        # not replace this one: the copy is parked where it is, and
+                        # removed with the other parked copies
+                        # (``_drop_parked_copies``).
+                        path = physical
+                    self._current.parked[path] = index
         if index in state.counted:
             member_bytes = state.counted.pop(index)
             state.tracker.refund(0 if content_kept else member_bytes)
@@ -2141,8 +2218,14 @@ class ExtractionCoordinator:
             else None
         )
         for path, index in parked.items():
-            if path == landed:
-                continue
+            # The same entry under another spelling (``A`` over a parked ``a`` on a
+            # case-insensitive filesystem) is the member's own: removing it would
+            # leave the member EXTRACTED with nothing on disk.
+            if landed is not None:
+                if path == landed:
+                    continue
+                if _is_entry_at(path, landed):
+                    continue
             if os.path.islink(long_path(path)):
                 self._note_link_change(path)
             try:
