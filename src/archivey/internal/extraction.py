@@ -59,6 +59,7 @@ import errno
 import io
 import os
 import posixpath
+import re
 import stat
 import uuid
 from collections.abc import Callable, Collection, Generator, Iterator
@@ -373,13 +374,26 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
     )
 
 
+# Unicode's Default_Ignorable_Code_Point property (DerivedCoreProperties.txt), which
+# Linux casefold drops from a name before comparing: ``q`` and ``q`` with a zero-width
+# space or a soft hyphen are one entry there.
+_DEFAULT_IGNORABLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+    "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+
+
 def _entry_fold(name: str) -> str:
     """``name`` folded at least as widely as any filesystem joins names into one
     entry: case and Unicode normalization (Linux casefold, APFS), Win32's trailing
-    dot and space (``collision_key`` under STANDARD), and ``upper`` first for the
-    letters Windows upper-cases alike and ``casefold`` keeps apart (``ı`` and ``i``).
-    Too wide only keeps a superseded file; too narrow loses the member's."""
-    return collision_key(name.upper(), ExtractionPolicy.STANDARD)
+    dot and space (``collision_key`` under STANDARD), ``upper`` first for the
+    letters Windows upper-cases alike and ``casefold`` keeps apart (``ı`` and ``i``),
+    and without the default-ignorable code points Linux casefold drops. Too wide only
+    keeps a superseded file; too narrow loses the member's."""
+    return collision_key(
+        _DEFAULT_IGNORABLE.sub("", name).upper(), ExtractionPolicy.STANDARD
+    )
 
 
 class _AbortExtraction(Exception):
