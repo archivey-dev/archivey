@@ -768,6 +768,34 @@ def test_the_name_table_is_charged_before_it_is_read(tmp_path: Path) -> None:
     data = _ar((b"//", b"a-long-member-name.txt/\n" * 100))[: 8 + 60]
     limits = archivey.config.ListingLimits(max_metadata_bytes=100)
     config = archivey.ArchiveyConfig(listing_limits=limits)
-    with pytest.raises(ResourceLimitError, match="max_metadata_bytes=100"):
-        with open_archive(_archive(tmp_path, data), format=AR, config=config) as reader:
-            reader.members()
+    with (
+        pytest.raises(ResourceLimitError, match="max_metadata_bytes=100"),
+        open_archive(_archive(tmp_path, data), format=AR, config=config) as reader,
+    ):
+        reader.members()
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gz"])
+def test_a_magic_only_archive_is_valid(pipe: bool, compressed: bool) -> None:
+    data = b"!<arch>\n"
+    data = gzip.compress(data) if compressed else data
+    with open_archive(_Pipe(data) if pipe else io.BytesIO(data), pipe=pipe) as reader:
+        report = reader.members_report()
+        assert report.error is None
+        assert list(report) == []
+        assert "ar.dialect" not in reader.info.extra
+
+
+@pytest.mark.parametrize(
+    ("table", "dialect"),
+    [((b"/", b"\0" * 4), "gnu"), ((b"#1/9", b"__.SYMDEF" + b"\0" * 4), "bsd")],
+    ids=["gnu", "bsd"],
+)
+def test_a_symbol_table_alone_lists_nothing_but_names_the_dialect(
+    tmp_path: Path, table: tuple[bytes, bytes], dialect: str
+) -> None:
+    """Zero listed members is not the same as no dialect evidence."""
+    with open_archive(_archive(tmp_path, _ar(table))) as reader:
+        assert reader.members() == []
+        assert reader.info.extra["ar.dialect"] == dialect

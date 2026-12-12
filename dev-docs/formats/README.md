@@ -89,9 +89,13 @@ and goes in Guarantees. The **decision** behind it (the bound is structural, so 
 constant) goes in §6. A **concrete case** (a fixture declaring a 65,537-byte name) is a
 test. So:
 
-- **No guarantee without a basis.** It follows from a §6 decision, a DR, a ruling or an
-  accepted requirement. When a spec is retired, a row whose only basis was that spec is
-  checked with the maintainer before it is promoted.
+- **No guarantee without a basis.** Five kinds count: the format's definition, a shared
+  archivey contract (a DR, a live spec), an existing public commitment (`docs/`), a
+  maintainer decision (§6, a ruling), and a maintainer decision made during a migration,
+  recorded in §6 as such rather than presented as older than it is. A format property
+  shows what is possible or valid, not what archivey promises to support. When a spec is
+  retired, a row whose only basis was that spec is checked with the maintainer before it
+  is promoted.
 - **No copies of shared guarantees.** A format page inherits what every reader promises
   and lists only its own additions and departures.
 - **No scenario inventories.** Another fixture for the same rule is a test, not a row.

@@ -36,11 +36,12 @@ cases.
 
 | Guarantee | Basis |
 | --- | --- |
-| One forward pass reads either dialect from a file, a seekable stream or a pipe, and inside any single-file compression stream | §1: no index, so a walk is the only way to list, and it needs no seek |
-| Every member is a `FILE`; `format_version` is `None` | §1 (no directories or links); §6 (a dialect is not a version) |
+| Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Migration decision (§6); §1 makes it possible |
+| Every listed member is a `FILE`; `format_version` is `None` | Public docs (`docs/formats.md`, ar); §6 (a dialect is not a version) |
 | Symbol tables are skipped; `extra["ar.symbol_table"]` says one was seen and `extra["ar.dialect"]` is `"gnu"` or `"bsd"`; during a streaming pass both say what the walk has seen so far | §6 |
-| `!<arch>\n` alone lists no members, with no `ar.dialect` key and no error | §1: nothing marks the dialect until a name does |
-| Plain: `REQUIRES_SCANNING` listing and `DIRECT` access; compressed: `REQUIRES_DECOMPRESSION` and `SOLID` | §1, as for TAR |
+| An archive holding only `!<arch>\n` is valid and lists zero members, with diagnostics under the ordinary policy | Format definition; migration decision (§6) |
+| `ar.dialect` is absent while the walk has seen no dialect evidence (a name or a symbol table). Zero listed members does not mean no evidence: a symbol table alone sets it | Migration decision (§6) |
+| The reported cost follows the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID`. A future wrapper with independent access may report otherwise | Shared cost model; migration decision (§6) |
 | A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | §6 (structural cap), DR-9 |
 | The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members | §4, DR-9; the charge's lifetime is `ReaderContext.charge_metadata`'s |
 | A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | §6 |
@@ -161,6 +162,18 @@ memory a header can ask for:
 
 ## 6. Decisions
 
+- **Rulings made while retiring the ar spec** (maintainer, 2026-12-12, project thread,
+  when the spec's rows were checked for a basis). The criterion: keep a row when a
+  reasonable caller could build on it and changing it should need a conscious
+  compatibility decision.
+  - Forward-only reading of both dialects is a product commitment, not just something
+    the format allows. It promises the capability, not one pass per operation.
+  - Cost values are kept because callers choose between a sequential pass and lookups
+    by them. The promise is that they follow the access model; `SOLID` is today's
+    answer for the compression streams archivey reads, not a rule for every wrapper.
+  - A magic-only archive is valid input; refusing it would be a regression.
+  - archivey does not invent a dialect: with no evidence, `ar.dialect` is absent, so a
+    caller can tell GNU, BSD and unknown apart.
 - **Built in, not a separate package.** The maintainer's call (2026-10-28): with
   explicit `register_format()` and no entry-point autoload, a package needs an install
   and a registration call, which breaks one library for every format. The reader still
