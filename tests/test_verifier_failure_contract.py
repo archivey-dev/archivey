@@ -300,3 +300,38 @@ def test_a_fused_stream_takes_the_verifier_position_after_a_raised_seek() -> Non
         stream.read(9)
     assert stream.tell() == 1
     stream.close()
+
+
+class _SeekMovesThenInterrupts(io.BytesIO):
+    """Once armed, a seek moves to 1 and raises ``KeyboardInterrupt``."""
+
+    armed = False
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        if self.armed:
+            self.armed = False
+            super().seek(1)
+            raise KeyboardInterrupt
+        return super().seek(offset, whence)
+
+
+def test_a_fused_stream_follows_an_interrupted_seek_that_moved() -> None:
+    """A Ctrl-C from a seek that moved the inner: the stream's position follows it
+    as the verifier's does, so a read that then reaches a checksum verdict leaves
+    tell() where that read started."""
+    body = b"abcdefghij"
+    src = _SeekMovesThenInterrupts(body)
+    stream = ArchiveStreamImpl(
+        lambda: src,
+        translate=lambda _exc: None,
+        expected_hashes={HashAlgorithm.CRC32: _crc(body + b"x")},
+        expected_size=len(body),
+    )
+    assert stream.read(4) == body[:4]
+    src.armed = True
+    with pytest.raises(KeyboardInterrupt):
+        stream.seek(2)
+    with pytest.raises(ArchiveyError, match="Digest mismatch"):
+        stream.read()
+    assert stream.tell() == 1
+    stream.close()

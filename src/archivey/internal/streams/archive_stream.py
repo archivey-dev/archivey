@@ -1431,6 +1431,19 @@ class ArchiveStreamImpl(ArchiveStream):
                 result = inner.seek(offset, whence)
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
             self._fail_seek(e, inner, before, after_verdict, verifier_seeked)
+        except BaseException:
+            # Ctrl-C too: the verifier followed the inner, so the caller's position
+            # does (``_fail_seek``'s rule, with no translator: an interrupt is no
+            # verdict).
+            moved_to = self._note_raised_seek(
+                inner, before, after_verdict, verifier_seeked=verifier_seeked
+            )
+            if moved_to is not None and (
+                after_verdict is None or self._inner_moved(inner, before)
+            ):
+                self._delivered = moved_to
+                self._tell_after_verdict = None
+            raise
         self._failed_since_seek = False
         self._delivered = result
         self._tell_after_verdict = None

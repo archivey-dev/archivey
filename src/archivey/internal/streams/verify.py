@@ -1373,7 +1373,7 @@ class MemberVerifier:
 
 
 def position_after_raised_seek(
-    verifier: MemberVerifier | None, inner: BinaryIO, *, verifier_seeked: bool = True
+    verifier: MemberVerifier | None, inner: BinaryIO, *, verifier_seeked: bool
 ) -> int | None:
     """The caller's position after a seek on ``inner`` raised, or ``None`` when
     ``inner`` cannot say where it is.
