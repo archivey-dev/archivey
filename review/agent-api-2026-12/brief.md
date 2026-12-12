@@ -195,7 +195,7 @@ Do not poll the flag. On a forward-only reader, this call consumes the
 remaining pass. If you need file bytes too, plan to read them during the pass.
 
 Even on damage, reconcile what the recovered entries establish. Test a TAR
-with two copies of `x` followed by a truncated header. The second copy
+with two copies of `x` followed by a file cut off mid-data. The second copy
 supersedes the first, so the first should have `is_current=False`. Neither
 copy is final. A missing third copy could still supersede the second.
 Assert both the useful result and the remaining uncertainty after close.
