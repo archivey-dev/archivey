@@ -3680,6 +3680,34 @@ def test_streaming_duplicate_name_supersedes_the_written_copy(tmp_path: Path) ->
     assert (dest / "a.txt").read_bytes() == b"last"
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_file_a_directory_landed_over_is_not_taken_back_as_the_file(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``file c``, ``dir c``, ``file c`` under REPLACE: the directory replaces the first
+    file, and the last file replaces the directory, under every policy. The take-back
+    of the first ``c`` parked the entry at ``c``, by then the directory, as that file
+    under TRUSTED, and the last ``c`` failed over it ("Is a directory")."""
+    archive = _tar_bytes(
+        [("file", "c", b"first"), ("dir", "c", None), ("file", "c", b"last")]
+    )
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=policy,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.OVERWRITTEN,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert (dest / "c").read_bytes() == b"last"
+
+
 _NFD_E, _NFC_E = (unicodedata.normalize(form, "\u00e9") for form in ("NFD", "NFC"))
 
 

@@ -631,6 +631,30 @@ On every PR that touches `openspec/specs/` or a change delta:
 - Keep in the spec only what tests cannot say well (signatures, non-goals, MUST refuse,
   packaging / threat posture).
 
+**A new case under an existing rule gets a test, not a scenario.** A second fixture
+that triggers the same required error, or another producer that follows the same
+requirement, needs a pytest only: no new scenario and no change folder (widening an
+existing scenario's table, under "Where does a new doc go?", is still allowed when the
+maintainer says so). If the case shows that a guarantee is missing, settle the decision
+first (see below) before you write it as a requirement.
+
+**Show the basis for a guarantee.** When a PR, spec or handbook page states that
+archivey promises a behaviour, cite where the promise comes from:
+
+- a **decision**: point to the maintainer ruling, earlier PR or design note that made
+  it. Record a ruling as AGENTS.md §"Recording a ruling" says: who decided, when, where
+  (a message, a review, or an option picked on a decision card) and the decision in
+  your own words. Do not quote the maintainer's messages. The PR that states the
+  guarantee, or its own OpenSpec change, is not a basis for it until the maintainer
+  accepts it ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
+- a **consequence**: name the requirement or design rule (DR-n) that implies it;
+- an **observation**: behaviour seen only in code or tests is not yet a decision. Say
+  "observed" and do not turn it into a requirement by repeating it.
+
+The same behaviour written in code, tests and a spec is one decision, not three. If
+you find no basis for a behaviour you are about to keep or change, ask the maintainer,
+with the smallest example that tells the choices apart.
+
 ## Where does a new doc go?
 
 Five questions, in order. The first `yes` wins.
