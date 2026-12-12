@@ -472,10 +472,10 @@ def test_a_sibling_collected_inside_a_read_closes_after_it(
                 return a.read()
 
             thread, out = _run(open_b_then_read_a)
-            # The main thread runs bytecode while A's read drops B.
-            while thread.is_alive() and not dropped:
-                pass
+            # The main thread only waits here: no spin loop. PyPy can run B's
+            # finalizer on any thread that runs bytecode, outside A's read.
             _joined(thread)
+            assert not (out and isinstance(out[0], BaseException)), out
             assert dropped == ["dropped"], "no source read inside A's read"
             # Not closed inside the read: queued to its way out.
             assert leases_in_callback == [2]
