@@ -488,7 +488,7 @@ took nothing from in `extra["zip.extra_fields"]`.
 | `extra["zip.extra_fields"]` | The CDH extra fields archivey took no value from, as `{tag: data}`: unknown tags (a vendor's field, the `jar` tool's empty `0xcafe`) and known ones that gave nothing (malformed, a Unicode Path field about another name, a `0x5855` under a `0x5455`). The first of several fields with one tag; a tag any copy of which gave a value is left out, and so are the structural ZIP64, WinZip AES and Strong Encryption fields. Charged to `max_metadata_bytes` at 72 bytes per field plus its data (an empty field retains about 70 bytes). A pipe pass sets it when it reaches the directory | Every field gave a value, or there are none: the usual case |
 
 Raw extra-field blobs are not surfaced. Duplicate names are legal and are not merged:
-members keep a positional `member_id`, name lookup is last-wins, and currency is computed
+each copy keeps its own `member_id`, name lookup is last-wins, and currency is computed
 in the reader spine so ZIP behaves like every other format.
 
 #### 2.2.1 Windows reparse points, and the junction that cannot be found
