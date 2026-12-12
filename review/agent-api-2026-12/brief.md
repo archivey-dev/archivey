@@ -2,6 +2,10 @@
 
 **API review for circulation · 12 December 2026 · OpenAI Codex · baseline 5b2638df**
 
+**Start with the [revised priorities and session guide](SUMMARY.md).** The
+[independent trial](evaluation.md) changes the order of work. Sections 1–7
+retain the reasoning and alternatives for review.
+
 This is a discussion brief. It records the maintainer's initial preferences and
 proposes choices for review. The current
 [reading contract](../../openspec/specs/archive-reading/spec.md)
@@ -14,7 +18,7 @@ known when reading that backup. The API should distinguish those two situations.
 
 See [Where should a guarantee live?](contracts.md) for the documentation review and migration proposal.
 
-## Decisions for reviewers
+## Initial directions and open decisions
 
 | Question | Initial direction | What still needs a decision |
 | --- | --- | --- |
@@ -25,8 +29,9 @@ See [Where should a guarantee live?](contracts.md) for the documentation review 
 | Which copy does a name identify? | Avoid a new exception triggered only by duplicates. | Keep string shorthand or require explicit current-name lookup? |
 | Who closes a stream returned by `reader.open()`? | The caller owns it today. | Require entry before use or preserve direct file-like use? |
 
-I recommend taking the first three decisions to OpenSpec separately. Prototype the
-other three against the same applications before changing their defaults.
+Start with [archive integrity](integrity.md), [provisional data](streaming.md)
+and [nested search](nested.md). Test the proposals below on paired applications
+before changing defaults. Keep changes to existing contracts separate.
 
 ## 1. Give an exclusive pass a visible lifetime
 
@@ -159,6 +164,8 @@ cover a whole group. No single flag answers all of these questions.
 
 ### Proposed rule for damage (option A)
 
+**Maintainer direction agreed for the fix.** This describes the target behaviour.
+
 For members issued by a reader, require a complete listing before reporting
 final state. If [MemberListReport.error](../../src/archivey/diagnostics.py)
 is set, keep every member of that listing provisional permanently. A missing
@@ -188,8 +195,9 @@ with archivey.open_archive(path) as reader:
         print(member.name, member.size, member.member_state_final)
 ```
 
-Keep the report alongside the results. `report.ok` tells you whether you saw
-the whole listing. `member_state_final` tells you whether the individual
+Keep the report alongside the results. `report.ok` tells you whether the walk
+completed without a listing error. A [missing TAR end marker](integrity.md) can
+still leave uncertainty about the original contents. `member_state_final` tells you whether the individual
 member's metadata is settled. Under option A, `False` can be permanent.
 Do not poll the flag. On a forward-only reader, this call consumes the
 remaining pass. If you need file bytes too, plan to read them during the pass.
@@ -292,6 +300,10 @@ different jobs. Review missing names and incomplete listings explicitly.
 
 ## 5. Make verification hard to misread
 
+First decide [what a successful check establishes](integrity.md). A missing TAR
+end marker can leave both `ok` and `raise_for_failure()` looking successful. A
+raising entry point alone would leave that case unchanged.
+
 **Reject implicit truth tests on verification levels.** In a fresh unencrypted
 ZIP, before any read, `member.verified` was `UNLOCKED` and
 `bool(member.verified)` was true. The same applies to an unread member stream.
@@ -378,4 +390,6 @@ For each finding, submit the smallest plausible program, exact observed result,
 why a caller would expect something else, the earliest point the library could
 diagnose it, and a legitimate use that a proposed fix would complicate. Ask
 reviewers to identify the most consequential counterexample to each proposal.
-The observations above are local reproductions. No multi-agent trial has run.
+The observations above are local reproductions. See the
+[independent trial and follow-up suite](evaluation.md) for the tasks that have
+since been tried and the questions that remain open.
