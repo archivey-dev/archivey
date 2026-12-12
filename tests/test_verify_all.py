@@ -583,11 +583,8 @@ def test_findings_at_open_are_in_the_report(tmp_path: Path, list_first: bool) ->
     assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}
 
 
-def test_link_targets_read_after_the_walk_are_in_the_report(tmp_path: Path) -> None:
-    # The listing reads link targets after the walk's last step. A damaged one is the
-    # listing's finding too, so the report holds it with members() called first. Red
-    # if the listing work outside a walk step does not count in the listing's scope.
-    target = b"a.txt" * 40
+def _bad_link_zip(tmp_path: Path, *, trailing: bytes = b"") -> Path:
+    """A ZIP whose deflated symlink target does not decode, with ``trailing`` after it."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("a.txt", _DATA)
@@ -595,17 +592,63 @@ def test_link_targets_read_after_the_walk_are_in_the_report(tmp_path: Path) -> N
         link.create_system = 3
         link.external_attr = (0o120777 << 16) | 0x20
         link.compress_type = zipfile.ZIP_DEFLATED
-        zf.writestr(link, target)
+        zf.writestr(link, b"a.txt" * 40)
     raw = bytearray(buf.getvalue())
     at = raw.index(b"lnk") + 3  # just past the name in the local header
     raw[at : at + 4] = b"\xff\xff\xff\xff"
     path = tmp_path / "badlink.zip"
-    path.write_bytes(bytes(raw))
-    with open_archive(path) as reader:
+    path.write_bytes(bytes(raw) + trailing)
+    return path
+
+
+def test_link_targets_read_after_the_walk_are_in_the_report(tmp_path: Path) -> None:
+    # The listing reads link targets after the walk's last step. A damaged one is the
+    # listing's finding too, so the report holds it with members() called first. Red
+    # if the listing work outside a walk step does not count in the listing's scope.
+    with open_archive(_bad_link_zip(tmp_path)) as reader:
         reader.members()
         report = reader.verify_all()
         assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in reader.diagnostics.counts
     assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in report.diagnostics.counts
+
+
+@pytest.mark.parametrize("budget", [256, 1, 0])
+def test_findings_before_and_during_the_call_join(tmp_path: Path, budget: int) -> None:
+    # Trailing data is found at open, before the call; the damaged link target when
+    # the call finishes the listing. The report holds both, in the order emitted, and
+    # keeps no more of them than the retention budget allows.
+    path = _bad_link_zip(tmp_path, trailing=b"JUNK" * 4)
+    config = ArchiveyConfig(max_retained_diagnostic_references=budget)
+    with open_archive(path, config=config) as reader:
+        report = reader.verify_all()
+    summary = report.diagnostics
+    assert summary.counts == {
+        DiagnosticCode.ARCHIVE_TRAILING_DATA: 1,
+        DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE: 1,
+    }
+    assert summary.total_count == 2
+    codes = [d.code for d in summary.retained]
+    assert (
+        codes
+        == [
+            DiagnosticCode.ARCHIVE_TRAILING_DATA,
+            DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE,
+        ][: min(budget, 2)]
+    )
+    assert summary.dropped_count == 2 - len(codes)
+
+
+def test_a_member_read_before_the_call_keeps_its_findings(tmp_path: Path) -> None:
+    # The call skips a member a read before it verified, so what that read found
+    # stays on the reader only (the spec's .gz row).
+    path = tmp_path / "trailing.gz"
+    path.write_bytes(gzip.compress(_DATA) + b"GARBAGE" * 4)
+    with open_archive(path) as reader:
+        with reader.open(reader.members()[0]) as stream:
+            stream.read()
+        report = reader.verify_all()
+        assert DiagnosticCode.ARCHIVE_TRAILING_DATA in reader.diagnostics.counts
+    assert DiagnosticCode.ARCHIVE_TRAILING_DATA not in report.diagnostics.counts
 
 
 def test_the_open_time_data_probe_is_not_the_listing() -> None:
