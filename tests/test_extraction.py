@@ -2273,10 +2273,17 @@ def test_parent_resolves_within_root_takes_the_filesystem_root(rel: str) -> None
 
 def _link_chain_past_path_max(root: Path) -> None:
     """``root/up``: links whose expansion is longer than PATH_MAX, leading to
-    ``root``'s parent."""
-    component = "d" * 200
+    ``root``'s parent.
+
+    Linux counts the links of one lookup against its limit of 40 across the lookup's
+    retries too: a lookup that drops out of its lock-free walk starts again with the
+    count it had. So no lookup here goes through more than 20 links (``up``, the
+    chain, ``x``): with 200-character names the chain was 21 links long, and a retried
+    lookup failed with "Too many levels of symbolic links"."""
+    component = "d" * os.pathconf(root, "PC_NAME_MAX")
     path_max = os.pathconf(root, "PC_PATH_MAX")
-    depth = path_max // len(component) + 1
+    depth = path_max // (len(component) + 1) + 1
+    assert depth + 2 <= 20, depth
     here = root
     for _ in range(depth):
         (here / component).mkdir()
