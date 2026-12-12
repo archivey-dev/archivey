@@ -148,4 +148,6 @@ formats leave it unset. [Where the guarantees stop](security.md#where-the-guaran
 `open_archive(inner, parent=outer)`, and every level counts against one set of totals: one
 `max_members`, `max_ratio` times the outermost archive's size, and `max_nest_decoded_bytes` if you
 set it. A reader opened without `parent=` shares nothing with any other reader, so one config can
-serve every request. [Hardening](security.md#hardening)
+serve every request. To search more than two levels deep, pass `seekable_members=True` at every
+level whose members you open as archives: a child doesn't take it from its parent.
+[Hardening](security.md#hardening)

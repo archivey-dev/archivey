@@ -1459,7 +1459,13 @@ class ArchiveMember:
     """
 
     type: MemberType
-    """What kind of entry this is (file, directory, symlink, …)."""
+    """What kind of entry this is (file, directory, symlink, …).
+
+    A ZIP member read under ``pipe=True`` gets its type from the index at the end of the
+    archive. Until a pass reaches that index, a symlink, a special entry or a directory
+    whose name has no trailing ``/`` is a ``FILE``. Check
+    :attr:`~archivey.ArchiveMember.member_state_final` before you act on this field.
+    """
 
     name: str
     """Normalized member path, ``/``-separated, decoded for display and lookup."""
@@ -1828,18 +1834,50 @@ class ArchiveMember:
 
     @property
     def is_file(self) -> bool:
+        """``type`` is ``MemberType.FILE``.
+
+        A ZIP member read under ``pipe=True`` gets its type from the index at the end of
+        the archive. Until a pass reaches that index, a symlink, a special entry or a
+        directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
+        :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
+        """
         return self.type == MemberType.FILE
 
     @property
     def is_dir(self) -> bool:
+        """``type`` is ``MemberType.DIRECTORY``.
+
+        ``False`` for a ZIP directory whose name has no trailing ``/``, read under
+        ``pipe=True``, until a pass reaches the index; its ``name`` gains the ``/``
+        then.
+
+        A ZIP member read under ``pipe=True`` gets its type from the index at the end of
+        the archive. Until a pass reaches that index, a symlink, a special entry or a
+        directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
+        :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
+        """
         return self.type == MemberType.DIRECTORY
 
     @property
     def is_link(self) -> bool:
+        """``type`` is ``MemberType.SYMLINK`` or ``MemberType.HARDLINK``.
+
+        A ZIP member read under ``pipe=True`` gets its type from the index at the end of
+        the archive. Until a pass reaches that index, a symlink, a special entry or a
+        directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
+        :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
+        """
         return self.type in (MemberType.SYMLINK, MemberType.HARDLINK)
 
     @property
     def is_other(self) -> bool:
+        """``type`` is ``MemberType.OTHER`` (a device, FIFO or socket).
+
+        A ZIP member read under ``pipe=True`` gets its type from the index at the end of
+        the archive. Until a pass reaches that index, a symlink, a special entry or a
+        directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
+        :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
+        """
         return self.type == MemberType.OTHER
 
     @property
@@ -1955,6 +1993,13 @@ class ArchiveMember:
         """Archivey has finished resolving this member's metadata: no field of it will
         change from here on, and the caller can rely on what it reports.
 
+        Check this flag before you act on a member's fields in a way you cannot take
+        back, such as an upload or a database row. While it is ``False``, archivey may
+        still change the member in place: under ``pipe=True`` a ZIP symlink can have
+        ``is_file`` ``True``, and an old copy of a repeated name can have
+        ``is_current`` ``True``. The user docs ("Reading once") say when each
+        field settles.
+
         ``False`` while a resolution the member waits on has not completed, which
         happens in three cases:
 
@@ -1963,9 +2008,11 @@ class ArchiveMember:
           that reached the archive's end: ``members()``, ``members_report()`` or
           ``get()``, or the end of a ``stream_members()`` pass or of iterating the
           reader. Until then a later member with the same name can still make this
-          one ``is_current=False``, links get ``link_target_member``, and a ZIP read
-          from a pipe still has its directory to read. A ``streaming=True`` pass
-          yields every member before that point, in every format. A
+          one ``is_current=False``, and links get ``link_target_member``. A ZIP read
+          under ``pipe=True`` also gets each member's type, permissions and link
+          target, and the ``/`` of a directory name, from its index, which the pass
+          reaches at its end. A ``streaming=True`` pass yields every member before
+          that point, in every format. A
           ``members_report_if_available()`` peek resolves no links, so its members
           read ``False`` until a later call or pass does. A random-access pass with
           no listing call first yields from a complete listing in some formats and

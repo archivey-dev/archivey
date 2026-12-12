@@ -674,19 +674,14 @@ class ForwardArchiveReader(ABC):
         self, members: MemberSelector = None, *, file_copy_streams: bool = True
     ) -> MemberPass[tuple[ArchiveMember, ArchiveStream | None]]:
         """Yield ``(member, stream)`` pairs in archive order with bounded memory.
-        ``members`` is an optional selector: a predicate, any iterable of names or
-        members (read once, so a generator works), or ``None`` for all. The yielded
-        stream is valid only until the iterator advances: a call on it after that
-        raises :class:`~archivey.ArchiveyUsageError`. Advancing the iterator while
-        another thread is in a call of that stream raises ``ArchiveyUsageError`` too,
-        and ends the pass; a ``close()`` of it on another thread is waited for.
 
         **A yielded member may not be final.** The pass hands it over before archivey
         has read the rest of the archive, and it is updated in place when archivey
         learns more: a ZIP read from a pipe gets its type, permissions and link target
-        from the index at its end, so a symlink is yielded looking like a file; and in
-        a pass that lists as it goes (every streaming reader, and TAR), a member whose
-        name a later member reuses is yielded with ``is_current`` set to ``True``.
+        from the index at its end, so a symlink is yielded with ``is_file`` ``True``,
+        and a directory whose name has no trailing ``/`` gets the ``/`` only then;
+        and in a pass that lists as it goes (every streaming reader, and TAR), a member
+        whose name a later member reuses is yielded with ``is_current`` set to ``True``.
         While :attr:`~archivey.ArchiveMember.member_state_final` is ``False``, do not
         act on those fields in a way you cannot take back (an upload, a database row,
         an event sent on): check it first. The end of the pass settles the listing, but
@@ -694,6 +689,13 @@ class ForwardArchiveReader(ABC):
         the flag stays the check after the loop too. A pass left early, or one that
         fails, settles nothing, and neither does closing the reader: its members can
         stay provisional for good. ``extract_all`` already waits.
+
+        ``members`` is an optional selector: a predicate, any iterable of names or
+        members (read once, so a generator works), or ``None`` for all. The yielded
+        stream is valid only until the iterator advances: a call on it after that
+        raises :class:`~archivey.ArchiveyUsageError`. Advancing the iterator while
+        another thread is in a call of that stream raises ``ArchiveyUsageError`` too,
+        and ends the pass; a ``close()`` of it on another thread is waited for.
 
         The stream is ``None`` for every member that has no data of its own: links,
         special entries, tombstones and most directories. A directory that declares
@@ -819,6 +821,24 @@ class ForwardArchiveReader(ABC):
         count toward ``ok``: the :class:`~archivey.DiagnosticPolicy` decides which
         codes are errors, and a code it raises on stops the call with
         :class:`~archivey.exceptions.DiagnosticRaisedError`.
+
+        **``ok`` can be ``True`` for an archive that looks incomplete.** Archivey lists
+        a TAR cut off exactly between two members as a shorter, complete archive: every
+        member passes its checks, ``ok`` is ``True``, and only the diagnostic
+        ``ARCHIVE_EOF_MARKER_MISSING`` shows the cut. To reject such an archive, read
+        the counts in ``reader.diagnostics``, which hold every diagnostic since the
+        archive was opened, the listing's included::
+
+            report = reader.verify_all()
+            codes = archivey.diagnostics.ARCHIVE_INTEGRITY_CODES
+            found = reader.diagnostics.counts.keys() & codes
+            if not report.ok or found:
+                ...  # damaged, or possibly incomplete
+
+        ``ARCHIVE_INTEGRITY_CODES`` is the set ``DiagnosticPolicy.STRICT`` raises on, so
+        it also holds codes for unusual archives that are not damaged, such as a name
+        that displays as a different one. To raise instead, open with
+        ``ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)``.
 
         On a random-access reader a second call reads again the members that failed
         (asking the password input again), the members whose ``verifiable`` is
