@@ -12,6 +12,8 @@ A script that tests on a two-file ZIP should expose a programming mistake that w
 otherwise appear only on a customer's backup. A genuine data problem may only become
 known when reading that backup. The API should distinguish those two situations.
 
+See [Where should a guarantee live?](contracts.md) for the documentation review and migration proposal.
+
 ## Decisions for reviewers
 
 | Question | Initial direction | What still needs a decision |
@@ -154,6 +156,21 @@ listing completion in every format. A directory walk can do so too. Even after a
 listing, a link target stored as data may remain unread, a Windows reparse entry
 may change type, and an unknown size may require a complete read. A checksum can
 cover a whole group. No single flag answers all of these questions.
+
+### Proposed rule for damage (option A)
+
+For members issued by a reader, require a complete listing before reporting
+final state. If [MemberListReport.error](../../src/archivey/diagnostics.py)
+is set, keep every member of that listing provisional permanently. A missing
+record could have superseded the first `x`, even if the reader recovered
+entries beyond the gap. Use the same rule even when a backend has a complete
+index but reports an incomplete listing. Avoid publishing True and retracting it.
+
+Test a truncated TAR, recovery across a gap and a cut ZIP pipe. Check the same
+objects again after close. As controls, finish an interrupted pass successfully
+via `members_report()`, and fail a checksum after a successful listing.
+A successful listing lets settled members become final. Unresolved fields
+still block finality. A content failure alone cannot undo settled metadata.
 
 ### Two independent choices for streaming
 
