@@ -86,8 +86,10 @@ per file:
 - **Symbol tables** (`/`, `/SYM64/`, `__.SYMDEF` and its `SORTED` and `_64` forms, as a
   name field or as a BSD `#1/` name) are the linker's index, not files. The walk skips
   them, and `ArchiveInfo.extra["ar.symbol_table"]` says whether one was seen.
-- `extra["ar.dialect"]` is `"gnu"` or `"bsd"`, from the first name or symbol table spelled
-  in one dialect's own way, and absent for an archive with no members.
+- `extra["ar.dialect"]` is `"gnu"` or `"bsd"`, and absent for an archive with no
+  members. A GNU spelling (a `//` table, a `/123` name, a short name ending in `/`) sets
+  it to `"gnu"` whenever it appears; anything else (a `#1/` name, a BSD symbol table, a
+  bare short name) sets `"bsd"` only while it is unset.
 - Both keys say what the walk has seen so far: in a streaming pass over an archive with
   the table after a file, `ar.symbol_table` turns true when the walk reaches it. GNU ar
   and llvm-ar write it first.

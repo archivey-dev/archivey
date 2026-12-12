@@ -750,3 +750,24 @@ def test_the_name_table_charge_is_released_when_the_walk_ends(tmp_path: Path) ->
             assert [m.name for m in reader.members()] == [name.decode()]
             usage.append(reader._resource_usage().listing_metadata_bytes)
     assert usage[0] == usage[1]
+
+
+def test_a_bsd_name_of_exactly_the_cap_is_read(tmp_path: Path) -> None:
+    """The cap refuses a name *over* 64 KiB: one of exactly 64 KiB is read."""
+    name = b"n" * (64 * 1024)
+    data = _ar((b"#1/%d" % len(name), name + b"data"))
+    with open_archive(_archive(tmp_path, data), format=AR) as reader:
+        assert [m.name for m in reader.members()] == [name.decode()]
+        assert reader.read(name.decode()) == b"data"
+
+
+def test_the_name_table_is_charged_before_it_is_read(tmp_path: Path) -> None:
+    """A ``//`` table over ``max_metadata_bytes`` in an archive cut right after its
+    header: a read first would raise ``TruncatedError``, the charge first raises
+    ``ResourceLimitError``."""
+    data = _ar((b"//", b"a-long-member-name.txt/\n" * 100))[: 8 + 60]
+    limits = archivey.config.ListingLimits(max_metadata_bytes=100)
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with pytest.raises(ResourceLimitError, match="max_metadata_bytes=100"):
+        with open_archive(_archive(tmp_path, data), format=AR, config=config) as reader:
+            reader.members()
