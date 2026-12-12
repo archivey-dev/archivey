@@ -2106,12 +2106,21 @@ class ExtractionCoordinator:
                     state.written_paths.discard(path)
             else:
                 state.written_paths.discard(path)
-                if physical != path and physical != self._physical_path(path):
-                    # The later copy lands where ``path`` leads now, so it does not
-                    # replace this one: the copy is parked where it is, and removed
-                    # with the other parked copies (``_drop_parked_copies``).
-                    path = physical
-                self._current.parked[path] = index
+                if claim is None or claim.result_index != index:
+                    # A later member under another spelling of the entry (``A``
+                    # over ``a`` on a case-insensitive filesystem) replaced this
+                    # copy and took its claim: the file there is that member's, so
+                    # it is not parked. Parked, a link to this copy would take it
+                    # for this copy's bytes (``_parked_copy_of``).
+                    pass
+                else:
+                    if physical != path and physical != self._physical_path(path):
+                        # The later copy lands where ``path`` leads now, so it does
+                        # not replace this one: the copy is parked where it is, and
+                        # removed with the other parked copies
+                        # (``_drop_parked_copies``).
+                        path = physical
+                    self._current.parked[path] = index
         if index in state.counted:
             member_bytes = state.counted.pop(index)
             state.tracker.refund(0 if content_kept else member_bytes)

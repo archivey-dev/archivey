@@ -79,8 +79,20 @@ def _archives(draw: st.DrawFn) -> list[Spec]:
     members; a hard link names an earlier file."""
     specs: list[Spec] = [("file", "src1", b"1"), ("file", "src2", b"2")]
     files = list(_SOURCES)
+    used: list[str] = []
     for i in range(draw(st.integers(2, 7))):
-        name = draw(st.sampled_from(_NAMES))
+        # Half the time a name already used, or another case of it: the clashes and
+        # case variants that the bugs found so far needed are then common, not one
+        # archive in thousands.
+        name = draw(
+            st.sampled_from(_NAMES)
+            if not used
+            else st.one_of(
+                st.sampled_from(_NAMES),
+                st.sampled_from(sorted({*used, *(n.swapcase() for n in used)})),
+            )
+        )
+        used.append(name)
         kind = draw(st.sampled_from(["file", "dir", "sym", "hard", "hard"]))
         if kind == "file":
             specs.append(("file", name, f"f{i}".encode()))
@@ -90,7 +102,16 @@ def _archives(draw: st.DrawFn) -> list[Spec]:
         elif kind == "sym":
             specs.append(("sym", name, draw(st.sampled_from(_SYM_TARGETS))))
         else:
-            specs.append(("hard", name, draw(st.sampled_from(files))))
+            # Often the latest file, so a link can meet what came after its source,
+            # or a file of its own name, which the link takes back (``hard a -> a``).
+            target = draw(
+                st.one_of(
+                    st.sampled_from(files),
+                    st.just(files[-1]),
+                    st.just(name if name in files else files[-1]),
+                )
+            )
+            specs.append(("hard", name, target))
     return specs
 
 
@@ -266,6 +287,21 @@ def _quiet() -> Iterator[None]:
     ],
     overwrite=OverwritePolicy.REPLACE,
     policy=ExtractionPolicy.STRICT,
+)
+# On a case-insensitive filesystem only: the file ``A`` replaces ``a``'s entry, and the
+# hard link ``a -> a`` then takes back the first ``a``. The streaming run took ``A``'s
+# file for that copy and linked to it, so ``a`` got ``A``'s bytes (#2042).
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "a", b"f0"),
+        ("file", "A", b"f1"),
+        ("hard", "a", "a"),
+        ("file", "b", b"f3"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.TRUSTED,
 )
 def test_held_streamed_and_dry_runs_match_the_made_run(
     scratch: Path,
