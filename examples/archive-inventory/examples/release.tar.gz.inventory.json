@@ -1,0 +1,147 @@
+{
+  "diagnostics": {},
+  "format": {
+    "container": "tar",
+    "stream": "gzip"
+  },
+  "issues": [],
+  "kind": "archive-inventory",
+  "listing": "complete",
+  "members": [
+    {
+      "content": {
+        "bytes_read": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "status": "read",
+        "verifiable": "checksum",
+        "verified": "checksum"
+      },
+      "current": true,
+      "diagnostics": [],
+      "issues": [],
+      "listing_state": "listed",
+      "metadata": {
+        "checksums": {},
+        "compressed_size": null,
+        "compression": [
+          "stored"
+        ],
+        "encrypted": false,
+        "link_target": null,
+        "link_target_unrecorded": false,
+        "mode": 420,
+        "modified": "2023-11-14T22:13:20+00:00",
+        "size": 0,
+        "size_source": "reported"
+      },
+      "metadata_final": true,
+      "name": "empty.txt",
+      "nested": null,
+      "occurrence": 0,
+      "raw_name_hex": "656d7074792e747874",
+      "type": "file"
+    },
+    {
+      "content": {
+        "bytes_read": 5,
+        "sha256": "5fce18fad9e9a72599910bc07c939efd14607a8e4f54c892dd5e79790bf65b4a",
+        "status": "read",
+        "verifiable": "checksum",
+        "verified": "checksum"
+      },
+      "current": true,
+      "diagnostics": [],
+      "issues": [],
+      "listing_state": "listed",
+      "metadata": {
+        "checksums": {},
+        "compressed_size": null,
+        "compression": [
+          "stored"
+        ],
+        "encrypted": false,
+        "link_target": null,
+        "link_target_unrecorded": false,
+        "mode": 420,
+        "modified": "2023-11-14T22:13:20+00:00",
+        "size": 5,
+        "size_source": "reported"
+      },
+      "metadata_final": true,
+      "name": "assets/logo.dat",
+      "nested": null,
+      "occurrence": 1,
+      "raw_name_hex": "6173736574732f6c6f676f2e646174",
+      "type": "file"
+    },
+    {
+      "content": {
+        "bytes_read": 15,
+        "sha256": "03e693d9f2f687e0f40e36a8df7fcb4d1c22974012b7c2a55c000eb30f305824",
+        "status": "read",
+        "verifiable": "checksum",
+        "verified": "checksum"
+      },
+      "current": true,
+      "diagnostics": [],
+      "issues": [],
+      "listing_state": "listed",
+      "metadata": {
+        "checksums": {},
+        "compressed_size": null,
+        "compression": [
+          "stored"
+        ],
+        "encrypted": false,
+        "link_target": null,
+        "link_target_unrecorded": false,
+        "mode": 420,
+        "modified": "2023-11-14T22:13:20+00:00",
+        "size": 15,
+        "size_source": "reported"
+      },
+      "metadata_final": true,
+      "name": "src/app.py",
+      "nested": null,
+      "occurrence": 2,
+      "raw_name_hex": "7372632f6170702e7079",
+      "type": "file"
+    },
+    {
+      "content": {
+        "bytes_read": 10,
+        "sha256": "e0d6650e50a7807bfac0c50c0ffbf769e7e34d39fd1b34ab639cbda14142aa2d",
+        "status": "read",
+        "verifiable": "checksum",
+        "verified": "checksum"
+      },
+      "current": true,
+      "diagnostics": [],
+      "issues": [],
+      "listing_state": "listed",
+      "metadata": {
+        "checksums": {},
+        "compressed_size": null,
+        "compression": [
+          "stored"
+        ],
+        "encrypted": false,
+        "link_target": null,
+        "link_target_unrecorded": false,
+        "mode": 420,
+        "modified": "2023-11-14T22:13:20+00:00",
+        "size": 10,
+        "size_source": "reported"
+      },
+      "metadata_final": true,
+      "name": "README.md",
+      "nested": null,
+      "occurrence": 3,
+      "raw_name_hex": "524541444d452e6d64",
+      "type": "file"
+    }
+  ],
+  "recursive_depth": null,
+  "schema_version": 1,
+  "status": "complete"
+}

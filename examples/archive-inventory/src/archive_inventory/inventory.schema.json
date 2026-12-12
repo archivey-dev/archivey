@@ -1,0 +1,406 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Archive Inventory version 1",
+  "$ref": "#/$defs/inventory",
+  "$defs": {
+    "inventory": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "kind",
+        "status",
+        "listing",
+        "format",
+        "recursive_depth",
+        "diagnostics",
+        "issues",
+        "members"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "archive-inventory"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "incomplete",
+            "failed",
+            "interrupted"
+          ]
+        },
+        "listing": {
+          "enum": [
+            "complete",
+            "incomplete",
+            "unavailable"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "container",
+                "stream"
+              ],
+              "properties": {
+                "container": {
+                  "type": "string"
+                },
+                "stream": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recursive_depth": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diagnostics": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "issue": {
+      "type": "object",
+      "required": [
+        "stage",
+        "code"
+      ],
+      "properties": {
+        "stage": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "format_unconfirmed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "member": {
+      "type": "object",
+      "required": [
+        "occurrence",
+        "listing_state",
+        "name",
+        "raw_name_hex",
+        "type",
+        "current",
+        "metadata_final",
+        "metadata",
+        "content",
+        "diagnostics",
+        "issues",
+        "nested"
+      ],
+      "properties": {
+        "occurrence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "listing_state": {
+          "enum": [
+            "listed",
+            "unindexed",
+            "unconfirmed"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "raw_name_hex": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{2})*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metadata_final": {
+          "type": "boolean"
+        },
+        "metadata": {
+          "type": "object",
+          "required": [
+            "size",
+            "size_source",
+            "compressed_size",
+            "modified",
+            "mode",
+            "link_target",
+            "link_target_unrecorded",
+            "encrypted",
+            "compression",
+            "checksums"
+          ],
+          "properties": {
+            "size": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "size_source": {
+              "enum": [
+                "reported",
+                "read_inferred",
+                "unavailable",
+                "provisional"
+              ]
+            },
+            "compressed_size": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "modified": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "link_target": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "link_target_unrecorded": {
+              "type": "boolean"
+            },
+            "encrypted": {
+              "type": "boolean"
+            },
+            "compression": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "checksums": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{2})*$"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "content": {
+          "type": "object",
+          "required": [
+            "status",
+            "bytes_read",
+            "sha256",
+            "verified",
+            "verifiable"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "read",
+                "failed",
+                "unavailable",
+                "not_applicable"
+              ]
+            },
+            "bytes_read": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sha256": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "verified": {
+              "enum": [
+                "none",
+                "unlocked",
+                "length",
+                "checksum"
+              ]
+            },
+            "verifiable": {
+              "enum": [
+                "none",
+                "unlocked",
+                "length",
+                "checksum"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        },
+        "nested": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "status",
+                "inventory"
+              ],
+              "properties": {
+                "status": {
+                  "enum": [
+                    "ordinary",
+                    "scanned",
+                    "failed",
+                    "depth_limit",
+                    "size_limit",
+                    "uncertain"
+                  ]
+                },
+                "inventory": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/inventory"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "format": {
+                  "type": "object",
+                  "required": [
+                    "container",
+                    "stream"
+                  ],
+                  "properties": {
+                    "container": {
+                      "type": "string"
+                    },
+                    "stream": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

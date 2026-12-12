@@ -1,9 +1,11 @@
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 
 class Issue(TypedDict):
     stage: str
     code: str
+    missing: NotRequired[list[str]]
+    format_unconfirmed: NotRequired[bool]
 
 
 class Format(TypedDict):
@@ -11,8 +13,12 @@ class Format(TypedDict):
     stream: str
 
 
+SizeSource = Literal["reported", "read_inferred", "unavailable", "provisional"]
+
+
 class Metadata(TypedDict):
     size: int | None
+    size_source: SizeSource
     compressed_size: int | None
     modified: str | None
     mode: int | None
@@ -33,6 +39,7 @@ class Content(TypedDict):
 
 class Member(TypedDict):
     occurrence: int
+    listing_state: Literal["listed", "unindexed", "unconfirmed"]
     name: str
     raw_name_hex: str | None
     type: str
@@ -46,8 +53,11 @@ class Member(TypedDict):
 
 
 class Nested(TypedDict):
-    status: Literal["ordinary", "scanned", "failed", "depth_limit", "size_limit", "uncertain"]
+    status: Literal[
+        "ordinary", "scanned", "failed", "depth_limit", "size_limit", "uncertain"
+    ]
     inventory: "Inventory | None"
+    format: NotRequired[Format]
 
 
 class Inventory(TypedDict):

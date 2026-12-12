@@ -8,10 +8,14 @@ version = "0.1.0"
 description = "Inventory and compare archives without extracting their files"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["archivey==0.6.0"]
+dependencies = ["archivey==0.6.0", "jsonschema>=4"]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "jsonschema>=4"]
+test = ["pytest>=8", "py7zr>=1"]
+dev = ["ruff", "mypy", "types-jsonschema"]
+
+[tool.setuptools.package-data]
+archive_inventory = ["*.schema.json"]
 
 [project.scripts]
 archive-inventory = "archive_inventory.cli:main"

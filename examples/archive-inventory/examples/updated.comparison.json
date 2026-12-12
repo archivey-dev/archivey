@@ -1,0 +1,56 @@
+{
+  "content_only": true,
+  "entries": [
+    {
+      "changes": [
+        "unchanged"
+      ],
+      "metadata": [],
+      "name": "README.md",
+      "uncertain": []
+    },
+    {
+      "changes": [
+        "removed"
+      ],
+      "metadata": [],
+      "name": "assets/logo.dat",
+      "uncertain": []
+    },
+    {
+      "changes": [
+        "added"
+      ],
+      "metadata": [],
+      "name": "docs/logo.dat",
+      "uncertain": []
+    },
+    {
+      "changes": [
+        "unchanged"
+      ],
+      "metadata": [],
+      "name": "empty.txt",
+      "uncertain": []
+    },
+    {
+      "changes": [
+        "content"
+      ],
+      "metadata": [],
+      "name": "src/app.py",
+      "uncertain": []
+    }
+  ],
+  "kind": "archive-comparison",
+  "left_status": "complete",
+  "possible_renames": [
+    {
+      "new": "docs/logo.dat",
+      "old": "assets/logo.dat"
+    }
+  ],
+  "right_status": "complete",
+  "schema_version": 1,
+  "status": "different"
+}
