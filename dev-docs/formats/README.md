@@ -83,11 +83,11 @@ had. Sections are numbered so a brief can cite `zip.md` §2.3.
 | **8. Verify** | The command that runs this format's tests, and how to build or regenerate its fixtures. No list of the tests that pin each claim: tests are found by their folder and file name |
 | **9. References** | External spec sections *with numbers*, our investigations, upstream issues |
 
-Three kinds of information, three homes. A **guarantee** is the smallest useful statement
-of a rule ("a BSD name over 64 KiB raises `CorruptionError` before its bytes are read")
-and goes in Guarantees. The **decision** behind it (the bound is structural, so it is a
-constant) goes in §6. A **concrete case** (a fixture declaring a 65,537-byte name) is a
-test. So:
+Three kinds of information, three homes. A **guarantee** is the smallest useful
+statement of a rule ("a BSD name over 64 KiB raises `CorruptionError` before its bytes
+are read") and goes in Guarantees. The **decision** behind it (the bound is structural,
+so it is a constant) goes in §6. A **concrete case** (a fixture declaring a 65,537-byte
+name) is a test. So:
 
 - **A row only for a promise.** Keep a row when a reasonable caller could build on the
   behaviour and changing it should need a conscious compatibility decision.

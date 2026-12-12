@@ -23,8 +23,9 @@ format added from outside uses, and is registered as a built-in the way ISO is.
 | Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
 
 Not here, though a reader might look for it: `ArchiveInfo.format_version` is always
-`None` (the dialect is in `extra["ar.dialect"]`, [Guarantees](#guarantees)), the
-symbol table's contents are not exposed, and the members of a thin archive are not followed to the files it names.
+`None` (the dialect is in `extra["ar.dialect"]`, [Guarantees](#guarantees)), the symbol
+table's contents are not exposed, and the members of a thin archive are not followed to
+the files it names.
 
 ## Guarantees
 
@@ -33,8 +34,8 @@ keeping. §6 holds the longer reasoning where a row needs more than a sentence. 
 promised in the public docs (`docs/formats.md`, ar) change only together with that page.
 Anything else on this page describes how the reader behaves today and may change.
 Behaviour every reader shares (the reader API, `format=` spellings, detection, limits,
-extraction rules) is not repeated here. The tests in the files §8 runs explore each row's
-cases.
+extraction rules) is not repeated here. The tests in the files §8 runs explore each
+row's cases.
 
 | Guarantee | Why |
 | --- | --- |
