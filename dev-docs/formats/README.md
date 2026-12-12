@@ -98,10 +98,11 @@ test. So:
 - **Authority in the PR, reasons on the page.** The PR that adds or changes a row shows
   who or what made it a promise (CONTRIBUTING §"Show the basis for a guarantee"): a
   ruling, a shared contract, or a promise already in `docs/`. A format property alone is
-  not one. Who ruled and which retired spec row a row replaces stay in the PR and the
-  commit history, not the page. For a consequential or surprising ruling, §6 may add a
-  short reference such as "(PR #2062, 2026-12-12)"; its explanation must still stand
-  without it.
+  not one. When a spec is retired, its requirements are not authority for a row: a row
+  whose only source was that spec needs a maintainer ruling first. Who ruled and which
+  retired spec row a row replaces stay in the PR and the commit history, not the page.
+  For a consequential or surprising ruling, §6 may add a short reference such as
+  "(PR #2062, 2026-12-12)"; its explanation must still stand without it.
 - **§6 for reasoning that needs more than a sentence**: competing readings, trade-offs,
   rejected alternatives, and when to reconsider. A simple reason in the table is not
   repeated there. The page explains the design as it stands; the history explains how
