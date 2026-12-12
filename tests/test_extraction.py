@@ -11,6 +11,7 @@ import contextlib
 import errno
 import gzip
 import io
+import logging
 import os
 import re
 import shutil
@@ -3880,6 +3881,63 @@ def test_a_link_landing_through_a_folder_alias_keeps_its_file(
         ).results
     assert results[-1].status is ExtractionStatus.EXTRACTED
     assert (dest / "real" / "f").read_bytes() == b"two"
+
+
+def test_the_join_probe_tells_a_case_sensitive_folder_and_leaves_nothing(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "f"
+    folder.mkdir()
+    joined = not case_sensitive(folder)
+    assert extraction_module._folder_joins(folder, "b", "B") is joined
+    assert extraction_module._folder_joins(folder, "b", "b") is True
+    assert list(folder.iterdir()) == []
+
+
+def test_the_join_probe_says_joined_when_it_cannot_make_its_scratch(
+    tmp_path: Path,
+) -> None:
+    """The safe answer: a superseded file kept, never the member's own removed. A
+    file where the folder should be fails the probe's ``mkdir`` even as root."""
+    not_a_folder = tmp_path / "f"
+    not_a_folder.write_bytes(b"")
+    assert extraction_module._folder_joins(not_a_folder, "b", "B") is True
+
+
+def test_a_probe_folder_left_behind_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A probe folder the filesystem will not remove (an antivirus holding the file
+    inside on Windows) stays in the destination, so it is named in a warning."""
+
+    def refuse(path: object) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    folder = tmp_path / "f"
+    folder.mkdir()
+    monkeypatch.setattr(extraction_module.os, "rmdir", refuse)
+    with caplog.at_level(logging.WARNING):
+        extraction_module._folder_joins(folder, "b", "B")
+    monkeypatch.undo()
+    assert any(
+        "Could not remove probe folder" in r.getMessage() for r in caplog.records
+    )
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions that bind (not root)",
+)
+def test_the_join_probe_says_joined_in_a_folder_it_cannot_write(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "f"
+    folder.mkdir()
+    folder.chmod(0o500)
+    try:
+        assert extraction_module._folder_joins(folder, "b", "B") is True
+    finally:
+        folder.chmod(0o700)
 
 
 def test_streaming_duplicate_name_removes_the_copy_a_filter_drops(

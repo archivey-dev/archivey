@@ -148,7 +148,8 @@ _CHUNK = 1024 * 1024  # 1 MiB copy chunk
 
 # Prefix of the temp files atomic FILE writes stage in the destination directory
 # (``_new_temp_file`` appends the run's token and a count), and of the staging directory
-# of a pass that stages its members (``_write_staged``: a ZIP from a pipe). Python-level
+# of a pass that stages its members (``_write_staged``: a ZIP from a pipe), and of the
+# scratch folder ``_folder_joins`` probes a filesystem with. Python-level
 # failures remove them; a removal the filesystem refuses (logged) or a hard kill
 # (SIGKILL, power loss) can leave one: leftover ``.archivey-tmp-*`` files and
 # directories in an extraction destination are archivey's and are safe to delete once no
@@ -405,8 +406,10 @@ def _folder_joins(folder: Path, name: str, other: str) -> bool:
             with contextlib.suppress(OSError):
                 os.unlink(long_path(made))
     finally:
-        with contextlib.suppress(OSError):
+        try:
             os.rmdir(long_path(probe))
+        except OSError as exc:
+            logger.warning("Could not remove probe folder %r: %s", str(probe), exc)
 
 
 def _same_folder(first: Path, second: Path) -> bool:
