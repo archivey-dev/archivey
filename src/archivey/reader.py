@@ -678,7 +678,8 @@ class ForwardArchiveReader(ABC):
         **A yielded member may not be final.** The pass hands it over before archivey
         has read the rest of the archive, and it is updated in place when archivey
         learns more: a ZIP read from a pipe gets its type, permissions and link target
-        from the index at its end, so a symlink is yielded with ``is_file`` ``True``;
+        from the index at its end, so a symlink is yielded with ``is_file`` ``True``,
+        and a directory whose name has no trailing ``/`` gets the ``/`` only then;
         and in a pass that lists as it goes (every streaming reader, and TAR), a member
         whose name a later member reuses is yielded with ``is_current`` set to ``True``.
         While :attr:`~archivey.ArchiveMember.member_state_final` is ``False``, do not

@@ -526,9 +526,11 @@ def open_archive(
 
     **Under ``pipe=True``, a ZIP member's type can change after it is yielded.** A
     ZIP keeps each member's type, permissions and link target in its index at the end
-    of the archive. Until a pass reaches that index, a symlink or a special entry has
-    ``is_file`` ``True`` and ``member_state_final`` ``False``. Check
-    ``member_state_final`` before you act on ``is_file``, ``is_link`` or ``type``.
+    of the archive. Until a pass reaches that index, a symlink, a special entry or a
+    directory whose name has no trailing ``/`` has ``is_file`` ``True`` and
+    ``member_state_final`` ``False``; such a directory's ``name`` gains its ``/`` at
+    the index. Check ``member_state_final`` before you act on ``name``, ``is_file``,
+    ``is_dir``, ``is_link`` or ``type``.
 
     **Opt-ins.** By default a member stream is forward-only, one may be open at a time,
     and reader calls do not overlap.
