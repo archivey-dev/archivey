@@ -44,13 +44,12 @@ that need a password are reported as unreadable. The CLI does not prompt.
   and uncertain candidates. In JSON, `current: true` selects the current view.
   Archivey chooses the winner for duplicate names. A ZIP central directory can
   choose a winner that occurred earlier in the physical stream.
-- Comparison uses Archivey's normalized names and ignores order. A directory's
-  terminal slash is ignored for matching. Names stay case-sensitive and the app
-  uses the names Archivey supplies without further Unicode normalization. With
-  `--content-only`, an explicit directory is equivalent to an implicit parent of
-  another entry. Explicit empty
-  directories remain distinct from absence. An empty file has the SHA-256 of
-  zero bytes.
+- Comparison uses Archivey's normalized names and ignores order. A directory's terminal
+  slash is ignored for matching. Names stay case-sensitive and the app uses the names
+  Archivey supplies without further Unicode normalization. With `--content-only`, an
+  explicit directory is equivalent to an implicit parent of another entry. Explicit
+  empty directories remain distinct from absence. An empty file has the SHA-256 of zero
+  bytes.
 - File content equality uses a SHA-256 computed by reading through EOF. Links
   compare by member type and Archivey's reported link target spelling. Symlinks
   retain their recorded spelling. Hardlinks compare by normalized target name,

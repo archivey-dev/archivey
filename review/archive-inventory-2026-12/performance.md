@@ -9,8 +9,8 @@ full-inventory serialization offers more for that workload than faster SHA-256.
 
 ## Method
 
-Linux x86-64, AMD EPYC 9V45 host, CPython 3.12.14, Archivey 0.6.0 without
-optional accelerators. Each sample was one fresh process. The timer started
+Linux x86-64, AMD EPYC 9V45 host, CPython 3.12.14, Archivey 0.6.0 with no optional
+accelerators used by the measured formats. Each sample was one fresh process. The timer started
 after imports and included opening, traversal, hashing, and incremental JSON
 serialization to the null device. Fixture generation, startup imports, and
 filesystem persistence were outside the timer. Cache state was warm after

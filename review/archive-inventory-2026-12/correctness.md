@@ -49,8 +49,9 @@ fixtures. [Click release files](https://pypi.org/project/click/8.3.0/#files)
 
 ## Limits
 
-Linux on Python 3.12 for the app, with a separate wheel smoke test. RAR
-coverage was seekable only. Unexercised paths include multipart archives,
+The 32 app and experiment tests passed on Linux under Python 3.11 and 3.12.
+A separately installed wheel scanned and compared the Click wheel. RAR coverage
+was seekable only. Unexercised paths include multipart archives,
 RAR pipes, symlinks with unavailable targets in multiple formats, CPIO, ISO,
 legacy encodings, extended attributes, encrypted archives with a supplied
 password, nonblocking input, and cross-platform filesystem behavior.
