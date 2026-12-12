@@ -12,7 +12,7 @@ through the nested-archive hook (`ReaderContext.open_nested`). The format handbo
 
 | Spec | Relationship |
 | --- | --- |
-| `format-ar` | The outer layer; `format=ArchiveFormat.AR` reads it raw |
+| ar (handbook `dev-docs/formats/ar.md`, no spec) | The outer layer; `format=ArchiveFormat.AR` reads it raw |
 | `format-tar` | The reader for the control and data tars |
 | `format-plugins` | `ForwardStream.take` and `ReaderContext.open_nested` |
 | `archive-data-model` | `ArchiveInfo.extra` keys `deb.package`, `deb.version`, `deb.architecture`; `HashAlgorithm.MD5` |

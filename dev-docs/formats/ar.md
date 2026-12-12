@@ -20,7 +20,7 @@ format added from outside uses, and is registered as a built-in the way ISO is.
 | Checksums | None. Damage shows only as a header that does not parse |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Refuses | A thin archive (`!<thin>\n`), with `UnsupportedFeatureError` |
-| Spec | `openspec/specs/format-ar/spec.md` |
+| Contract | This page and its tests: §8 maps each guarantee to the test that checks it. No OpenSpec spec |
 
 Not here, though a reader might look for it: `ArchiveInfo.format_version` is always
 `None` (the dialect is in `extra["ar.dialect"]`, §6), the symbol table's contents are not
@@ -155,7 +155,7 @@ memory a header can ask for:
   archive would turn a read of one file into reads of others.
 - **A 64 KiB cap on a BSD name, as a module constant.** Structural, not policy: no file
   system takes a path that long, and the cap keeps a damaged length from growing one
-  buffer to the member's size. It has its spec row (DR-9).
+  buffer to the member's size. Its guarantee is in §8 (DR-9).
 
 ## 7. Open questions
 
@@ -164,8 +164,29 @@ None are open.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_ar.py
+./scripts/test.sh tests/test_ar.py tests/test_salvage_cpio_ar.py
 ```
+
+**What callers may rely on.** Each row is a guarantee; the test is what keeps it. A
+behaviour not listed here, or elsewhere on this page as a decision (§6), is an
+observation and may change. Tests are in `tests/test_ar.py` unless named.
+
+| Guarantee | Test |
+| --- | --- |
+| One forward pass reads either dialect from a file, a seekable stream or a pipe, and inside any single-file compression stream | `test_list_and_read`, `test_stream_from_a_pipe`, `test_inside_a_compression_stream` |
+| Every member is a `FILE`; `format_version` is `None` | `test_list_and_read` |
+| Symbol tables (`/`, `/SYM64/`, `__.SYMDEF` and its forms) are skipped; `extra["ar.symbol_table"]` says one was seen and `extra["ar.dialect"]` is `"gnu"` or `"bsd"` | `test_a_symbol_table_is_skipped_and_names_the_dialect` |
+| During a streaming pass both keys say what the walk has seen so far | `test_the_extra_keys_say_what_a_streaming_walk_has_seen_so_far` |
+| `!<arch>\n` alone: no members, no `ar.dialect` key, no error | `test_an_empty_archive` |
+| `format="ar.gz"` reads the gzipped pair; `format="ar"` on those bytes raises `CorruptionError`; `open_stream(format="ar.gz")` gives the plain ar bytes | `test_a_compressed_pair_is_spelled_like_a_plugins` |
+| Plain: `REQUIRES_SCANNING` and `DIRECT`; compressed: `REQUIRES_DECOMPRESSION` and `SOLID` | `test_the_cost_follows_the_compression_layer` |
+| A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` naming the header offset, before the name is read | `test_damaged_headers`, `test_a_bsd_name_over_the_cap_is_refused_before_it_is_read` |
+| The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members, and released when the walk ends | `test_the_name_table_is_charged_to_max_metadata_bytes`, `test_the_name_table_charge_is_released_when_the_walk_ends` |
+| A thin archive raises `UnsupportedFeatureError` at the open, not `FormatDetectionError` | `test_a_thin_archive_is_refused` |
+| Salvage mode lists members after damage with `MEMBER_FOUND_BY_SCAN`; a `/n` name whose table was lost keeps its raw name with `"name"` unchecked; a found `//` table names the members after it | `test_salvage_cpio_ar.py`: `test_ar_zeroed_header`, `test_ar_lost_long_name_table`, `test_ar_found_table_names_the_members_after_it` |
+
+Shared obligations (the reader API, detection, limits, extraction rules) come from the
+live specs and are not repeated here.
 
 The fixtures in `tests/fixtures/ar/` were written by GNU ar 2.42, bsdtar 3.7.2 and
 llvm-ar 18 (`--format=darwin`); `tests/fixtures/ar/make-archives.sh` writes them again.
