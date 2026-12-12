@@ -70,6 +70,8 @@ import threading
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
+from itertools import pairwise
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -478,6 +480,38 @@ class _ClosesPayload(DelegatingStream):
                 payload.close()
 
 
+class _ZipHashes(Mapping[HashAlgorithm, bytes]):
+    """A ZIP stores just one digest. Keep the CRC the locator already holds.
+
+    A listing need not allocate a dictionary and convert each CRC to bytes.
+    Snapshot the number, not the mutable locator: a descriptor read later
+    replaces the member's mapping and must not change a caller's earlier one.
+    """
+
+    __slots__ = ("_crc",)
+
+    def __init__(self, crc: int) -> None:
+        self._crc = crc
+
+    @override
+    def __getitem__(self, key: HashAlgorithm) -> bytes:
+        if key == HashAlgorithm.CRC32:
+            return crc32_digest(self._crc)
+        raise KeyError(key)
+
+    @override
+    def __iter__(self) -> Iterator[HashAlgorithm]:
+        yield HashAlgorithm.CRC32
+
+    @override
+    def __len__(self) -> int:
+        return 1
+
+    @override
+    def __repr__(self) -> str:
+        return repr(dict(self))
+
+
 @dataclass(slots=True)
 class _ZipLocator:
     """What a listed member keeps for reading its data, as ``member._raw``.
@@ -634,7 +668,7 @@ class _DecodedName(NamedTuple):
     """Whether the Unicode Path field named the entry."""
 
 
-def _stored_as_directory(name: str, create_system: CreateSystem) -> bool:
+def _stored_as_directory(name: str, host: int) -> bool:
     """Whether a decoded ZIP name ends in a separator, which marks a directory entry.
 
     The test reads archivey's own decoded name with archivey's own separator rule
@@ -645,7 +679,7 @@ def _stored_as_directory(name: str, create_system: CreateSystem) -> bool:
     from one machine to the next.
     """
     return name.endswith("/") or (
-        create_system in _BACKSLASH_SEPARATOR_SYSTEMS and name.endswith("\\")
+        host in _BACKSLASH_SEPARATOR_HOSTS and name.endswith("\\")
     )
 
 
@@ -709,33 +743,29 @@ def _reparse_fallback_type(
     return MemberType.DIRECTORY if stored_as_directory else MemberType.FILE
 
 
+@lru_cache(maxsize=64)
 def _member_typing(
-    external_attr: int,
-    full_mode: int,
-    is_unix: bool,
-    create_system: CreateSystem,
-    name: str,
-    file_size: int,
-) -> tuple[MemberType, bool, MemberType | None, SpecialFileType | None, bool]:
-    """The type of a member whose entry stores ``external_attr`` (``full_mode`` its
-    high word) and the decoded ``name``, from a host ``create_system``
-    (``ZipReader._to_member`` step 1).
+    host: int, external_attr: int, stored_as_directory: bool, empty: bool
+) -> tuple[
+    CreateSystem,
+    int | None,
+    MemberType,
+    MemberType | None,
+    SpecialFileType | None,
+    bool,
+]:
+    """Interpret the attributes shared by a run of entries once.
 
-    Returns ``(type, stored_as_directory, reparse_fallback, special,
-    directory_by_attribute)``:
-
-    - ``stored_as_directory``: the name ends in a separator
-      (:func:`_stored_as_directory`).
-    - ``reparse_fallback``: for a Windows reparse point, the type it falls back to
-      when its data holds no link buffer; ``None`` for any other member.
-    - ``special``: the device, FIFO or socket type a Unix mode stored, if any.
-    - ``directory_by_attribute``: a directory by its attributes whose name lacks the
-      final "/".
-
-    A plain tuple, called positionally: this runs once per member on the listing hot
-    path.
+    Only a trailing separator and the presence of data affect the type. Keep
+    names and sizes out of the cache, and keep the member and all its reports
+    local to each entry. The result holds the host, permissions, type, fallback
+    for a reparse point, special file type and directory-by-attribute flag.
     """
-    stored_as_directory = _stored_as_directory(name, create_system)
+    create_system = _CREATE_SYSTEM_BY_VALUE.get(host, CreateSystem.UNKNOWN)
+    full_mode = external_attr >> 16
+    is_unix = host == 3
+    # With a zero high word unzip falls back to DOS attributes, not mode 000.
+    mode = stat.S_IMODE(full_mode) if (full_mode and is_unix) else None
 
     # A Windows reparse point (symlink or junction) is marked by a DOS attribute
     # bit in the low word, and 7-Zip's `-snl` is the only common writer that sets
@@ -761,7 +791,7 @@ def _member_typing(
         member_type = MemberType.DIRECTORY
     elif is_unix and stat.S_ISLNK(full_mode):
         member_type = MemberType.SYMLINK
-    elif special is not None and file_size == 0:
+    elif special is not None and empty:
         # A device, FIFO or socket with no data. unzip writes these as empty regular
         # files, but every format types them OTHER, so extraction refuses them
         # everywhere. With data the entry is a FILE: ``zip -FI`` stores a named
@@ -779,8 +809,9 @@ def _member_typing(
     if directory_by_attribute:
         member_type = MemberType.DIRECTORY
     return (
+        create_system,
+        mode,
         member_type,
-        stored_as_directory,
         reparse_fallback,
         special,
         directory_by_attribute,
@@ -1368,8 +1399,6 @@ class ZipReader(BaseArchiveReader):
             self._set_bounds(offsets, count=walk.entries_read)
             self._drop_local_walk()
         listed = past.offsets if past is not None else offsets
-        # Stable: entries over one offset keep the directory's order.
-        order = sorted(range(len(listed)), key=listed.__getitem__)
         directory_entries = len(entries)
 
         def build(member_id: int, slot: int, *, keep: bool = False) -> ArchiveMember:
@@ -1384,10 +1413,14 @@ class ZipReader(BaseArchiveReader):
             assert past is not None
             return self._member_past_damage(past, slot, listed[slot])
 
-        if all(slot == position for position, slot in enumerate(order)):
-            for member_id, slot in enumerate(order):
-                yield build(member_id, slot)
+        # Most directories are in data order. Keep that order implicit: a
+        # permutation would hold another Python integer per entry across yields.
+        if all(a <= b for a, b in pairwise(listed)):
+            for slot in range(len(listed)):
+                yield build(slot, slot)
         else:
+            # Stable: entries over one offset keep the directory's order.
+            order = sorted(range(len(listed)), key=listed.__getitem__)
             yield from self._reordered_members(order, build)
         if failure is not None:
             raise failure
@@ -1625,7 +1658,7 @@ class ZipReader(BaseArchiveReader):
         member.compressed_size = compressed_size
         member.size = file_size
         if _crc_is_digest(member.type, file_size, crc, loc.aes):
-            member.hashes = {HashAlgorithm.CRC32: crc32_digest(crc)}
+            member.hashes = _ZipHashes(crc)
 
     def _directory_walk(self) -> CentralDirectoryWalk:
         """A walk over the directory that reads the name of the local header an offset
@@ -2060,19 +2093,7 @@ class ZipReader(BaseArchiveReader):
         is called only when the entry has the quirk it reports.
         """
         # 1. Type and name.
-        external_attr = entry.external_attr
-        full_mode = external_attr >> 16
-        # CentralEntry.create_system, inlined: a property call per member is measurable
-        # on a 20 000-entry listing.
         host = entry.version_made_by >> 8
-        is_unix = host == 3
-        # Permission bits only; None when no usable Unix mode was stored. A Unix host
-        # with a zero high word stored DOS attribute bits at most, which unzip 6.00
-        # also reads as "no Unix mode" (it falls back to the DOS bits), so the entry
-        # gets no mode rather than 000.
-        mode = stat.S_IMODE(full_mode) if (full_mode and is_unix) else None
-
-        create_system = _CREATE_SYSTEM_BY_VALUE.get(host, CreateSystem.UNKNOWN)
         # Split once: the name, the times, the owner and the leftovers all read it.
         # This guard and the _zip_created / _zip_owner guards below skip the call for
         # the common empty case; each default matches the callee's own early return.
@@ -2080,19 +2101,16 @@ class ZipReader(BaseArchiveReader):
         decoded_name = self._decode_member_name(entry, fields)
         name_source = decoded_name.text
         raw_name = decoded_name.raw_name
+        stored_as_directory = _stored_as_directory(name_source, host)
         (
+            create_system,
+            mode,
             member_type,
-            stored_as_directory,
             reparse_fallback,
             special,
             directory_by_attribute,
         ) = _member_typing(
-            external_attr,
-            full_mode,
-            is_unix,
-            create_system,
-            name_source,
-            entry.file_size,
+            host, entry.external_attr, stored_as_directory, entry.file_size == 0
         )
         is_reparse_point = reparse_fallback is not None
         # Convert "\\" to "/" only for DOS/Windows-origin entries (where it is a separator);
@@ -2141,7 +2159,6 @@ class ZipReader(BaseArchiveReader):
         # below (design principle 1: say so instead of implying the bytes were checked;
         # DR-4: CorruptionError is for damage). AE-2 stores CRC 0 by design and relies
         # on the HMAC — never surface a fake crc32 for it.
-        hashes: dict[HashAlgorithm, bytes] = {}
         is_ae2 = aes_info is not None and aes_info.is_ae2
         crc = entry.crc
         # A central CRC-32 of 0 over a file is 0 for its data only once in 2**32;
@@ -2160,7 +2177,9 @@ class ZipReader(BaseArchiveReader):
         directory_zero_crc = directory_data and entry.crc == 0
         directory_without_anchor = directory_zero_crc and aes_info is None
         if _crc_is_digest(member_type, entry.file_size, entry.crc, aes_info):
-            hashes = {HashAlgorithm.CRC32: crc32_digest(crc)}
+            hashes: Mapping[HashAlgorithm, bytes] = _ZipHashes(crc)
+        else:
+            hashes = {}
         extra = MemberExtra({"zip.compress_type": method})
         if special is not None:
             # Whatever the type decided above, the key records what the mode said, so
@@ -2816,7 +2835,7 @@ class ZipReader(BaseArchiveReader):
         created, ctime = _zip_created(CreateSystem.UNKNOWN, ntfs_ctime, ut_ctime)
         deferred = entry.deferred
         hashes = (
-            {HashAlgorithm.CRC32: crc32_digest(header.crc)}
+            _ZipHashes(header.crc)
             if not deferred
             and _crc_is_digest(member_type, header.file_size, header.crc, aes_info)
             else {}

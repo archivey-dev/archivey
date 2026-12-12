@@ -125,6 +125,26 @@ _ZIP_BIRTH_TIME_HOSTS: frozenset[CreateSystem] = frozenset(
 )
 
 
+def dos_fields(d: int, t: int) -> tuple[int, int, int, int, int, int]:
+    """Unvalidated fields of a DOS date and time, including invalid stamps."""
+    return (
+        (d >> 9) + 1980,
+        (d >> 5) & 0xF,
+        d & 0x1F,
+        t >> 11,
+        (t >> 5) & 0x3F,
+        (t & 0x1F) * 2,
+    )
+
+
+@lru_cache(maxsize=64)
+def _dos_modified(date: int, time: int) -> datetime | None:
+    """Share repeated immutable stamps. Invalid ones need a report per name."""
+    if date == 0 and time == 0:
+        return None
+    return datetime(*dos_fields(date, time))
+
+
 def _zip_timestamps(
     entry: CentralEntry, member_name: str, fields: Sequence[ExtraField]
 ) -> tuple[
@@ -168,25 +188,21 @@ def _zip_timestamps(
     ``entry.extra`` split (``split_extra_fields``).
     """
     issues: list[TimestampIssue] = []
-    date_time = entry.date_time
-    if date_time == (1980, 0, 0, 0, 0, 0):
-        modified: datetime | None = None
-    else:
-        try:
-            modified = datetime(*date_time)
-        except ValueError:
-            issues.append(
-                TimestampIssue(
-                    field="mtime",
-                    source="dos",
-                    value_repr=repr(date_time),
-                    message=(
-                        f"Invalid ZIP date_time for {quoted(member_name)}: "
-                        f"{date_time!r}"
-                    ),
-                )
+    try:
+        modified = _dos_modified(entry.dos_date, entry.dos_time)
+    except ValueError:
+        date_time = entry.date_time
+        issues.append(
+            TimestampIssue(
+                field="mtime",
+                source="dos",
+                value_repr=repr(date_time),
+                message=(
+                    f"Invalid ZIP date_time for {quoted(member_name)}: {date_time!r}"
+                ),
             )
-            modified = None
+        )
+        modified = None
     accessed: datetime | None = None
     ntfs_ctime: datetime | None = None
     ut_ctime: datetime | None = None

@@ -223,6 +223,56 @@ def test_file_member_exposes_stored_crc32(simple_zip: Path) -> None:
         )
 
 
+def test_listing_defers_crc_conversion(
+    simple_zip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from archivey.internal.backends.zip import reader as zip_reader
+
+    converted = []
+
+    def record(crc: int) -> bytes:
+        converted.append(crc)
+        return crc32_digest(crc)
+
+    monkeypatch.setattr(zip_reader, "crc32_digest", record)
+    with open_archive(simple_zip) as reader:
+        members = reader.members()
+        assert not converted
+        member = next(m for m in members if m.name == "hello.txt")
+        assert list(member.hashes) == [HashAlgorithm.CRC32]
+        assert not converted
+        value = member.hashes[HashAlgorithm.CRC32]
+        assert converted == [zlib.crc32(b"hello world")]
+        assert value == crc32_digest(converted[0])
+
+
+def test_zip_metadata_shared_only_where_identical(tmp_path: Path) -> None:
+    # One host, mode and timestamp, but a different type or CRC on each member.
+    path = tmp_path / "shared.zip"
+    with zipfile.ZipFile(path, "w") as writer:
+        for name, payload in (("a", b"first"), ("b", b"second"), ("dir/", b"")):
+            info = zipfile.ZipInfo(name, (2020, 1, 2, 3, 4, 6))
+            info.create_system = 3
+            info.external_attr = 0o644 << 16
+            writer.writestr(info, payload)
+
+    with open_archive(path) as archive:
+        first, second, directory = archive.members()
+    assert directory.type is MemberType.DIRECTORY
+    assert not directory.hashes
+    for member, data in ((first, b"first"), (second, b"second")):
+        assert member.type is MemberType.FILE
+        assert member.modified == datetime(2020, 1, 2, 3, 4, 6)
+        assert member.mode == 0o644
+        expected = {HashAlgorithm.CRC32: crc32_digest(zlib.crc32(data))}
+        assert dict(member.hashes) == expected
+        assert member.hashes == expected
+        assert repr(member.hashes) == repr(expected)
+        assert member.hashes.get(HashAlgorithm.MD5) is None
+        with pytest.raises(KeyError):
+            member.hashes[HashAlgorithm.MD5]
+
+
 def test_directory_member_has_no_crc32(tmp_path: Path) -> None:
     path = tmp_path / "withdir.zip"
     with zipfile.ZipFile(path, "w") as z:
