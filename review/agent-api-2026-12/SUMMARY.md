@@ -8,6 +8,10 @@ legitimate use the change would make harder. Check the target revision first.
 Only the damage rule below has maintainer agreement here. Proposed names, priorities
 and examples do not change the shipped API.
 
+**Pipe API session.** Give the next agent the [prototype brief](pipe-api.md).
+It covers the agreed opener direction, reader-local identity and how to test
+whether a separate pass name prevents mistakes.
+
 ## Where to start
 
 | Priority | Give this question to the next session | Deliverable |

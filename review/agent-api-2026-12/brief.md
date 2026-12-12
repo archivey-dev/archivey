@@ -259,8 +259,8 @@ yielding would sometimes require reading the very bytes being requested.
 ### What a finalized inventory would do
 
 Suppose an indexer wants the current version of each path and its SHA-256.
-While reading, it records a digest and byte count against an occurrence ID for
-each payload it processes. It postpones publishing rows. At the end it checks
+While reading, it records each digest and byte count against `member_id`
+within that reader. See the [pipe prototype](pipe-api.md) for the join. It postpones publishing rows. At the end it checks
 the listing outcome, reconciles the final names, types and winning occurrences,
 and attaches the outcomes of any checks covering multiple entries. Only then
 does it publish the requested rows. An unreadable winning entry stays a failure.

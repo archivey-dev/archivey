@@ -1,5 +1,9 @@
 # When can a caller publish a file result?
 
+For the separate opener experiment, start with the [pipe API brief](pipe-api.md).
+It includes the proposed interface and an observed ID mapping for a ZIP with
+an unlisted local entry and two copies of one name.
+
 **Next session.** Compare the same indexer on a local ZIP, a ZIP pipe and a
 compressed TAR. Ask for one SHA-256 per current regular file. Return the exact
 rows, when they become visible, what the caller must retain, and the number of
