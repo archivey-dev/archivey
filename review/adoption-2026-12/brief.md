@@ -9,3 +9,6 @@ of a whole task. Exclude security from this product review.
 This is a product assessment based on repository evidence, CLI trials and local
 timings. It makes no claim about the size of the user base or the results of a
 full code audit. See the [review conventions](../README.md).
+
+[Follow-up trials and sample outputs to test](field-trials.md) cover local
+inventories, nested search and remote CSV access after the agent evaluation.
