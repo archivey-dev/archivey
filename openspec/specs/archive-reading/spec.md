@@ -2016,10 +2016,12 @@ SHALL be the damage that stopped the walk through the archive (the same error as
 `members_report().error`), or `None`. Its `diagnostics` SHALL be the diagnostics the
 listing emitted, whether the listing ran before the call or during it on the call's
 thread, and the ones the call emitted on its own thread, each counted once. The
-listing's include what the format's reader emitted while `open_archive` built it, not
-what its check after that read from a member; detection's findings and the notices about
-unused arguments stay on `reader.diagnostics` only, as does listing work another thread
-runs while the call is in progress. So the same archive gives the same listing
+listing's diagnostics include what the format's reader emitted while `open_archive`
+built it. They do not include what the check `open_archive` runs after the build
+emitted when it read member data (a single-file reader decodes a byte of its member).
+Detection's findings and the notices about unused arguments stay on
+`reader.diagnostics` only, as does listing work another thread runs while the call is
+in progress. So the same archive gives the same listing
 diagnostics whatever ran before the call. A member read before the call is not part of
 the listing: the call skips a member an earlier read already verified, so what that read
 emitted (a `.gz` file's trailing data) is in the report only when the call reads the
