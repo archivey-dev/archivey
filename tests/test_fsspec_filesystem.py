@@ -863,6 +863,25 @@ def test_pickles_an_open_file_fo(hostile: str) -> None:
         clone.close()
 
 
+def test_get_mapper_reads_members_and_pickles_as_itself(hostile: str) -> None:
+    """The mapper reads members, answers a missing key with ``KeyError``, and pickles
+    to a mapper of the same class, which keeps raising a caller's stop as itself."""
+    fs = ArchiveyFileSystem(hostile)
+    try:
+        mapper = fs.get_mapper()
+        assert mapper["c.txt"] == b"plain"
+        assert "c.txt" in mapper
+        with pytest.raises(KeyError):
+            mapper["missing.txt"]
+        assert mapper.get("missing.txt") is None
+        clone = pickle.loads(pickle.dumps(mapper))
+        assert type(clone) is type(mapper)
+        assert clone["c.txt"] == b"plain"
+        clone.fs.close()
+    finally:
+        fs.close()
+
+
 def test_a_file_object_fo_refuses_to_pickle() -> None:
     fs = ArchiveyFileSystem(io.BytesIO(_zip_bytes([("c.txt", b"x")])))
     try:
