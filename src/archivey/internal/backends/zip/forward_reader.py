@@ -499,6 +499,10 @@ class _PassData:
         self._from_kept = isinstance(data, _KeptData)
         self._crc = 0
         self._size = 0
+        #: Nobody reads the data: the pass decodes it only as far as a link target or
+        #: a reparse buffer can reach, taking bytes before their block's check, so a
+        #: bzip2 member costs that window, not its whole first block (``skim``).
+        self._skim = False
         self._capture: bytearray | None = bytearray()
         # Once the data is over the target cap: how much of its start the capture
         # keeps, for a Windows reparse buffer (``_declared_reparse_buffer``).
@@ -637,6 +641,17 @@ class _PassData:
         aes = cast("_ZipLocator", self.member._raw).aes
         return self.entry.header.method if aes is None else aes.actual_method
 
+    def skim(self) -> None:
+        """Decode the data, if nothing has opened its decoder yet, only as a pass that
+        nobody reads it for does: each byte as the codec makes it, before its check
+        (``StreamConfig.bounded_unchecked_read``). What decides anything from those
+        bytes is checked anyway or cannot be a link: data within the target cap is
+        decoded to its end, where its CRC is checked; a reparse prefix that stops
+        short of the end is data longer than the buffer it declares, which no parse
+        takes for a link (``parse_reparse_data``)."""
+        if self._decoded is None and self._open_error is None:
+            self._skim = True
+
     def _open_decoded(self) -> BinaryIO:
         if self._decoded is not None:
             return self._decoded
@@ -744,6 +759,7 @@ class _PassData:
             expected_decompressed_size=size,
             refuse_input_after_end=True,
             seekable=False,
+            bounded_unchecked_read=self._skim,
         )
         try:
             params = reader._member_codec_params(
@@ -1528,6 +1544,8 @@ class _PassData:
         encrypted = _is_encrypted_entry(header.flags, header.method)
         deferred = self._deferred()
         unopened = self._decoded is None and self._open_error is None
+        # Nobody opened the data: the pass decodes only its start.
+        self.skim()
         if (
             deferred
             and encrypted
@@ -2880,6 +2898,18 @@ class ZipForwardReader(ZipReader):
         self._index_member_name(member)
 
     # -- data ----------------------------------------------------------------------
+
+    @override
+    def _unread_member_has_data(
+        self, member: ArchiveMember, stream: ReadableStream
+    ) -> bool:
+        # The start of a member nobody reads is decoded as the pass's drain decodes
+        # it (``_PassData.skim``): a bzip2 member's first byte would otherwise decode
+        # its whole first block.
+        current = self._pass_data
+        if current is not None and current.member._member_id == member._member_id:
+            current.skim()
+        return super()._unread_member_has_data(member, stream)
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:

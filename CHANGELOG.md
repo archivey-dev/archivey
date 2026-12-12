@@ -20,6 +20,12 @@ line. How to write the entry: see
   pass or read that fails, and a listing that ends on damage no longer make it `True`,
   so such a member stays `False` for good. A `replace()` copy keeps its member's value.
 
+### Security
+
+- Reading a ZIP from a pipe, archivey decodes only the start of each bzip2 member it
+  skips, as it already did for other methods. Before, each one decoded a whole bzip2
+  block, up to 46.6 MB from a few dozen bytes, and no limit counted it.
+
 ### Performance
 
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one

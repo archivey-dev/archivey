@@ -4571,6 +4571,15 @@ class BaseArchiveReader(ArchiveReader):
         self._guard_forward_pass_entry(op)
         self._forward_pass_started = True
 
+    def _unread_member_has_data(
+        self, member: ArchiveMember, stream: ReadableStream
+    ) -> bool:
+        """Whether the data of ``member``, which the walk is at and nobody reads, has
+        a byte; reading to its end when it has none, so its checks run there
+        (``ExtractionCoordinator._verify_unstaged``). A reader whose first byte can
+        cost far more than the byte overrides it (the ZIP forward pass)."""
+        return bool(stream.read(1))
+
     # --- Public API: archive-level facts ----------------------------------------------
 
     def _require_random_access(self, op: str) -> None:
