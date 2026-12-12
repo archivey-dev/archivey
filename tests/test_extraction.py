@@ -3899,7 +3899,8 @@ def _folder_this_deep(root: Path, length: int) -> Path:
     here = root.resolve()
     while len(os.fsencode(str(here))) < length:
         left = length - len(os.fsencode(str(here))) - 1
-        here = here / ("d" * min(200, max(left, 1)))
+        # Never leave a remainder of 0, which a next step would overshoot by one.
+        here = here / ("d" * (left if left <= 200 else min(200, left - 2)))
         here.mkdir()
     assert len(os.fsencode(str(here))) == length, here
     return here
