@@ -23,7 +23,7 @@ format added from outside uses, and is registered as a built-in the way ISO is.
 | Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
 
 Not here, though a reader might look for it: `ArchiveInfo.format_version` is always
-`None` (the dialect is in `extra["ar.dialect"]`, §6), the symbol table's contents are not
+`None` (the dialect is in `extra["ar.dialect"]`, [Guarantees](#guarantees)), the symbol table's contents are not
 exposed, and the members of a thin archive are not followed to the files it names.
 
 ## Guarantees
@@ -40,11 +40,11 @@ cases.
 | --- | --- |
 | Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Callers can process an archive as it arrives, without keeping a seekable copy. The format allows it: there is no index and no trailer (§1) |
 | Every listed member is a `FILE` | Callers can treat every member as a regular file. ar has no directory or link entry, and mode bits from the archive never make one, so extraction never creates a link the archive chose |
-| Reading ar needs no optional dependency | Static libraries and `.deb` packages are read by build and packaging tools, which should not need an extra install; the format needs only header parsing |
-| `format_version` is `None` | GNU and BSD are dialects, and neither is a version of the other; the dialect is in `extra["ar.dialect"]` (§6) |
-| Symbol tables are skipped, not listed; `extra["ar.symbol_table"]` says one was seen | A symbol table is the linker's index, not a file the caller put in. Callers that care (a build tool checking for `ranlib`) can still ask (§6) |
+| Reading an uncompressed ar archive needs no optional dependency; a compression wrapper may need its own | Static libraries and `.deb` packages are read by build and packaging tools, which should not need an extra install; the format needs only header parsing |
+| `format_version` is `None` | GNU and BSD are dialects, and neither is a version of the other; the dialect is in `extra["ar.dialect"]`. TAR, whose dialects (v7, ustar, GNU, PAX) are the nearest precedent, reports `None` too |
+| Symbol tables are skipped, not listed; `extra["ar.symbol_table"]` says one was seen | A symbol table is the linker's index, not a file the caller put in. GNU ar `t`, bsdtar and llvm-ar hide them too. Callers that care (a build tool checking for `ranlib`) can still ask |
 | `extra["ar.dialect"]` is `"gnu"` or `"bsd"` when the walk has seen dialect evidence (a name or a symbol table), and absent when it has not. Zero listed members does not mean no evidence: a symbol table alone sets it | Callers must be able to tell GNU, BSD and unknown apart, so archivey never guesses a dialect |
-| Both keys are final once a complete walk ends. During a streaming walk they may still change, but they never claim a symbol table or dialect the walk has not reached | A value read mid-walk is never wrong, and the reader stays free to change when it records evidence (§2.2) |
+| Both keys are final once a complete walk ends. During a streaming walk they may still change, but they never claim a symbol table or dialect the walk has not reached | Callers can inspect the evidence gathered so far; only a completed walk sets the final values (a streaming walk can see `ar.dialect` go from `"bsd"` to `"gnu"`, §2.2). The reader stays free to change when it records evidence |
 | An archive holding only `!<arch>\n` is valid and lists zero members, with diagnostics under the ordinary policy | ar has no minimum member count and no trailer, so an empty archive is what `ar rc` writes with no files |
 | The reported costs follow the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID` | Callers choose between a sequential pass and lookups by these values. A future wrapper with independent access may report a cheaper cost |
 | A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | A damaged length must not decide the size of a buffer (§6, DR-9) |
@@ -164,7 +164,7 @@ memory a header can ask for:
 | A thin archive raises `UnsupportedFeatureError` | **archivey** | Its members are paths outside the archive; following them would read files the caller did not hand over (§6) |
 | An archive cut exactly between members lists as complete | **format** | There is no trailer or count to compare against (§1) |
 | A macOS member is a few bytes longer than the file that went in | **format** | The `\n` padding is counted in the member's size (§3) |
-| `format_version` is `None` | **archivey** | The dialect is in `extra["ar.dialect"]` (§6) |
+| `format_version` is `None` | **archivey** | The dialect is in `extra["ar.dialect"]` ([Guarantees](#guarantees)) |
 
 ## 6. Decisions
 
@@ -173,11 +173,6 @@ memory a header can ask for:
   and a registration call, which breaks one library for every format. The reader still
   imports only public names (core's format table registers its handler), so it stays an
   example of a format written against `archivey.formats`.
-- **The dialect goes in `extra["ar.dialect"]`, not `format_version`.** A dialect is not
-  a version, and TAR, whose dialects (v7, ustar, GNU, PAX) are the nearest precedent,
-  reports `format_version=None`.
-- **Symbol tables are skipped, not listed.** They are the linker's index, rewritten by
-  `ranlib`, and every other reader (GNU ar `t`, bsdtar, llvm-ar) hides them.
 - **macOS padding stays part of the member.** It is counted in the size, and llvm-ar and
   bsdtar extract it; trimming would need a guess about which trailing `\n` are padding,
   and a wrong guess removes real file contents. Reconsider if a reliable way to tell
