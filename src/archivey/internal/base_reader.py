@@ -1870,6 +1870,9 @@ class BaseArchiveReader(ArchiveReader):
         pass the caller leaves early, or one a later member stops, never finalizes,
         and a strict policy must refuse before the link is handed out. Finalization
         skips a link already reported as unreadable.
+
+        The read is the listing's work, done early, so what it emits counts in the
+        listing's diagnostics (``_listing_scope``), as finalization's would.
         """
         if (
             not self._config.read_link_targets
@@ -1878,12 +1881,13 @@ class BaseArchiveReader(ArchiveReader):
             or member._link_target_unreadable
         ):
             return
-        try:
-            self._read_link_target_on_request(member)
-        except UNREADABLE_LINK_TARGET_ERRORS as exc:
-            if from_source_callback(exc):
-                raise
-            self._report_unreadable_link_target(member, exc)
+        with self._diagnostics_collector.inside(self._listing_scope):
+            try:
+                self._read_link_target_on_request(member)
+            except UNREADABLE_LINK_TARGET_ERRORS as exc:
+                if from_source_callback(exc):
+                    raise
+                self._report_unreadable_link_target(member, exc)
 
     def _check_member_method(self, member: ArchiveMember) -> None:
         """Raise :class:`UnsupportedFeatureError` if ``config.formats`` excludes a
