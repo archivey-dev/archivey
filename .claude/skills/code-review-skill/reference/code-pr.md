@@ -259,6 +259,11 @@ Specs are the best current description of the contract, not holy writ.
 - [ ] Not every change needs one. Bugfixes, refactors, tests, tooling and docs polish
   usually do not; a spec delta is for a moving **public or cross-format contract**
 - [ ] When a contract does move, the spec and the matching docs move in the **same** change
+- [ ] A new case under an existing requirement comes as a test, not a new scenario or
+  change folder
+- [ ] Each new or changed guarantee cites its basis: a ruling, a PR, or the requirement
+  or DR that implies it. A guarantee whose only source is the PR's own text, or
+  behaviour seen in code, is a finding (CONTRIBUTING §"Working with the specs")
 - [ ] A spec that yields a worse outcome gets **revised**, not worked around — surface it
   instead of contorting the code to satisfy the letter of the doc
 - [ ] Open threat-model gaps (`dev-docs/threat-model.md` §5 "Open design gaps") are not

@@ -631,6 +631,24 @@ On every PR that touches `openspec/specs/` or a change delta:
 - Keep in the spec only what tests cannot say well (signatures, non-goals, MUST refuse,
   packaging / threat posture).
 
+**A new case under an existing rule gets a test, not a scenario.** A second fixture
+that triggers the same required error, or another producer that follows the same
+requirement, needs a pytest only: no new scenario and no change folder. If the case
+shows that a guarantee is missing, settle the decision first (see below) before you
+write it as a requirement.
+
+**Show the basis for a guarantee.** When a PR, spec or handbook page states that
+archivey promises a behaviour, cite where the promise comes from:
+
+- a **decision**: link the ruling, PR or design note that made it;
+- a **consequence**: name the requirement or design rule (DR-n) that implies it;
+- an **observation**: behaviour seen only in code or tests is not yet a decision. Say
+  "observed" and do not turn it into a requirement by repeating it.
+
+The same behaviour written in code, tests and a spec is one decision, not three. If
+you find no basis for a behaviour you are about to keep or change, ask the maintainer,
+with the smallest example that tells the choices apart.
+
 ## Where does a new doc go?
 
 Five questions, in order. The first `yes` wins.

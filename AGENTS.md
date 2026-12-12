@@ -64,6 +64,9 @@ tooling, type-checked with Pyrefly and ty.
   commitments). Open issues and deferred findings are tracked internally.
 - When specs disagree with the handbook, prose docs, or each other, **pause and surface
   the discrepancy to the maintainer** rather than silently picking a winner.
+- A new case under an existing rule gets a test, not a new scenario. Cite the ruling or
+  rule behind every guarantee you state; behaviour seen only in code or tests is an
+  observation, not a decision. See CONTRIBUTING §"Working with the specs".
 
 ## Writing English (unslop + ASD-STE100)
 
