@@ -23,10 +23,10 @@ from archivey import (
     ArchiveyConfig,
     DiagnosticCode,
     DiagnosticPolicy,
-    VerifyReport,
     open_archive,
 )
 from archivey.config import PasswordRequest
+from archivey.diagnostics import VerifyReport
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
