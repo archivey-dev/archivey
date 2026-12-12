@@ -1023,6 +1023,11 @@ class ArchiveReader(ForwardArchiveReader):
         rule as ``member in reader``). The caller is responsible for closing the returned
         stream. Returns an :class:`~archivey.ArchiveStream` (usable as ``BinaryIO``).
 
+        A :meth:`~archivey.ArchiveMember.replace` copy opens the listed member it was
+        made from: the type refusals and link following judge the copy, then the read
+        uses that member's data, and the stream's ``name`` and the read's errors name
+        that member. A size the read fills goes on that member, not on the copy.
+
         **Cost, when ``reader.cost.access_cost`` is ``SOLID``** (solid 7z/RAR, any
         compressed tar): members share one compression run, so opening one decodes
         every member before it. Doing that for each member in turn is quadratic in the
