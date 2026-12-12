@@ -633,14 +633,19 @@ On every PR that touches `openspec/specs/` or a change delta:
 
 **A new case under an existing rule gets a test, not a scenario.** A second fixture
 that triggers the same required error, or another producer that follows the same
-requirement, needs a pytest only: no new scenario and no change folder. If the case
+requirement, needs a pytest only: no new scenario and no change folder (widening an
+existing scenario's table, under "Where does a new doc go?", is still allowed when the
+maintainer says so). If the case
 shows that a guarantee is missing, settle the decision first (see below) before you
 write it as a requirement.
 
 **Show the basis for a guarantee.** When a PR, spec or handbook page states that
 archivey promises a behaviour, cite where the promise comes from:
 
-- a **decision**: link the ruling, PR or design note that made it;
+- a **decision**: link the maintainer ruling, earlier PR or design note that made it.
+  The PR that states the guarantee, or its own OpenSpec change, is not a basis for it
+  until the maintainer accepts it ("Never attribute a ruling to the maintainer without
+  a message that carries it", [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md));
 - a **consequence**: name the requirement or design rule (DR-n) that implies it;
 - an **observation**: behaviour seen only in code or tests is not yet a decision. Say
   "observed" and do not turn it into a requirement by repeating it.

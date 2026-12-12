@@ -261,9 +261,12 @@ Specs are the best current description of the contract, not holy writ.
 - [ ] When a contract does move, the spec and the matching docs move in the **same** change
 - [ ] A new case under an existing requirement comes as a test, not a new scenario or
   change folder
-- [ ] Each new or changed guarantee cites its basis: a ruling, a PR, or the requirement
-  or DR that implies it. A guarantee whose only source is the PR's own text, or
-  behaviour seen in code, is a finding (CONTRIBUTING §"Working with the specs")
+- [ ] Each new or changed guarantee cites its basis: a maintainer ruling, an earlier PR,
+  a design note, or the requirement or DR that implies it. Open the citation: it must
+  state this guarantee, and a ruling must carry the maintainer's own message. A
+  guarantee whose only source is this PR (its text or its own OpenSpec change) or
+  behaviour seen in code is a pause-and-ask item (block 3), not a block 2 fix
+  (CONTRIBUTING §"Working with the specs")
 - [ ] A spec that yields a worse outcome gets **revised**, not worked around — surface it
   instead of contorting the code to satisfy the letter of the doc
 - [ ] Open threat-model gaps (`dev-docs/threat-model.md` §5 "Open design gaps") are not
