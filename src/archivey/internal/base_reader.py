@@ -1007,10 +1007,9 @@ class BaseArchiveReader(ArchiveReader):
       backend whose every open decodes a shared run from its start. Feeds the
       once-per-reader re-decode record; the default (``None``) never logs.
     - ``_pass_member_stream(member)`` — the stream a data pass yields for a member
-      with data. Lazy by default; a streaming backend whose open is a cheap view of the
-      walk's position may open it at once (TAR streaming), or serve the member from a
-      resource the backend's own ``_iter_with_data`` sets up for the pass before it
-      delegates to the default (RAR's nonsolid batches).
+      with data. Lazy by default. A backend may serve the member from a resource its
+      own ``_iter_with_data`` sets up for the pass before it delegates to the default
+      (RAR's nonsolid batches).
     - ``_iter_with_data()`` — see its own docstring. The default serves both access
       modes; a backend whose members share one decoder or process across the pass
       (7z, solid RAR) overrides it, because the pass owns that decoder. Overrides
@@ -1847,8 +1846,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
         """The stream a data pass yields for ``member``, which has data. Lazy by
-        default (see :meth:`_iter_with_data`). A streaming backend whose open is a
-        cheap window on the walk may open it now instead."""
+        default (see :meth:`_iter_with_data`)."""
         return self._lazy_member_stream(member, register=False)
 
     def _read_pass_link_target(self, member: ArchiveMember) -> None:
@@ -1960,9 +1958,9 @@ class BaseArchiveReader(ArchiveReader):
         """A pass's stream for ``member`` that runs :meth:`_report_member_read` on its
         first read and then reads ``inner``, which it takes over
         (:meth:`ArchiveStreamImpl._collapse_nested`). Closed unread, it reports
-        nothing and does not close ``inner``. A lazy ``inner`` was never opened and
-        holds nothing; an eager one (a backend's :meth:`_pass_member_stream`) is
-        closed by the pass (:meth:`_drive_pass_streams`)."""
+        nothing and does not close ``inner``, which was never opened either (a pass's
+        streams are lazy) and holds nothing. The pass closes it all the same
+        (:meth:`_drive_pass_streams`)."""
 
         def _open() -> BinaryIO:
             self._report_member_read(member)
