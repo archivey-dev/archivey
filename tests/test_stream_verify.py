@@ -29,6 +29,7 @@ from archivey.exceptions import (
     EncryptionError,
     TruncatedError,
 )
+from archivey.internal.streams.verify import _Owed
 from archivey.types import Verification
 
 _DATA = b"verify me\n" * 20000
@@ -782,15 +783,13 @@ def test_a_raised_seek_that_did_not_move_warns_of_no_rewind() -> None:
         verifier = impl._verifier  # type: ignore[attr-defined]
         here = inner.tell()
         # As a read that failed after taking 100,000 bytes leaves it: held for the
-        # retry, with a seek started from where the inner is.
-        verifier._held = payload[50_000:150_000]
-        verifier._seek_from = here
+        # retry.
+        verifier._owed = _Owed(held=payload[50_000:150_000])
         warned: list[tuple[int, int]] = []
         impl._maybe_warn_rewind = lambda before, after: warned.append((before, after))  # type: ignore[attr-defined]
         impl._rewind_quiet = False  # type: ignore[attr-defined]
         impl._note_raised_seek(inner, here)  # type: ignore[attr-defined]
         assert warned == [(here, here)]
-        assert verifier._held
 
 
 def test_tell_after_a_failed_final_seek_of_a_read_through_is_the_target() -> None:
@@ -888,7 +887,7 @@ def test_a_conclusion_retried_at_the_declared_size_forgets_its_restore_target() 
         with pytest.raises(OSError, match="transient source failure"):
             stream.read(1)
         assert stream.read(1) == b""
-        assert stream._verifier._conclude_resume is None
+        assert stream._verifier._owed is None
         assert stream.seek(2) == 2
         assert stream.tell() == 2
 
@@ -914,3 +913,139 @@ def test_a_retry_after_a_source_error_in_a_concluded_drain_returns_the_rest() ->
         assert stream.read() == payload[1:]
         assert stream.tell() == len(payload)
         assert stream.read() == b""
+
+
+def test_a_seek_that_fails_without_moving_keeps_a_deferred_seek() -> None:
+    """A failed call changes nothing: a seek that raises before the inner moved leaves
+    a deferred forward seek due, so tell() stays its target and the next read hashes
+    the skipped bytes and checks the CRC."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class Resumable(_NthSeekFails):
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+    body = b"abcdefghi"
+    src = Resumable(body, fail_at=1)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(body)}) as stream:
+        assert stream.read(4) == b"abcd"
+        assert stream.seek(6) == 6  # deferred: the inner stays at 4
+        src.seeks = 0  # 1: the inner seek of the backward seek below
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.seek(2)
+        assert stream.tell() == 6
+        assert stream.read() == b"ghi"
+        assert stream._verifier._digest_matched
+
+
+def test_a_decode_to_that_fails_without_moving_keeps_a_deferred_seek() -> None:
+    """As for a seek: a decode_to that raises before the inner moved leaves a deferred
+    forward seek due."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class Resumable(_NthSeekFails):
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+    body = b"abcdefghi"
+    src = Resumable(body, fail_at=1)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(body)}) as stream:
+        assert stream.read(4) == b"abcd"
+        assert stream.seek(6) == 6  # deferred: the inner stays at 4
+        src.seeks = 0  # 1: the inner seek of decode_to below
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.decode_to(8)
+        assert stream.tell() == 6
+        assert stream.read() == b"ghi"
+        assert stream._verifier._digest_matched
+
+
+def test_a_verdict_traceback_does_not_pin_the_withheld_bytes() -> None:
+    """A read that reaches the declared size and whose over-run probe meets a source
+    error holds the read for the retry; the retry's digest verdict withholds them.
+    No frame on that verdict's traceback keeps the withheld bytes alive."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = os.urandom(1 << 20)
+    src = _NthReadFails(body, fail_at=2)  # 1: the body, 2: the probe
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=len(body)
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(len(body))
+        with pytest.raises(CorruptionError) as caught:
+            stream.read(10)
+        pinned = []
+        tb = caught.value.__traceback__
+        while tb is not None:
+            if tb.tb_frame.f_code.co_filename == __file__:
+                tb = tb.tb_next  # this test's own frame holds the body
+                continue
+            for name, value in tb.tb_frame.f_locals.items():
+                if (isinstance(value, bytes) and len(value) >= len(body) // 2) or (
+                    isinstance(value, _Owed) and len(value.held) >= len(body) // 2
+                ):
+                    pinned.append((tb.tb_frame.f_code.co_name, name))
+            tb = tb.tb_next
+        assert pinned == []
+
+
+def test_an_interrupted_seek_that_moved_the_inner_is_followed() -> None:
+    """A Ctrl-C from an inner seek that already moved: the verifier follows the inner
+    as for any other raise, so a deferred seek is dropped, tell() is where the inner
+    stopped, and the next read hashes the bytes it returns (no false CRC verdict)."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = bytes(range(97, 117))
+
+    class Interrupting(io.BytesIO):
+        armed = False
+
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            if self.armed:
+                self.armed = False
+                super().seek(1)  # restarted and decoded one byte, then Ctrl-C
+                raise KeyboardInterrupt
+            return super().seek(offset, whence)
+
+    src = Interrupting(body)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(body)}) as stream:
+        assert stream.read(4) == body[:4]
+        assert stream.seek(10) == 10  # deferred: the inner stays at 4
+        src.armed = True
+        with pytest.raises(KeyboardInterrupt):
+            stream.seek(2)
+        assert stream.tell() == 1
+        assert stream.read() == body[1:]
+
+
+def test_a_paused_digest_verdict_does_not_pin_the_withheld_read() -> None:
+    """The read after the length verdict that completes a paused hash and finds a
+    mismatch withholds its bytes: no frame on the verdict's traceback keeps them."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = os.urandom(1 << 20)
+    with VerifyingStream(io.BytesIO(body), {HashAlgorithm.CRC32: b"\0" * 4}) as stream:
+        assert stream.read(10) == body[:10]
+        stream.seek(20)  # a jump: the CRC pauses
+        assert stream.read() == body[20:]  # the length concludes
+        stream.seek(10)
+        with pytest.raises(CorruptionError) as caught:
+            stream.read()
+        pinned = []
+        tb = caught.value.__traceback__
+        while tb is not None:
+            if tb.tb_frame.f_code.co_filename != __file__:
+                for name, value in tb.tb_frame.f_locals.items():
+                    if isinstance(value, bytes) and len(value) >= len(body) // 2:
+                        pinned.append((tb.tb_frame.f_code.co_name, name))
+            tb = tb.tb_next
+        assert pinned == []

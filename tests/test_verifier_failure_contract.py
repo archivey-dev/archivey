@@ -208,3 +208,130 @@ def test_a_failed_close_closes_and_refuses_further_io(shape: str) -> None:
     with pytest.raises(ValueError):
         stream.read(1)
     stream.close()  # a second close is a no-op
+
+
+class _ProbeFailsOnce(io.BytesIO):
+    """A source whose first read at the end of the data (the verifier's over-run
+    probe) raises once."""
+
+    failed = False
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if not self.failed and self.tell() >= len(self.getbuffer()):
+            self.failed = True
+            raise OSError("transient source failure")
+        return super().read(size)
+
+    def readinto(self, buffer, /) -> int:  # type: ignore[override]
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_a_verdict_after_a_failed_probe_does_not_pin_the_withheld_bytes(
+    shape: str,
+) -> None:
+    """A read of the whole member whose over-run probe fails once holds the member
+    for the retry; the retry's checksum verdict withholds it. No library frame on
+    that verdict's traceback keeps the withheld bytes alive."""
+    stream = _SHAPES[shape](_ProbeFailsOnce(_PAYLOAD), _BAD)
+    with pytest.raises(OSError, match="transient source failure"):
+        stream.read(len(_PAYLOAD))
+    with pytest.raises(ArchiveyError) as caught:
+        stream.read(10)
+    pinned = []
+    tb = caught.value.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_filename != __file__:
+            for name, value in tb.tb_frame.f_locals.items():
+                held = getattr(value, "held", value)
+                if isinstance(held, bytes) and len(held) >= len(_PAYLOAD) // 2:
+                    pinned.append((tb.tb_frame.f_code.co_name, name))
+        tb = tb.tb_next
+    del caught
+    stream.close()
+    assert pinned == []
+
+
+class _SeekMovesThenRaises(io.BytesIO):
+    """Once armed, a seek moves to 1 and raises; the first position query after it
+    answers, the second raises once."""
+
+    armed = False
+    tells_after = 0
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        if self.armed:
+            self.armed = False
+            super().seek(1)
+            self.tells_after = 1
+            raise OSError("transient seek failure")
+        return super().seek(offset, whence)
+
+    def tell(self) -> int:
+        if self.tells_after:
+            self.tells_after += 1
+            if self.tells_after == 3:
+                self.tells_after = 0
+                raise OSError("transient tell failure")
+        return super().tell()
+
+
+def test_a_fused_stream_takes_the_verifier_position_after_a_raised_seek() -> None:
+    """A seek that moved the inner and raised: the stream counts from the position
+    the verifier recorded, not from a second position query, so a later failing
+    query cannot leave its position stale. A read that then reaches a checksum
+    verdict leaves tell() where that read started."""
+    body = b"abcdefghij"
+    src = _SeekMovesThenRaises(body)
+    stream = ArchiveStreamImpl(
+        lambda: src,
+        translate=lambda _exc: None,
+        expected_hashes={HashAlgorithm.CRC32: _crc(body + b"x")},
+        expected_size=len(body),
+    )
+    assert stream.read(4) == body[:4]
+    src.armed = True
+    with pytest.raises(OSError, match="transient seek failure"):
+        stream.seek(2)
+    assert stream.tell() == 1
+    with pytest.raises(ArchiveyError, match="Digest mismatch"):
+        stream.read(9)
+    assert stream.tell() == 1
+    stream.close()
+
+
+class _SeekMovesThenInterrupts(io.BytesIO):
+    """Once armed, a seek moves to 1 and raises ``KeyboardInterrupt``."""
+
+    armed = False
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        if self.armed:
+            self.armed = False
+            super().seek(1)
+            raise KeyboardInterrupt
+        return super().seek(offset, whence)
+
+
+def test_a_fused_stream_follows_an_interrupted_seek_that_moved() -> None:
+    """A Ctrl-C from a seek that moved the inner: the stream's position follows it
+    as the verifier's does, so a read that then reaches a checksum verdict leaves
+    tell() where that read started."""
+    body = b"abcdefghij"
+    src = _SeekMovesThenInterrupts(body)
+    stream = ArchiveStreamImpl(
+        lambda: src,
+        translate=lambda _exc: None,
+        expected_hashes={HashAlgorithm.CRC32: _crc(body + b"x")},
+        expected_size=len(body),
+    )
+    assert stream.read(4) == body[:4]
+    src.armed = True
+    with pytest.raises(KeyboardInterrupt):
+        stream.seek(2)
+    with pytest.raises(ArchiveyError, match="Digest mismatch"):
+        stream.read()
+    assert stream.tell() == 1
+    stream.close()
