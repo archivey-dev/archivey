@@ -13,21 +13,32 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-12
+
+A patch release: one security fix for reading a ZIP from a pipe, extraction fixes on
+case-insensitive disks, and Snappy files written by Firefox.
+
 ### Security
 
 - Reading a ZIP from a pipe, archivey decodes only the start of each bzip2 member it
   skips, as it already did for other methods. Before, each one decoded a whole bzip2
   block, up to 46.6 MB from a few dozen bytes, and no limit counted it.
 
+### Fixed
+
+- archivey reads Snappy files written by Firefox, whose block checksums skip the
+  specification's last step. 0.6.0 refused them as damaged.
+- On a case-insensitive disk (macOS, Windows), extracting a TAR whose members repeat a
+  name in different cases no longer deletes a member right after writing it, and
+  streaming extraction no longer links a hard link to the wrong member's data.
+- Other bugs: `verify_all()` now reports what the listing found (a TAR with no
+  end-of-archive blocks) also when the members were listed before the call, and a few
+  rarer stream, verification and extraction-report cases.
+
 ### Performance
 
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one
   step instead of through a streaming decoder, as reading from a file already did.
-
-### Fixed
-
-- `verify_all()` reports what the listing found (a TAR with no end-of-archive blocks)
-  also when the members were listed before the call.
 
 ## [0.6.0] - 2026-12-10
 
@@ -832,7 +843,8 @@ What goes in this file, from 0.2.0 on:
 `scripts/release/release.py start` writes the compare links below this comment.
 -->
 
-[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/archivey-dev/archivey/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/archivey-dev/archivey/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/archivey-dev/archivey/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/archivey-dev/archivey/compare/v0.4.1...v0.5.0
