@@ -28,10 +28,11 @@ exposed, and the members of a thin archive are not followed to the files it name
 
 ## Guarantees
 
-What callers may rely on. Each row is a promise and names its basis; anything else on
-this page describes how the reader behaves today and may change. Shared obligations (the
-reader API, detection, limits, extraction rules) come from the live specs and are not
-repeated here. Every row has a test in the files §8 runs.
+What callers may rely on, as the smallest statement of each rule. Each row names its
+basis; anything else on this page describes how the reader behaves today and may change.
+Behaviour every reader shares (the reader API, `format=` spellings, detection, limits,
+extraction rules) is not repeated here. The tests in the files §8 runs explore each row's
+cases.
 
 | Guarantee | Basis |
 | --- | --- |
@@ -39,10 +40,9 @@ repeated here. Every row has a test in the files §8 runs.
 | Every member is a `FILE`; `format_version` is `None` | §1 (no directories or links); §6 (a dialect is not a version) |
 | Symbol tables are skipped; `extra["ar.symbol_table"]` says one was seen and `extra["ar.dialect"]` is `"gnu"` or `"bsd"`; during a streaming pass both say what the walk has seen so far | §6 |
 | `!<arch>\n` alone lists no members, with no `ar.dialect` key and no error | §1: nothing marks the dialect until a name does |
-| `format="ar.gz"` reads the gzipped pair; `format="ar"` on those bytes raises `CorruptionError`; `open_stream(format="ar.gz")` gives the plain ar bytes | The `format=` rules every compressed pair follows |
 | Plain: `REQUIRES_SCANNING` listing and `DIRECT` access; compressed: `REQUIRES_DECOMPRESSION` and `SOLID` | §1, as for TAR |
-| A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` naming the header offset, before the name is read | §6 (structural cap), DR-9 |
-| The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members, and released when the walk ends | §4, DR-9 |
+| A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | §6 (structural cap), DR-9 |
+| The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members | §4, DR-9; the charge's lifetime is `ReaderContext.charge_metadata`'s |
 | A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | §6 |
 | In salvage mode, members after damage are listed with `MEMBER_FOUND_BY_SCAN`; a `/n` name whose table was lost keeps its raw name with `"name"` unchecked; a found `//` table names the members after it | Salvage-mode design decision 8 (§2.2) |
 
