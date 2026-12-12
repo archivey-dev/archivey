@@ -47,6 +47,17 @@ retained its listing and reported two missing `unrar` component failures.
 Stored `basic.rar` remained readable. The application does not rely on those
 fixtures. [Click release files](https://pypi.org/project/click/8.3.0/#files)
 
+## Repository checks
+
+The fast repository gate and review preparation passed. The focused ZIP,
+ZIP pipe, TAR and API-surface gate passed 1,041 tests and skipped eight. The
+full suite was stopped after failures in unchanged extraction behavior.
+Isolated reruns reproduced two failures. The long-path test recorded zero
+calls, and the CLI hoist test retained an existing directory's mode of
+0700 where its assertion expected 0750. The optional dependency matrix
+was not run. All application and experiment tests ran separately against
+the released package.
+
 ## Limits
 
 The 32 app and experiment tests passed on Linux under Python 3.11 and 3.12.

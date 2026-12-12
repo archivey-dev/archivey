@@ -14,7 +14,7 @@ on 2026-12-12.
 | [#2054](https://github.com/archivey-dev/archivey/pull/2054) | Open | Required baseline for trusting finality after close or listing damage |
 | [#2055](https://github.com/archivey-dev/archivey/pull/2055) | Open | Consumer prototypes test the pipe, integrity and nested proposals |
 | [#2058](https://github.com/archivey-dev/archivey/pull/2058) | Merged | Keep its docs. The release test still shows why types or results matter |
-| [#2059](https://github.com/archivey-dev/archivey/pull/2059) | Open | Equalizes diagnostic evidence across verification call order. A hash pass still needs the evidence without another check |
+| [#2059](https://github.com/archivey-dev/archivey/pull/2059) | Merged during evaluation | Equalizes diagnostic evidence across verification call order. A hash pass still needs the evidence without another check |
 | [#2064](https://github.com/archivey-dev/archivey/pull/2064) | Open | Keep documented ZIP ordering. Expose omissions and unresolved state clearly |
 
 ## 1. Classify structure and integrity on the pass that already ran
@@ -29,9 +29,11 @@ the good prefix of a suspicious TAR without certifying absent paths.
 The [assessment sketch](../../examples/archive-inventory/experiments/integrity_api.py)
 makes a clean TAR and the warning-only cut classify differently without more
 reads. It derives its evidence from the current JSON and does not implement
-library scoping or suppression semantics. The same marker appears only in
-cumulative reader diagnostics after listing first on 0.6.0. #2059 addresses
-that narrow result. The API should also preserve simultaneous damage and
+library scoping or suppression semantics. On 0.6.0, the diagnostic stays only
+in cumulative reader diagnostics after listing first. I repeated both call
+orders at main commit `c3fce22e` after #2059 merged. Both verification reports
+contained the diagnostic and returned `ok=True`. The API should also preserve
+simultaneous damage and
 unknown coverage. A one-word enum without reasons cannot capture that case.
 
 Typing a result improves discoverability for callers who receive it, but code
