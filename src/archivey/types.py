@@ -1695,22 +1695,26 @@ class ArchiveMember:
     not looked for yet, so without this the lookup repeats on every access — re-reading
     the member's data and re-emitting its diagnostic. Not part of the public contract."""
     _listing_pending: bool = field(default=False, repr=False, compare=False)
-    """Set while the walk that listed this member can still update it in place.
+    """Set while the listing that holds this member has not completed.
 
     A forward pass hands each member to the caller before it has seen the rest of the
     archive, so a later member can still change it (``is_current`` is stamped when the
-    walk ends). Cleared once the listing's links are resolved, when the walk stops
-    keeping members, when the reader closes, and on a :meth:`replace` copy; not when
-    the walk ends, since a peek ends it before any link is resolved. Read it through
-    the public :attr:`~archivey.ArchiveMember.member_state_final`. Not part of the
-    public contract."""
+    walk ends). Cleared only when that listing completes: its links are resolved and its
+    walk reached the archive's end without damage, or the archive's index showed the
+    member is not in it (``_drop_listed``). Not when the walk ends, since a peek ends it
+    before any link is resolved; not when a walk is left early, fails, or the reader
+    closes, which stop the listing without completing it. A :meth:`replace` copy keeps
+    it. Read it through the public :attr:`~archivey.ArchiveMember.member_state_final`.
+    Not part of the public contract."""
     _link_target_unread: bool = field(default=False, repr=False, compare=False)
     """Set while this symlink's target is stored as member data nobody has read yet.
 
     Reading it can set ``link_target`` and, for a Windows reparse point whose data is
-    not a link buffer, change ``type``. Cleared once the backend has looked, found or
-    not. Read it through :attr:`~archivey.ArchiveMember.member_state_final`. Not part
-    of the public contract."""
+    not a link buffer, change ``type``. Cleared once a read has looked and found a
+    target or found that there is none; a read that fails (damaged data, a method
+    this install cannot decode) leaves it set. Read it through
+    :attr:`~archivey.ArchiveMember.member_state_final`. Not part of the public
+    contract."""
     _superseded_by_name: bool = field(default=False, repr=False, compare=False)
     """Set when ``is_current`` is false because a later member has the same name (a
     duplicate name the listing reports), not because the backend keeps it as an older
@@ -1725,8 +1729,9 @@ class ArchiveMember:
     _size_unread: bool = field(default=False, repr=False, compare=False)
     """Set while ``size`` is ``None`` and a full read of the member would fill it in.
 
-    Cleared once a read fills the size, when a ``streaming=True`` pass ends or fails
-    (no read can reach the member again), and when the reader closes. Read it through
+    Cleared only when a read fills the size (or the archive's index gives it). Not
+    when a ``streaming=True`` pass ends or fails, nor when the reader closes: they
+    stop the read without counting the bytes. Read it through
     :attr:`~archivey.ArchiveMember.member_state_final`. Not part of the public contract."""
     _link_target_absent: bool = field(default=False, repr=False, compare=False)
     """Set when the archive itself records no target for this link.
@@ -1985,38 +1990,44 @@ class ArchiveMember:
 
     @property
     def member_state_final(self) -> bool:
-        """No field of this member will change from here on.
+        """Archivey has finished resolving this member's metadata: no field of it will
+        change from here on, and the caller can rely on what it reports.
 
         Check this flag before you act on a member's fields in a way you cannot take
-        back, such as an upload or a database row. While it is ``False``, archivey can
+        back, such as an upload or a database row. While it is ``False``, archivey may
         still change the member in place: under ``pipe=True`` a ZIP symlink can have
         ``is_file`` ``True``, and an old copy of a repeated name can have
         ``is_current`` ``True``. The user docs ("Reading once") say when each
         field settles.
 
-        ``False`` while archivey can still update the member in place, which happens in
-        three cases:
+        ``False`` while a resolution the member waits on has not completed, which
+        happens in three cases:
 
-        - A member of a listing whose links have not been resolved yet. That listing
-          is complete, and the member settled, when a call that resolves links
-          returns: ``members()``, ``members_report()`` or ``get()``, or the end of a
-          ``stream_members()`` pass or of iterating the reader. Until then a later
-          member with the same name can still make this one ``is_current=False``, and
-          links get ``link_target_member``. A ZIP read under ``pipe=True`` also gets
-          each member's type, permissions and link target, and the ``/`` of a directory
-          name, from its index, which the pass reaches at its end. A ``streaming=True``
-          pass yields every member before that point, in every format. A
+        - A member of a listing that has not completed. That listing completes, and
+          the member settles, when a call that resolves links returns after a walk
+          that reached the archive's end: ``members()``, ``members_report()`` or
+          ``get()``, or the end of a ``stream_members()`` pass or of iterating the
+          reader. Until then a later member with the same name can still make this
+          one ``is_current=False``, and links get ``link_target_member``. A ZIP read
+          under ``pipe=True`` also gets each member's type, permissions and link
+          target, and the ``/`` of a directory name, from its index, which the pass
+          reaches at its end. A ``streaming=True`` pass yields every member before
+          that point, in every format. A
           ``members_report_if_available()`` peek resolves no links, so its members
-          read ``False`` until a later call or pass does. A random-access pass with no
-          listing call first yields from a complete listing in some formats and walks
-          as it goes in others, so read the flag rather than assume.
+          read ``False`` until a later call or pass does. A random-access pass with
+          no listing call first yields from a complete listing in some formats and
+          walks as it goes in others, so read the flag rather than assume. A listing
+          that ends on damage (its report carries an ``error``; salvage mode
+          included) never completes: what it lost could have changed its members.
         - A symlink whose target is stored as member data (ZIP, 7z, a RAR 4 symlink)
-          that nothing has read yet, which is the case under
+          that no read has resolved yet, which is the case under
           ``ArchiveyConfig.read_link_targets=False``. Reading it sets
-          :attr:`link_target`, and a Windows reparse point whose data is not a link
-          buffer becomes a ``FILE``. :meth:`~archivey.ArchiveReader.open` and
+          :attr:`link_target`, or finds that the archive records none, and a Windows
+          reparse point whose data is not a link buffer becomes a ``FILE``.
+          :meth:`~archivey.ArchiveReader.open` and
           :meth:`~archivey.ForwardArchiveReader.extract_all` read it when they reach
-          the link, on the member they are given, a copy included.
+          the link, on the member they are given, a copy included. A read that fails
+          (damaged data, a method this install cannot decode) leaves it ``False``.
         - A member whose ``size`` is ``None`` until a full read fills it in: a
           single-file member (``.gz``, ``.bz2``, …) whose format records no size, read
           from the start to the end without skipping a byte; or a large member of a
@@ -2024,16 +2035,29 @@ class ArchiveMember:
           with a matching CRC-32. A read that skips bytes, stops early or fails leaves
           it ``False``.
 
-        Everywhere else it is ``True``. Closing the reader makes it ``True`` for every
-        member it listed, since a closed reader updates nothing. So does the end of a
-        ``streaming=True`` pass, or its failure, for a size no read filled: nothing can
-        read the member again. A copy made with
-        :meth:`replace` is never stamped, so only its unread link target can change,
-        except the copy a streaming ``extract_all`` hands its ``filter``: it reads
-        ``False`` while the walk can still change the member it came from, and the
-        filter may then be called again for that member.
-        Attached ``diagnostics`` are not fields and can still grow. Which fields change
-        in practice is listed per format in the user docs.
+        Everywhere else it is ``True``, and once ``True`` it stays ``True``.
+
+        Only completing a resolution makes it ``True``. Anything that merely stops
+        one leaves it ``False``, for good if nothing completes it later: closing the
+        reader, leaving a pass early, a loop body that raises, a pass that fails or
+        hits a limit, and the end of a ``streaming=True`` pass for a size no read
+        filled. So a member can stay provisional permanently, after the reader has
+        closed. If another call later completes the resolution (``members()`` after a
+        random-access pass left early), the same member object turns ``True``.
+
+        A copy made with :meth:`replace` is a snapshot: it reads what its member read
+        when it was copied, and nothing settles it afterwards, except that reading an
+        unread link target through the copy fills the copy in place. A read fills a
+        late ``size`` into the reader's own member, never into a copy, so a copy of a
+        member waiting on its size stays ``False``. The copy ``extract_all`` hands a
+        ``filter`` reads like the member it came from; while the walk can still
+        change that member, the filter may be called again for it.
+
+        It says nothing about the member's data: it does not wait for
+        :attr:`~archivey.ArchiveMember.verified`, for the data to be read, or for the
+        archive to be free of damage, and attached ``diagnostics`` are not fields and
+        can still grow. Which fields change in practice is listed per format in the user
+        docs.
         """
         return not (
             self._listing_pending or self._link_target_unread or self._size_unread
@@ -2069,18 +2093,15 @@ class ArchiveMember:
         ``TypedDict``, which is deliberately deferred.
 
         No listing holds the copy, so nothing stamps ``is_current`` on it or resolves
-        its links to members; its ``member_state_final`` waits only on an unread link
-        target, which reading the copy fills in place (the copy ``extract_all`` hands
-        a filter is the exception: see ``member_state_final``). Closing the reader cannot reach
-        a copy, so a copy whose target is never read keeps reading ``False``. A read
-        fills a late ``size`` into the reader's own member, never into a copy.
+        its links to members. Its ``member_state_final`` is the original's at the time
+        of the copy, whatever fields the copy replaces: copying does not certify
+        provisional metadata. Only reading an unread link target through the copy
+        changes it, in place. A read fills a late ``size`` into the reader's own
+        member, never into a copy.
         """
         # Extraction copies each member several times; ``copy_with`` is
         # ``dataclasses.replace``, a few times faster.
-        copy = copy_with(self, **kwargs)
-        copy._listing_pending = False
-        copy._size_unread = False
-        return copy
+        return copy_with(self, **kwargs)
 
 
 @dataclass(frozen=True)

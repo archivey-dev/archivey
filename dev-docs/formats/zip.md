@@ -1282,8 +1282,8 @@ info, extended attributes, resource fork; no data length).
     1032 times the compressed size, then the CRC-32 must match, and only then does
     `member.size` take the length (`MemberVerifier`'s `end_check` / `fill_size`;
     `ArchiveMember` is mutable for late-bound fields, as digests are). Until then
-    `member_state_final` reads `False` (the end of a `streaming=True` pass, or closing
-    the reader, settles it).
+    `member_state_final` reads `False`, also after a `streaming=True` pass ends or the
+    reader closes without such a read: they stop the read, they do not count the size.
     `extra["size_mod_2_32"]` stays after the fill-in, so the member still says the
     archive stored only the low bits. A pipe pass that decoded the member to its end
     with the directory's CRC-32 keeps the size it counted. For a bit-3 member nobody

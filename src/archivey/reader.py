@@ -686,7 +686,9 @@ class ForwardArchiveReader(ABC):
         act on those fields in a way you cannot take back (an upload, a database row,
         an event sent on): check it first. The end of the pass settles the listing, but
         a link target or size that nothing has read yet can still be pending then, so
-        the flag stays the check after the loop too. ``extract_all`` already waits.
+        the flag stays the check after the loop too. A pass left early, or one that
+        fails, settles nothing, and neither does closing the reader: its members can
+        stay provisional for good. ``extract_all`` already waits.
 
         ``members`` is an optional selector: a predicate, any iterable of names or
         members (read once, so a generator works), or ``None`` for all. The yielded
@@ -1040,6 +1042,11 @@ class ArchiveReader(ForwardArchiveReader):
         that was not yielded by this reader raises ``ArchiveyUsageError`` — same identity
         rule as ``member in reader``). The caller is responsible for closing the returned
         stream. Returns an :class:`~archivey.ArchiveStream` (usable as ``BinaryIO``).
+
+        A :meth:`~archivey.ArchiveMember.replace` copy opens the listed member it was
+        made from: the type refusals and link following judge the copy, then the read
+        uses that member's data, and the stream's ``name`` and the read's errors name
+        that member. A size the read fills goes on that member, not on the copy.
 
         **Cost, when ``reader.cost.access_cost`` is ``SOLID``** (solid 7z/RAR, any
         compressed tar): members share one compression run, so opening one decodes

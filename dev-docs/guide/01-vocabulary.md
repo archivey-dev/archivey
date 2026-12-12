@@ -37,7 +37,9 @@ ends in `/`. Normalization only changes the spelling, never the meaning: a leadi
 and `..` components stay in `name`, and extraction deals with them. The rules live in
 `normalize_member_name` in `internal/naming.py`.
 
-**`member_state_final`.** False while archivey may still change the member. A ZIP read
+**`member_state_final`.** False until archivey has finished resolving the member's
+metadata; stopping the resolution (closing the reader, leaving a pass, a failure) does
+not finish it, so a member can stay false for good. A ZIP read
 from a pipe yields members before it reaches the central directory at the end of the file,
 which can then change a member's type, permissions and link target. Code that acts on a
 member in a way it cannot take back should wait for this flag (see

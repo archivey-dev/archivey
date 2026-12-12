@@ -669,8 +669,8 @@ Some formats behave differently from a pipe:
 
 - **ZIP** keeps a member's mode, owner, comment and symlink flag only in the index at its end, so
   from a pipe they arrive when the pass gets there, and `member.member_state_final` turns `True`
-  then. Extraction keeps the files in a temporary folder inside the destination until the index
-  has been read.
+  then. A pass that stops before the index leaves them `False`. Extraction keeps the files in a
+  temporary folder inside the destination until the index has been read.
 - **RAR** writes what arrives into temporary volumes for `unrar`, 16 MiB each, one on disk at a
   time. `unrar` gets one password, so with several candidates an encrypted RAR 1.5-4 member raises
   `UnsupportedFeatureError`: pass the one password. A RAR5 file copy (`rar -oi`) raises

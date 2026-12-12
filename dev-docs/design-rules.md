@@ -690,9 +690,13 @@ read is expensive (a remote object) turns out to matter more than complete membe
 member that archivey will still update in place says so on the member itself, with a
 field (working name `member_state_final`), not on the cost receipt, which describes
 cost; it covers data-stored link targets not yet read, `is_current` in any forward-only
-pass, and a ZIP read from a pipe (davi, 2026-10-10). Reopen if callers need to know
-which fields are still provisional rather than only that some are, or if a format turns
-up where the field would be false for most members of an ordinary read.
+pass, and a ZIP read from a pipe (davi, 2026-10-10). The field turns true only when the
+resolution it waits on completes; an event that only stops resolution (the reader
+closing, a pass left early or failed, a listing that ends on damage) leaves it false for
+good, since callers act on it as "this metadata is trustworthy" (davi, 2026-12-12,
+OpenSpec change `member-state-final-requires-resolution`). Reopen if callers need to
+know which fields are still provisional rather than only that some are, or if a format
+turns up where the field would be false for most members of an ordinary read.
 
 **Do not** recommend "lazy by default, complete on request".
 

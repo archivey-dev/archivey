@@ -790,6 +790,12 @@ bytes, and MUST NOT leak raw `IsADirectoryError` or format `CorruptionError` for
 directory paths. A link whose
 target is missing SHALL still raise `LinkTargetNotFoundError` (`ArchiveyError`).
 
+A `replace()` copy SHALL open as the listed member it was made from: the type refusals
+and link following judge the copy, and then the read uses the listed member's data; the
+stream's `name` and the errors the read raises name the listed member, and a late field
+the read fills (`size`) goes on the listed member, never on the copy
+(`archive-data-model`).
+
 **Diagnostics (observable):** A reader-owned stream's `diagnostics` shows only
 that open operation's events; the same events also appear on the reader's
 cumulative snapshot without being retained twice. A standalone `ArchiveStream`
@@ -811,6 +817,7 @@ cumulative snapshot without being retained twice. A standalone `ArchiveStream`
 | `open`/`read` a symlink that resolves to a directory | `ArchiveyUsageError`, `refused_member_type == DIRECTORY` |
 | Symlink resolves to a file | Follow succeeds; returns file stream/bytes |
 | Symlink target missing in archive | `LinkTargetNotFoundError` |
+| `read(member.replace(name="other.txt"))` | The listed member's bytes; a read error names the listed member, not `other.txt` |
 
 ### Requirement: stream_members yields a stream for exactly the members open() reads
 
@@ -1608,7 +1615,9 @@ SHALL be asked about again at the end; taken then, it is placed when it needs no
 the stream has passed (a link, a folder, an empty file) and otherwise fails with
 `ExtractionError`. A predicate is therefore called twice for every member, and reads
 `member_state_final` as `False` on the first call. The `filter` SHALL NOT run during
-the pass: it is called once per member, at placement, on the final member.
+the pass: it is called once per member, at placement, on the member as the pass left
+it, whose `member_state_final` is `True` unless the pass ended on damage or something
+else the member waits on (an unread size) is still pending (`archive-data-model`).
 
 #### Scenario: selector matrix
 
