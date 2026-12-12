@@ -379,9 +379,10 @@ addopts = "--cov=archivey --cov-branch --cov-report=term-missing --cov-report=xm
 # to dump every thread's stack and then call os._exit(1), so it survives cases the alarm
 # does not. The bound is narrow: a native call that *releases* the GIL, which is most
 # blocking I/O, is caught fine, and on a free-threaded build the GIL is not the
-# serialising thing at all. Both methods lose only when the GIL is held for the whole
-# hang — the accelerator busy-loop in dev-docs/threat-model.md is exactly that shape, and
-# no per-test timeout will ever name it.
+# serialising thing at all. Both methods fail to *end* the test when the GIL is held for
+# the whole hang (the accelerator busy-loop in dev-docs/threat-model.md is that shape).
+# tests/timeout_stacks.py still prints its stack, because faulthandler's watchdog needs
+# no GIL, but the worker then runs on until the job's own time limit.
 # In a serial run the cost is that the whole run dies with the timeout instead of one
 # test failing alone. That cost is known to be acceptable rather than merely argued:
 # pytest-timeout falls back to this method where there is no SIGALRM, so Windows CI paid

@@ -24,7 +24,9 @@ _fd: int | None = None
 
 
 def _stderr_fileno() -> int:
-    # pytest-xdist replaces sys.stderr with an object that has no file descriptor.
+    # As pytest's own faulthandler plugin does: if sys.stderr has been replaced by
+    # something with no usable file descriptor (older pytest-xdist did this), use the
+    # interpreter's original stderr.
     try:
         fileno = sys.stderr.fileno()
     except (AttributeError, ValueError, OSError):
