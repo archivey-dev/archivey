@@ -305,6 +305,13 @@ class MemberVerifier:
     returns_failed_chunk = False
     # What the next call owes the caller; ``None`` while nothing is owed (``_Owed``).
     _owed: _Owed | None = None
+    # The caller's position after this seek or ``decode_to`` raised, from the one
+    # position query that followed the inner's move (``_note_raised_seek``; ``None``
+    # when that query failed), and whether that query ran: a raise from elsewhere in
+    # the call leaves it unset. Taken by the stream that owns the verifier
+    # (:func:`position_after_raised_seek`), so the inner is not asked twice.
+    _raised_seek_at: int | None = None
+    _raised_seek_noted = False
 
     @property
     def deferred(self) -> Exception | None:
@@ -569,14 +576,18 @@ class MemberVerifier:
         """The caller's position: the seek target while a read-through is due, the
         caller's position while a conclusion owes its restore seek, and behind the
         inner by the bytes held for a retry."""
-        owed = self._owed
-        if owed is None:
+        if self._owed is None:
             return inner.tell()
+        return self._caller_position(inner.tell())
+
+    def _caller_position(self, inner_at: int) -> int:
+        """The caller's position with the inner at ``inner_at``: see :meth:`tell`."""
+        owed = self._owing()
         if owed.read_through is not None:
             return self._pos
         if owed.resume is not None:
             return owed.resume
-        return inner.tell() - len(owed.held)
+        return inner_at - len(owed.held)
 
     def _verify_digests(self) -> None:
         """Check every computable digest; raise on the first mismatch."""
@@ -1153,6 +1164,7 @@ class MemberVerifier:
         pauses the checksum once a read skips the gap (``_record_read``): a seek back
         to the frontier or behind it, then a read on to the end, completes it.
         """
+        self._raised_seek_noted = False
         owed = self._owing()
         due = owed.read_through
         caller_behind = bool(owed.held) or owed.resume is not None
@@ -1225,6 +1237,7 @@ class MemberVerifier:
         no length verdict is given: like a seek, this move reads nothing the caller
         gets. A read that reaches the end afterwards gives the verdicts.
         """
+        self._raised_seek_noted = False
         seek_from = self._inner_position_if_owing(inner)
         try:
             result = decode_to(inner, target)
@@ -1333,12 +1346,17 @@ class MemberVerifier:
         left the inner at ``seek_from``, where it started, moved nothing and keeps
         what is owed. An inner that cannot say where it is changes nothing either;
         the seek's own error is the one that propagates."""
+        self._raised_seek_at = None
+        self._raised_seek_noted = True
         try:
             after = inner.tell()
         except Exception:  # noqa: BLE001 - the seek's own error propagates instead
             return
         if after != seek_from:
             self.note_seek(after)
+            self._raised_seek_at = after
+        else:
+            self._raised_seek_at = self._caller_position(after)
 
     def finish_on_close(self, inner: BinaryIO) -> None:
         """Close ``inner`` — teardown only, never a content-fault surface.
@@ -1355,7 +1373,7 @@ class MemberVerifier:
 
 
 def position_after_raised_seek(
-    verifier: MemberVerifier | None, inner: BinaryIO
+    verifier: MemberVerifier | None, inner: BinaryIO, *, verifier_seeked: bool = True
 ) -> int | None:
     """The caller's position after a seek on ``inner`` raised, or ``None`` when
     ``inner`` cannot say where it is.
@@ -1363,8 +1381,15 @@ def position_after_raised_seek(
     A seek can raise after it moved: a decompressor stream raises an escalated report
     once its own seek has finished (see ``DecompressorStream``), so a caller that
     catches it reads on from the new position. ``verifier`` has already followed the
-    inner (``MemberVerifier.seek``); its position is the caller's (``tell``).
+    inner (``MemberVerifier.seek``) from one position query; with
+    ``verifier_seeked`` (the raise came from the verifier's seek) that answer is
+    taken, so the inner is not asked again: a second query can fail where the first
+    did not. When the raise came before the verifier's seek, or from a part of it
+    that made no such query, the verifier is asked.
     """
+    if verifier is not None and verifier_seeked and verifier._raised_seek_noted:
+        verifier._raised_seek_noted = False
+        return verifier._raised_seek_at
     try:
         return inner.tell() if verifier is None else verifier.tell(inner)
     except Exception:  # noqa: BLE001 - the seek's own error propagates instead

@@ -1220,14 +1220,13 @@ class ArchiveStreamImpl(ArchiveStream):
         try:
             if verifier is not None:
                 # A verdict this read deferred (``return_failed_chunks``), read off
-                # the verifier's record of what is owed: ``None`` on a clean read.
-                waiting = verifier._owed
+                # the verifier's record of what is owed. The record is not bound
+                # here: it may hold bytes a verdict raised below withholds, and the
+                # raise's traceback holds this frame.
+                waiting = None if verifier._owed is None else verifier._owed.deferred
                 data = verifier.read(data_inner, n)
-                owed = verifier._owed
-                deferred = None if owed is None else owed.deferred
-                if deferred is not None and (
-                    waiting is None or waiting.deferred is None
-                ):
+                deferred = None if verifier._owed is None else verifier._owed.deferred
+                if waiting is None and deferred is not None:
                     self._note_deferred(deferred)
             else:
                 data = data_inner.read(n)
@@ -1402,6 +1401,7 @@ class ArchiveStreamImpl(ArchiveStream):
         inner = self._data(self._ensure_open())  # outside the try, same as read()
         before: int | None = None
         verifier = self._verifier
+        verifier_seeked = False
         try:
             before = inner.tell()
             # A seek to where the caller stands changes nothing, so it leaves every
@@ -1425,11 +1425,12 @@ class ArchiveStreamImpl(ArchiveStream):
             if verifier is not None:
                 # The verifier may defer a forward seek to the next read, which then
                 # hashes the skipped bytes (``MemberVerifier.seek``).
+                verifier_seeked = True
                 result = verifier.seek(inner, offset, whence)
             else:
                 result = inner.seek(offset, whence)
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
-            self._fail_seek(e, inner, before, after_verdict)
+            self._fail_seek(e, inner, before, after_verdict, verifier_seeked)
         self._failed_since_seek = False
         self._delivered = result
         self._tell_after_verdict = None
@@ -1458,10 +1459,14 @@ class ArchiveStreamImpl(ArchiveStream):
         inner: BinaryIO,
         before: int | None,
         after_verdict: int | None,
+        verifier_seeked: bool,
     ) -> NoReturn:
         """Raise the error a seek met, with the position bookkeeping true to where
-        the seek left the inner."""
-        moved_to = self._note_raised_seek(inner, before, after_verdict)
+        the seek left the inner. ``verifier_seeked``: the error came from the
+        verifier's seek, which has already asked the inner where it is."""
+        moved_to = self._note_raised_seek(
+            inner, before, after_verdict, verifier_seeked=verifier_seeked
+        )
         try:
             self._fail_unless_closed(e)
         except BaseException as raised:
@@ -1489,7 +1494,12 @@ class ArchiveStreamImpl(ArchiveStream):
             return True
 
     def _note_raised_seek(
-        self, inner: BinaryIO, before: int | None, caller_at: int | None = None
+        self,
+        inner: BinaryIO,
+        before: int | None,
+        caller_at: int | None = None,
+        *,
+        verifier_seeked: bool = False,
     ) -> int | None:
         """Keep the bookkeeping true to where a seek that raised left ``inner``.
 
@@ -1499,7 +1509,9 @@ class ArchiveStreamImpl(ArchiveStream):
         behind the inner (``_tell_after_verdict``): a rewind is reported from there.
         Returns the caller's position the seek left, or ``None`` when it is unknown.
         """
-        after = position_after_raised_seek(self._verifier, inner)
+        after = position_after_raised_seek(
+            self._verifier, inner, verifier_seeked=verifier_seeked
+        )
         # ``before`` is ``None`` only when the ``tell()`` ahead of the seek raised, so
         # the seek never ran and the flag stands. Otherwise the rule of ``_seek``
         # applies, moved or not: the inner may have taken a shortcut before raising.
