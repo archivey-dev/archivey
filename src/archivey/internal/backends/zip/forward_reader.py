@@ -104,6 +104,7 @@ from archivey.internal.backends.zip.passwords import (
 from archivey.internal.backends.zip.reader import (
     ZipReader,
     _max_members_error,
+    _ZipHashes,
     _ZipLocator,
 )
 from archivey.internal.backends.zip.zipcrypto import (
@@ -116,7 +117,6 @@ from archivey.internal.base_reader import (
     _apply_last_entry_wins_is_current,
 )
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
-from archivey.internal.hashing import crc32_digest
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.logs import backends as logger
 from archivey.internal.overrides import override
@@ -1399,7 +1399,7 @@ class _PassData:
                     and not self._ae2()
                     and member.type is not MemberType.DIRECTORY
                 ):
-                    member.hashes = {HashAlgorithm.CRC32: crc32_digest(crc)}
+                    member.hashes = _ZipHashes(crc)
         else:
             data.settle()
             crc, file_size = header.crc, header.file_size
