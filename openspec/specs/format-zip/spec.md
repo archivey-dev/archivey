@@ -262,8 +262,9 @@ extra field carries them, the type is `FILE` or `DIRECTORY` from the name (a nam
 in `\` is a `DIRECTORY`), and `member_state_final` is `False` (`archive-data-model`).
 Once the directory has been read, before the pass ends, each member SHALL be updated in
 place from its directory entry, matched by offset, as the same archive read from a file
-lists it, and `is_current` SHALL follow the directory order; member ids and listing
-order stay those of the file. A local entry no directory entry points to SHALL be
+lists it, and `is_current` SHALL follow the directory order; member ids
+stay those the pass gave at the yield (an unlisted local entry's id is not reused), and
+the listing stays in data order. A local entry no directory entry points to SHALL be
 dropped from the listing and reported as `ARCHIVE_UNLISTED_DATA`. The walk SHALL stop at
 the first bytes after a member that are no local header and keep the rest of the stream;
 a directory entry that points into the kept bytes (bytes a writer left between two

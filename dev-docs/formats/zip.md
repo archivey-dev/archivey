@@ -38,7 +38,7 @@ streaming read of a file, and a read from a pipe.
 | Guarantee | Why |
 | --- | --- |
 | Every read lists the members in data order: the order of their local headers in the file. This holds for `members()`, `members_report()`, iteration and `stream_members()` | One archive lists its members in one order whatever the source, so a caller who reads it from a pipe and from a file sees them in the same order. A pipe meets the members only in data order, so it is the one order every read can give (§6). Member ids are not part of this promise: a pipe numbers a local entry that the directory does not list, and then drops it, so its ids can skip a number that a file read uses |
-| Of two or more members with one name, the copy the central directory lists last is current, in every read. A lookup by name returns it, and extraction never writes a superseded copy in its place. From a pipe, the current copy fails to extract when its data went by before the directory said it was current (§2.2.2) | unzip, 7-Zip, Java and Python's `zipfile` all give the copy the directory lists last, so the caller gets the file the archive's own tools give (§3, "Replacing a member") |
+| Of two or more members with one name, the copy the central directory lists last is current, in every read. A lookup by name returns it, and extraction never writes a superseded copy in its place. From a pipe, when the directory makes current a copy whose data comes before another copy's, that current copy fails to extract (§2.2.2) | unzip, 7-Zip, Java and Python's `zipfile` all give the copy the directory lists last, so the caller gets the file the archive's own tools give (§3, "Replacing a member") |
 | A read of a file yields each copy from `stream_members()` already marked current or not | A caller that acts on each member as it comes (writes it, indexes it) never acts on a copy the archive replaced. A file read has the whole directory before its first member, so it can mark each copy before it is yielded. From a pipe, `is_current` can change until the pass ends, as for every forward pass |
 | When a file read stops listing early (at a listing limit or a failure) before it keeps the directory's current copy of a name, the kept copy that the directory lists last is current | Each name the caller received has exactly one current copy. A copy the caller never received cannot replace one it did |
 | Every read weighs the central directory text it holds (names, extra fields, comments) against `max_metadata_bytes` as it arrives: a file read before it lists the first member, a pipe at the end of its pass | To list in data order, a file read holds the whole directory before the first member, and a pipe holds it to match each entry to a member it met. Without the weight, an archive could make archivey hold text that no limit counts (DR-9) |
@@ -678,8 +678,9 @@ then updated in place from the directory entry at its offset: type (an entry who
 attributes alone mark it a directory was yielded as a `FILE`, with its stream, and becomes
 a `DIRECTORY` here; DR-25), name (a DOS host
 makes `\` a separator), mode, host, comment, times and owner ids from the directory's
-extra fields, and `is_current`, which follows the directory order. Member ids and listing
-order stay the file's. A local entry no directory entry points to is dropped and reported
+extra fields, and `is_current`, which follows the directory order. Member ids stay those the
+pass gave at the yield (an unlisted local entry's id is not reused), and the listing stays
+in data order. A local entry no directory entry points to is dropped and reported
 as `ARCHIVE_UNLISTED_DATA`. A reparse-flagged member whose data is not a reparse buffer
 stays a file. `max_members` is charged on the local headers as they are yielded and again
 on the directory's entries, whose text is weighed against `max_metadata_bytes` as it
