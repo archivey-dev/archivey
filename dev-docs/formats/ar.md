@@ -40,6 +40,7 @@ cases.
 | --- | --- |
 | Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Callers can process an archive as it arrives, without keeping a seekable copy. The format allows it: there is no index and no trailer (§1) |
 | Every listed member is a `FILE` | ar stores only files: the format has no directory or link entry, and mode bits do not make one |
+| Reading ar needs no optional dependency | Static libraries and `.deb` packages are read by build and packaging tools, which should not need an extra install; the format needs only header parsing |
 | `format_version` is `None` | GNU and BSD are dialects, and neither is a version of the other; the dialect is in `extra["ar.dialect"]` (§6) |
 | Symbol tables are skipped, not listed; `extra["ar.symbol_table"]` says one was seen | A symbol table is the linker's index, not a file the caller put in. Callers that care (a build tool checking for `ranlib`) can still ask (§6) |
 | `extra["ar.dialect"]` is `"gnu"` or `"bsd"` when the walk has seen dialect evidence (a name or a symbol table), and absent when it has not. Zero listed members does not mean no evidence: a symbol table alone sets it | Callers must be able to tell GNU, BSD and unknown apart, so archivey never guesses a dialect |
@@ -48,7 +49,7 @@ cases.
 | The reported costs follow the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID` | Callers choose between a sequential pass and lookups by these values. A future wrapper with independent access may report a cheaper cost |
 | A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | A damaged length must not decide the size of a buffer (§6, DR-9) |
 | The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members | The table is caller-controlled text of any length; charging first keeps one oversized table from being read before the limit applies (§4, DR-9) |
-| Padding a writer counts in a member's declared size (macOS `\n` padding to 8 bytes) stays in the member's bytes. The one alignment byte after an odd-sized member, outside its size, is never part of it | Removing counted padding would need a guess about which trailing bytes belong to the file; other readers keep them too (§6) |
+| Padding a writer counts in a member's declared size (macOS `\n` padding to 8 bytes) stays in the member's bytes. The one alignment byte after an odd-sized member, outside its size, is never part of it | Removing counted padding would need a guess about which trailing bytes belong to the file; other readers keep them too (§6). The alignment byte is outside the size the writer declared (§1) |
 | A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | The caller learns the file is ar and what is missing, rather than that it is not an archive. Following its members would read files the caller did not hand over (§6) |
 | In salvage mode, members after damage are listed with `MEMBER_FOUND_BY_SCAN`; a `/n` name whose table was lost keeps its raw name with `"name"` unchecked; a found `//` table names the members after it | Salvage recovers what the bytes still show and marks what it could not check (§2.2) |
 
@@ -163,6 +164,7 @@ memory a header can ask for:
 | A thin archive raises `UnsupportedFeatureError` | **archivey** | Its members are paths outside the archive; following them would read files the caller did not hand over (§6) |
 | An archive cut exactly between members lists as complete | **format** | There is no trailer or count to compare against (§1) |
 | A macOS member is a few bytes longer than the file that went in | **format** | The `\n` padding is counted in the member's size (§3) |
+| Reading ar needs no optional dependency | Static libraries and `.deb` packages are read by build and packaging tools, which should not need an extra install; the format needs only header parsing |
 | `format_version` is `None` | **archivey** | The dialect is in `extra["ar.dialect"]` (§6) |
 
 ## 6. Decisions
