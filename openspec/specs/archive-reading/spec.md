@@ -2019,19 +2019,18 @@ thread, and the ones the call emitted on its own thread, each counted once. The
 listing's diagnostics include what the format's reader emitted while `open_archive`
 built it. They do not include what the check `open_archive` runs after the build
 emitted when it read member data (a single-file reader decodes a byte of its member).
-Detection's findings and the notices about unused arguments stay on
-`reader.diagnostics` only, as does listing work another thread runs while the call is
-in progress. So the same archive gives the same listing
-diagnostics whatever ran before the call. A member read before the call is not part of
-the listing: the call skips a member an earlier read already verified, so what that read
-emitted (a `.gz` file's trailing data) is in the report only when the call reads the
-member again. Its `ok` SHALL be `True` exactly when `failures` is empty and
-`structure_error` is `None`; diagnostics SHALL NOT affect `ok`. Its
-`raise_for_failure()` SHALL raise `structure_error` when set, else the first failure's
-error, and do nothing when `ok`. The report SHALL NOT be a sequence, so a truth test of
-it cannot stand in for `ok`. A member whose password the password input did not supply
-SHALL be a failure, returned with its `EncryptionError`. A per-member limit (a decode
-ratio breach) SHALL be a member failure.
+Detection's findings and the notices about unused arguments stay on `reader.diagnostics`
+only, as does listing work another thread runs while the call is in progress. So the
+same archive gives the same listing diagnostics whatever ran before the call. A member
+read before the call is not part of the listing: the call skips a member an earlier read
+already verified, so what that read emitted (a `.gz` file's trailing data) is in the
+report only when the call reads the member again. Its `ok` SHALL be `True` exactly when
+`failures` is empty and `structure_error` is `None`; diagnostics SHALL NOT affect `ok`.
+Its `raise_for_failure()` SHALL raise `structure_error` when set, else the first
+failure's error, and do nothing when `ok`. The report SHALL NOT be a sequence, so a
+truth test of it cannot stand in for `ok`. A member whose password the password input
+did not supply SHALL be a failure, returned with its `EncryptionError`. A per-member
+limit (a decode ratio breach) SHALL be a member failure.
 
 `verify_all()` SHALL NOT raise a member's failure. It SHALL raise only:
 `ArchiveyUsageError` (a closed reader, a call during an active pass, or, on a
