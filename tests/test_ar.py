@@ -775,7 +775,7 @@ def test_the_name_table_is_charged_before_it_is_read(tmp_path: Path) -> None:
         reader.members()
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("pipe", [False, True], ids=["seekable", "pipe"])
 @pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gz"])
 def test_a_magic_only_archive_is_valid(pipe: bool, compressed: bool) -> None:
     data = b"!<arch>\n"

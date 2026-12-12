@@ -29,7 +29,8 @@ exposed, and the members of a thin archive are not followed to the files it name
 ## Guarantees
 
 What callers may rely on, as the smallest statement of each rule. Each row names its
-basis; anything else on this page describes how the reader behaves today and may change.
+basis. Promises made in the public docs (`docs/formats.md`, ar) bind too, and each has a
+row here; anything else on this page describes how the reader behaves today and may change.
 Behaviour every reader shares (the reader API, `format=` spellings, detection, limits,
 extraction rules) is not repeated here. The tests in the files §8 runs explore each row's
 cases.
@@ -44,6 +45,7 @@ cases.
 | The reported cost follows the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID`. A future wrapper with independent access may report otherwise | Shared cost model; migration decision (§6) |
 | A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | §6 (structural cap), DR-9 |
 | The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members | §4, DR-9; the charge's lifetime is `ReaderContext.charge_metadata`'s |
+| Padding a writer counts in a member's declared size (macOS `\n` padding to 8 bytes) stays in the member's bytes. The one alignment byte after an odd-sized member, outside its size, is never part of it | §6; public docs (`docs/formats.md`, ar) |
 | A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | §6; public docs (`docs/formats.md`, ar); the `format-detection` spec's magic table |
 | In salvage mode, members after damage are listed with `MEMBER_FOUND_BY_SCAN`; a `/n` name whose table was lost keeps its raw name with `"name"` unchecked; a found `//` table names the members after it | Salvage-mode design decision 8 (§2.2) |
 
