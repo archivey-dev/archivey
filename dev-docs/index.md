@@ -29,9 +29,9 @@ site: everything under `docs/` is for users, and everything here is not.
 | [Ideas](IDEAS.md) | Public ideas page: what we are thinking about, with a status per idea and the ones that make a good first contribution. See open PRs and active OpenSpec changes for work in progress |
 | [History](history/index.md) | Superseded prose (SPEC / ARCHITECTURE / COMPARISON / ASYNC / the pre-0.2.0 PLAN) |
 
-Start with the handbook.
-[Working with the specs](../CONTRIBUTING.md#working-with-the-specs-please-read)
-explains which contract applies and when to ask the maintainer.
+Start with the handbook. [Working with the
+specs](../CONTRIBUTING.md#working-with-the-specs-please-read) explains which contract
+applies and when to ask the maintainer.
 
 ## Outside `dev-docs/`
 

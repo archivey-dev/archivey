@@ -44,5 +44,6 @@ first (common for spikes: design before specs crystallize).
 - No user stories; normative `SHALL`/`MUST` only
 - Keep signatures in code and concrete variants in tests.
 - Preserve distinct guarantees when trimming scenarios.
-- See [Working with the specs](../../../CONTRIBUTING.md#working-with-the-specs-please-read)
-  for scope and authority.
+- See [Working with the
+  specs](../../../CONTRIBUTING.md#working-with-the-specs-please-read) for scope and
+  authority.

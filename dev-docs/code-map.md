@@ -8,7 +8,8 @@ Deliberately coarse, so it does not rot: directory shape, the call path through 
 and a task→files index. If you find yourself wanting to add a per-file row here, add the
 detail to that file's docstring instead.
 
-For contracts, see [the contributor guide](../CONTRIBUTING.md#working-with-the-specs-please-read).
+For contracts, see [the contributor
+guide](../CONTRIBUTING.md#working-with-the-specs-please-read).
 
 ---
 

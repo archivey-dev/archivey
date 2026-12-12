@@ -1,12 +1,11 @@
 # Archivey — Project Context
 
 > Cross-cutting context shared by all capability specs in `openspec/specs/`.
-> Live requirements here stay binding. See
-> [Working with the specs](../CONTRIBUTING.md#working-with-the-specs-please-read)
-> for new capabilities and changes to existing ones. Historical prose
-> (`SPEC` / `ARCHITECTURE` / `COMPARISON`) lives under `dev-docs/history/` and may
-> drift; end-user docs are under `docs/`, decision rationales under
-> `dev-docs/decisions/`.
+> Live requirements here stay binding. See [Working with the
+> specs](../CONTRIBUTING.md#working-with-the-specs-please-read) for new capabilities and
+> changes to existing ones. Historical prose (`SPEC` / `ARCHITECTURE` / `COMPARISON`)
+> lives under `dev-docs/history/` and may drift; end-user docs are under `docs/`,
+> decision rationales under `dev-docs/decisions/`.
 
 ## What this is
 

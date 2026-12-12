@@ -254,11 +254,14 @@ cross-file sweep (#339, #353) — so this one does not need another decision pac
 
 ### Specs
 
-Specs are the best current description of the contract, not holy writ.
+Follow [Working with the
+specs](../../../../CONTRIBUTING.md#working-with-the-specs-please-read).
 
-- [ ] Not every change needs one. Bugfixes, refactors, tests, tooling and docs polish
-  usually do not; a spec delta is for a moving **public or cross-format contract**
-- [ ] When a contract does move, the spec and the matching docs move in the **same** change
+- [ ] Require a delta when a live spec requirement changes. Check the matching
+  docs in the same PR. Continue the existing workflow for active changes.
+- [ ] For a new independent capability, check the handbook decision and tests.
+  Check for effects on shared requirements before concluding it is independent.
+- [ ] For a new case under an existing rule, check the test.
 - [ ] A spec that yields a worse outcome gets **revised**, not worked around — surface it
   instead of contorting the code to satisfy the letter of the doc
 - [ ] Open threat-model gaps (`dev-docs/threat-model.md` §5 "Open design gaps") are not

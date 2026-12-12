@@ -72,8 +72,8 @@ Put it in the PR body inside the sections of `.github/pull_request_template.md`:
 **For dummies** section stays first, the goal and non-goals go in What changes and Why,
 the verify commands go in Tests, and Risk and the checklist stay as the template writes
 them. Cut from it what the diff already shows (a file list, a line-by-line recap). Use
-`openspec new change … --schema minimalist` for small changes to existing
-requirements. See [Working with the specs](../CONTRIBUTING.md#working-with-the-specs-please-read).
+`openspec new change … --schema minimalist` for small changes to existing requirements.
+See [Working with the specs](../CONTRIBUTING.md#working-with-the-specs-please-read).
 
 ---
 

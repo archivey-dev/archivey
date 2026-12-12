@@ -65,7 +65,8 @@ tooling, type-checked with Pyrefly and ty.
   tests. Put new cases under existing rules in tests.
 - If sources conflict, pause and ask the maintainer. Distinguish observed
   behaviour from a decision. Cite the ruling or rule behind a guarantee.
-- `dev-docs/IDEAS.md` lists ideas. Open issues and deferred findings are tracked internally.
+- `dev-docs/IDEAS.md` lists ideas. Open issues and deferred findings are tracked
+  internally.
 
 ## Writing English (unslop + ASD-STE100)
 
