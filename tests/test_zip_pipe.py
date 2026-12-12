@@ -1627,6 +1627,30 @@ def test_members_list_in_data_order_whatever_the_directory_order(read: str) -> N
             assert [m.name for m in reader.members()] == ["a.txt", "b.txt", "c.txt"]
 
 
+@pytest.mark.parametrize("streaming", [False, True], ids=["file", "file-streaming"])
+def test_a_member_found_past_a_damaged_directory_takes_its_place_in_data_order(
+    streaming: bool,
+) -> None:
+    """The directory lists ``c`` and ``a``, then its third entry is damaged. The
+    local headers give ``b``, which no undamaged entry lists: it is listed between
+    ``a`` and ``c``, where its data is, before the damage is raised."""
+    hand = _Hand()
+    hand.local(b"a.txt", b"one")
+    hand.local(b"b.txt", b"two")
+    hand.local(b"c.txt", b"three")
+    data = bytearray(hand.directory(2, 0, 1))
+    third = data.rindex(b"PK\x01\x02")
+    data[third : third + 2] = b"XX"
+    with archivey.open_archive(io.BytesIO(bytes(data)), streaming=streaming) as reader:
+        report = reader.members_report()
+    assert isinstance(report.error, CorruptionError)
+    assert [(m.name, m._member_id) for m in report.members] == [
+        ("a.txt", 0),
+        ("b.txt", 1),
+        ("c.txt", 2),
+    ]
+
+
 @pytest.mark.parametrize("read", _READS)
 @pytest.mark.parametrize("field", ["name", "method"])
 def test_a_local_header_report_names_the_member_by_its_id(
@@ -1898,6 +1922,31 @@ def test_the_directory_decides_which_copy_is_current_in_data_order(read: str) ->
         if d.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
     ]
     assert duplicates == [(2, 0)]
+
+
+@pytest.mark.parametrize("directory", [(2, 1, 0), (0, 1, 2)], ids=["out", "in"])
+def test_a_file_read_yields_each_copy_already_marked(
+    directory: tuple[int, ...],
+) -> None:
+    """A streaming read of a file has the whole directory before its first member,
+    so each copy of a name comes out of ``stream_members()`` already marked current
+    or not, whatever the directory's order: a caller acting on a member as it comes
+    never takes a superseded copy for the current one."""
+    hand = _Hand()
+    hand.local(b"dup.txt", b"first")
+    hand.local(b"other.txt", b"x")
+    hand.local(b"dup.txt", b"second")
+    with archivey.open_archive(
+        io.BytesIO(hand.directory(*directory)), streaming=True
+    ) as reader:
+        # Read at the yield, before the walk goes on.
+        seen = [(m.name, m.is_current) for m, _ in reader.stream_members()]
+    first_current = directory == (2, 1, 0)
+    assert seen == [
+        ("dup.txt", first_current),
+        ("other.txt", True),
+        ("dup.txt", not first_current),
+    ]
 
 
 def _planted_prefix_zip() -> tuple[bytes, bytes]:

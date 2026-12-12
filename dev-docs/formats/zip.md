@@ -17,9 +17,35 @@ states the behaviour and links the row.
 | Core dependencies | None — ZIP reads on a zero-dependency install |
 | Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
 | Refuses | A pipe without `pipe=True` · from a pipe, a bit-3 LZMA member without the end marker (§2.2.2) · a split or spanned set with parts missing (both kinds are joined, §2.2) · unknown compression methods, at read · LZMA with `lc + lp` over 4 and PPMd restore method 2, at read (§2.3) · AES without `cryptography` · PKWARE Strong Encryption, at read (§2.3) |
+| Contract | Member order, and a local header that disagrees with its directory entry: [Guarantees](#guarantees) below. Everything else: the [`format-zip`](../../openspec/specs/format-zip/spec.md) spec |
 
 The extras are named for what they provide, not for ZIP, because every one of those
 codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. This section covers two topics only: the order members are listed in, and a
+member whose local header disagrees with its central directory entry. The `format-zip`
+spec holds the rest of the ZIP contract. Rows also promised in the public docs
+(`docs/opening.md` §"Members with the same name", and the `DiagnosticCode` and
+`ARCHIVE_INTEGRITY_CODES` reference) change only together with them. Anything else on
+this page describes how the reader behaves today and may change. Behaviour every reader
+shares (duplicate-name reports, `member_state_final`, the listing limits, DR-5's one
+outcome for a file and a pipe) is not repeated here. "Every read" means a file read, a
+streaming read of a file, and a read from a pipe.
+
+| Guarantee | Why |
+| --- | --- |
+| Every read lists the members in data order: the order of their local headers in the file. This holds for `members()`, `members_report()`, iteration and `stream_members()`. A member's id is its position in that order | One archive lists one way whatever the source, so an id or a position a caller kept from one read names the same member in another. A pipe meets the members only in data order, so it is the one order every read can give (§6) |
+| Of two or more members with one name, the copy the central directory lists last is current, in every read. A lookup by name returns it, and `extract_all` writes it | unzip, 7-Zip, Java and Python's `zipfile` all give the copy the directory lists last, so the caller gets the file the archive's own tools give (§3, "Replacing a member") |
+| A read of a file yields each copy from `stream_members()` already marked current or not | A caller that acts on each member as it comes (writes it, indexes it) never acts on a copy the archive replaced. A file read has the whole directory before its first member, so it can mark each copy before it is yielded. From a pipe, `is_current` can change until the pass ends, as for every forward pass |
+| When a listing stops early (at a listing limit or a failure) before it keeps the directory's current copy of a name, the kept copy that the directory lists last is current | Each name the caller received has exactly one current copy. A copy the caller never received cannot replace one it did |
+| The central directory text that a read holds before it lists the members (names, extra fields, comments) is weighed against `max_metadata_bytes` as it arrives, in every read | To list in data order, a read holds the whole directory before the first member. Without the weight, an archive could make archivey hold text that no limit counts (DR-9) |
+| A local header that stores another name: the member reads, keeps the central directory's name, and reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses | Real archives have this shape (another code page, or `\` where the directory has `/`), and unzip reads them. Every listed field comes from the directory, so the local name changes nothing that archivey gives. `STRICT` refuses because a tool that trusts the local header shows another name (§6) |
+| A local header that names another compression method: the member is decoded by the local method in every read, and reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses. The listing (`compression`, `extra["zip.compress_type"]`) keeps the directory's method | The local header is next to the data, and it is all that a pipe has, so decoding by it gives one result from every read. The CRC-32 still checks the bytes. `STRICT` refuses because a tool that trusts the directory decodes other bytes or fails. Every listed field comes from the directory, and the report carries both methods (§6) |
+| Two headers that disagree on the encryption refuse the member, in every read: WinZip AES (method 99) in one header only, two AES records that differ in any field, or the encryption bit in one header only | The AES record and the encryption bit decide how the bytes are decrypted. If the headers disagree, a file read and a pipe would decrypt different data. The error type can differ between a file and a pipe (§2.2.2) |
+| A central CRC-32 of 0 over data, with a non-zero local CRC-32 and no data descriptor: the member reads, its digest and every check of its data use the local value, and it reports `MEMBER_LOCAL_CRC_USED`, which `STRICT` reads. A WinZip AE-2 member keeps its own check | Every Adobe AIR package stores `META-INF/AIR/hash` this way, and unzip reads it. The data is still checked, against the local value, so `STRICT` has nothing to refuse (§6) |
 
 ## 1. Shape
 
