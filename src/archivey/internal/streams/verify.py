@@ -710,9 +710,10 @@ class MemberVerifier:
         digests then wait, as they do after a read that skipped bytes.
         """
         expected_size = self._expected_size
-        # The restore target a failed earlier attempt left, if any.
-        owed = self._owed
-        left_resume = None if owed is None else owed.resume
+        # The restore target a failed earlier attempt left, if any. The record is not
+        # bound here: a verdict's traceback holds this frame, and the record may hold
+        # bytes the raise withholds.
+        left_resume = None if self._owed is None else self._owed.resume
         resume: int | None = None
         if (
             expected_size is not None
@@ -844,13 +845,14 @@ class MemberVerifier:
             owed = self._owing()
             self._leave(owed._replace(held=owed.held + data))
 
-    def _serve_held(self, inner: BinaryIO, n: int, held: bytes) -> bytes:
-        """Return the ``held`` bytes first, then read on for the rest of ``n``.
+    def _serve_held(self, inner: BinaryIO, n: int) -> bytes:
+        """Return the held bytes first, then read on for the rest of ``n``.
 
         Bytes held from a read that reached the declared size wait for the owed
         conclusion, as that read withheld them for it: a verdict withholds them for
         good, and any other error keeps them held.
         """
+        held = self._owing().held
         if (
             not self._concluded
             and self._expected_size is not None
@@ -883,6 +885,7 @@ class MemberVerifier:
             if raised_from_corruption(exc):
                 # A verdict withholds the held bytes for good.
                 self._leave(self._owing()._replace(held=b""))
+            del held  # withheld: the raise's traceback must not pin it
             raise
         self._leave(self._owing()._replace(held=b""))
         return held + rest
@@ -931,7 +934,7 @@ class MemberVerifier:
         return b"".join(chunks)
 
     def _read_toward_kept_verdict(
-        self, inner: BinaryIO, n: int, owed: _Owed, kept: KeptError
+        self, inner: BinaryIO, n: int, kept: KeptError
     ) -> bytes:
         """Read after a seek that followed a kept verdict: pass the bytes through, and
         raise the verdict again from the read that reaches the end, withholding its
@@ -941,7 +944,7 @@ class MemberVerifier:
         The kept verdict stands through the read: a verdict the read finds is not
         kept in its place (``_keep_verdict``), and one it defers is dropped for it."""
         try:
-            data = self._read_on(inner, n, owed)
+            data = self._read_on(inner, n)
         except BaseException as exc:
             if not raised_from_corruption(exc):
                 raise
@@ -977,14 +980,17 @@ class MemberVerifier:
         # read(0) is a no-op — never treat it as EOF (stdlib file / BytesIO contract).
         if n == 0:
             return b""
-        owed = self._owed
-        if owed is not None:
-            return self._read_owed(inner, n, owed)
+        # The record of what is owed is not bound in this frame, nor in the frames
+        # below that delegate: a verdict's traceback holds them, and the record may
+        # hold bytes the raise withholds.
+        if self._owed is not None:
+            return self._read_owed(inner, n)
         return self._read_plain(inner, n)
 
-    def _read_owed(self, inner: BinaryIO, n: int, owed: _Owed) -> bytes:
+    def _read_owed(self, inner: BinaryIO, n: int) -> bytes:
         """A read while something is owed: first what a failed or deferred call left,
         in the order the caller is owed it, then the plain path."""
+        owed = self._owing()
         if owed.held_before_verdict:
             # The rest of a failed chunk, before the verdict deferred for it.
             held = owed.held
@@ -992,24 +998,27 @@ class MemberVerifier:
             rest = held[len(chunk) :]
             self._leave(owed._replace(held=rest, held_before_verdict=bool(rest)))
             return chunk
-        deferred = owed.deferred
+        deferred, kept, rewound = owed.deferred, owed.kept, owed.rewound
+        del owed
         if deferred is not None:
-            self._leave(owed._replace(deferred=None))
+            self._leave(self._owing()._replace(deferred=None))
             raise deferred
-        kept = owed.kept
         if kept is not None:
-            if not owed.rewound:
+            if not rewound:
                 kept.raise_again()
-            return self._read_toward_kept_verdict(inner, n, owed, kept)
-        return self._read_on(inner, n, owed)
+            return self._read_toward_kept_verdict(inner, n, kept)
+        return self._read_on(inner, n)
 
-    def _read_on(self, inner: BinaryIO, n: int, owed: _Owed) -> bytes:
+    def _read_on(self, inner: BinaryIO, n: int) -> bytes:
         """A read past any verdict owed: held bytes first, then a deferred seek's
         read-through, then the plain path."""
-        if owed.held:
-            return self._serve_held(inner, n, owed.held)
-        if owed.read_through is not None:
-            self._settle_read_through(inner, owed.read_through)
+        owed = self._owing()
+        held, due = bool(owed.held), owed.read_through
+        del owed
+        if held:
+            return self._serve_held(inner, n)
+        if due is not None:
+            self._settle_read_through(inner, due)
         return self._read_plain(inner, n)
 
     def _read_plain(self, inner: BinaryIO, n: int) -> bytes:
@@ -1139,16 +1148,15 @@ class MemberVerifier:
         """
         owed = self._owing()
         due = owed.read_through
-        # Where the inner was, taken while it is not where the caller is: the held
-        # bytes, the restore target and a deferred seek go once the inner has moved
-        # (``note_seek``); a seek that raised without moving keeps them.
-        seek_from: int | None = None
-        if owed.held or owed.resume is not None or due is not None:
-            if whence == 1 and due is None:
-                # A relative seek is the caller's (a deferred seek's is handled below).
-                offset, whence = self.tell(inner) + offset, 0
-            with suppress(Exception):
-                seek_from = inner.tell()
+        caller_behind = bool(owed.held) or owed.resume is not None
+        del owed  # a raise below must not pin the held bytes through this frame
+        # Where the inner was, taken while anything is owed: what is owed goes once
+        # the inner has moved (``note_seek``); a seek that raised without moving
+        # leaves it as it was.
+        seek_from = self._inner_position_if_owing(inner)
+        if caller_behind and whence == 1:
+            # The inner is not where the caller is: a relative seek is the caller's.
+            offset, whence = self.tell(inner) + offset, 0
         target = self._seek_target(offset, whence)
         end = self._end()
         planned: BaseException | None = None
@@ -1168,13 +1176,14 @@ class MemberVerifier:
                 left_at = due[1] if due is not None else self._pos
                 self._pos = target
                 # ``read`` serves held bytes before it settles a read-through: they go.
+                kept = self._owing().kept
                 self._leave(
-                    owed._replace(
+                    self._owing()._replace(
                         held=b"",
                         held_before_verdict=False,
                         resume=None,
                         read_through=(target, left_at),
-                        rewound=owed.kept is not None,
+                        rewound=kept is not None,
                     )
                 )
                 if planned is not None:
@@ -1207,10 +1216,11 @@ class MemberVerifier:
         no length verdict is given: like a seek, this move reads nothing the caller
         gets. A read that reaches the end afterwards gives the verdicts.
         """
+        seek_from = self._inner_position_if_owing(inner)
         try:
             result = decode_to(inner, target)
         except (Exception, CallerStop):  # a stop too: the state follows the inner
-            self._note_raised_seek(inner, None)
+            self._note_raised_seek(inner, seek_from)
             raise
         self.note_seek(result)
         return result
@@ -1294,6 +1304,16 @@ class MemberVerifier:
                 )
             )
         self._pos = result
+
+    def _inner_position_if_owing(self, inner: BinaryIO) -> int | None:
+        """Where ``inner`` is before a move, taken only while something is owed (so
+        never on the plain path), for :meth:`_note_raised_seek`; ``None`` when it
+        cannot say."""
+        if self._owed is None:
+            return None
+        with suppress(Exception):
+            return inner.tell()
+        return None
 
     def _note_raised_seek(self, inner: BinaryIO, seek_from: int | None) -> None:
         """Follow the inner after its seek raised: a seek can raise after it moved (a

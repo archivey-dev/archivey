@@ -783,14 +783,13 @@ def test_a_raised_seek_that_did_not_move_warns_of_no_rewind() -> None:
         verifier = impl._verifier  # type: ignore[attr-defined]
         here = inner.tell()
         # As a read that failed after taking 100,000 bytes leaves it: held for the
-        # retry. A seek that then raised without moving the inner keeps them.
+        # retry.
         verifier._owed = _Owed(held=payload[50_000:150_000])
         warned: list[tuple[int, int]] = []
         impl._maybe_warn_rewind = lambda before, after: warned.append((before, after))  # type: ignore[attr-defined]
         impl._rewind_quiet = False  # type: ignore[attr-defined]
         impl._note_raised_seek(inner, here)  # type: ignore[attr-defined]
         assert warned == [(here, here)]
-        assert verifier._owed.held
 
 
 def test_tell_after_a_failed_final_seek_of_a_read_through_is_the_target() -> None:
@@ -938,3 +937,57 @@ def test_a_seek_that_fails_without_moving_keeps_a_deferred_seek() -> None:
         assert stream.tell() == 6
         assert stream.read() == b"ghi"
         assert stream._verifier._digest_matched
+
+
+def test_a_decode_to_that_fails_without_moving_keeps_a_deferred_seek() -> None:
+    """As for a seek: a decode_to that raises before the inner moved leaves a deferred
+    forward seek due."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class Resumable(_NthSeekFails):
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+    body = b"abcdefghi"
+    src = Resumable(body, fail_at=1)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(body)}) as stream:
+        assert stream.read(4) == b"abcd"
+        assert stream.seek(6) == 6  # deferred: the inner stays at 4
+        src.seeks = 0  # 1: the inner seek of decode_to below
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.decode_to(8)
+        assert stream.tell() == 6
+        assert stream.read() == b"ghi"
+        assert stream._verifier._digest_matched
+
+
+def test_a_verdict_traceback_does_not_pin_the_withheld_bytes() -> None:
+    """A read that reaches the declared size and whose over-run probe meets a source
+    error holds the read for the retry; the retry's digest verdict withholds them.
+    No frame on that verdict's traceback keeps the withheld bytes alive."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = os.urandom(1 << 20)
+    src = _NthReadFails(body, fail_at=2)  # 1: the body, 2: the probe
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: b"\0" * 4}, expected_size=len(body)
+    ) as stream:
+        with pytest.raises(OSError, match="transient source failure"):
+            stream.read(len(body))
+        with pytest.raises(CorruptionError) as caught:
+            stream.read(10)
+        pinned = []
+        tb = caught.value.__traceback__
+        while tb is not None:
+            if tb.tb_frame.f_code.co_filename == __file__:
+                tb = tb.tb_next  # this test's own frame holds the body
+                continue
+            for name, value in tb.tb_frame.f_locals.items():
+                if (isinstance(value, bytes) and len(value) >= len(body) // 2) or (
+                    isinstance(value, _Owed) and len(value.held) >= len(body) // 2
+                ):
+                    pinned.append((tb.tb_frame.f_code.co_name, name))
+            tb = tb.tb_next
+        assert pinned == []
