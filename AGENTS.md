@@ -229,9 +229,9 @@ holds what every packet adds on top of its fields. The full finding list stays o
 
 **Recording a ruling.** A ruling comes from a maintainer message, review or an option
 picked on a decision card. Write it in your own words, not as a quote. Keep the decider,
-date and place, and add the reasons and what would
-reopen it: "just citing doesn't help us reevaluate or accept later". Put format-specific
-rulings on the handbook page, and general ones in `dev-docs/design-rules.md`.
+date and place, and add the reasons and what would reopen it, because a bare citation
+does not let anyone re-evaluate or accept the ruling later. Put format-specific rulings
+on the handbook page, and general ones in `dev-docs/design-rules.md`.
 
 **Pull requests.**
 - Split work by context: one concern per PR, and a separate PR per fix in a batch. A

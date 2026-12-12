@@ -635,9 +635,8 @@ On every PR that touches `openspec/specs/` or a change delta:
 that triggers the same required error, or another producer that follows the same
 requirement, needs a pytest only: no new scenario and no change folder (widening an
 existing scenario's table, under "Where does a new doc go?", is still allowed when the
-maintainer says so). If the case
-shows that a guarantee is missing, settle the decision first (see below) before you
-write it as a requirement.
+maintainer says so). If the case shows that a guarantee is missing, settle the decision
+first (see below) before you write it as a requirement.
 
 **Show the basis for a guarantee.** When a PR, spec or handbook page states that
 archivey promises a behaviour, cite where the promise comes from:

@@ -50,7 +50,8 @@ Pick by the text, and lean hardest where a second reading costs the most:
 - **It is style, not substance.** A rewrite that supplies a cause, a frequency or a
   mechanism the source did not state is no longer a rewrite.
 - **Quoted text stays as it was quoted** — an error string under test, a commit message
-  being cited, a maintainer's own words.
+  being cited, a maintainer's words already quoted in a doc. A new ruling record
+  paraphrases instead (`AGENTS.md` §"Recording a ruling").
 
 ## The linter
 
