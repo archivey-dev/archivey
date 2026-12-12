@@ -339,8 +339,8 @@ maintainer.
   hostile input belong on the limits objects of `ArchiveyConfig`, where a user who needs a
   bigger archive can raise them, including to `UNLIMITED`. Do **not** add a second ceiling
   as a module constant inside a parser or reader: it cannot be lifted. A bound that is
-  structural rather than policy says why in a comment at the constant and gets a spec row,
-  not a quiet `_MAX_…`.
+  structural rather than policy says why in a comment at the constant and gets a spec row
+  (or a Guarantees row on a format page that has no spec), not a quiet `_MAX_…`.
 - **Never silently drop or clamp data.** Truncating an over-long read, clamping a seek
   past a boundary, or discarding a consumed count desynchronizes the stream for every
   later caller and turns a detectable error into wrong bytes. Raise, with a message that

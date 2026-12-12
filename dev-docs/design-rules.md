@@ -703,7 +703,8 @@ up where the field would be false for most members of an ordinary read.
   `ExtractionLimits`, `DecoderLimits`, `SpoolLimits`), with `None`/`UNLIMITED` as the
   escape hatch. Not a module constant, unless the bound is structural rather than
   policy; then the reason goes in a comment at the constant and the bound gets a spec
-  row (CONTRIBUTING §Coding standards).
+  row, or a Guarantees row on a format page that has no spec (CONTRIBUTING §Coding
+  standards).
 - Defaults admit the real archives real tools write. Tighter numbers belong in a preset,
   not the default.
 - Work the archive chooses counts against the limits. Work the destination causes counts

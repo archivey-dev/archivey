@@ -708,9 +708,8 @@ def test_long_name_offsets_at_the_edges_of_the_table(tmp_path: Path) -> None:
         opened(_ar((b"/12", b"data")))
 
 
-# These three cover spec rows that had no test of their own (the ar spec retirement
-# pilot): each states a guarantee of the "Bound a BSD name" or "Read ar archives"
-# requirements that the tests above did not check.
+# Three guarantees from dev-docs/formats/ar.md §Guarantees that the tests above did not
+# check on their own.
 
 
 def test_a_bsd_name_over_the_cap_is_refused_before_it_is_read(tmp_path: Path) -> None:

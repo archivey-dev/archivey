@@ -212,7 +212,8 @@ those rules PRs in this repo actually break, and how to label a break. Violating
   consumed count
 - [ ] **Every policy bound is reachable from `ArchiveyConfig`.** A new `_MAX_…` inside a
   parser or reader is a finding *unless* the constant carries a stated structural reason
-  and a spec row, which CONTRIBUTING allows. Check for that reason before filing
+  and a spec row (or a handbook Guarantees row where the format has no spec), which
+  CONTRIBUTING allows. Check for that reason before filing
 - [ ] **Clean-as-you-go, with no deferral.** A "we'll clean this later" shortcut is fixed
   in the PR, or split into its own PR when it is too big to fix in place; it is not parked
   in `dev-docs/IDEAS.md` or anywhere else in the repo. A shortcut with no PR behind it is debt
