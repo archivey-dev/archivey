@@ -1627,6 +1627,33 @@ def test_members_list_in_data_order_whatever_the_directory_order(read: str) -> N
             assert [m.name for m in reader.members()] == ["a.txt", "b.txt", "c.txt"]
 
 
+@pytest.mark.parametrize("read", _READS)
+def test_an_id_seen_at_the_yield_names_the_same_member_in_the_report(
+    read: str,
+) -> None:
+    """A local entry the directory does not list, between two copies of one name: a
+    pipe yields it and then drops it. Within one reader, the id each member had when
+    it was yielded still names that member, with the same data, in the report; no
+    particular numbers are promised."""
+    hand = _Hand()
+    hand.local(b"dup", b"first")
+    hand.local(b"omitted", b"skip")
+    hand.local(b"dup", b"second")
+    data = hand.directory(2, 0)
+    with _open_as(data, read) as reader:
+        seen = {
+            member.member_id: None if stream is None else stream.read()
+            for member, stream in reader.stream_members()
+        }
+        report = reader.members_report()
+    assert report.error is None
+    listed = {m.member_id: m for m in report.members}
+    assert sorted(seen[i] for i in listed) == [b"first", b"second"]
+    # The two copies differ in size, so the size the report gives each id shows
+    # whether the id still names the bytes it was yielded with.
+    assert {i: len(seen[i]) for i in listed} == {i: m.size for i, m in listed.items()}
+
+
 @pytest.mark.parametrize("streaming", [False, True], ids=["file", "file-streaming"])
 def test_a_member_found_past_a_damaged_directory_takes_its_place_in_data_order(
     streaming: bool,
