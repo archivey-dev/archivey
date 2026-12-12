@@ -156,6 +156,23 @@ class DiagnosticScope:
             )
 
 
+def joined_summaries(
+    earlier: DiagnosticSummary, later: DiagnosticSummary
+) -> DiagnosticSummary:
+    """One summary of two that count different emits, ``earlier``'s emitted first."""
+    if not earlier.total_count:
+        return later
+    if not later.total_count:
+        return earlier
+    counts = Counter(earlier.counts)
+    counts.update(later.counts)
+    return DiagnosticSummary(
+        total_count=earlier.total_count + later.total_count,
+        counts=dict(counts),
+        retained=earlier.retained + later.retained,
+    )
+
+
 class _ScopeBlock:
     """The context manager :meth:`DiagnosticCollector.inside` returns."""
 

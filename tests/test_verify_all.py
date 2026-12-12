@@ -7,18 +7,27 @@ rules that hold for every format across all of them and maps each item to its te
 
 from __future__ import annotations
 
+import gzip
 import io
 import random
 import struct
 import tarfile
 import threading
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
+from archivey import (
+    ArchiveReader,
+    ArchiveyConfig,
+    DiagnosticCode,
+    DiagnosticPolicy,
+    open_archive,
+)
 from archivey.config import PasswordRequest
+from archivey.diagnostics import VerifyReport
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -503,24 +512,107 @@ def test_the_report_is_not_a_sequence(tmp_path: Path) -> None:
         bool(report)
 
 
-def test_diagnostics_are_the_calls_own_and_do_not_affect_ok(tmp_path: Path) -> None:
-    # A TAR with no end-of-archive blocks: listed during the call, so its diagnostic
-    # is in the call's report, and the archive still verifies.
+def _no_eof_tar(tmp_path: Path) -> Path:
+    """Two members and no end-of-archive blocks."""
     path = tmp_path / "noeof.tar"
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
-        info = tarfile.TarInfo("a.txt")
-        info.size = len(_DATA)
-        tf.addfile(info, io.BytesIO(_DATA))
-    raw = buf.getvalue()
-    path.write_bytes(raw[: 512 + len(_DATA) + (-len(_DATA)) % 512])
+        for name in ("a.txt", "b.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = len(_DATA)
+            tf.addfile(info, io.BytesIO(_DATA))
+    member_size = 512 + len(_DATA) + (-len(_DATA)) % 512
+    path.write_bytes(buf.getvalue()[: 2 * member_size])
+    return path
+
+
+def _verify_after(
+    path: Path, before: Callable[[ArchiveReader], object]
+) -> VerifyReport:
     with open_archive(path) as reader:
+        before(reader)
+        return reader.verify_all()
+
+
+def _first_member(reader: ArchiveReader) -> object:
+    return next(iter(reader))
+
+
+def _twice(reader: ArchiveReader) -> object:
+    return reader.verify_all()
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param(lambda reader: None, id="nothing"),
+        pytest.param(lambda reader: reader.members(), id="members"),
+        pytest.param(_first_member, id="first-member"),
+        pytest.param(lambda reader: reader.members_report(), id="members_report"),
+        pytest.param(_twice, id="verify_all"),
+    ],
+)
+def test_listing_diagnostics_are_in_the_report_whatever_ran_first(
+    tmp_path: Path, before: Callable[[ArchiveReader], object]
+) -> None:
+    # A TAR with no end-of-archive blocks: the walk reports it, and the archive still
+    # verifies. The report holds it once, whether the listing ran before the call,
+    # partly before, during it, or in an earlier verify_all().
+    report = _verify_after(_no_eof_tar(tmp_path), before)
+    assert report.ok
+    assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING: 1}
+    assert [d.code for d in report.diagnostics.retained] == [
+        DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
+    ]
+
+
+@pytest.mark.parametrize("list_first", [False, True])
+def test_findings_at_open_are_in_the_report(tmp_path: Path, list_first: bool) -> None:
+    # A ZIP reads its index at open: what it finds there is the listing's, as a TAR
+    # walk's findings are, and the report holds it.
+    path = tmp_path / "trailing.zip"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", _DATA)
+    path.write_bytes(buf.getvalue() + b"JUNK" * 4)
+    with open_archive(path) as reader:
+        if list_first:
+            reader.members()
         report = reader.verify_all()
     assert report.ok
-    assert DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING in report.diagnostics.counts
-    # Listed before the call: the diagnostic stays the reader's, not the call's.
+    assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}
+
+
+def test_link_targets_read_after_the_walk_are_in_the_report(tmp_path: Path) -> None:
+    # The listing reads link targets after the walk's last step. A damaged one is the
+    # listing's finding too, so the report holds it with members() called first. Red
+    # if the listing work outside a walk step does not count in the listing's scope.
+    target = b"a.txt" * 40
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.txt", _DATA)
+        link = zipfile.ZipInfo("lnk")
+        link.create_system = 3
+        link.external_attr = (0o120777 << 16) | 0x20
+        link.compress_type = zipfile.ZIP_DEFLATED
+        zf.writestr(link, target)
+    raw = bytearray(buf.getvalue())
+    at = raw.index(b"lnk") + 3  # just past the name in the local header
+    raw[at : at + 4] = b"\xff\xff\xff\xff"
+    path = tmp_path / "badlink.zip"
+    path.write_bytes(bytes(raw))
     with open_archive(path) as reader:
         reader.members()
         report = reader.verify_all()
-        assert DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING in reader.diagnostics.counts
-    assert DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING not in report.diagnostics.counts
+        assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in reader.diagnostics.counts
+    assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in report.diagnostics.counts
+
+
+def test_the_open_time_data_probe_is_not_the_listing() -> None:
+    # Opening a .gz decodes a byte of its member to check it. With an empty member
+    # that read reaches the bytes after it: a member read, not the listing's finding,
+    # so the call's own read of the member reports it once, on a first call.
+    data = gzip.compress(b"") + b"GARBAGE" * 4
+    with open_archive(io.BytesIO(data)) as reader:
+        report = reader.verify_all()
+    assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}

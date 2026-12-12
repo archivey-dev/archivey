@@ -1463,6 +1463,11 @@ def _open_resolved(
     )
     backend = backend_cls()
     reader: ArchiveReader | None = None
+    # What the reader emits while it is built is the listing's too: a backend that
+    # reads its index at open (ZIP's central directory) reports there what a TAR walk
+    # reports later. The reader takes the scope over below, so its later walk steps
+    # count in the same one (``verify_all()`` reports it).
+    opening = collector.new_scope()
     try:
         # A backend that reads its index while it is built can take a change of a
         # remote object for damage it salvages or reports; the open ends with the
@@ -1479,6 +1484,7 @@ def _open_resolved(
                     supported=backend_cls.SUPPORTS_SALVAGE,
                     lost_start=_start_may_be_lost(detected),
                 ),
+                collector.inside(opening),
             ):
                 reader = backend.open_read(
                     archive_source,
@@ -1509,7 +1515,10 @@ def _open_resolved(
             reader._format_info = decision.format_info
             # After provenance, so an open-time decode failure carries
             # format_unconfirmed.
+            # Not inside ``opening``: a backend's check may read member data (a
+            # single-file reader decodes a byte of its member), which is no listing.
             reader._validate_at_open()
+            reader._adopt_listing_scope(opening)
     except BaseException as exc:
         if reader is not None:
             reader.close()
