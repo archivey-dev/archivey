@@ -1452,7 +1452,7 @@ def _open_resolved(
     )
     backend = backend_cls()
     reader: ArchiveReader | None = None
-    # What the reader emits while it is built and checked is the listing's too: a
+    # What the reader emits while it is built is the listing's too: a
     # backend that reads its index at open (ZIP's central directory) reports there
     # what a TAR walk reports later. The reader takes the scope over below, so its
     # later walk steps count in the same one (``verify_all()`` reports it).
@@ -1504,8 +1504,9 @@ def _open_resolved(
             reader._format_info = decision.format_info
             # After provenance, so an open-time decode failure carries
             # format_unconfirmed.
-            with collector.inside(opening):
-                reader._validate_at_open()
+            # Not inside ``opening``: a backend's check may read member data (a
+            # single-file reader decodes a byte of its member), which is no listing.
+            reader._validate_at_open()
             reader._adopt_listing_scope(opening)
     except BaseException as exc:
         if reader is not None:

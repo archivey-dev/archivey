@@ -6322,7 +6322,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _adopt_listing_scope(self, opening: DiagnosticScope) -> None:
         """Count the listing's emits from here on in ``opening``, the scope
-        ``open_archive`` entered while it built and checked this reader.
+        ``open_archive`` entered while it built this reader.
 
         It already holds every emit the reader's own scope holds, open-time walk
         steps included, and the emits of an open that reads its index outside a walk

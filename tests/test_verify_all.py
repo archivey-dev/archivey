@@ -7,6 +7,7 @@ rules that hold for every format across all of them and maps each item to its te
 
 from __future__ import annotations
 
+import gzip
 import io
 import random
 import struct
@@ -605,3 +606,13 @@ def test_link_targets_read_after_the_walk_are_in_the_report(tmp_path: Path) -> N
         report = reader.verify_all()
         assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in reader.diagnostics.counts
     assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in report.diagnostics.counts
+
+
+def test_the_open_time_data_probe_is_not_the_listing() -> None:
+    # Opening a .gz decodes a byte of its member to check it. With an empty member
+    # that read reaches the bytes after it: a member read, not the listing's finding,
+    # so the call's own read of the member reports it once, on a first call.
+    data = gzip.compress(b"") + b"GARBAGE" * 4
+    with open_archive(io.BytesIO(data)) as reader:
+        report = reader.verify_all()
+    assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}
