@@ -914,3 +914,27 @@ def test_a_retry_after_a_source_error_in_a_concluded_drain_returns_the_rest() ->
         assert stream.read() == payload[1:]
         assert stream.tell() == len(payload)
         assert stream.read() == b""
+
+
+def test_a_seek_that_fails_without_moving_keeps_a_deferred_seek() -> None:
+    """A failed call changes nothing: a seek that raises before the inner moved leaves
+    a deferred forward seek due, so tell() stays its target and the next read hashes
+    the skipped bytes and checks the CRC."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class Resumable(_NthSeekFails):
+        def nearest_resume_offset(self, target: int) -> int:
+            return 0
+
+    body = b"abcdefghi"
+    src = Resumable(body, fail_at=1)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(body)}) as stream:
+        assert stream.read(4) == b"abcd"
+        assert stream.seek(6) == 6  # deferred: the inner stays at 4
+        src.seeks = 0  # 1: the inner seek of the backward seek below
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.seek(2)
+        assert stream.tell() == 6
+        assert stream.read() == b"ghi"
+        assert stream._verifier._digest_matched

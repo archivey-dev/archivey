@@ -710,7 +710,9 @@ class MemberVerifier:
         digests then wait, as they do after a read that skipped bytes.
         """
         expected_size = self._expected_size
-        owed = self._owing()
+        # The restore target a failed earlier attempt left, if any.
+        owed = self._owed
+        left_resume = None if owed is None else owed.resume
         resume: int | None = None
         if (
             expected_size is not None
@@ -722,7 +724,7 @@ class MemberVerifier:
             # read and only the probe is owed), so the probe runs at the declared size,
             # and the caller's position is restored last. A retry restores the first
             # attempt's position.
-            resume = owed.resume if owed.resume is not None else inner.tell()
+            resume = left_resume if left_resume is not None else inner.tell()
         try:
             if resume is not None and expected_size is not None:
                 self._read_gap(inner, expected_size)
@@ -773,7 +775,7 @@ class MemberVerifier:
             if resume is not None:
                 self._leave(self._owing()._replace(resume=resume))
             raise
-        if owed.resume is not None:
+        if left_resume is not None:
             # Also when a retry found no gap left (a seek to exactly the declared size
             # whose probe failed): the caller's position is the inner's again.
             self._leave(self._owing()._replace(resume=None))
@@ -1136,17 +1138,18 @@ class MemberVerifier:
         to the frontier or behind it, then a read on to the end, completes it.
         """
         owed = self._owing()
+        due = owed.read_through
+        # Where the inner was, taken while it is not where the caller is: the held
+        # bytes, the restore target and a deferred seek go once the inner has moved
+        # (``note_seek``); a seek that raised without moving keeps them.
         seek_from: int | None = None
-        if owed.held or owed.resume is not None:
-            # The inner is not where the caller is: a relative seek is the caller's.
-            # The held bytes and the restore target go once the inner has moved
-            # (``note_seek``); a seek that raised without moving keeps them.
-            if whence == 1:
+        if owed.held or owed.resume is not None or due is not None:
+            if whence == 1 and due is None:
+                # A relative seek is the caller's (a deferred seek's is handled below).
                 offset, whence = self.tell(inner) + offset, 0
             with suppress(Exception):
                 seek_from = inner.tell()
         target = self._seek_target(offset, whence)
-        due = owed.read_through
         end = self._end()
         planned: BaseException | None = None
         if (

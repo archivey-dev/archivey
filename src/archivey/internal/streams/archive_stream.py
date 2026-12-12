@@ -1219,10 +1219,15 @@ class ArchiveStreamImpl(ArchiveStream):
         data_inner = self._data(inner)
         try:
             if verifier is not None:
-                waiting = verifier.deferred
+                # A verdict this read deferred (``return_failed_chunks``), read off
+                # the verifier's record of what is owed: ``None`` on a clean read.
+                waiting = verifier._owed
                 data = verifier.read(data_inner, n)
-                deferred = verifier.deferred
-                if waiting is None and deferred is not None:
+                owed = verifier._owed
+                deferred = None if owed is None else owed.deferred
+                if deferred is not None and (
+                    waiting is None or waiting.deferred is None
+                ):
                     self._note_deferred(deferred)
             else:
                 data = data_inner.read(n)
