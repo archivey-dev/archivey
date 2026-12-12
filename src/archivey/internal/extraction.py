@@ -350,13 +350,15 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
     Both must have one ``(st_dev, st_ino)``. That is one entry for a directory or for
     anything with one link. A file with several links (a hard link landed) shares it
     with its other names, so it counts as the same entry only when the two names are
-    one folder and one name folded: other names of the file are separate links. Which
+    one folder and one name folded (``_entry_fold``): other names of the file are
+    separate links. Which
     spelling a case-insensitive filesystem keeps on a replace is its own (Linux
     casefold keeps the old one), and only a folder listing would show it, one per
     parked copy, which many copies in one folder make quadratic; this asks two
-    ``lstat`` calls. What it gives up: on a case-sensitive disk, a filter that sends
-    two copies of one name to ``A`` and ``a`` as hard links to one file keeps the
-    superseded one, a file left over rather than the member's file lost."""
+    ``lstat`` calls. What it gives up: on a disk that keeps them apart, a filter that
+    sends two copies of one name to two names one fold joins (``A`` and ``a``, NFC and
+    NFD) as hard links to one file keeps the superseded one, a file left over rather
+    than the member's file lost."""
     try:
         st = os.lstat(long_path(path))
         landed_st = os.lstat(long_path(landed))
@@ -366,9 +368,18 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
         return False
     if stat.S_ISDIR(st.st_mode) or st.st_nlink == 1:
         return True
-    return (
-        path.parent == landed.parent and path.name.casefold() == landed.name.casefold()
+    return path.parent == landed.parent and _entry_fold(path.name) == _entry_fold(
+        landed.name
     )
+
+
+def _entry_fold(name: str) -> str:
+    """``name`` folded at least as widely as any filesystem joins names into one
+    entry: case and Unicode normalization (Linux casefold, APFS), Win32's trailing
+    dot and space (``collision_key`` under STANDARD), and ``upper`` first for the
+    letters Windows upper-cases alike and ``casefold`` keeps apart (``ı`` and ``i``).
+    Too wide only keeps a superseded file; too narrow loses the member's."""
+    return collision_key(name.upper(), ExtractionPolicy.STANDARD)
 
 
 class _AbortExtraction(Exception):

@@ -3680,6 +3680,54 @@ def test_streaming_duplicate_name_supersedes_the_written_copy(tmp_path: Path) ->
     assert (dest / "a.txt").read_bytes() == b"last"
 
 
+def _joins_nfc_and_nfd(directory: Path) -> bool:
+    """Whether ``directory`` holds the NFC and NFD spellings of a name as one entry
+    (Linux casefold, APFS); NTFS folds case but keeps the two apart."""
+    probe = directory / unicodedata.normalize("NFD", "\u00e9-probe")
+    probe.write_bytes(b"")
+    try:
+        return (directory / unicodedata.normalize("NFC", "\u00e9-probe")).exists()
+    finally:
+        probe.unlink()
+
+
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+def test_a_link_landing_under_another_normalization_keeps_its_file(
+    tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    """On a filesystem that joins NFC and NFD names: ``é`` (NFD), ``é`` (NFC), then
+    a hard link ``é`` (NFC) to ``src``, under REPLACE. The link lands on the NFD
+    entry and the parked NFD copy is that entry: the cleanup told them apart by
+    case-folded name, without normalizing, and removed the member's file."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if not _joins_nfc_and_nfd(dest):
+        pytest.skip("needs a filesystem that joins NFC and NFD names")
+    nfd, nfc = (unicodedata.normalize(form, "\u00e9") for form in ("NFD", "NFC"))
+    archive = _tar_bytes(
+        [
+            ("file", "src", b"data"),
+            ("file", nfd, b"1"),
+            ("file", nfc, b"2"),
+            ("hard", nfc, "src"),
+        ]
+    )
+    for streaming in (False, True):
+        out = dest / str(streaming)
+        with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+            results = reader.extract_all(
+                out,
+                overwrite=OverwritePolicy.REPLACE,
+                policy=policy,
+                on_problem="continue",
+            ).results
+        last = results[-1]
+        assert last.status is ExtractionStatus.EXTRACTED, streaming
+        assert last.path is not None and last.path.read_bytes() == b"data", streaming
+
+
 @pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
 def test_a_later_copy_landing_under_another_spelling_keeps_its_file(
     tmp_path: Path, policy: ExtractionPolicy
