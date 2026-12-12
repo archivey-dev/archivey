@@ -39,7 +39,7 @@ cases.
 | --- | --- |
 | Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Migration decision (§6); §1 makes it possible |
 | Every listed member is a `FILE`; `format_version` is `None` | Public docs (`docs/formats.md`, ar); §6 (a dialect is not a version) |
-| Symbol tables are skipped; `extra["ar.symbol_table"]` says one was seen and `extra["ar.dialect"]` is `"gnu"` or `"bsd"`; during a streaming pass both say what the walk has seen so far | §6; public docs (`docs/formats.md`, ar) |
+| Symbol tables are skipped; `extra["ar.symbol_table"]` says one was seen and `extra["ar.dialect"]` is `"gnu"` or `"bsd"`. Both are final once a complete walk ends; before that they never claim evidence the walk has not reached | §6 (ruling on the extra keys); public docs (`docs/formats.md`, ar) |
 | An archive holding only `!<arch>\n` is valid and lists zero members, with diagnostics under the ordinary policy | Format definition; migration decision (§6) |
 | `ar.dialect` is absent while the walk has seen no dialect evidence (a name or a symbol table). Zero listed members does not mean no evidence: a symbol table alone sets it | Migration decision (§6) |
 | The reported cost follows the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID`. A future wrapper with independent access may report otherwise | Shared cost model; migration decision (§6) |
@@ -176,6 +176,11 @@ memory a header can ask for:
   - A magic-only archive is valid input; refusing it would be a regression.
   - archivey does not invent a dialect: with no evidence, `ar.dialect` is absent, so a
     caller can tell GNU, BSD and unknown apart.
+  - The two extra keys are promised final only once a complete walk ends. During a
+    streaming walk they may still change, but they never claim a symbol table or a
+    dialect the walk has not reached. When each value turns up mid-walk (§2.2) is
+    current behaviour, checked by a test, not a promise. Chosen on a decision card
+    over keeping the mid-walk wording as a guarantee or dropping the row.
 - **Built in, not a separate package.** The maintainer's call (2026-10-28): with
   explicit `register_format()` and no entry-point autoload, a package needs an install
   and a registration call, which breaks one library for every format. The reader still
