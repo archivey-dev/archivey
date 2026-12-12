@@ -1155,7 +1155,8 @@ known limitation due to being untestable" (2026-09-24).
 - Handbook and topic pages explain how things work today and why ("we do Y because X
   would cause…"), not a history.
 - A recorded decision keeps its decider and date, and adds its reasons and what would
-  reopen it: "just citing doesn't help us reevaluate or accept later" (2026-10-02).
+  reopen it, because a bare citation does not let anyone re-evaluate or accept the
+  decision later (2026-10-02).
 - User-facing numbers are ballparks: higher precision gives a false sense of exactness.
 
 **Rulings.** Top-level docs review (2026-09-28). Detection topic page (2026-09-26).
