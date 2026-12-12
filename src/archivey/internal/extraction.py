@@ -386,9 +386,76 @@ def _folder_joins(folder: Path, name: str, other: str) -> bool:
     the claimed spelling there without any filter. So this asks the disk: a fresh
     scratch folder next to the names (a Linux casefold flag is per folder and is
     inherited), ``name`` made in it, ``other`` looked up. Only a parked copy with
-    several links, the same folded name and another spelling gets here. When the
-    scratch cannot be made, the answer is yes: a superseded file left over rather
-    than the member's file lost."""
+    several links, the same folded name and another spelling gets here. The probe
+    goes by names relative to folder descriptors, so a folder near PATH_MAX answers
+    as a short one. When the scratch cannot be made, or the lookup fails other than
+    with "no such entry", the answer is yes: a superseded file left over rather than
+    the member's file lost."""
+    if not _DIR_FD_PROBE:
+        return _folder_joins_by_path(folder, name, other)
+    try:
+        folder_fd = os.open(long_path(folder), os.O_RDONLY | _O_DIRECTORY)
+    except OSError:
+        return True
+    probe = f"{_TMP_PREFIX}{uuid.uuid4().hex}"
+    try:
+        try:
+            os.mkdir(probe, 0o700, dir_fd=folder_fd)
+        except OSError:
+            return True
+        # Removed from here on, whatever is raised.
+        try:
+            return _probe_joins(folder_fd, probe, name, other)
+        finally:
+            try:
+                os.rmdir(probe, dir_fd=folder_fd)
+            except OSError as exc:
+                logger.warning(
+                    "Could not remove probe folder %r: %s", str(folder / probe), exc
+                )
+    finally:
+        os.close(folder_fd)
+
+
+def _probe_joins(folder_fd: int, probe: str, name: str, other: str) -> bool:
+    """``_folder_joins``'s question inside its scratch folder ``probe``, by names
+    relative to the folders' descriptors: an absolute path near PATH_MAX would fail a
+    lookup a name alone does not. Any error but "no such entry" answers yes."""
+    try:
+        probe_fd = os.open(
+            probe, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=folder_fd
+        )
+    except OSError:
+        return True
+    try:
+        try:
+            made = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW,
+                0o600,
+                dir_fd=probe_fd,
+            )
+        except OSError:
+            return True
+        try:
+            os.close(made)
+            try:
+                os.stat(other, dir_fd=probe_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            except OSError:
+                return True
+            return True
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=probe_fd)
+    finally:
+        os.close(probe_fd)
+
+
+def _folder_joins_by_path(folder: Path, name: str, other: str) -> bool:
+    """``_folder_joins`` where ``dir_fd`` is missing (Windows, whose ``long_path``
+    lifts the length limit): the same probe by full paths."""
     probe = folder / f"{_TMP_PREFIX}{uuid.uuid4().hex}"
     try:
         os.mkdir(long_path(probe), 0o700)
@@ -397,11 +464,18 @@ def _folder_joins(folder: Path, name: str, other: str) -> bool:
     try:
         made = probe / name
         try:
-            os.close(_open_new_file(made, 0o600))
+            fd = _open_new_file(made, 0o600)
         except OSError:
             return True
         try:
-            return os.path.lexists(long_path(probe / other))
+            os.close(fd)
+            try:
+                os.lstat(long_path(probe / other))
+            except FileNotFoundError:
+                return False
+            except OSError:
+                return True
+            return True
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(long_path(made))
@@ -410,6 +484,11 @@ def _folder_joins(folder: Path, name: str, other: str) -> bool:
             os.rmdir(long_path(probe))
         except OSError as exc:
             logger.warning("Could not remove probe folder %r: %s", str(probe), exc)
+
+
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_DIR_FD_PROBE = {os.open, os.mkdir, os.rmdir, os.unlink, os.stat} <= os.supports_dir_fd
 
 
 def _same_folder(first: Path, second: Path) -> bool:

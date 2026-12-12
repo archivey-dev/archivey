@@ -3894,6 +3894,57 @@ def test_the_join_probe_tells_a_case_sensitive_folder_and_leaves_nothing(
     assert list(folder.iterdir()) == []
 
 
+def _folder_this_deep(root: Path, length: int) -> Path:
+    """A folder under ``root`` whose absolute path is ``length`` bytes long."""
+    here = root.resolve()
+    while len(os.fsencode(str(here))) < length:
+        left = length - len(os.fsencode(str(here))) - 1
+        here = here / ("d" * min(200, max(left, 1)))
+        here.mkdir()
+    assert len(os.fsencode(str(here))) == length, here
+    return here
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX PATH_MAX")
+@pytest.mark.parametrize(
+    ("name", "other"),
+    [
+        pytest.param("b", "B", id="case"),
+        pytest.param(
+            "q" * 50 + unicodedata.normalize("NFC", "\u00e9"),
+            "q" * 50 + unicodedata.normalize("NFD", "\u00e9"),
+            id="nfc-nfd",
+        ),
+        pytest.param("q" * 50, "q" * 50 + "\u200b", id="zero-width-space"),
+    ],
+)
+def test_the_join_probe_answers_for_the_disk_in_a_deep_folder(
+    tmp_path: Path, name: str, other: str
+) -> None:
+    """Near PATH_MAX the probe's own folder made ``probe/other`` too long to look up
+    (``other`` is longer in bytes than ``name``): the lookup error read as "kept
+    apart" on a disk that joins them, and the cleanup removed the member's file; on
+    a disk that keeps them apart, a probe too long to make said "joined"."""
+    shallow = tmp_path / "shallow"
+    shallow.mkdir()
+    (shallow / name).write_bytes(b"")
+    joined = os.path.lexists(shallow / other)
+    path_max = os.pathconf(tmp_path, "PC_PATH_MAX")
+    # The probe folder (``/.archivey-tmp-`` and 32 hex digits) and ``/other`` pass
+    # PATH_MAX by one byte.
+    length = (
+        path_max
+        - len("/" + extraction_module._TMP_PREFIX)
+        - 32
+        - 1
+        - len(os.fsencode(other))
+    )
+    (tmp_path / "deep").mkdir()
+    folder = _folder_this_deep(tmp_path / "deep", length)
+    assert extraction_module._folder_joins(folder, name, other) is joined
+    assert list(folder.iterdir()) == []
+
+
 def test_the_join_probe_says_joined_when_it_cannot_make_its_scratch(
     tmp_path: Path,
 ) -> None:
@@ -3910,7 +3961,7 @@ def test_a_probe_folder_left_behind_is_logged(
     """A probe folder the filesystem will not remove (an antivirus holding the file
     inside on Windows) stays in the destination, so it is named in a warning."""
 
-    def refuse(path: object) -> None:
+    def refuse(path: object, **_: object) -> None:
         raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
 
     folder = tmp_path / "f"
