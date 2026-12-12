@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Security
+
+- Reading a ZIP from a pipe, archivey decodes only the start of each bzip2 member it
+  skips, as it already did for other methods. Before, each one decoded a whole bzip2
+  block, up to 46.6 MB from a few dozen bytes, and no limit counted it.
+
 ### Performance
 
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one
