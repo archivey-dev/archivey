@@ -575,10 +575,18 @@ class MemberVerifier:
     def tell(self, inner: BinaryIO) -> int:
         """The caller's position: the seek target while a read-through is due, the
         caller's position while a conclusion owes its restore seek, and behind the
-        inner by the bytes held for a retry."""
-        if self._owed is None:
+        inner by the bytes held for a retry. The first two are known here, so the
+        inner is not asked."""
+        owed = self._owed
+        if owed is None:
             return inner.tell()
-        return self._caller_position(inner.tell())
+        if owed.read_through is not None:
+            return self._pos
+        if owed.resume is not None:
+            return owed.resume
+        held = len(owed.held)
+        del owed  # the record holds bytes: not bound while inner.tell() can raise
+        return inner.tell() - held
 
     def _caller_position(self, inner_at: int) -> int:
         """The caller's position with the inner at ``inner_at``: see :meth:`tell`."""

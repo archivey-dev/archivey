@@ -962,6 +962,65 @@ def test_a_decode_to_that_fails_without_moving_keeps_a_deferred_seek() -> None:
         assert stream._verifier._digest_matched
 
 
+class _TellFailsWhenArmed(io.BytesIO):
+    """A resumable source whose tell() raises while armed."""
+
+    armed = False
+
+    def tell(self) -> int:
+        if self.armed:
+            raise OSError("tell not available")
+        return super().tell()
+
+    def nearest_resume_offset(self, target: int) -> int:
+        return 0
+
+
+def test_tell_while_a_read_through_is_due_does_not_ask_the_source() -> None:
+    """While a deferred forward seek is due, tell() is its target: the verifier knows
+    it, so it does not ask the source where it is."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    body = b"abcdefghi"
+    src = _TellFailsWhenArmed(body)
+    with VerifyingStream(src, {HashAlgorithm.CRC32: _crc(body)}) as stream:
+        assert stream.read(4) == b"abcd"
+        assert stream.seek(6) == 6  # deferred: the inner stays at 4
+        src.armed = True
+        assert stream.tell() == 6
+        src.armed = False
+        assert stream.read() == b"ghi"
+        assert stream._verifier._digest_matched
+
+
+def test_tell_while_a_restore_seek_is_owed_does_not_ask_the_source() -> None:
+    """While a failed conclusion still owes its restore seek, tell() is the caller's
+    position without asking the source."""
+    from archivey.internal.streams.verify import VerifyingStream
+    from archivey.types import HashAlgorithm
+
+    class Source(_NthSeekFails):
+        armed = False
+
+        def tell(self) -> int:
+            if self.armed:
+                raise OSError("tell not available")
+            return super().tell()
+
+    src = Source(b"abcdef", fail_at=3)
+    with VerifyingStream(
+        src, {HashAlgorithm.CRC32: _crc(b"abcdef")}, expected_size=6
+    ) as stream:
+        assert stream.read(2) == b"ab"
+        src.seeks = 0  # 1: the caller's seek(8), 2: to the gap, 3: the restore
+        assert stream.seek(8) == 8
+        with pytest.raises(OSError, match="transient seek failure"):
+            stream.read(1)
+        src.armed = True
+        assert stream.tell() == 8
+
+
 def test_a_verdict_traceback_does_not_pin_the_withheld_bytes() -> None:
     """A read that reaches the declared size and whose over-run probe meets a source
     error holds the read for the retry; the retry's digest verdict withholds them.
