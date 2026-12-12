@@ -2623,10 +2623,19 @@ def _zeros_bzip2_members(size: int, count: int, *, bad_crc: bool) -> bytes:
     )
 
 
+def _b_txt_or_tiny(member: ArchiveMember) -> bool:
+    """A selection only the directory settles (a streamed member's size), so a pipe
+    extraction leaves the other members unstaged and checks whether they have data
+    (``ExtractionCoordinator._verify_unstaged``)."""
+    return member.name == "b.txt" or (member.size is not None and member.size < 10)
+
+
 @pytest.mark.parametrize("bad_crc", [False, True], ids=["good", "bad-crc"])
-@pytest.mark.parametrize("extract", [False, True], ids=["listing", "extract"])
+@pytest.mark.parametrize(
+    "extract", [None, ["b.txt"], _b_txt_or_tiny], ids=["listing", "by-name", "by-size"]
+)
 def test_the_pass_decodes_only_a_window_of_a_bzip2_member_it_skips(
-    tmp_path: Path, extract: bool, bad_crc: bool
+    tmp_path: Path, extract: object, bad_crc: bool
 ) -> None:
     """A bzip2 decoder that holds each block until its CRC passes decodes the whole
     first block, up to 46.6 MB from a few dozen bytes, for the few KiB the pass takes
@@ -2645,8 +2654,8 @@ def test_the_pass_decodes_only_a_window_of_a_bzip2_member_it_skips(
     def run() -> None:
         dest = tmp_path / str(next(runs))
         with archivey.open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
-            if extract:
-                reader.extract_all(dest, members=["b.txt"])
+            if extract is not None:
+                reader.extract_all(dest, members=extract)  # type: ignore[arg-type]
             else:
                 for _ in reader.stream_members():
                     pass
@@ -2657,7 +2666,7 @@ def test_the_pass_decodes_only_a_window_of_a_bzip2_member_it_skips(
     # The bz2 decoder's own tables take about 3.6 MiB; a held block 16 MiB more.
     assert traced_peak(run) < 8 << 20
     assert [_visible(m) for m in listing] == from_file
-    if extract:
+    if extract is not None:
         assert (tmp_path / "1" / "b.txt").read_bytes() == b"after"
 
 
