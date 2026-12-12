@@ -2107,11 +2107,14 @@ class ExtractionCoordinator:
             else:
                 state.written_paths.discard(path)
                 if claim is None or claim.result_index != index:
-                    # A later member under another spelling of the entry (``A``
-                    # over ``a`` on a case-insensitive filesystem) replaced this
-                    # copy and took its claim: the file there is that member's, so
-                    # it is not parked. Parked, a link to this copy would take it
-                    # for this copy's bytes (``_parked_copy_of``).
+                    # Parked only while the entry still holds this copy's claim.
+                    # A later member replaced it otherwise, and its claim is
+                    # retired or that member's: a file under another spelling
+                    # (``A`` over ``a`` on a case-insensitive filesystem), or a
+                    # directory that landed over it. Parked, that member's entry
+                    # would count as free for the next copy (a file swapped over a
+                    # directory), and a link to this copy would take it for this
+                    # copy's bytes (``_parked_copy_of``).
                     pass
                 else:
                     if physical != path and physical != self._physical_path(path):
