@@ -708,8 +708,8 @@ def test_long_name_offsets_at_the_edges_of_the_table(tmp_path: Path) -> None:
         opened(_ar((b"/12", b"data")))
 
 
-# Three guarantees from dev-docs/formats/ar.md §Guarantees that the tests above did not
-# check on their own.
+# Guarantees from dev-docs/formats/ar.md §Guarantees that the tests above did not check
+# on their own, or only for some sources.
 
 
 def test_a_bsd_name_over_the_cap_is_refused_before_it_is_read(tmp_path: Path) -> None:

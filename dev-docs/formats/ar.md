@@ -38,13 +38,13 @@ cases.
 | --- | --- |
 | Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Migration decision (§6); §1 makes it possible |
 | Every listed member is a `FILE`; `format_version` is `None` | Public docs (`docs/formats.md`, ar); §6 (a dialect is not a version) |
-| Symbol tables are skipped; `extra["ar.symbol_table"]` says one was seen and `extra["ar.dialect"]` is `"gnu"` or `"bsd"`; during a streaming pass both say what the walk has seen so far | §6 |
+| Symbol tables are skipped; `extra["ar.symbol_table"]` says one was seen and `extra["ar.dialect"]` is `"gnu"` or `"bsd"`; during a streaming pass both say what the walk has seen so far | §6; public docs (`docs/formats.md`, ar) |
 | An archive holding only `!<arch>\n` is valid and lists zero members, with diagnostics under the ordinary policy | Format definition; migration decision (§6) |
 | `ar.dialect` is absent while the walk has seen no dialect evidence (a name or a symbol table). Zero listed members does not mean no evidence: a symbol table alone sets it | Migration decision (§6) |
 | The reported cost follows the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID`. A future wrapper with independent access may report otherwise | Shared cost model; migration decision (§6) |
 | A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | §6 (structural cap), DR-9 |
 | The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members | §4, DR-9; the charge's lifetime is `ReaderContext.charge_metadata`'s |
-| A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | §6 |
+| A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | §6; public docs (`docs/formats.md`, ar); the `format-detection` spec's magic table |
 | In salvage mode, members after damage are listed with `MEMBER_FOUND_BY_SCAN`; a `/n` name whose table was lost keeps its raw name with `"name"` unchecked; a found `//` table names the members after it | Salvage-mode design decision 8 (§2.2) |
 
 ## 1. Shape
@@ -87,10 +87,10 @@ per file:
 - **Symbol tables** (`/`, `/SYM64/`, `__.SYMDEF` and its `SORTED` and `_64` forms, as a
   name field or as a BSD `#1/` name) are the linker's index, not files. The walk skips
   them, and `ArchiveInfo.extra["ar.symbol_table"]` says whether one was seen.
-- `extra["ar.dialect"]` is `"gnu"` or `"bsd"`, and absent for an archive with no
-  members. A GNU spelling (a `//` table, a `/123` name, a short name ending in `/`) sets
-  it to `"gnu"` whenever it appears; anything else (a `#1/` name, a BSD symbol table, a
-  bare short name) sets `"bsd"` only while it is unset.
+- `extra["ar.dialect"]` is `"gnu"` or `"bsd"`, and absent until the walk sees a name or
+  a symbol table. A GNU name spelling (a `//` table, a `/123` name, a short name ending
+  in `/`) sets `"gnu"` whenever it appears. Anything else (a symbol table of either
+  dialect, a `#1/` name, a bare short name) sets its dialect only while none is set.
 - Both keys say what the walk has seen so far: in a streaming pass over an archive with
   the table after a file, `ar.symbol_table` turns true when the walk reaches it. GNU ar
   and llvm-ar write it first.
