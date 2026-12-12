@@ -706,3 +706,96 @@ def test_long_name_offsets_at_the_edges_of_the_table(tmp_path: Path) -> None:
     assert opened(_ar((b"//", table), (b"/0", b"data"))) == ["ab"]
     with pytest.raises(CorruptionError, match="names entry 12 of a long-name"):
         opened(_ar((b"/12", b"data")))
+
+
+# Guarantees from dev-docs/formats/ar.md §Guarantees that the tests above did not check
+# on their own, or only for some sources.
+
+
+def test_a_bsd_name_over_the_cap_is_refused_before_it_is_read(tmp_path: Path) -> None:
+    """The cap is checked before the name is read: the archive is cut right after the
+    header, so a read would raise ``TruncatedError``. The error names the header's
+    offset."""
+    data = _ar((b"#1/65537", b"x" * 70_000))[: 8 + 60]
+    with (
+        pytest.raises(CorruptionError, match="ar header at offset 8: a name of 65537"),
+        open_archive(_archive(tmp_path, data), format=AR) as reader,
+    ):
+        reader.members()
+
+
+def test_the_extra_keys_say_what_a_streaming_walk_has_seen_so_far() -> None:
+    """A symbol table after a file: ``ar.symbol_table`` is False while the walk is on
+    the file, and True once the walk has passed the table."""
+    data = _ar((b"a.txt/", b"data"), (b"/", b"\0" * 4), (b"b.txt/", b"more"))
+    seen = []
+    with open_archive(_Pipe(data), pipe=True) as reader:
+        for member, _stream in reader.stream_members():
+            seen.append((member.name, reader.info.extra["ar.symbol_table"]))
+            assert reader.info.extra["ar.dialect"] == "gnu"
+        assert reader.info.extra["ar.symbol_table"] is True
+    assert seen == [("a.txt", False), ("b.txt", True)]
+
+
+def test_the_name_table_charge_is_released_when_the_walk_ends(tmp_path: Path) -> None:
+    """After the walk, a GNU archive whose name comes from the ``//`` table holds the
+    same listing metadata as a BSD archive with the same name in the data area: the
+    table's charge is gone."""
+    name = b"a-long-member-name.txt"
+    gnu = _ar((b"//", name + b"/\n"), (b"/0", b"data"))
+    bsd = _ar((b"#1/%d" % len(name), name + b"data"))
+    usage = []
+    for data in (gnu, bsd):
+        with open_archive(_archive(tmp_path, data)) as reader:
+            assert [m.name for m in reader.members()] == [name.decode()]
+            usage.append(reader._resource_usage().listing_metadata_bytes)
+    assert usage[0] == usage[1]
+
+
+def test_a_bsd_name_of_exactly_the_cap_is_read(tmp_path: Path) -> None:
+    """The cap refuses a name *over* 64 KiB: one of exactly 64 KiB is read."""
+    name = b"n" * (64 * 1024)
+    data = _ar((b"#1/%d" % len(name), name + b"data"))
+    with open_archive(_archive(tmp_path, data), format=AR) as reader:
+        assert [m.name for m in reader.members()] == [name.decode()]
+        assert reader.read(name.decode()) == b"data"
+
+
+def test_the_name_table_is_charged_before_it_is_read(tmp_path: Path) -> None:
+    """A ``//`` table over ``max_metadata_bytes`` in an archive cut right after its
+    header: a read first would raise ``TruncatedError``, the charge first raises
+    ``ResourceLimitError``."""
+    data = _ar((b"//", b"a-long-member-name.txt/\n" * 100))[: 8 + 60]
+    limits = archivey.config.ListingLimits(max_metadata_bytes=100)
+    config = archivey.ArchiveyConfig(listing_limits=limits)
+    with (
+        pytest.raises(ResourceLimitError, match="max_metadata_bytes=100"),
+        open_archive(_archive(tmp_path, data), format=AR, config=config) as reader,
+    ):
+        reader.members()
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["seekable", "pipe"])
+@pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gz"])
+def test_a_magic_only_archive_is_valid(pipe: bool, compressed: bool) -> None:
+    data = b"!<arch>\n"
+    data = gzip.compress(data) if compressed else data
+    with open_archive(_Pipe(data) if pipe else io.BytesIO(data), pipe=pipe) as reader:
+        report = reader.members_report()
+        assert report.error is None
+        assert list(report) == []
+        assert "ar.dialect" not in reader.info.extra
+
+
+@pytest.mark.parametrize(
+    ("table", "dialect"),
+    [((b"/", b"\0" * 4), "gnu"), ((b"#1/9", b"__.SYMDEF" + b"\0" * 4), "bsd")],
+    ids=["gnu", "bsd"],
+)
+def test_a_symbol_table_alone_lists_nothing_but_names_the_dialect(
+    tmp_path: Path, table: tuple[bytes, bytes], dialect: str
+) -> None:
+    """Zero listed members is not the same as no dialect evidence."""
+    with open_archive(_archive(tmp_path, _ar(table))) as reader:
+        assert reader.members() == []
+        assert reader.info.extra["ar.dialect"] == dialect

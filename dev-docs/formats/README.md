@@ -72,6 +72,7 @@ had. Sections are numbered so a brief can cite `zip.md` §2.3.
 | Section | Holds |
 | --- | --- |
 | **At a glance** | Support, costs, dependencies, refusals. Also **anything a reader would reasonably expect and will not find** — a capability the user docs imply, a guarantee the code does not actually enforce, an optimization the shape of the format suggests and nobody built. State it as behaviour, not as a spec delta: the specs are being phased out as a claim-bearing surface, so "the spec says X and we do Y" dates badly where "we do Y" does not |
+| **Guarantees** | Unnumbered, so §1-§9 keep their numbers. What callers may rely on, one row per rule, each with why it is worth keeping (a "Why" column). Everything else on the page is current behaviour. Required on a page that replaces a retired spec; [`ar.md`](ar.md) is the first. Rules for this section follow the table |
 | **1. Shape** | The two to four structural properties that generate everything else, each with its consequences attached in the same breath. Not a spec reproduction; the altitude specs skip |
 | **2. The pipeline here** | Fixed subsections — identify · open and list · member data · extract · write. Each says *who does the work*, *what is format-specific rather than general*, and *what is refused*. "Nothing here is format-specific" is a legitimate and useful answer. Member-metadata mapping lives under *open and list*. A stage that hands work to a **separate process** answers a fourth question — *what crosses the boundary*, in both directions — because none of the first three reach it: [`rar.md`](rar.md) §2.3 is argv construction one way and an exit code plus a byte count the other, and that is the page |
 | **3. In the wild** | Variants, producers and what they get wrong, files that are secretly this format, corpus evidence with its provenance |
@@ -81,6 +82,34 @@ had. Sections are numbered so a brief can cite `zip.md` §2.3.
 | **7. Open questions** | What we do not know and cannot settle by reading the code — each with what it would change and what would answer it. When there is nothing honest to put in it, keep the heading with one line saying none are open, so the numbers of §8 and §9 stay what briefs cite |
 | **8. Verify** | The command that runs this format's tests, and how to build or regenerate its fixtures. No list of the tests that pin each claim: tests are found by their folder and file name |
 | **9. References** | External spec sections *with numbers*, our investigations, upstream issues |
+
+Three kinds of information, three homes. A **guarantee** is the smallest useful
+statement of a rule ("a BSD name over 64 KiB raises `CorruptionError` before its bytes
+are read") and goes in Guarantees. The **decision** behind it (the bound is structural,
+so it is a constant) goes in §6. A **concrete case** (a fixture declaring a 65,537-byte
+name) is a test. So:
+
+- **A row only for a promise.** Keep a row when a reasonable caller could build on the
+  behaviour and changing it should need a conscious compatibility decision.
+- **Every row says why, on its own.** The Why column says why the behaviour is worth
+  keeping, in a sentence a maintainer can judge without the discussion that set it. A
+  format fact shows only that the behaviour is possible or valid; say why callers need
+  it. Link §6, a DR or a §9 reference when the reasoning needs more.
+- **Authority in the PR, reasons on the page.** The PR that adds or changes a row shows
+  who or what made it a promise (CONTRIBUTING §"Show the basis for a guarantee"): a
+  ruling, a shared contract, or a promise already in `docs/`. A format property alone is
+  not one. When a spec is retired, its requirements are not authority for a row: a row
+  whose only source was that spec needs a maintainer ruling first. Who ruled and which
+  retired spec row a row replaces stay in the PR and the commit history, not the page.
+  For a consequential or surprising ruling, §6 may add a short reference such as
+  "(PR #2062, 2026-12-12)"; its explanation must still stand without it.
+- **§6 for reasoning that needs more than a sentence**: competing readings, trade-offs,
+  rejected alternatives, and when to reconsider. A simple reason in the table is not
+  repeated there. The page explains the design as it stands; the history explains how
+  it got there.
+- **No copies of shared guarantees.** A format page inherits what every reader promises
+  and lists only its own additions and departures.
+- **No scenario inventories.** Another fixture for the same rule is a test, not a row.
 
 Four rules the shape depends on:
 
