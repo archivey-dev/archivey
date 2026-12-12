@@ -19,11 +19,10 @@ artifacts:
       - ≥1 #### Scenario: <name> per requirement (exactly four #)
       - MODIFIED: full existing block, then edit
 
-      Density (Archivey):
-      - No user stories / Given-When-Then as the primary form
-      - Prefer signatures + matrices inside scenarios
-      - One scenario per axis; tables beat WHEN/THEN farms
-      - Do not restate type hints in prose
+      For existing requirements and active changes, state the obligation and
+      a concise scenario with a trigger and outcome. Preserve distinct guarantees.
+      Keep signatures in code and concrete variants in tests. Cite the decision
+      behind any new guarantee. See CONTRIBUTING.md for scope.
     requires: []
 
   - id: tasks

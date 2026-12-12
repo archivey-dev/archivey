@@ -9,7 +9,7 @@
 ## Capabilities
 
 ### New Capabilities
-<!-- kebab-case → specs/<name>/spec.md. Leave empty if none. -->
+<!-- Only for active proposals. New independent capabilities use handbooks and tests. -->
 
 ### Modified Capabilities
 <!-- Existing openspec/specs/ names whose REQUIREMENTS change. Leave empty if none. -->

@@ -1,8 +1,8 @@
 # Format and topic handbook
 
-Living pages, rewritten in place: what archivey does for one format, or for one
-cross-cutting topic, and why. Read the page for the format or topic you are changing; the
-specs under `openspec/specs/` stay the machine-checkable contract.
+Each page explains what Archivey does and why. Record agreed decisions here for
+new independent capabilities. Existing specs remain binding. See
+[Working with the specs](../../CONTRIBUTING.md#working-with-the-specs-please-read).
 
 **Create a page when a change needs one**, not before: `dev-docs/formats/<format>.md` or
 `dev-docs/topics/<topic>.md`, **in that same PR**. Do not add empty pages or directories.

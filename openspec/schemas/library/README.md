@@ -1,12 +1,11 @@
 # `library` OpenSpec schema
 
-Default Archivey workflow: **proposal → specs + design → tasks**.
+Default OpenSpec workflow: **proposal → specs + design → tasks**.
 
 Tuned for a developer-facing Python library:
 
 - **Specs** keep OpenSpec’s `### Requirement:` / `#### Scenario:` headers
-  (required by `openspec validate`) but prefer signatures + matrices over
-  user-story BDD.
+  (required by `openspec validate`) and state the obligation with a concise scenario.
 - **design.md** holds technical investigations, alternatives, and decisions
   (format parsers, concurrency, codecs, etc.). For trivial deltas, a short
   stub is enough — the file is still required so status stays complete.
@@ -25,7 +24,7 @@ Or per change: `openspec new change <name> --schema library`
 | Artifact | Role |
 | --- | --- |
 | `proposal.md` | Why / what / which capabilities |
-| `specs/**/*.md` | Normative caller-visible behavior (sparse: signatures / non-goals / MUST-refuse) |
+| `specs/**/*.md` | Normative caller-visible behavior |
 | `design.md` | HOW: investigations, rejected options, module layout |
 | `tasks.md` | Checkbox implementation plan |
 
@@ -43,11 +42,7 @@ first (common for spikes: design before specs crystallize).
 ## Spec density (summary)
 
 - No user stories; normative `SHALL`/`MUST` only
-- Prefer API signatures and markdown tables inside scenarios
-- One scenario per behavioral axis; don’t explode edge cases into WHEN/THEN farms
-- Don’t restate what type hints already declare
-- Put “why we chose X over Y” in design.md or a handbook page, not in requirement prose
-- **Thin as you go:** prefer a pytest over a new scenario; when editing a covered
-  requirement, collapse/delete redundant scenarios rather than growing the farm. Direction
-  and checklist:
-  [`dev-docs/discussions/2026-09-specs-to-handbook-and-tests.md`](../../dev-docs/discussions/2026-09-specs-to-handbook-and-tests.md)
+- Keep signatures in code and concrete variants in tests.
+- Preserve distinct guarantees when trimming scenarios.
+- See [Working with the specs](../../../CONTRIBUTING.md#working-with-the-specs-please-read)
+  for scope and authority.

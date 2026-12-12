@@ -1,9 +1,8 @@
 # Contributing to Archivey (v2)
 
-Thanks for working on Archivey! This file is the **coding and testing standards**, the
-gates, and the OpenSpec mechanics. The *design* is authoritative elsewhere: the
-capability specs under `openspec/specs/`, the handbook under `dev-docs/`, and
-`VISION.md`. [`dev-docs/index.md`](dev-docs/index.md) maps where everything lives.
+This guide covers coding, testing and review. Start with
+[Working with the specs](#working-with-the-specs-please-read) to find the contract
+for a change. [The maintainer index](dev-docs/index.md) maps the rest of the docs.
 
 ## Getting started
 
@@ -248,7 +247,7 @@ maintainer.
 - **Don't accumulate debt — clean as you go** (DR-23). When you touch something, leave it
   in the shape it *should* have: a rename, a moved file, an updated doc or spec, or a small
   refactor goes in this change. Renaming a type or changing a contract updates the prose
-  docs and the `openspec/specs/` that describe it in the same change. The exception is a
+  docs and any affected contract in the same change. The exception is a
   cleanup that would resolve a genuine design discrepancy: surface it (see "Working with
   the specs") instead of silently picking a direction.
 - **A pre-existing bug in the mechanism this change is already editing is fixed here,
@@ -339,8 +338,8 @@ maintainer.
   hostile input belong on the limits objects of `ArchiveyConfig`, where a user who needs a
   bigger archive can raise them, including to `UNLIMITED`. Do **not** add a second ceiling
   as a module constant inside a parser or reader: it cannot be lifted. A bound that is
-  structural rather than policy says why in a comment at the constant and gets a spec row,
-  not a quiet `_MAX_…`.
+  structural rather than policy needs a reason at the constant and an explicit entry in
+  the applicable contract (see "Working with the specs").
 - **Never silently drop or clamp data.** Truncating an over-long read, clamping a seek
   past a boundary, or discarding a consumed count desynchronizes the stream for every
   later caller and turns a detectable error into wrong bytes. Raise, with a message that
@@ -534,11 +533,11 @@ ordinary suite.
 
 ## OpenSpec changes
 
-Committed work is an OpenSpec change under `openspec/changes/<change>/` — propose
-changes there, don't edit shipped specs ad hoc. The default schema is `library`
-(proposal → compact specs + design → tasks): specs stay dense (signatures, matrices) and
-`design.md` holds investigations and decisions. Use `--schema minimalist` for tiny
-changes. See `openspec/schemas/library/README.md` and `openspec/config.yaml`.
+Use this workflow for changes to existing spec requirements and for active
+OpenSpec changes. Check [which contract applies](#working-with-the-specs-please-read)
+first. Propose the delta under `openspec/changes/<change>/`. Use the default
+`library` schema for a full design or `--schema minimalist` for a small delta.
+See `openspec/schemas/library/README.md` and `openspec/config.yaml`.
 
 The setup script installs the `openspec` CLI. By hand, install the scoped package into a
 prefix that is writable and already on `PATH` (the bare `openspec` package on npm is an
@@ -609,27 +608,45 @@ and it fails if an entry there goes stale, so the list can only shrink.
 
 ## Working with the specs (please read)
 
-When you hit a **discrepancy** — specs disagreeing with the prose docs, or the specs
-disagreeing with each other — **pause and ask the maintainer** rather than silently
-picking an interpretation. A conflict usually means a decision hasn't been made yet, and
-guessing bakes the wrong one into the code. Surface it (an issue, a PR comment, or an
-`openspec/changes/` proposal) and let it be decided explicitly. When the design simply
-does not cover your case, check
-[`dev-docs/design-rules.md`](dev-docs/design-rules.md) first: if a rule settles it, do
-what it says and name the rule in the PR; ask only when no rule does.
+**Start with the behaviour that changes.** Check the relevant handbook, design
+rules and live requirements under `openspec/specs/`. A new package or module can
+still change an existing guarantee.
 
-**Thin as you go.** Specs stay the authoritative *machine* contract for now (DP1 = C in the
-specs-to-handbook discussion below), but we are migrating executable detail into
-**tests** and human truth into **handbook** pages — see
-[`dev-docs/discussions/2026-09-specs-to-handbook-and-tests.md`](dev-docs/discussions/2026-09-specs-to-handbook-and-tests.md).
-On every PR that touches `openspec/specs/` or a change delta:
+- **Existing contract.** Live specs stay binding until explicitly migrated.
+  If a requirement changes, use [OpenSpec changes](#openspec-changes), validate
+  and archive as above. Finish active OpenSpec changes under that workflow.
+  Keep required scenarios concise. Preserve distinct obligations when trimming.
+- **New independent capability.** Record the agreed behaviour and why in
+  `dev-docs/formats/` or `dev-docs/topics/`. Put a general design rule in
+  [design-rules.md](dev-docs/design-rules.md) instead when it governs many areas.
+  Skip the permanent spec. Existing shared requirements still apply. For example,
+  a new format follows the reader contract. A new exception to that contract
+  needs a delta for the reader, even if only one format uses it.
+- **New case under an existing rule.** Add a test. A second fixture that triggers
+  the same required error needs no new scenario or change folder. If you discover
+  a missing guarantee, settle the decision before encoding it as a requirement.
 
-- Prefer a **pytest** over a new WHEN/THEN scenario.
-- When you touch a requirement that is already covered by tests, **collapse or delete**
-  redundant scenarios rather than adding siblings “for completeness”.
-- Leave that capability **no denser than you found it** (preferably thinner).
-- Keep in the spec only what tests cannot say well (signatures, non-goals, MUST refuse,
-  packaging / threat posture).
+**Show the basis for a claim.** Cite the ruling or PR for a decision. For a
+consequence, name the rule that implies it. Describe behaviour seen only in
+code or tests as an observation. If sources conflict or no rule settles a
+design choice, pause and ask the maintainer. Include the smallest example
+that distinguishes the choices.
+
+**Keep each detail in one place.** Code and types supply API signatures.
+Published docs explain what callers may rely on and show how to use it.
+Tests cover concrete inputs and expected outcomes. For a cross-cutting property,
+use [invariants.md](dev-docs/invariants.md) to connect the rule to its checks.
+Update affected pages in the same PR.
+
+Use the PR body for the problem, scope, decisions needed and verification.
+For a design that spans PRs, a short discussion in `dev-docs/discussions/`
+can capture alternatives, compatibility and acceptance criteria. Link the
+implementing PRs. Record the accepted outcome in its contract.
+
+**Retire a spec only in a dedicated, maintainer-approved PR.** Account for
+each obligation in the PR with its destination, executable coverage where
+possible, or an explicit decision to drop it. Update references, preserve
+archived designs and keep behaviour changes separate.
 
 ## Where does a new doc go?
 
@@ -659,15 +676,8 @@ Five questions, in order. The first `yes` wins.
    notebook?** → `dev-docs/investigations/`, or `dev-docs/history/` for prose that a
    newer document replaced.
 
-If it is a *review*, it belongs to the `review/` lifecycle. If it is a *proposed
-behaviour / contract change*, it belongs to `openspec/changes/` so the authoritative
-main specs stay in sync (prefer `--schema minimalist` when proposal/design would only
-be agent bus). Scenario-row widenings that do not change a requirement's SHALL
-(extra producer names, the same error type) may edit `openspec/specs/` directly
-when the maintainer says so — do not open a change folder just to add a matrix
-row. Human conclusions still land on handbook pages — specs are the binding
-contract, not the primary reading surface
-([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md)).
+Reviews follow the `review/` lifecycle. For proposed behaviour changes, follow
+[Working with the specs](#working-with-the-specs-please-read).
 
 **Same PR as code:** when a change falsifies a handbook or published-doc claim, update
 that page in the same PR.

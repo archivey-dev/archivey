@@ -26,12 +26,12 @@ site: everything under `docs/` is for users, and everything here is not.
 | [Decision log](decisions/index.md) | Rare repo-wide ADRs; prefer light notes on format/topic handbook pages for new decisions |
 | [Investigations](investigations/) | Finished evidence: rapidgzip/pybcj/py7zr upstream reports, parallel-reader, [`alternative RAR decompressors`](investigations/alternative-rar-decompressors.md), [`capability declaration vs behaviour`](investigations/capability-declaration-vs-behaviour.md), [`writer timestamp slots`](investigations/writer-timestamp-slots.md), [`backup-drive scan`](investigations/2026-10-backup-scan.md), [`salvage design`](investigations/salvage-design.md), [`Linux heap-corruption soak`](investigations/linux-heap-corruption-soak.md), [`device-flag and directory-data entries`](investigations/device-flag-and-directory-data.md), [`process isolation overhead`](investigations/process-isolation-overhead.md), [`libarchive as an accelerator`](investigations/libarchive-accelerator.md), [`re-decode probe strategies`](investigations/redecode-probe-strategies.md), [`ZIP member replacement`](investigations/zip-member-replacement-2026-12.md) |
 | [Discussions](discussions/) | Design questions written for circulation. Includes [specs → handbook + tests](discussions/2026-09-specs-to-handbook-and-tests.md) (thin-as-you-go) |
-| [Ideas](IDEAS.md) | Public ideas page: what we are thinking about, with a status per idea and the ones that make a good first contribution. Committed work is the open OpenSpec changes under `openspec/changes/` |
+| [Ideas](IDEAS.md) | Public ideas page: what we are thinking about, with a status per idea and the ones that make a good first contribution. See open PRs and active OpenSpec changes for work in progress |
 | [History](history/index.md) | Superseded prose (SPEC / ARCHITECTURE / COMPARISON / ASYNC / the pre-0.2.0 PLAN) |
 
-**Maintainer reading surface:** pair workflow + handbook pages above.
-`openspec/specs/` remain the **authoritative contract** for agents/CI, not the primary
-human UI.
+Start with the handbook.
+[Working with the specs](../CONTRIBUTING.md#working-with-the-specs-please-read)
+explains which contract applies and when to ask the maintainer.
 
 ## Outside `dev-docs/`
 
@@ -41,6 +41,6 @@ human UI.
 | `CONTRIBUTING.md` | Coding and testing standards, the gates, OpenSpec mechanics, and where a new doc goes |
 | `AGENTS.md` | What every agent session needs; `CLAUDE.md` adds Claude Code specifics |
 | `docs/` | The **published** user guide, and nothing else. Every page has a nav entry in `mkdocs.yml` (`scripts/checks/check_docs_nav.py`) |
-| `openspec/specs/<capability>/spec.md` | The authoritative machine-checkable contract. When it disagrees with the handbook or prose docs, pause and ask (`CONTRIBUTING.md` §Working with the specs) |
+| `openspec/specs/<capability>/spec.md` | Binding requirements for capabilities still covered by OpenSpec |
 | `openspec/changes/<change>/` | Committed work in flight: proposal, design, tasks. `openspec/project.md` has the capability map |
 | `review/` | Commissioned deep reviews: the lifecycle and brief conventions in `review/README.md`, finished rounds under `review/archive/` |

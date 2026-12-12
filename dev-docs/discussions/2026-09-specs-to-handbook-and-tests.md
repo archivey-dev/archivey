@@ -1,5 +1,9 @@
 # Specs → handbook + tests (thinning the contract)
 
+> **December 2026 update.** For current policy see
+> [Working with the specs](../../CONTRIBUTING.md#working-with-the-specs-please-read).
+> The September options and status below record the original discussion.
+
 **Written to be acted on incrementally**, not as a big-bang rewrite. Dated 2026-09-02
 (alongside PR #280 / pair-workflow adoption).
 
