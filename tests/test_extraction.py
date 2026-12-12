@@ -3804,6 +3804,49 @@ def test_a_superseded_link_elsewhere_to_the_landed_file_is_removed(
     assert (dest / "y").read_bytes() == b"data"
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_link_landing_through_a_folder_alias_keeps_its_file(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """Two hard links named ``a`` (to ``src1``, then ``src2``) that a filter sends to
+    ``alias/f`` and ``real/f``, where ``alias`` is the caller's own symlink to ``real``
+    in the destination: the second lands on the first's entry through another folder
+    spelling. Its file stays, with ``src2``'s bytes."""
+    if not hasattr(os, "symlink"):
+        pytest.skip("no symlinks")
+    archive = _tar_bytes(
+        [
+            ("file", "src1", b"one"),
+            ("file", "src2", b"two"),
+            ("hard", "a", "src1"),
+            ("hard", "a", "src2"),
+        ]
+    )
+    dest = tmp_path / "out"
+    (dest / "real").mkdir(parents=True)
+    try:
+        os.symlink("real", dest / "alias", target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot make a symlink here")
+    seen: list[str] = []
+
+    def spread(member: ArchiveMember) -> ArchiveMember:
+        if member.name != "a":
+            return member
+        seen.append(member.name)
+        return member.replace(name="alias/f" if len(seen) == 1 else "real/f")
+
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            filter=spread,
+            overwrite=OverwritePolicy.REPLACE,
+            on_problem="continue",
+        ).results
+    assert results[-1].status is ExtractionStatus.EXTRACTED
+    assert (dest / "real" / "f").read_bytes() == b"two"
+
+
 def test_streaming_duplicate_name_removes_the_copy_a_filter_drops(
     tmp_path: Path,
 ) -> None:

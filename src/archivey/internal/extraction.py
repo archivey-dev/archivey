@@ -351,8 +351,9 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
     Both must have one ``(st_dev, st_ino)``. That is one entry for a directory or for
     anything with one link. A file with several links (a hard link landed) shares it
     with its other names, so it counts as the same entry only when the two names are
-    one folder and one name folded (``_entry_fold``): other names of the file are
-    separate links. Which
+    one folder (by spelling, or by identity when a caller's symlink or a case
+    variant spells it differently) and one name folded (``_entry_fold``): other
+    names of the file are separate links. Which
     spelling a case-insensitive filesystem keeps on a replace is its own (Linux
     casefold keeps the old one), and only a folder listing would show it, one per
     parked copy, which many copies in one folder make quadratic; this asks two
@@ -369,9 +370,20 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
         return False
     if stat.S_ISDIR(st.st_mode) or st.st_nlink == 1:
         return True
-    return path.parent == landed.parent and _entry_fold(path.name) == _entry_fold(
-        landed.name
-    )
+    if _entry_fold(path.name) != _entry_fold(landed.name):
+        return False
+    return path.parent == landed.parent or _same_folder(path.parent, landed.parent)
+
+
+def _same_folder(first: Path, second: Path) -> bool:
+    """Whether two folder spellings reach one folder: a caller's symlink in the
+    destination (``alias`` to ``real``), or a case variant of a folder name."""
+    try:
+        a = os.stat(long_path(first))
+        b = os.stat(long_path(second))
+    except OSError:
+        return False
+    return bool(a.st_ino) and (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
 # Unicode's Default_Ignorable_Code_Point property (DerivedCoreProperties.txt), which
