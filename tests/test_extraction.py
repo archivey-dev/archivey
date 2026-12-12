@@ -3945,6 +3945,34 @@ def test_the_join_probe_answers_for_the_disk_in_a_deep_folder(
     assert list(folder.iterdir()) == []
 
 
+def test_a_probe_whose_close_fails_answers_joined(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error the probe did not expect (a deferred ``close`` error on a network or
+    FUSE disk) must not leave ``_is_entry_at``: its caller runs in a ``finally``, where
+    it would replace the member's own result. The unanswered probe keeps the file."""
+    folder = tmp_path / "f"
+    folder.mkdir()
+    (folder / "b").write_bytes(b"")
+    try:
+        os.link(folder / "b", folder / "B")
+    except FileExistsError:  # One entry on a case-insensitive disk: link it elsewhere.
+        os.link(folder / "b", tmp_path / "x")
+    real_close = os.close
+    failed: list[int] = []
+
+    def close_then_fail(fd: int) -> None:
+        real_close(fd)
+        if not failed:
+            failed.append(fd)
+            raise OSError(errno.EIO, "deferred write error")
+
+    monkeypatch.setattr(extraction_module.os, "close", close_then_fail)
+    assert extraction_module._is_entry_at(folder / "b", folder / "B") is True
+    monkeypatch.undo()
+    assert failed
+
+
 def test_the_join_probe_says_joined_when_it_cannot_make_its_scratch(
     tmp_path: Path,
 ) -> None:

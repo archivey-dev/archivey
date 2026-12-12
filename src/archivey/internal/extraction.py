@@ -373,9 +373,13 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
         return False
     if path.parent != landed.parent and not _same_folder(path.parent, landed.parent):
         return False
-    return path.name == landed.name or _folder_joins(
-        landed.parent, path.name, landed.name
-    )
+    if path.name == landed.name:
+        return True
+    try:
+        return _folder_joins(landed.parent, path.name, landed.name)
+    except OSError:
+        # Its caller runs in a ``finally``: an unanswered probe keeps the file.
+        return True
 
 
 def _folder_joins(folder: Path, name: str, other: str) -> bool:
