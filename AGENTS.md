@@ -227,7 +227,9 @@ section is how to work and how to ask.
 [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet, which also
 holds what every packet adds on top of its fields. The full finding list stays on the PR.
 
-**Recording a ruling.** Keep the decider and date, and add the reasons and what would
+**Recording a ruling.** A ruling comes from a maintainer message, review or an option
+picked on a decision card. Write it in your own words, not as a quote. Keep the decider,
+date and place, and add the reasons and what would
 reopen it: "just citing doesn't help us reevaluate or accept later". Put format-specific
 rulings on the handbook page, and general ones in `dev-docs/design-rules.md`.
 

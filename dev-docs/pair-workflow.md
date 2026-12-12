@@ -101,8 +101,8 @@ On top of the six fields:
 - The maintainer often finds a better option than the ones offered. Present the
   underlying problem, not only the choices.
 - A recommendation is not a ruling, and "go ahead" or "post it" does not ratify a claim
-  you made. Never attribute a ruling to the maintainer without a message that carries
-  it.
+  you made. Never attribute a ruling to the maintainer without a message, review or
+  picked card option that carries it.
 - Escalate one packet at a time. A batched list of five numbered decisions pushes the
   work back onto the person you are asking, and the full finding list stays on the PR.
 

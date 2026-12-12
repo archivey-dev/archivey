@@ -642,10 +642,12 @@ write it as a requirement.
 **Show the basis for a guarantee.** When a PR, spec or handbook page states that
 archivey promises a behaviour, cite where the promise comes from:
 
-- a **decision**: link the maintainer ruling, earlier PR or design note that made it.
-  The PR that states the guarantee, or its own OpenSpec change, is not a basis for it
-  until the maintainer accepts it ("Never attribute a ruling to the maintainer without
-  a message that carries it", [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md));
+- a **decision**: point to the maintainer ruling, earlier PR or design note that made
+  it. Record a ruling as AGENTS.md §"Recording a ruling" says: who decided, when, where
+  (a message, a review, or an option picked on a decision card) and the decision in
+  your own words. Do not quote the maintainer's messages. The PR that states the
+  guarantee, or its own OpenSpec change, is not a basis for it until the maintainer
+  accepts it ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
 - a **consequence**: name the requirement or design rule (DR-n) that implies it;
 - an **observation**: behaviour seen only in code or tests is not yet a decision. Say
   "observed" and do not turn it into a requirement by repeating it.
