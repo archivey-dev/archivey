@@ -101,7 +101,9 @@ how changes are made and checked, and what the process does not promise.
 
 ## Contributing and security
 
-- **[CONTRIBUTING.md](https://github.com/archivey-dev/archivey/blob/main/CONTRIBUTING.md)** — coding / testing standards
-- **[VISION.md](https://github.com/archivey-dev/archivey/blob/main/VISION.md)** — priorities and trade-offs; authoritative contracts live in `openspec/specs/`
+- **[CONTRIBUTING.md](https://github.com/archivey-dev/archivey/blob/main/CONTRIBUTING.md)**
+  — coding, testing and contract changes
+- **[VISION.md](https://github.com/archivey-dev/archivey/blob/main/VISION.md)** —
+  priorities and trade-offs
 - **[SECURITY.md](https://github.com/archivey-dev/archivey/blob/main/SECURITY.md)** — private vulnerability reporting
 - **[Issues](https://github.com/archivey-dev/archivey/issues/new/choose)** — bug reports and feature requests, each with its own form

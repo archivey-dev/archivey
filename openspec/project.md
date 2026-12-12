@@ -1,10 +1,11 @@
 # Archivey — Project Context
 
 > Cross-cutting context shared by all capability specs in `openspec/specs/`.
-> Authoritative contracts are the capability specs in this tree. Historical prose
-> (`SPEC` / `ARCHITECTURE` / `COMPARISON`) lives under `dev-docs/history/` and may
-> drift; end-user docs are under `docs/`, decision rationales under
-> `dev-docs/decisions/`.
+> Live requirements here stay binding. See [Working with the
+> specs](../CONTRIBUTING.md#working-with-the-specs-please-read) for new capabilities and
+> changes to existing ones. Historical prose (`SPEC` / `ARCHITECTURE` / `COMPARISON`)
+> lives under `dev-docs/history/` and may drift; end-user docs are under `docs/`,
+> decision rationales under `dev-docs/decisions/`.
 
 ## What this is
 
@@ -25,12 +26,10 @@ Default change schema is **`library`** (`openspec/config.yaml`): proposal →
 compact specs + design → tasks. Use `--schema minimalist` for tiny deltas that
 skip proposal/design.
 
-- **Specs** keep OpenSpec’s structural headers (`### Requirement:` /
-  `#### Scenario:`) so `openspec validate` works, but bodies stay dense:
-  signatures + matrices, no user stories, one scenario per behavioral axis.
-  Prefer pinning edge cases in **tests** and principles in the **handbook** over
-  growing scenario farms — see
-  `dev-docs/discussions/2026-09-specs-to-handbook-and-tests.md` (thin as you go).
+- **Specs** keep the `### Requirement:` and `#### Scenario:` headers.
+  State the obligation and a concise scenario. Put edge cases in tests.
+  Keep API signatures in code.
+
 - **design.md** is where hard technical work lives (investigations, rejected
   alternatives, module layout). Full design for parsers/codecs/concurrency/
   safety; a short stub is enough for trivial deltas.

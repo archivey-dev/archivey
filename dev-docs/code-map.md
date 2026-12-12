@@ -8,7 +8,8 @@ Deliberately coarse, so it does not rot: directory shape, the call path through 
 and a task→files index. If you find yourself wanting to add a per-file row here, add the
 detail to that file's docstring instead.
 
-Normative behavior lives in `openspec/specs/`; this describes the tree, not the contract.
+For contracts, see [the contributor
+guide](../CONTRIBUTING.md#working-with-the-specs-please-read).
 
 ---
 
@@ -119,7 +120,7 @@ Three things about this path are worth knowing before you debug it:
 
 | If you are changing… | Start here |
 |---|---|
-| A format's parsing or metadata | `internal/backends/<fmt>_{reader,parser}.py`; spec `openspec/specs/format-<fmt>/` |
+| A format's parsing or metadata | `internal/backends/<fmt>_{reader,parser}.py`; `dev-docs/formats/<fmt>.md` and any live format spec |
 | ZIP internals | `zip/parser.py` (native end record, central directory walk, local headers) · `zip/local_walk.py` (forward walk over local headers for a source read once; the reader uses it in stage 3b of `native-zip-reader`) · `zip/reader.py` (lists through `zip/parser.py`, reads member data) · `zip/detect.py` (scan-hit validator) · `zip/zipcrypto.py` · `zip/aes.py` · `zip/local_headers.py` (overlap guard bounds, local-header checks against the directory, members listed from their local headers; shared by both readers) · `zip/extras.py` (extra-field walk, times, owner, Unicode fields; imports nothing else from `zip/` at run time) · `zip/methods.py` (method ids, codec tables, general-purpose flag bits) · `zip/passwords.py` (encryption predicates, password-confirm plans and verdicts; both readers); handbook [`formats/zip.md`](formats/zip.md) |
 | 7z internals | `sevenzip/parser.py` (headers) · `sevenzip/pipeline.py` (coder graph) · `sevenzip/reader.py` · `sevenzip/methods.py` · `sevenzip/aes.py` (KDF, AES properties, key cache) · `sevenzip/detect.py` (scan-hit validator); handbook [`formats/7z.md`](formats/7z.md) |
 | RAR internals | `rar/parser.py` (drives the RAR3/RAR5 header walks in `rar/rar3.py` and `rar/rar5.py`; shared records in `rar/headers.py`) · `rar/crypto.py` (key derivation, header decryption) · `rar/diagnostics.py` (the reader's diagnostic emitters) · `rar/reader.py` · `rar/passwords.py` (the candidates and what trying them settled) · `rar/spool.py` (the volume set, the files `unrar` and `unar` read, and the spool budget) · `rar/synthetic_files.py` (the synthetic archives a reader keeps for `unrar`) · `rar/unrar.py` (the external binary, data only) · `rar/unar.py` + `internal/external/unar.py` (the opt-in `unar` data path) · `rar/copy_sources.py` (a solid pass keeps file-copy sources) · `rar/detect.py` (scan-hit validator); handbook [`formats/rar.md`](formats/rar.md) |
@@ -168,7 +169,7 @@ often they turn out to be the right place:
 | Why is a review round running, or not running, on this PR? | `dev-docs/review-loop.md` |
 | Did a change to the review skill, prompt or model make reviews better or worse? | [`review-eval/README.md`](review-eval/README.md): rerun the bugs the loop missed |
 | What is true *here* for a format / topic? | `dev-docs/formats/<format>.md` / `dev-docs/topics/<topic>.md` when present; else code-map + threat model + ADRs/investigations — create the handbook page in the PR that needs it ([`formats/README.md`](formats/README.md)) |
-| What is the authoritative agent/CI contract? | `openspec/specs/<capability>/spec.md` — capability map in `openspec/project.md` (not the primary human reading surface) |
+| Which contract applies? | `CONTRIBUTING.md` §Working with the specs. Live specs remain binding. New independent capabilities use handbook decisions and tests |
 | Why was this chosen? (legacy / repo-wide) | `dev-docs/decisions/` (ADR log, `index.md` first); new answers prefer handbook pages |
 | Something went red or broke (a scheduled job, a dependency, a new CPython), or a security report or issue arrived: what is the smallest next step? | `dev-docs/maintenance.md` |
 | How does the TAR reader do on crafted archives, next to GNU tar and tar-codec? | [`tar-minefield-results.md`](tar-minefield-results.md): 81 cases, per policy, with a reason per difference |

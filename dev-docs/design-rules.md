@@ -702,8 +702,8 @@ up where the field would be false for most members of an ordinary read.
 - Every resource bound is a field on a public limits object (`ListingLimits`,
   `ExtractionLimits`, `DecoderLimits`, `SpoolLimits`), with `None`/`UNLIMITED` as the
   escape hatch. Not a module constant, unless the bound is structural rather than
-  policy; then the reason goes in a comment at the constant and the bound gets a spec
-  row (CONTRIBUTING §Coding standards).
+  policy. Document a structural bound at the constant and in the applicable contract
+  (CONTRIBUTING §Coding standards).
 - Defaults admit the real archives real tools write. Tighter numbers belong in a preset,
   not the default.
 - Work the archive chooses counts against the limits. Work the destination causes counts

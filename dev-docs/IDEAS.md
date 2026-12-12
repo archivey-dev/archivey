@@ -5,7 +5,7 @@ progress. It is here so that users can see where the library may go, and so that
 contributors can find something to work on.
 
 **An idea is not a commitment.** Nothing here is scheduled unless its status says so.
-Work that is committed has an OpenSpec change under `openspec/changes/`. Decided
+See open pull requests and active OpenSpec changes for work in progress. Decided
 out-of-scope items for v1 (async, in-place modification, and others) are in
 `openspec/project.md` §"Deferred / out of scope (v1)".
 

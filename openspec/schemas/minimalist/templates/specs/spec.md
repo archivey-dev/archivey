@@ -3,11 +3,10 @@
 ### Requirement: <!-- short name -->
 The system SHALL <!-- normative rule -->.
 
-#### Scenario: <!-- prefer a matrix over many tiny scenarios -->
+#### Scenario: <!-- short name -->
 
-| Case | Expected |
-| --- | --- |
-| <!-- … --> | <!-- … --> |
+- **WHEN** <!-- trigger -->
+- **THEN** <!-- required outcome -->
 
 ## MODIFIED Requirements
 

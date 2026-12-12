@@ -59,11 +59,14 @@ tooling, type-checked with Pyrefly and ty.
 - [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) — the everyday loop and the
   decision packet; [`dev-docs/formats/README.md`](dev-docs/formats/README.md) — the
   handbook pages.
-- `openspec/specs/` is the authoritative contract; committed work is the open changes
-  under `openspec/changes/`. `dev-docs/IDEAS.md` is the public ideas page (not
-  commitments). Open issues and deferred findings are tracked internally.
-- When specs disagree with the handbook, prose docs, or each other, **pause and surface
-  the discrepancy to the maintainer** rather than silently picking a winner.
+- Follow [Working with the specs](CONTRIBUTING.md#working-with-the-specs-please-read).
+  Existing specs stay binding. Use OpenSpec for changes to their requirements
+  and finish active changes. New independent capabilities use handbooks and
+  tests. Put new cases under existing rules in tests.
+- If sources conflict, pause and ask the maintainer. Distinguish observed
+  behaviour from a decision. Cite the ruling or rule behind a guarantee.
+- `dev-docs/IDEAS.md` lists ideas. Open issues and deferred findings are tracked
+  internally.
 
 ## Writing English (unslop + ASD-STE100)
 

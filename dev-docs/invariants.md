@@ -2,8 +2,8 @@
 
 Properties that hold for every archive and every call sequence, written so that a
 Hypothesis test can check them against the real readers. Each one comes from a design
-rule, a spec requirement or a maintainer ruling; the source column names it. The rule
-or spec is what binds; this page restates it as something a test can assert.
+rule, an agreed handbook decision, a spec requirement or a maintainer ruling. The
+source column names the binding decision. This page expresses it as a testable property.
 
 Why this page exists: the bugs that sweeps keep finding sit in the glue between
 components, in the call after a failure, and in close paths. A unit test pins one

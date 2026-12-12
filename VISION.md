@@ -1,9 +1,8 @@
 # Archivey — Vision
 
-> What this project is trying to become, why it should exist, and the priorities that
-> follow. `openspec/specs/` defines *what the library does* (historical prose in
-> `dev-docs/history/`); this document defines *what it is for* and how to make trade-offs
-> when they conflict. End-user distill: `docs/philosophy.md`.
+> This document explains priorities and trade-offs. See
+> [the contributor guide](CONTRIBUTING.md#working-with-the-specs-please-read)
+> for contracts and `docs/philosophy.md` for the user perspective.
 
 ## The one-sentence pitch
 
@@ -125,8 +124,7 @@ path meets them today. Measured figures, with their host and commit, live in
 
 No "bug-free" promises. Instead, machinery that catches bugs before release:
 
-- The spec corpus (`openspec/specs/`): every requirement has scenarios, and tests
-  cite them.
+- Tests exercise the guarantees in live specs, design rules and handbook decisions.
 - The **declarative archive corpus + cross-format conformance sweep**
   (`tests/test_corpus_sweep.py`, specified in the `testing-contract` spec): every
   corpus archive must open/list/extract or raise

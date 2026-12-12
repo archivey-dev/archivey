@@ -1,17 +1,12 @@
 ## ADDED Requirements
 
 ### Requirement: <!-- short name -->
-The system SHALL <!-- normative rule; prefer signatures + short prose over essays -->.
+The system SHALL <!-- normative rule -->.
 
-```python
-# Optional: public API surface for this requirement
-```
+#### Scenario: <!-- short name -->
 
-#### Scenario: <!-- one axis — prefer a matrix over many tiny scenarios -->
-
-| Case | Input / mode | Expected |
-| --- | --- | --- |
-| <!-- … --> | <!-- … --> | <!-- … --> |
+- **WHEN** <!-- trigger -->
+- **THEN** <!-- required outcome -->
 
 ## MODIFIED Requirements
 

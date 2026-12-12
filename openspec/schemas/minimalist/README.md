@@ -4,7 +4,7 @@
 
 It is **not** a different spec grammar. Deltas must still use
 `## ADDED Requirements` / `### Requirement:` / `#### Scenario:` so
-`openspec validate` passes. Bodies should stay compact (signatures + matrices).
+`openspec validate` passes. Keep the rule and a concise scenario. Put variants in tests.
 
 > Older community Minimalist templates used user stories + Given/When/Then.
 > Those **fail** `openspec validate` here — do not use that format.
