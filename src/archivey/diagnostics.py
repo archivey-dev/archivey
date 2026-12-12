@@ -2509,13 +2509,13 @@ class VerifyReport:
     emitted, each counted once. The listing's are here whether it ran before the call or
     during it on the call's thread, so the same archive gives the same listing
     diagnostics whatever ran first. They include what the format's reader emitted while
-    ``open_archive`` built it (not a member read its check made after that); detection's
-    findings, the notices about unused arguments and listing work another thread runs
-    during the call are on ``reader.diagnostics`` only. A member's read before the call
-    is not part of the listing, and the call skips a member that read already verified:
-    what the read emitted (a ``.gz`` file's trailing data) is here only when the call
-    reads the
-    member again."""
+    ``open_archive`` built it. They do not include what the check ``open_archive`` runs
+    after the build emitted when it read member data (a single-file reader decodes a
+    byte of its member). Detection's findings, the notices about unused arguments and
+    listing work another thread runs during the call are on ``reader.diagnostics``
+    only. A member's read before the call is not part of the listing, and the call
+    skips a member that read already verified: what the read emitted (a ``.gz`` file's
+    trailing data) is here only when the call reads the member again."""
 
     @property
     def ok(self) -> bool:

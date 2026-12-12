@@ -1452,10 +1452,10 @@ def _open_resolved(
     )
     backend = backend_cls()
     reader: ArchiveReader | None = None
-    # What the reader emits while it is built is the listing's too: a
-    # backend that reads its index at open (ZIP's central directory) reports there
-    # what a TAR walk reports later. The reader takes the scope over below, so its
-    # later walk steps count in the same one (``verify_all()`` reports it).
+    # What the reader emits while it is built is the listing's too: a backend that
+    # reads its index at open (ZIP's central directory) reports there what a TAR walk
+    # reports later. The reader takes the scope over below, so its later walk steps
+    # count in the same one (``verify_all()`` reports it).
     opening = collector.new_scope()
     try:
         # A backend that reads its index while it is built can take a change of a
