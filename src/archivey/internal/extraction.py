@@ -352,15 +352,13 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
     anything with one link. A file with several links (a hard link landed) shares it
     with its other names, so it counts as the same entry only when the two names are
     one folder (by spelling, or by identity when a caller's symlink or a case
-    variant spells it differently) and one name folded (``_entry_fold``): other
-    names of the file are separate links. Which
-    spelling a case-insensitive filesystem keeps on a replace is its own (Linux
-    casefold keeps the old one), and only a folder listing would show it, one per
-    parked copy, which many copies in one folder make quadratic; this asks two
-    ``lstat`` calls. What it gives up: on a disk that keeps them apart, a filter that
-    sends two copies of one name to two names one fold joins (``A`` and ``a``, NFC and
-    NFD) as hard links to one file keeps the superseded one, a file left over rather
-    than the member's file lost."""
+    variant spells it differently) and one name: the same spelling, or two that fold
+    alike (``_entry_fold``) and that the folder's filesystem joins
+    (``_folder_joins``). Other names of the file are separate links. Which spelling a
+    case-insensitive filesystem keeps on a replace is its own (Linux casefold keeps
+    the old one), and only a folder listing would show it, one per parked copy, which
+    many copies in one folder make quadratic; this asks two ``lstat`` calls, and a
+    scratch probe only for two spellings one fold joins."""
     try:
         st = os.lstat(long_path(path))
         landed_st = os.lstat(long_path(landed))
@@ -372,7 +370,43 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
         return True
     if _entry_fold(path.name) != _entry_fold(landed.name):
         return False
-    return path.parent == landed.parent or _same_folder(path.parent, landed.parent)
+    if path.parent != landed.parent and not _same_folder(path.parent, landed.parent):
+        return False
+    return path.name == landed.name or _folder_joins(
+        landed.parent, path.name, landed.name
+    )
+
+
+def _folder_joins(folder: Path, name: str, other: str) -> bool:
+    """Whether ``folder``'s filesystem makes ``name`` and ``other`` one entry.
+
+    One fold cannot say: a case-sensitive disk keeps ``b`` and ``B`` apart, so two
+    links of one file under them are two entries, and STRICT sends a case variant to
+    the claimed spelling there without any filter. So this asks the disk: a fresh
+    scratch folder next to the names (a Linux casefold flag is per folder and is
+    inherited), ``name`` made in it, ``other`` looked up. Only a parked copy with
+    several links, the same folded name and another spelling gets here. When the
+    scratch cannot be made, the answer is yes: a superseded file left over rather
+    than the member's file lost."""
+    probe = folder / f"{_TMP_PREFIX}{uuid.uuid4().hex}"
+    try:
+        os.mkdir(long_path(probe), 0o700)
+    except OSError:
+        return True
+    try:
+        made = probe / name
+        try:
+            os.close(_open_new_file(made, 0o600))
+        except OSError:
+            return True
+        try:
+            return os.path.lexists(long_path(probe / other))
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(long_path(made))
+    finally:
+        with contextlib.suppress(OSError):
+            os.rmdir(long_path(probe))
 
 
 def _same_folder(first: Path, second: Path) -> bool:
