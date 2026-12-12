@@ -3716,6 +3716,42 @@ def test_a_later_copy_landing_under_another_spelling_keeps_its_file(
     assert [p.read_bytes() for p in dest.iterdir()] == [b"4"]
 
 
+def test_a_superseded_link_elsewhere_to_the_landed_file_is_removed(
+    tmp_path: Path,
+) -> None:
+    """Two copies of ``a``, both hard links to ``src``, which a filter sends to ``x``
+    and ``y``: streamed, the later one takes the first back and lands at ``y``. The
+    parked ``x`` shares ``y``'s file but is a separate link, so it is removed as
+    random access never writes it; only another spelling of ``y`` in its folder is
+    ``y``'s own entry."""
+    archive = _tar_bytes(
+        [("file", "src", b"data"), ("hard", "a", "src"), ("hard", "a", "src")]
+    )
+    dest = tmp_path / "out"
+    seen: list[str] = []
+
+    def spread(member: ArchiveMember) -> ArchiveMember:
+        if member.name != "a":
+            return member
+        seen.append(member.name)
+        return member.replace(name="x" if len(seen) == 1 else "y")
+
+    with open_archive(io.BytesIO(archive), streaming=True) as reader:
+        results = reader.extract_all(
+            dest,
+            filter=spread,
+            overwrite=OverwritePolicy.REPLACE,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert sorted(p.name for p in dest.iterdir()) == ["src", "y"]
+    assert (dest / "y").read_bytes() == b"data"
+
+
 def test_streaming_duplicate_name_removes_the_copy_a_filter_drops(
     tmp_path: Path,
 ) -> None:
