@@ -1705,7 +1705,7 @@ class ExtractionCoordinator:
     def _verify_unstaged(
         self, reader: BaseArchiveReader, entry: _Staging, stream: BinaryIO | None
     ) -> None:
-        """Read one byte of a FILE the pass does not stage (its local header gives a
+        """Read the start of a FILE the pass does not stage (its local header gives a
         size of 0, its local name was refused, or the selection waits for the directory)
         when placement may place it as empty: a size of 0, or no size yet (a streamed
         member, whose size the directory gives after the walk). A read that returns
@@ -1718,9 +1718,10 @@ class ExtractionCoordinator:
         read: its data is not kept, and placement fails it for that
         (``_placement_data``).
 
-        The read is the reader's own work, as the walk's past a member nobody reads, so
-        it counts toward ``ListingLimits.max_decoded_bytes``: one byte, or a whole
-        bzip2 block, which its decoder holds until the block's CRC passes."""
+        The reader reads it (``_unread_member_has_data``): nobody reads the member, so
+        the reader may take the start without the checks a caller's read waits for,
+        as the ZIP pass does for a bzip2 member, whose block it would otherwise decode
+        whole."""
         member = entry.member
         if (
             stream is None
@@ -1730,8 +1731,7 @@ class ExtractionCoordinator:
         ):
             return
         try:
-            with reader._listing_work():
-                entry.held_data = bool(stream.read(1))
+            entry.held_data = reader._unread_member_has_data(member, stream)
         except AlwaysStopResourceLimitError:
             raise
         except (ArchiveyError, OSError) as exc:

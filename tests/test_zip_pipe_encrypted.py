@@ -1516,35 +1516,6 @@ def test_a_password_probe_counts_toward_max_decoded_bytes() -> None:
         stops(pipe, pipe=True)
 
 
-def test_a_password_trial_counts_the_whole_bzip2_block_it_decodes() -> None:
-    """A candidate's trial reads a few bytes, but a bzip2 decoder makes the whole
-    block first: the trial counts the block, as the member's own read does. Here the
-    right password's trial and the read each decode the one 16 MiB block, and the two
-    pass a 24 MiB nest cap together; counting only the bytes handed out, they did
-    not. Enough wrong candidates are given that some pass the one-byte check, so the
-    trial runs."""
-    from archivey.config import ArchiveyConfig, DecoderLimits
-    from archivey.exceptions import ResourceLimitError
-
-    raw = build_zipcrypto_zip(
-        b"pw", b"z.bin", bytes(16 << 20), compression=zipfile.ZIP_BZIP2
-    )
-    passwords = [f"w{i}" for i in range(2000)] + ["pw"]
-    config = ArchiveyConfig(
-        decoder_limits=DecoderLimits(max_nest_decoded_bytes=24 << 20)
-    )
-    with (
-        NonSeekableBytesIO(raw) as pipe,
-        archivey.open_archive(
-            pipe, pipe=True, password=passwords, config=config
-        ) as reader,
-        pytest.raises(ResourceLimitError, match="max_nest_decoded_bytes"),
-    ):
-        for _member, stream in reader.stream_members():
-            assert stream is not None
-            stream.read(10)
-
-
 @pytest.mark.parametrize("bit3", [False, True], ids=["sized", "bit3"])
 def test_the_pass_closes_its_decrypt_stages(
     monkeypatch: pytest.MonkeyPatch, bit3: bool

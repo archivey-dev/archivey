@@ -25,7 +25,7 @@ from archivey.internal.overrides import override
 from archivey.types import CompressionAlgorithm, OptionalLibrary
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Iterable
 
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.resource_usage import ResourceUsageRecorder
@@ -203,13 +203,15 @@ class StreamConfig:
     from the file's first byte as every other message's does. It is 0 for any other
     source. It changes no decode, so equality leaves it out."""
 
-    on_decoder_output: Callable[[int], None] | None = field(default=None, compare=False)
-    """Told the size of every piece of output the decoder makes, handed out yet or
-    not, a block that fails its check included. Only bzip2 reports it: its decoder
-    makes a whole block, up to 46.6 MB, before it hands out the block's first byte, so
-    the bytes handed out understate the work. The ZIP forward pass counts it toward
-    ``ListingLimits.max_decoded_bytes``. It must not raise. It changes no decode, so
-    equality leaves it out."""
+    bounded_unchecked_read: bool = False
+    """Set where the reader takes at most a short start of the stream and decides
+    nothing from bytes a block check would refuse: the ZIP forward pass, for a bit-3
+    member nobody reads, decodes only as far as a link target or a reparse buffer can
+    reach. bzip2 then hands out each byte as ``bz2`` makes it, instead of holding the
+    block until its CRC passes, so a short read costs what it reads, not the whole
+    block (up to 46.6 MB). A block that ends inside the read is still checked, and so
+    is a stream that ends there. Other codecs hold nothing back and ignore it. Restart
+    points are not kept."""
 
     @property
     def natives(self) -> Natives:

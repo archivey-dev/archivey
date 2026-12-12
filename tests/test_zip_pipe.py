@@ -2625,35 +2625,40 @@ def _zeros_bzip2_members(size: int, count: int, *, bad_crc: bool) -> bytes:
 
 @pytest.mark.parametrize("bad_crc", [False, True], ids=["good", "bad-crc"])
 @pytest.mark.parametrize("extract", [False, True], ids=["listing", "extract"])
-def test_a_bzip2_block_the_pass_decodes_counts_whole_toward_max_decoded_bytes(
+def test_the_pass_decodes_only_a_window_of_a_bzip2_member_it_skips(
     tmp_path: Path, extract: bool, bad_crc: bool
 ) -> None:
-    """A bzip2 block's output is held until its CRC passes, so the few KiB the pass
-    takes of a bit-3 member it reads past decode the whole first block: up to 46.6 MB
-    from a few dozen bytes. The listing's decode cap counts what the decoder made, not
-    the bytes the pass kept, so an archive of such members stops at the cap instead of
-    costing a block each, uncounted. A block that fails its CRC was decoded too, and
-    counts as well: the pass would otherwise skip each damaged member and walk on. A
-    file read decodes nothing of a member nobody reads, so it lists and extracts the
-    archive."""
+    """A bzip2 decoder that holds each block until its CRC passes decodes the whole
+    first block, up to 46.6 MB from a few dozen bytes, for the few KiB the pass takes
+    of a bit-3 member nobody reads. The pass decodes such a member only as far as a
+    link target or a reparse buffer could reach, with nothing held, so no block is
+    made whole: a 16 MiB block of zeros costs the pass about the window, whether its
+    CRC is right or not. The listing is a file read's."""
     size = 16 << 20
     data = _zeros_bzip2_members(size, 3, bad_crc=bad_crc)
-    config = archivey.ArchiveyConfig(
-        listing_limits=ListingLimits(max_decoded_bytes=1 << 20)
-    )
-    with archivey.open_archive(io.BytesIO(data), config=config) as reader:
-        assert [m.name for m in reader.members()][-1] == "b.txt"
-    with (
-        archivey.open_archive(
-            NonSeekableBytesIO(data), pipe=True, config=config
-        ) as reader,
-        pytest.raises(ResourceLimitError, match="max_decoded_bytes"),
-    ):
-        if extract:
-            reader.extract_all(tmp_path, members=["b.txt"])
-        else:
-            for _ in reader.stream_members():
-                pass
+    with archivey.open_archive(io.BytesIO(data)) as reader:
+        from_file = [_visible(m) for m in reader.members()]
+
+    listing: list[ArchiveMember] = []
+    runs = iter(range(2))
+
+    def run() -> None:
+        dest = tmp_path / str(next(runs))
+        with archivey.open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+            if extract:
+                reader.extract_all(dest, members=["b.txt"])
+            else:
+                for _ in reader.stream_members():
+                    pass
+            listing.extend(reader.members_report().members)
+
+    run()  # first-use costs (imports, caches) stay out of the measured run
+    listing.clear()
+    # The bz2 decoder's own tables take about 3.6 MiB; a held block 16 MiB more.
+    assert traced_peak(run) < 8 << 20
+    assert [_visible(m) for m in listing] == from_file
+    if extract:
+        assert (tmp_path / "1" / "b.txt").read_bytes() == b"after"
 
 
 def test_a_descriptor_planted_in_a_bit3_member_nobody_read_fails_it() -> None:

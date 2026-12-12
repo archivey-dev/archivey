@@ -15,9 +15,9 @@ line. How to write the entry: see
 
 ### Security
 
-- Reading a ZIP from a pipe, `ListingLimits.max_decoded_bytes` counts all that a bzip2
-  member's decoder decodes. Before, it counted only the few KiB kept of each member the
-  pass skipped, while each one decoded a whole bzip2 block of up to 46.6 MB.
+- Reading a ZIP from a pipe, archivey decodes only the start of each bzip2 member it
+  skips, as it already did for other methods. Before, each one decoded a whole bzip2
+  block, up to 46.6 MB from a few dozen bytes, and no limit counted it.
 
 ### Performance
 

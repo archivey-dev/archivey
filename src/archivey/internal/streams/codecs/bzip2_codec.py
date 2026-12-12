@@ -932,13 +932,14 @@ class Bzip2Codec(StreamCodec):
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        if config.probe_read_bound is not None:
+        if config.probe_read_bound is not None or config.bounded_unchecked_read:
             # A detection probe reads a few hundred bytes that never reach the
             # caller, so it takes them before the block's CRC is checked. Holding them
             # would decode and hold the whole first block's output, up to 46.6 MB for
             # a crafted block (dev-docs/formats/bzip2.md §2.3), and the open after
             # detection decodes that block again. That open checks every block, so a
-            # damaged first block raises there.
+            # damaged first block raises there. A ZIP pass reading the start of a
+            # member nobody reads is the same (``bounded_unchecked_read``).
             return config.natives.bz2_decompressor()
         # One block at a time, each block's output held until its CRC passes
         # (``bzip2_blocks``).
@@ -946,7 +947,6 @@ class Bzip2Codec(StreamCodec):
             config.natives.bz2_decompressor,
             memory_cap=config.decoder_limits.max_decoder_memory,
             restart=params.restart,
-            on_output=config.on_decoder_output,
         )
 
     @override
