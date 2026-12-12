@@ -6,7 +6,9 @@
 [independent trial](evaluation.md) changes the order of work. Sections 1–7
 retain the reasoning and alternatives for review.
 
-This is a discussion brief. It records the maintainer's initial preferences and
+This brief departs from the [review layout](../README.md) so each proposal
+can circulate with its evidence. Section 7 contains the experiment brief.
+The rest records the maintainer's initial preferences and
 proposes choices for review. The current
 [reading contract](../../openspec/specs/archive-reading/spec.md)
 still applies. Proposed spellings below are illustrative. This review covers correctness,
@@ -162,9 +164,13 @@ listing, a link target stored as data may remain unread, a Windows reparse entry
 may change type, and an unknown size may require a complete read. A checksum can
 cover a whole group. No single flag answers all of these questions.
 
-### Proposed rule for damage (option A)
+### Listing damage and finality
 
-**Maintainer direction agreed for the fix.** This describes the target behaviour.
+**Target for 0.7.0.** In Q1 of [PR #2054](https://github.com/archivey-dev/archivey/pull/2054),
+davi chose to keep members provisional on listing damage. That PR revises
+[DR-8](../../dev-docs/design-rules.md) and the archive data model. At this
+review's baseline the flag meant that fields would no longer change. The
+new rule requires the reader to finish the work that settles those fields.
 
 For members issued by a reader, require a complete listing before reporting
 final state. If [MemberListReport.error](../../src/archivey/diagnostics.py)
@@ -181,7 +187,7 @@ still block finality. A content failure alone cannot undo settled metadata.
 
 ### Getting the best available metadata
 
-**For the current fix.** Document this recipe for a caller who wants everything
+**Listing recipe.** Document this for a caller who wants everything
 the listing can establish and is willing to use partial results.
 
 ```python
@@ -197,12 +203,14 @@ with archivey.open_archive(path) as reader:
 
 Keep the report alongside the results. `report.ok` tells you whether the walk
 completed without a listing error. A [missing TAR end marker](integrity.md) can
-still leave uncertainty about the original contents. `member_state_final` tells you whether the individual
-member's metadata is settled. Under option A, `False` can be permanent.
+still leave uncertainty about the original contents. Under the proposed fix,
+`member_state_final` tells you whether the individual member's metadata is
+settled. A value of `False` can be permanent.
 Do not poll the flag. On a forward-only reader, this call consumes the
 remaining pass. If you need file bytes too, plan to read them during the pass.
 
-Even on damage, reconcile what the recovered entries establish. Test a TAR
+**Regression test for #2054.** Reconcile what the recovered entries establish
+even on damage. The baseline fails the finality assertion below. Test a TAR
 with two copies of `x` followed by a file cut off mid-data. The second copy
 supersedes the first, so the first should have `is_current=False`. Neither
 copy is final. A missing third copy could still supersede the second.
@@ -218,8 +226,9 @@ damage and report which fields remain unresolved and why. No amount of
 reading recovered files can prove that a missing entry never existed.
 
 Explore sharing reads with verification while keeping checksum results
-separate from metadata completeness. Prioritize the operation over a public
-`pending_metadata` enum. First check whether callers need to distinguish a
+separate from metadata completeness. Try the operation first. An alternative
+is a per-member `pending_metadata` set of reasons for unresolved fields.
+Before exposing those reasons, check whether callers need to distinguish a
 listing they can finish, a permanent gap, an unread field and a failed read
 beyond what the report can explain.
 
@@ -247,7 +256,7 @@ unacceptable, keep one-pass streaming explicit in examples and give the
 settled operation a distinct name. A promise to settle *every* field before
 yielding would sometimes require reading the very bytes being requested.
 
-### What a finalized inventory would do (option C)
+### What a finalized inventory would do
 
 Suppose an indexer wants the current version of each path and its SHA-256.
 While reading, it records a digest and byte count against an occurrence ID for
@@ -277,7 +286,7 @@ For the same two-entry ZIP, these calls silently produced different results.
 [reader.read(m) for m in reader]       # [b"one", b"two"]
 ```
 
-**Withdraw the suggestion to raise only when a duplicate is present.** The first
+**Avoid raising only when a duplicate is present.** The first
 program would pass all development tests on ordinary archives and fail in production.
 
 Instead, test making `read(member)` and `open(member)` take an entry object only.

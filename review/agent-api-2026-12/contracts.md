@@ -23,14 +23,20 @@ cost only. Moving every paragraph into the handbook would preserve that cost.
 The ZIP page alone already exceeds 27,000 words.
 
 Consider [member finality](brief.md#3-separate-listing-completeness-current-entries-and-verified-bytes).
-The [ZIP design, section D](../../openspec/changes/archive/2026-10-30-native-zip-reader/design.md)
-records a request to tell whether updates remain possible. Commit 71e8f09f
-also made closing the reader settle listed members. The
-[tests](../../tests/test_member_state_final.py) preserve that interpretation.
-I found no separate ruling on whether close establishes completeness.
-An agent fixing this could mistake repetition across code, tests and spec for
-three independent reasons to preserve the behaviour. Ask what the flag promises
-before deciding which assertions should survive.
+On 10 October 2026 davi defined the flag in the
+[ZIP design, section D](../../openspec/changes/archive/2026-10-30-native-zip-reader/design.md)
+as saying the member's state “will not change again”. See also
+[DR-8](../../dev-docs/design-rules.md). Closing the reader prevented further
+updates. Commit 71e8f09f and [the tests](../../tests/test_member_state_final.py)
+applied that ruling consistently.
+
+A caller storing the first occurrence of a duplicate needs a stronger promise.
+Closing early cannot establish that no later copy exists. In
+[PR #2054](https://github.com/archivey-dev/archivey/pull/2054) davi chose to require resolution,
+including after listing damage (Q1). The PR revises DR-8 and the data model
+for 0.7.0. A migration must preserve the original ruling, the reason for the
+change and the revision where the new contract takes effect. Tests alone
+cannot tell a future contributor which question each version answered.
 
 ## 1. Stop adding parallel descriptions
 

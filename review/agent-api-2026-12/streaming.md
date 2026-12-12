@@ -64,7 +64,9 @@ in memory or a transaction without retaining every payload.
 
 ## Current fix and acceptance cases
 
-The maintainer chose **A** for reader-issued members. A terminal listing error
+For reader-issued members, davi chose the following rule in Q1 of
+[PR #2054](https://github.com/archivey-dev/archivey/pull/2054), which revises DR-8.
+A terminal listing error
 keeps all recovered entries provisional, including salvage across a gap and a
 backend with an apparently complete index. Never set True then retract it.
 Close alone establishes nothing. A successfully resumed listing can settle
@@ -86,6 +88,6 @@ copies separately so copying cannot silently manufacture a claim of completeness
   a separate experiment. Test whether a named operation can recover more than
   listing alone before exposing a public taxonomy of reasons.
 
-The [inventory design](brief.md#what-a-finalized-inventory-would-do-option-c)
+The [inventory design](brief.md#what-a-finalized-inventory-would-do)
 covers delayed publication. An inventory, a verification report and an iterator
 over immediate bytes answer different questions.

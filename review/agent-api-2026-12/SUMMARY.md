@@ -19,10 +19,11 @@ and examples do not change the shipped API.
 | 5 | [Ownership and lookup](brief.md#1-give-an-exclusive-pass-a-visible-lifetime) · Can a caller stop early, reuse the reader and read the intended occurrence? | Test the proposed restrictions in sections 1, 2 and 4 before breaking working code. |
 | 6 | [Upgrades](brief.md#6-make-upgrades-diagnose-themselves) · Does old code explain how to repair itself? | Run deprecated imports with warnings hidden and promoted to errors. Improve the first message an agent sees. |
 
-**Agreed direction for the current fix.** A listing error keeps every member of
-that listing provisional. Close cannot settle unknown facts. Reconcile what can
+**Decision by davi, Q1 of [PR #2054](https://github.com/archivey-dev/archivey/pull/2054).**
+The proposed 0.7.0 change to DR-8 keeps every member of
+a failed listing provisional. Close cannot settle unknown facts. Reconcile what can
 be established. A failed content check alone cannot undo settled metadata.
-[Section 3](brief.md#proposed-rule-for-damage-option-a) gives the controls and
+[Section 3](brief.md#listing-damage-and-finality) gives the controls and
 the recipe. Missing TAR end markers can produce a warning with no listing error.
 The integrity decision must explicitly cover that separate case.
 
