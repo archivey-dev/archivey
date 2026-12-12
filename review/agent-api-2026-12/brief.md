@@ -260,8 +260,9 @@ yielding would sometimes require reading the very bytes being requested.
 
 Suppose an indexer wants the current version of each path and its SHA-256.
 While reading, it records each digest and byte count against `member_id`
-within that reader. See the [pipe prototype](pipe-api.md) for the join. It postpones publishing rows. At the end it checks
-the listing outcome, reconciles the final names, types and winning occurrences,
+within that reader. See the [pipe prototype](pipe-api.md) for the join.
+The indexer delays publication. At the end it checks the listing outcome,
+reconciles the final names, types and winning occurrences,
 and attaches the outcomes of any checks covering multiple entries. Only then
 does it publish the requested rows. An unreadable winning entry stays a failure.
 It must never fall back to the older readable copy without an explicit request.
