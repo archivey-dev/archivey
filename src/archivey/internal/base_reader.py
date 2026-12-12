@@ -5277,8 +5277,12 @@ class BaseArchiveReader(ArchiveReader):
             # holds it in flight; settled below, committed or dropped.
             judged: list[SolidRun] = []
 
+            # A ``replace()`` copy opens as the member it stands for
+            # (``_open_with_link_follow``), so compare with that one.
+            own = self._level_member(member)
+
             def before_open(target: ArchiveMember) -> None:
-                if target is not member and self._reports_member_read(target):
+                if target is not own and self._reports_member_read(target):
                     # A link reads its target's data: what that read reports
                     # holds for it too.
                     self._report_member_read(target)
@@ -5536,6 +5540,12 @@ class BaseArchiveReader(ArchiveReader):
                 "declares no data (not a file)",
                 refused_member_type=current.type,
             )
+        # The listed member a ``replace()`` copy stands for: backends keep per-member
+        # state keyed by their own member objects (RAR's solid runs, dictionary costs
+        # and synthetic files), and a late size the read fills goes on the listed
+        # member, never on the copy (``ArchiveMember.replace``). After the refusals
+        # above, which judge and name the member the caller passed.
+        current = self._level_member(current)
         if opened is not None:
             opened.append(current)
         if before_open is not None:

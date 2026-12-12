@@ -4428,12 +4428,8 @@ class RarReader(BaseArchiveReader):
             tweaked = self._tweaked_verify_spec(raw)
             if tweaked is not None:
                 expected, transforms = tweaked
-        if member.size is None:
-            # A read fills a late size into the reader's own member, never into a
-            # ``replace()`` copy, which keeps the ``_size_unread`` it was taken with.
-            member = self._level_member(member)
-            if not expected and not member._size_unread:
-                return None, None, None, None
+        if member.size is None and not expected and not member._size_unread:
+            return None, None, None, None
         return expected, member.size, transforms, member
 
     def _payload_parts(

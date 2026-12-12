@@ -2,8 +2,8 @@
 
 - [x] 1.1 Audit every transition that clears `_listing_pending`, `_link_target_unread`
   or `_size_unread` and classify it (design.md §2)
-- [ ] 1.2 Q1: a listing that ends on damage leaves its members provisional (design.md
-  §4; asked 2026-12-12, implemented as recommended)
+- [x] 1.2 Q1: a listing that ends on damage leaves its members provisional (design.md
+  §4; maintainer chose A, 2026-12-12)
 
 ## 2. Tests first
 
@@ -31,7 +31,10 @@
 - [x] 3.2 Teardown and `_abandon_walk` no longer settle
 - [x] 3.3 A failed link-target read keeps `_link_target_unread`
 - [x] 3.4 `replace()` keeps the flags; extraction's filter copy drops its hand copy
-- [x] 3.5 RAR fills a late size into the reader's own member
+- [x] 3.5 `open()` of a `replace()` copy opens the listed member it stands for, so
+  per-member backend state (RAR's maps keyed by member object) is found and a late
+  size fills the listed member (review K1: RAR raised `KeyError` on a copy, on main
+  too)
 
 ## 4. Docs
 

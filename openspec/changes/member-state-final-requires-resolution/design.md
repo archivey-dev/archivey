@@ -58,24 +58,23 @@ except reading an unread link target through it, which fills the copy in place a
 before. No synchronization between a copy and its original is added: a copy of a
 provisional member may stay provisional for good, which the contract allows.
 
-A read fills a late size into the reader's own member (`_own_member`, `_level_member`).
-ZIP and the single-file reader already did; RAR filled the member it was given, which
-for a copy only happened when the copy carried a digest, because the copy's
-`_size_unread` was cleared. With the flag kept, RAR would have filled copies without
-digests too, so `_payload_verify_args` now resolves the reader's own member when the
-size is unknown.
+A read fills a late size into the reader's own member. `open()` now hands the backend
+the listed member a copy stands for (`_level_member`, after the type refusals, which
+judge and name the copy). That also fixes a bug on `main` the review found (K1): RAR
+keeps per-member state keyed by its own member objects (solid runs, dictionary costs,
+synthetic files), so a program read of a copy raised a bare `KeyError`.
 
 `extract_all` hands its filter a policy copy (`policy_transform`, always a `replace`):
 the copy now carries the original's flags by itself. The selector predicate during a
 pipe ZIP pass (`_final_members_only`) reads the original, unchanged.
 
-## 4. Damaged listings (Q1, for the maintainer)
+## 4. Damaged listings (Q1: maintainer chose A, 2026-12-12)
 
 A walk that ends on terminal damage still resolves links and publishes a report with
 `error` set. Until now it settled every member. The part it lost can hold a later member
 of the same name (`is_current`), or a pipe ZIP's directory (type, mode, name).
 
-- **A (recommended, implemented):** a listing whose report carries an error leaves every
+- **A (chosen):** a listing whose report carries an error leaves every
   member it listed provisional. One rule, no per-format reasoning. Cost: little where it
   matters, since a seekable ZIP or 7z reads its index first and damage to member data
   does not put an error on the listing.
