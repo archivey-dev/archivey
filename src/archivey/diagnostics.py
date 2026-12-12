@@ -2505,7 +2505,11 @@ class VerifyReport:
     ``members_report().error``."""
 
     diagnostics: DiagnosticSummary
-    """The diagnostics emitted during this ``verify_all()`` call."""
+    """The diagnostics the listing emitted, ``open_archive`` included, and the ones
+    this ``verify_all()`` call emitted, each counted once. The listing's are here
+    whether it ran before the call or during it, so the same archive gives the same
+    diagnostics whatever ran first. A member's read before the call is not part of
+    the listing: its diagnostics are here only when the call reads it again."""
 
     @property
     def ok(self) -> bool:
