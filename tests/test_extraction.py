@@ -3680,6 +3680,42 @@ def test_streaming_duplicate_name_supersedes_the_written_copy(tmp_path: Path) ->
     assert (dest / "a.txt").read_bytes() == b"last"
 
 
+@pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
+def test_a_later_copy_landing_under_another_spelling_keeps_its_file(
+    tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    """On a case-insensitive filesystem: ``a``, ``A``, ``hard a -> a``, ``A`` under
+    REPLACE, streamed. ``A`` lands on ``a``'s entry; the link fails (its source's bytes
+    streamed past) and leaves ``A`` there. The last ``A`` takes that copy back and
+    lands on the same entry under its own spelling. The parked copy's cleanup told
+    the two apart by spelling and removed the entry, so the last ``A`` was reported
+    EXTRACTED with no file."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
+    archive = _tar_bytes(
+        [
+            ("file", "a", b"1"),
+            ("file", "A", b"2"),
+            ("hard", "a", "a"),
+            ("file", "A", b"4"),
+        ]
+    )
+    with open_archive(io.BytesIO(archive), streaming=True) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=policy,
+            on_problem="continue",
+        ).results
+    last = results[-1]
+    assert last.status is ExtractionStatus.EXTRACTED
+    assert last.path is not None
+    assert last.path.read_bytes() == b"4"
+    assert [p.read_bytes() for p in dest.iterdir()] == [b"4"]
+
+
 def test_streaming_duplicate_name_removes_the_copy_a_filter_drops(
     tmp_path: Path,
 ) -> None:

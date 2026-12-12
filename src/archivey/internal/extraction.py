@@ -343,6 +343,29 @@ def _open_new_file(path: Path, mode: int) -> int:
     return os.open(os.fspath(long_path(path)), flags, mode)
 
 
+def _is_entry_at(path: Path, landed: Path) -> bool:
+    """Whether ``path`` names the very directory entry ``landed`` names, under another
+    spelling (``a`` and ``A`` on a case-insensitive filesystem).
+
+    The same ``(st_dev, st_ino)`` is one entry for a directory, or for anything with
+    one link. A file with several links shares its identity with its other names, so
+    it is one entry only where the filesystem does not list ``path``'s own spelling in
+    its folder: ``path`` reaches it through another spelling."""
+    try:
+        st = os.lstat(long_path(path))
+        landed_st = os.lstat(long_path(landed))
+    except OSError:
+        return False
+    if not st.st_ino or (st.st_dev, st.st_ino) != (landed_st.st_dev, landed_st.st_ino):
+        return False
+    if stat.S_ISDIR(st.st_mode) or st.st_nlink == 1:
+        return True
+    try:
+        return path.name not in os.listdir(long_path(path.parent))
+    except OSError:
+        return False
+
+
 class _AbortExtraction(Exception):
     """Internal carrier for an ``abort_on`` trigger fired deep in the write path.
 
@@ -2141,7 +2164,10 @@ class ExtractionCoordinator:
             else None
         )
         for path, index in parked.items():
-            if path == landed:
+            # The same entry under another spelling (``A`` over a parked ``a`` on a
+            # case-insensitive filesystem) is the member's own: removing it would
+            # leave the member EXTRACTED with nothing on disk.
+            if landed is not None and (path == landed or _is_entry_at(path, landed)):
                 continue
             if os.path.islink(long_path(path)):
                 self._note_link_change(path)

@@ -267,6 +267,47 @@ def _quiet() -> Iterator[None]:
     overwrite=OverwritePolicy.REPLACE,
     policy=ExtractionPolicy.STRICT,
 )
+# On a case-insensitive filesystem only: the link fails on the stream, and the last
+# ``A`` lands on the entry the second ``A`` left, under another spelling than the
+# parked copy's. The cleanup removed it, and ``A`` was EXTRACTED with no file.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "a", b"f0"),
+        ("file", "A", b"f1"),
+        ("hard", "a", "a"),
+        ("file", "A", b"f3"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STANDARD,
+)
+# On a case-insensitive filesystem only: the second ``a`` lands on ``A``'s entry, and
+# the last ``a``, a symlink or a hard link, lands there too under the same spelling as
+# the member but not the parked copy's (``A``). The cleanup removed it, so ``a`` was
+# EXTRACTED with nothing on disk, in random access too.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "A", b"f0"),
+        ("file", "a", b"f1"),
+        ("sym", "a", "b"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "A", b"f0"),
+        ("file", "a", b"f1"),
+        ("hard", "a", "src1"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
 def test_held_streamed_and_dry_runs_match_the_made_run(
     scratch: Path,
     specs: list[Spec],
@@ -303,6 +344,12 @@ def test_held_streamed_and_dry_runs_match_the_made_run(
         assert all(m.startswith("Skipping hardlink ") for m in _UNRECOVERABLE_LOG.seen)
         if not _UNRECOVERABLE_LOG.seen:
             assert _outcome(stream) == _outcome(ref), "the streaming run differs"
+        # What still holds where the runs are not compared: a member reported written
+        # has its entry on disk.
+        for run, dest in ((ref, "ref"), (held, "held"), (stream, "stream")):
+            for name, status, path, _ in run[0]:
+                if status == "EXTRACTED" and path is not None:
+                    assert os.path.lexists(base / dest / path), (dest, name, path)
         # Excluded sources on a forward-only stream: no link to one can be made.
         stream_held = _extract(
             data, base / "stream-held", held=True, streaming=True, **kw
