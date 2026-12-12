@@ -172,6 +172,49 @@ via `members_report()`, and fail a checksum after a successful listing.
 A successful listing lets settled members become final. Unresolved fields
 still block finality. A content failure alone cannot undo settled metadata.
 
+### Getting the best available metadata
+
+**For the current fix.** Document this recipe for a caller who wants everything
+the listing can establish and is willing to use partial results.
+
+```python
+import archivey
+
+with archivey.open_archive(path) as reader:
+    report = reader.members_report()
+    if not report.ok:
+        print("Incomplete listing:", report.error)
+    for member in report.members:
+        print(member.name, member.size, member.member_state_final)
+```
+
+Keep the report alongside the results. `report.ok` tells you whether you saw
+the whole listing. `member_state_final` tells you whether the individual
+member's metadata is settled. Under option A, `False` can be permanent.
+Do not poll the flag. On a forward-only reader, this call consumes the
+remaining pass. If you need file bytes too, plan to read them during the pass.
+
+Even on damage, reconcile what the recovered entries establish. Test a TAR
+with two copies of `x` followed by a truncated header. The second copy
+supersedes the first, so the first should have `is_current=False`. Neither
+copy is final. A missing third copy could still supersede the second.
+Assert both the useful result and the remaining uncertainty after close.
+
+**Separate proposal for metadata that requires file reads.** Consider
+`reader.resolve_metadata()` as an alternative to starting with
+`members_report()`. On a pipe, call it before consuming the pass. It would
+resolve outstanding fields as it goes, including sizes that require a full
+read and link targets stored as data. This can cost as much as decompressing
+the entire archive. Respect configured limits, preserve results on recoverable
+damage and report which fields remain unresolved and why. No amount of
+reading recovered files can prove that a missing entry never existed.
+
+Explore sharing reads with verification while keeping checksum results
+separate from metadata completeness. Prioritize the operation over a public
+`pending_metadata` enum. First check whether callers need to distinguish a
+listing they can finish, a permanent gap, an unread field and a failed read
+beyond what the report can explain.
+
 ### Two independent choices for streaming
 
 **Which entries?** Keep all occurrences by default. An inventory or recovery tool
