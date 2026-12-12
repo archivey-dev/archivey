@@ -32,13 +32,20 @@ case-insensitive disks, and Snappy files written by Firefox.
   name in different cases no longer deletes a member right after writing it, and
   streaming extraction no longer links a hard link to the wrong member's data.
 - Other bugs: `verify_all()` now reports what the listing found (a TAR with no
-  end-of-archive blocks) also when the members were listed before the call, and a few
-  rarer stream, verification and extraction-report cases.
+  end-of-archive blocks) also when the members were listed before the call; the mapper
+  from `ArchiveyFileSystem.get_mapper()` raises a callback's own exception as itself;
+  and a few rarer stream, verification and extraction cases.
 
 ### Performance
 
-- Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one
-  step instead of through a streaming decoder, as reading from a file already did.
+Against 0.6.0, timed beside it on the same runner on 2026-12-12 at commit `b26ab372`,
+reading members of a solid 7z archive out of order takes 16% less time, and every other
+case moved by 7% or less, inside the noise of one benchmark run. archivey takes 1.1 to
+3.6 times as long as the standard library or reference reader to read, and 1.5 to 11.0
+times as long to list; the ratios above 4 are archives that list in under 2.5 ms.
+Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one
+step instead of through a streaming decoder, as reading from a file already did.
+[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table.
 
 ## [0.6.0] - 2026-12-10
 
