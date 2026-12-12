@@ -171,8 +171,11 @@ from archivey.internal.arg_checks import (
 )
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
+    DiagnosticScope,
     EmitLog,
     collector_from_config,
+    joined_summaries,
+    leave_scope,
 )
 from archivey.internal.enum_args import coerce_enum, coerce_enum_collection
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
@@ -1073,6 +1076,9 @@ class BaseArchiveReader(ArchiveReader):
         self._diagnostics_collector = (
             collector if collector is not None else collector_from_config(self._config)
         )
+        # The emits the listing makes, whenever it runs (``_listing_work``, a walk
+        # step): ``verify_all()`` reports them whether or not the listing ran first.
+        self._listing_scope = self._diagnostics_collector.new_scope()
         # A reader made while an outer reader reads its inner archive
         # (``ReaderContext.open_nested``) knows its depth from the start, so the checks
         # its open makes already skip what the outer listing checks.
@@ -1864,6 +1870,9 @@ class BaseArchiveReader(ArchiveReader):
         pass the caller leaves early, or one a later member stops, never finalizes,
         and a strict policy must refuse before the link is handed out. Finalization
         skips a link already reported as unreadable.
+
+        The read is the listing's work, done early, so what it emits counts in the
+        listing's diagnostics (``_listing_scope``), as finalization's would.
         """
         if (
             not self._config.read_link_targets
@@ -1872,12 +1881,13 @@ class BaseArchiveReader(ArchiveReader):
             or member._link_target_unreadable
         ):
             return
-        try:
-            self._read_link_target_on_request(member)
-        except UNREADABLE_LINK_TARGET_ERRORS as exc:
-            if from_source_callback(exc):
-                raise
-            self._report_unreadable_link_target(member, exc)
+        with self._diagnostics_collector.inside(self._listing_scope):
+            try:
+                self._read_link_target_on_request(member)
+            except UNREADABLE_LINK_TARGET_ERRORS as exc:
+                if from_source_callback(exc):
+                    raise
+                self._report_unreadable_link_target(member, exc)
 
     def _check_member_method(self, member: ArchiveMember) -> None:
         """Raise :class:`UnsupportedFeatureError` if ``config.formats`` excludes a
@@ -2201,17 +2211,19 @@ class BaseArchiveReader(ArchiveReader):
     @contextlib.contextmanager
     def _listing_work(self) -> Generator[None]:
         """Count what the reader decodes in this block, on this thread, toward
-        ``ListingLimits.max_decoded_bytes``: listing work the caller does not
-        control, as a walk step's is (``_pull_members_locked``)."""
-        listing_decode = self._listing_decode
-        if listing_decode is None:
-            yield
-            return
-        entered = listing_decode.enter()
-        try:
-            yield
-        finally:
-            listing_decode.leave(entered)
+        ``ListingLimits.max_decoded_bytes``, and what it emits in the listing's
+        diagnostics (``_listing_scope``): listing work the caller does not control, as
+        a walk step's is (``_pull_members_locked``)."""
+        with self._diagnostics_collector.inside(self._listing_scope):
+            listing_decode = self._listing_decode
+            if listing_decode is None:
+                yield
+                return
+            entered = listing_decode.enter()
+            try:
+                yield
+            finally:
+                listing_decode.leave(entered)
 
     def _seek_handle_wrapper(self) -> Callable[[BinaryIO], BinaryIO] | None:
         """Return a ``SharedSource(wrap_handle=…)`` callback when measurement is on."""
@@ -2888,9 +2900,12 @@ class BaseArchiveReader(ArchiveReader):
             )
         self._walk_pulling = True
         # What the walk decodes from here to the end of the step counts toward the
-        # listing's cap; a caller's reads between steps do not.
+        # listing's cap, and what it emits is the listing's; a caller's reads between
+        # steps are neither.
         listing_decode = self._listing_decode
         entered = listing_decode.enter() if listing_decode is not None else None
+        scopes = self._diagnostics_collector.scope_stack()
+        scopes.append(self._listing_scope)
         try:
             if self._walk is None:
                 if listing_decode is not None:
@@ -2939,6 +2954,7 @@ class BaseArchiveReader(ArchiveReader):
             raise
         finally:
             self._walk_pulling = False
+            leave_scope(scopes, self._listing_scope)
             if listing_decode is not None:
                 listing_decode.leave(entered)
 
@@ -5600,16 +5616,19 @@ class BaseArchiveReader(ArchiveReader):
 
     @override
     def verify_all(self) -> VerifyReport:
-        # The report covers only the emits this call makes, on its own thread, as
-        # extract_all's does.
-        # One pass from admission to the report: neither open() nor another pass can
-        # start between the stream pass, the spanning passes and the report. The
+        # The report covers the listing's emits and the ones this call makes on its own
+        # thread. One pass from admission to the report: neither open() nor another pass
+        # can start between the stream pass, the spanning passes and the report. The
         # nested stream pass and report are filed under it by name (``parent``), not
         # through an internal-open window, so a callback that runs meanwhile (a
         # password provider, ``on_diagnostic``) is still refused as re-entry.
         self._state.require_open("verify_all()")
         token = self._acquire_pass("verify_all", PassKind.DATA)
         try:
+            # What the listing emitted before the call: the report holds it as it
+            # holds the listing's ``structure_error``, whether or not the listing ran
+            # first. What it emits from here on is in the call's own scope.
+            listed_before = self._listing_scope.summary()
             with self._diagnostics_collector.scoped() as scope:
                 failures = self._verify_all_failures(token)
                 structure_error = self._members_report(parent=token).error
@@ -5618,7 +5637,7 @@ class BaseArchiveReader(ArchiveReader):
         return VerifyReport(
             failures=failures,
             structure_error=structure_error,
-            diagnostics=scope.summary(),
+            diagnostics=joined_summaries(listed_before, scope.summary()),
         )
 
     def _verify_all_failures(
@@ -6304,6 +6323,16 @@ class BaseArchiveReader(ArchiveReader):
         self.close()
 
     # --- Open-time validation and error stamping --------------------------------------
+
+    def _adopt_listing_scope(self, opening: DiagnosticScope) -> None:
+        """Count the listing's emits from here on in ``opening``, the scope
+        ``open_archive`` entered while it built this reader.
+
+        It already holds every emit the reader's own scope holds, open-time walk
+        steps included, and the emits of an open that reads its index outside a walk
+        step (ZIP's central directory) as well.
+        """
+        self._listing_scope = opening
 
     def _validate_at_open(self) -> None:
         """Check the source decodes, once ``open_archive`` has set format provenance.

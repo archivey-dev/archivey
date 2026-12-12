@@ -583,3 +583,42 @@ def test_resource_shortage_reading_a_link_target_keeps_the_listing(
         assert _reasons(ar) == ["resource_unavailable"]
         with pytest.raises(ResourceUnavailableError):
             ar.open(ar.get("link"))
+
+
+def _drain_pass(ar: ArchiveReader) -> object:
+    for _member, _stream in ar.stream_members():
+        pass
+    return None
+
+
+def _verify(ar: ArchiveReader) -> object:
+    return ar.verify_all()
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param(lambda ar: None, id="nothing"),
+        pytest.param(lambda ar: ar.members(), id="members"),
+        pytest.param(_drain_pass, id="stream_members"),
+        pytest.param(_verify, id="verify_all"),
+    ],
+)
+@pytest.mark.parametrize(
+    "archive",
+    [
+        pytest.param(lambda tmp_path: _damaged_zip_symlink(), id="zip"),
+        pytest.param(_damaged_7z_symlink, id="7z", marks=requires_binary("7z")),
+        pytest.param(lambda tmp_path: _damaged_rar4_symlink(), id="rar4"),
+    ],
+)
+def test_verify_all_reports_a_damaged_link_target_whatever_ran_first(
+    tmp_path: Path, archive, before
+) -> None:
+    # Reading a link target is listing work, whichever call reaches the link first:
+    # the listing, a data pass, or an earlier verify_all(). Its finding is in every
+    # verify_all() report, once.
+    with open_archive(io.BytesIO(archive(tmp_path))) as ar:
+        before(ar)
+        report = ar.verify_all()
+    assert report.diagnostics.counts.get(DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE) == 1

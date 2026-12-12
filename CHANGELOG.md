@@ -24,6 +24,11 @@ line. How to write the entry: see
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one
   step instead of through a streaming decoder, as reading from a file already did.
 
+### Fixed
+
+- `verify_all()` reports what the listing found (a TAR with no end-of-archive blocks)
+  also when the members were listed before the call.
+
 ## [0.6.0] - 2026-12-10
 
 A minor release: macOS disk images, salvage mode for damaged archives, a smaller
