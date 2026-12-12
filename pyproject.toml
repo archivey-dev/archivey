@@ -388,8 +388,9 @@ addopts = "--cov=archivey --cov-branch --cov-report=term-missing --cov-report=xm
 # it for years and nobody noticed; a GIL-held hang costs the whole job anyway.
 # Under pytest-xdist (`-n auto`, which CI and scripts/test.sh pass) the blast radius
 # shrinks: only the worker dies, xdist replaces it, the named test fails and the run
-# goes on. What is lost is the stack dump, which does not reach the output (xdist
-# reports the nodeid and "node down", nothing more). Re-run that test with `-n 0`.
+# goes on. pytest-timeout's own stack dump does not reach the output there (xdist
+# reports the nodeid and "node down", nothing more), so tests/timeout_stacks.py prints
+# every thread's stack to the worker's real stderr shortly before the timeout fires.
 # This is a diagnostic, not a fix; the hang itself is tracked internally.
 # It is an ini option rather than an addopts flag on purpose. Five pytest entry points
 # override addopts — the two free-threaded CI steps, the PPMd stress workflow,

@@ -87,8 +87,9 @@ def importorskip(name: str) -> types.ModuleType:
     return pytest.importorskip(name)
 
 
-# Per-test OS-resource leak oracle (child processes, owning streams, pipe fds).
-pytest_plugins = ("leak_oracle",)
+# Per-test OS-resource leak oracle (child processes, owning streams, pipe fds), and the
+# stacks of a test that hangs, printed where a pytest-xdist run shows them.
+pytest_plugins = ("leak_oracle", "timeout_stacks")
 
 # Test archive cache dir (configurable via env var)
 ARCHIVEY_TEST_CACHE = os.environ.get(
