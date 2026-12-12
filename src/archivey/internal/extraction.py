@@ -2209,9 +2209,9 @@ class ExtractionCoordinator:
         # unsafe ones included, and can rename one to something safe. Whatever it
         # returns is what gets checked and written.
         if self._filter is not None:
-            # The filter is told, as a predicate is, when the walk can still change
-            # the member (``member_state_final``): it may see the member again.
-            transformed._listing_pending = original._listing_pending
+            # The copy keeps what ``original`` waits on (``ArchiveMember.replace``), so
+            # the filter is told, as a predicate is, when the walk can still change the
+            # member (``member_state_final``): it may see the member again.
             with user_callback():
                 filtered = self._filter(transformed)
             # The filter is user code, so it may have closed the reader.

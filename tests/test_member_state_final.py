@@ -1,13 +1,17 @@
-"""``ArchiveMember.member_state_final``: whether archivey can still change the member.
+"""``ArchiveMember.member_state_final``: whether archivey has finished resolving the
+member's metadata.
 
-It is false while a member handed to the caller can still be updated in place: during a
-forward pass, until the pass ends (a later member with the same name can still make it
-``is_current=False``), and for a symlink whose target is stored as member data, until
-that target has been read. It is true everywhere else.
+It is false while a resolution the member waits on has not completed: the listing that
+holds it (a later member with the same name can still make it ``is_current=False``, a
+ZIP read from a pipe still has its directory to read), a symlink target stored as member
+data, or a size only a full read can count. It turns true only when that resolution
+completes. Closing the reader, leaving a pass early, a pass that fails, and a read that
+fails all stop the resolution without completing it, so they leave the member false.
 """
 
 from __future__ import annotations
 
+import gzip
 import io
 import stat
 import tarfile
@@ -18,9 +22,10 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import ArchiveyConfig, ListingLimits
-from archivey.exceptions import ResourceLimitError
-from archivey.types import ArchiveMember
+from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.types import ArchiveMember, MemberType
 from tests.conftest import requires_binary
+from tests.salvage_util import with_salvage
 from tests.streams_util import NonSeekableBytesIO, open_mode
 
 
@@ -58,6 +63,7 @@ def _zip(
 
 
 _DUPLICATES = [("a.txt", b"first"), ("b.txt", b"other"), ("a.txt", b"second")]
+_UNIQUE = [("a.txt", b"first"), ("b.txt", b"other"), ("c.txt", b"third")]
 
 
 @pytest.mark.parametrize("seekable", [True, False], ids=["file", "pipe"])
@@ -117,11 +123,12 @@ def test_a_streaming_zip_pass_settles_its_members_when_it_ends(tmp_path: Path) -
     assert [m.is_current for m, _, _ in seen] == [False, True, True]
 
 
-def test_a_pass_refused_by_the_listing_limits_settles_what_it_yielded(
+def test_a_pass_refused_by_the_listing_limits_leaves_what_it_yielded_provisional(
     tmp_path: Path,
 ) -> None:
-    """A streaming pass that raises at a cap cannot go on, so nothing changes the
-    members it yielded: they read true from then on."""
+    """A streaming pass that raises at a cap cannot go on, so the listing never
+    completes: the second ``a.txt`` it never reached would have made the first one
+    ``is_current=False``. (Was: true from then on, since nothing could change them.)"""
     data = _tar(_DUPLICATES)
     config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
     with open_archive(NonSeekableBytesIO(data), pipe=True, config=config) as reader:
@@ -129,8 +136,9 @@ def test_a_pass_refused_by_the_listing_limits_settles_what_it_yielded(
         with pytest.raises(ResourceLimitError, match="max_members"):
             for member, _ in reader.stream_members():
                 seen.append((member, member.member_state_final))
+        assert [m.member_state_final for m, _ in seen] == [False]
     assert [final for _, final in seen] == [False]
-    assert [m.member_state_final for m, _ in seen] == [True]
+    assert [(m.member_state_final, m.is_current) for m, _ in seen] == [(False, True)]
 
 
 @pytest.mark.parametrize("read_link_targets", [True, False])
@@ -228,21 +236,107 @@ def test_a_peek_leaves_members_unsettled_until_the_pass_resolves_links() -> None
         assert link.member_state_final
 
 
-def test_a_pass_left_early_is_settled_when_the_reader_closes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("entries", [_DUPLICATES, _UNIQUE], ids=["dup", "unique"])
+def test_a_pass_left_early_stays_provisional_after_the_reader_closes(
+    tmp_path: Path, entries: list[tuple[str, bytes]]
+) -> None:
+    """Closing the reader stops the listing; it does not complete it. (Was: true, since
+    a closed reader updates nothing.) The answer does not depend on whether an unseen
+    duplicate happens to exist: archivey has not established that one does not."""
+    path = tmp_path / "a.tar"
+    path.write_bytes(_tar(entries))
+    with open_archive(path, streaming=True) as reader:
+        with reader.stream_members() as pairs:
+            member, _stream = next(pairs)
+            assert not member.member_state_final
+        # The pass is closed; the reader is still open.
+        assert not member.member_state_final
+    assert not member.member_state_final
+    assert member.is_current
+
+
+@pytest.mark.parametrize("seekable", [True, False], ids=["file", "pipe"])
+def test_a_loop_body_that_raises_leaves_the_members_provisional(
+    tmp_path: Path, seekable: bool
+) -> None:
+    data = _tar(_DUPLICATES)
+    path = tmp_path / "dup.tar"
+    path.write_bytes(data)
+    source = path if seekable else NonSeekableBytesIO(data)
+    seen: list[ArchiveMember] = []
+    with (
+        pytest.raises(RuntimeError, match="caller"),
+        open_archive(source, **open_mode(source, streaming=True)) as reader,
+    ):
+        for member, _stream in reader.stream_members():
+            seen.append(member)
+            raise RuntimeError("caller")
+    assert [m.member_state_final for m in seen] == [False]
+
+
+def test_a_reader_closed_while_a_pass_is_suspended_leaves_its_members_provisional(
+    tmp_path: Path,
+) -> None:
     path = tmp_path / "dup.tar"
     path.write_bytes(_tar(_DUPLICATES))
-    with open_archive(path, streaming=True) as reader:
-        member, _stream = next(iter(reader.stream_members()))
-        assert not member.member_state_final
-    assert member.member_state_final
+    reader = open_archive(path, streaming=True)
+    pairs = reader.stream_members()
+    member, _stream = next(pairs)
+    reader.close()
+    assert not member.member_state_final
+    pairs.close()
+    assert not member.member_state_final
 
 
-def test_a_copy_waits_only_on_its_unread_link_target(tmp_path: Path) -> None:
-    """No listing holds a ``replace()`` copy, so nothing stamps it; reading fills it.
+def test_a_listing_completed_after_a_pass_left_early_settles_the_same_member(
+    tmp_path: Path,
+) -> None:
+    """Another operation that completes the resolution settles the member object the
+    abandoned pass handed out, with the ``is_current`` the full listing decides."""
+    path = tmp_path / "dup.tar"
+    path.write_bytes(_tar(_DUPLICATES))
+    with open_archive(path) as reader:
+        with reader.stream_members() as pairs:
+            first, _stream = next(pairs)
+        assert (first.member_state_final, first.is_current) == (False, True)
+        report = reader.members_report()
+        assert report.members[0] is first
+        assert (first.member_state_final, first.is_current) == (True, False)
+    # Already final: closing the reader leaves it so.
+    assert (first.member_state_final, first.is_current) == (True, False)
 
-    ``open()`` reads an unread target into the member it is given, a copy included,
-    so the copy reads ``False`` until then and ``True`` with the target after.
-    """
+
+def test_a_truncated_tar_listing_leaves_its_members_provisional(
+    tmp_path: Path,
+) -> None:
+    """The listing ends on damage: the lost part could hold a later ``a.txt``."""
+    data = _tar([("a.txt", b"first"), ("b.txt", b"x" * 2000), ("a.txt", b"second")])
+    # Cut inside ``b.txt``'s data, before the second ``a.txt``.
+    cut = data[: 3 * 512]
+    path = tmp_path / "cut.tar"
+    path.write_bytes(cut)
+    with open_archive(path) as reader:
+        report = reader.members_report()
+        assert report.error is not None
+        assert [m.name for m in report.members] == ["a.txt", "b.txt"]
+        assert [m.member_state_final for m in report.members] == [False, False]
+    assert [m.member_state_final for m in report.members] == [False, False]
+    seen: list[ArchiveMember] = []
+    with (
+        open_archive(NonSeekableBytesIO(cut), pipe=True) as reader,
+        pytest.raises(ArchiveyError),
+    ):
+        for member, _stream in reader.stream_members():
+            seen.append(member)
+    assert [m.member_state_final for m in seen] == [False, False]
+
+
+def test_a_copy_keeps_what_its_member_was_waiting_on(tmp_path: Path) -> None:
+    """A ``replace()`` copy is a snapshot: copying does not certify provisional
+    metadata. ``open()`` reads an unread target into the member it is given, a copy
+    included, so that copy reads true with the target after; one never read stays
+    false. (Was: a copy of a provisional member read true, unless its target was
+    unread.)"""
     path = tmp_path / "link.zip"
     _zip(path, [("a.txt", b"x")], symlink=("link", "a.txt"))
     with open_archive(path, config=ArchiveyConfig(read_link_targets=False)) as reader:
@@ -254,14 +348,40 @@ def test_a_copy_waits_only_on_its_unread_link_target(tmp_path: Path) -> None:
         assert copy.link_target == "a.txt"
         assert copy.member_state_final
         unread = reader.get("link").replace(name="unread")
-    # No listing holds a copy, so closing the reader does not settle it.
+        settled = reader.get("a.txt").replace(name="b.txt")
+        assert settled.member_state_final
     assert not unread.member_state_final
     assert unread.link_target is None
+    assert settled.member_state_final
     path = tmp_path / "dup.tar"
     path.write_bytes(_tar(_DUPLICATES))
+    copies: list[ArchiveMember] = []
     with open_archive(path, streaming=True) as reader:
         for member, _stream in reader.stream_members():
-            assert member.replace(name="x").member_state_final
+            copy = member.replace(name="x")
+            assert not copy.member_state_final
+            copies.append(copy)
+    # The originals settled when the pass ended; the snapshots did not, and the first
+    # one still reads the ``is_current`` it was taken with.
+    assert [c.member_state_final for c in copies] == [False, False, False]
+    assert [c.is_current for c in copies] == [True, True, True]
+    # A copy of a settled member is settled, whatever field it replaces.
+    assert member.member_state_final
+    assert member.replace(is_current=False).member_state_final
+
+
+def test_an_unread_zip_link_target_stays_provisional_after_the_reader_closes(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "link.zip"
+    _zip(path, [("a.txt", b"x")], symlink=("link", "a.txt"))
+    with open_archive(path, config=ArchiveyConfig(read_link_targets=False)) as reader:
+        link = reader.get("link")
+        plain = reader.get("a.txt")
+        assert not link.member_state_final
+    assert not link.member_state_final
+    assert link.link_target is None
+    assert plain.member_state_final
 
 
 def test_a_random_access_peek_settles_when_links_are_resolved(tmp_path: Path) -> None:
@@ -311,3 +431,118 @@ def test_a_tar_pass_after_a_listing_yields_settled_members(tmp_path: Path) -> No
             True,
             True,
         ]
+
+
+def _pipe_zip(tmp_path: Path) -> bytes:
+    path = tmp_path / "pipe.zip"
+    _zip(path, [("a.txt", b"x" * 100)], symlink=("link", "a.txt"))
+    return path.read_bytes()
+
+
+def test_a_pipe_zip_member_read_in_full_waits_for_the_directory(
+    tmp_path: Path,
+) -> None:
+    """Reading a member's data to the end does not settle what the directory, read
+    last, decides: the link is still typed from its local header."""
+    data = _pipe_zip(tmp_path)
+    seen: list[ArchiveMember] = []
+    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            stream.read()
+            assert not member.member_state_final
+            seen.append(member)
+    assert [m.member_state_final for m in seen] == [True, True]
+    assert seen[1].type is MemberType.SYMLINK
+
+
+@pytest.mark.parametrize("how", ["pass_closed", "reader_closed"])
+def test_a_pipe_zip_pass_left_before_the_directory_stays_provisional(
+    tmp_path: Path, how: str
+) -> None:
+    data = _pipe_zip(tmp_path)
+    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+        pairs = reader.stream_members()
+        _first, _ = next(pairs)
+        link, stream = next(pairs)
+        assert stream is not None
+        assert stream.read() == b"a.txt"
+        assert link.type is MemberType.FILE
+        if how == "pass_closed":
+            pairs.close()
+            assert not link.member_state_final
+    pairs.close()
+    # The directory would have made it a symlink; nothing read it.
+    assert link.type is MemberType.FILE
+    assert not link.member_state_final
+
+
+def _gz(tmp_path: Path) -> Path:
+    path = tmp_path / "data.txt.gz"
+    path.write_bytes(gzip.compress(b"payload" * 100))
+    return path
+
+
+def test_an_unknown_size_never_read_stays_provisional_after_the_reader_closes(
+    tmp_path: Path,
+) -> None:
+    with open_archive(_gz(tmp_path)) as reader:
+        member = reader.members()[0]
+        with reader.open(member) as stream:
+            stream.read(10)
+        assert not member.member_state_final
+    assert member.size is None
+    assert not member.member_state_final
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["unread", "read"])
+def test_a_streaming_pass_settles_an_unknown_size_only_by_reading_it(
+    tmp_path: Path, read: bool
+) -> None:
+    """The end of a ``streaming=True`` pass means no read can reach the member again;
+    it does not count its bytes. (Was: true after the pass either way.)"""
+    with open_archive(_gz(tmp_path), streaming=True) as reader:
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            if read:
+                stream.read()
+        assert member.member_state_final is read
+    assert member.member_state_final is read
+    assert (member.size is not None) is read
+
+
+def test_a_link_target_whose_read_fails_stays_provisional(tmp_path: Path) -> None:
+    """A read that raises established neither a target nor that there is none.
+    (Was: true, since a later read would fail the same way.)"""
+    path = tmp_path / "link.zip"
+    _zip(path, [("a.txt", b"x")], symlink=("link", "a.txt"))
+    data = bytearray(path.read_bytes())
+    # Flip the stored target's first byte: the CRC-32 no longer matches.
+    at = data.index(b"a.txt", data.index(b"link") + 4)
+    data[at] ^= 0xFF
+    path.write_bytes(bytes(data))
+    with open_archive(path, config=ArchiveyConfig(read_link_targets=False)) as reader:
+        link = reader.get("link")
+        assert not link.member_state_final
+        with pytest.raises(CorruptionError):
+            reader.open(link)
+        assert link.link_target is None
+        assert not link.member_state_final
+    assert not link.member_state_final
+
+
+def test_a_salvage_listing_past_damage_leaves_its_members_provisional() -> None:
+    """Salvage mode lists past a damaged region, and keeps the damage on the report:
+    the region it skipped could have held a later member of a listed name."""
+    entries = [(f"m{i}.txt", bytes(3000)) for i in range(10)]
+    data = _tar(entries)
+    # Damage the fourth member's header (each member: one header block, six of data).
+    start = 3 * 7 * 512 + 100
+    damaged = data[:start] + bytes(4096) + data[start + 4096 :]
+    with open_archive(io.BytesIO(damaged), config=with_salvage(None)) as reader:
+        report = reader.members_report()
+        assert isinstance(report.error, CorruptionError)
+        names = [m.name for m in report.members]
+        assert names[:3] == ["m0.txt", "m1.txt", "m2.txt"]
+        assert len(names) > 3
+        assert not any(m.member_state_final for m in report.members)

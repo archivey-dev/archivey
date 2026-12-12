@@ -740,10 +740,11 @@ the size comes from a later part that knows it, and a plaintext stored member th
 part sizes SHALL take its whole packed size in place of the declared value, as `unrar`
 reads such a member to the end of its packed data. A member no part sizes that is
 compressed or encrypted (no known writer leaves one) SHALL list `size=None` with
-`member_state_final` false, and a verified full read SHALL fill the size in. Such a
-member SHALL be read by `unrar` or `unar` to the end of its data, a stored encrypted
-one included: its AES padding hides where the plaintext ends, and `unrar` 7.00 then
-prints the padding and fails the CRC, as the read does.
+`member_state_final` false, and a verified full read SHALL fill the size in (with no
+such read, the member stays `member_state_final` false, after the reader closes too;
+`archive-data-model`). Such a member SHALL be read by `unrar` or `unar` to the end of
+its data, a stored encrypted one included: its AES padding hides where the plaintext
+ends, and `unrar` 7.00 then prints the padding and fails the CRC, as the read does.
 
 #### Scenario: volume matrix
 

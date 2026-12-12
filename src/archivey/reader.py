@@ -691,7 +691,9 @@ class ForwardArchiveReader(ABC):
         act on those fields in a way you cannot take back (an upload, a database row,
         an event sent on): check it first. The end of the pass settles the listing, but
         a link target or size that nothing has read yet can still be pending then, so
-        the flag stays the check after the loop too. ``extract_all`` already waits.
+        the flag stays the check after the loop too. A pass left early, or one that
+        fails, settles nothing, and neither does closing the reader: its members can
+        stay provisional for good. ``extract_all`` already waits.
 
         The stream is ``None`` for every member that has no data of its own: links,
         special entries, tombstones and most directories. A directory that declares

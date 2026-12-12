@@ -742,13 +742,15 @@ def test_a_read_of_a_copy_fills_the_listed_member() -> None:
         assert reader.get("small.bin").size == len(data)
 
 
-def test_an_unknown_mac_size_is_final_once_the_reader_closes() -> None:
+def test_an_unknown_mac_size_stays_provisional_after_the_reader_closes() -> None:
+    # Closing the reader stops any read that would count the size; it counts nothing.
+    # (Was: final once the reader closed.)
     data = bytes(range(100))
     with _open(_mac_layout([("small.bin", _padded_mac_member(data))])) as reader:
         (listed,) = reader.members()
         assert listed.member_state_final is False
     assert listed.size is None
-    assert listed.member_state_final is True
+    assert listed.member_state_final is False
 
 
 def test_a_length_the_stored_size_rules_out_is_refused() -> None:
@@ -812,9 +814,10 @@ def test_a_pipe_keeps_the_size_it_counted() -> None:
 
 
 @pytest.mark.parametrize("forward_only", [True, False])
-def test_a_finished_pass_settles_a_size_it_left_unknown(forward_only: bool) -> None:
-    # The caller never read the member, and a streaming reader cannot read it again.
-    # From a pipe the pass decodes it anyway and keeps the size it counted.
+def test_a_finished_pass_settles_only_a_size_it_counted(forward_only: bool) -> None:
+    # The caller never read the member, and a streaming reader cannot read it again,
+    # which counts no size: from a file the member stays provisional. From a pipe the
+    # pass decodes it anyway and keeps the size it counted, which settles it.
     layout = _mac_layout([("p.bin", _padded_mac_member(bytes(100)))])
     source = (
         _ForwardOnly(layout.segments, layout.size)
@@ -826,18 +829,19 @@ def test_a_finished_pass_settles_a_size_it_left_unknown(forward_only: bool) -> N
     ) as reader:
         members = [member for member, _ in reader.stream_members()]
         assert [m.size for m in members] == [100 if forward_only else None]
-        assert members[0].member_state_final is True
+        assert members[0].member_state_final is forward_only
 
 
 def test_a_pass_counts_no_size_past_the_target_cap_it_left_unknown() -> None:
     # Data past the symlink target cap that nobody read is decoded only that far,
-    # so the pass counts no size, and the member lists with ``None`` as from a file.
+    # so the pass counts no size, and the member lists with ``None`` as from a file,
+    # and stays provisional: nothing established the size.
     layout = _mac_layout([("p.bin", _padded_mac_member(bytes(5000)))])
     source = _ForwardOnly(layout.segments, layout.size)
     with open_archive(source, format=ArchiveFormat.ZIP, pipe=True) as reader:
         members = [member for member, _ in reader.stream_members()]
         assert [m.size for m in members] == [None]
-        assert members[0].member_state_final is True
+        assert members[0].member_state_final is False
 
 
 def test_a_pipe_descriptor_may_hold_the_full_size_of_a_marked_entry() -> None:
@@ -879,9 +883,12 @@ def _name_at(read_at: ReadAt, offset: int) -> bytes | None:
 
 
 @pytest.mark.parametrize("forward_only", [True, False])
-def test_a_failed_pass_settles_a_size_it_left_unknown(forward_only: bool) -> None:
+def test_a_failed_pass_leaves_a_size_it_left_unknown_provisional(
+    forward_only: bool,
+) -> None:
     # A listing limit fails the pass after it yielded the member; the pass cannot be
-    # walked again, so nothing can fill the size.
+    # walked again, so nothing can fill the size, and the member stays provisional.
+    # (Was: final, since nothing could change it.)
     from archivey.config import ListingLimits
     from archivey.exceptions import ResourceLimitError
 
@@ -903,4 +910,4 @@ def test_a_failed_pass_settles_a_size_it_left_unknown(forward_only: bool) -> Non
             for member, _ in reader.stream_members():
                 held.append(member)
         assert [m.name for m in held] == ["p.bin"]
-        assert held[0].member_state_final is True
+        assert held[0].member_state_final is False

@@ -384,44 +384,67 @@ point-in-time snapshots.
 
 ### Requirement: ArchiveMember says whether its fields can still change
 
-`ArchiveMember.member_state_final` SHALL be `False` while the library can still update
-the member in place, and `True` from the point it cannot. It SHALL be `False`, in every
-format, in these cases:
+`ArchiveMember.member_state_final` SHALL be `True` once the library has completed every
+resolution of the member's metadata that was pending, and `False` until then. The rule
+under every case below: an event that only prevents further resolution (the reader
+closing, a pass left early or abandoned by an exception, a pass or read that fails, a
+limit that stops a listing) SHALL NOT make it `True`. Only a resolution that completes,
+by establishing a value or that there is none, MAY. A member MAY therefore read `False`
+permanently, after its reader has closed. Once `True`, it SHALL stay `True`, and the
+library SHALL NOT change a field it covers.
 
-- A member of a listing whose links have not been resolved yet, in either access mode.
-  The listing is complete, and its members settled, when a call that resolves links to
-  members returns (`members()`, `members_report()`, `get()`, the end of a
-  `stream_members()` pass or of iterating the reader). Before that a later member with
-  the same name can still make it `is_current=False` (except in a streaming pass over
-  a seekable ZIP, which reads the whole central directory first), and links get
-  `link_target_member`. A `streaming=True` pass yields every member before that point,
-  in every format. A `members_report_if_available()` peek resolves no links, so the
-  members it returns read `False` until a later call or pass does. Whether a
-  random-access pass yields before that point depends on whether the backend has
-  resolved the listing before the pass starts; the flag reports which. A ZIP read
-  from a non-seekable source is one such pass with more to change: its central
-  directory follows the last member, so until the pass has read it any field the
-  directory gives can still change (type, the name where a DOS host makes `\` a
-  separator, `mode`, `create_system`, `comment`, `uid` and `gid`, times from the
-  directory's extra fields, and `is_current`; `format-zip`).
-- A symlink whose target is stored as member data (ZIP, 7z, a RAR 4 symlink) until the
-  library has read that data, whatever the read found. Reading it sets `link_target`,
-  and a reparse point whose data is not a link buffer becomes a `FILE`. `open()` and
-  `extract_all()` read it on the member object they are given, a copy included.
+It SHALL be `False`, in every format, in these cases:
+
+- A member of a listing that has not completed, in either access mode. The listing
+  completes, and its members settle, when a call that resolves links to members
+  returns after a walk that reached the archive's end (`members()`,
+  `members_report()`, `get()`, the end of a `stream_members()` pass or of iterating
+  the reader). Before that a later member with the same name can still make it
+  `is_current=False` (except in a streaming pass over a seekable ZIP, which reads the
+  whole central directory first), and links get `link_target_member`. A
+  `streaming=True` pass yields every member before that point, in every format. A
+  `members_report_if_available()` peek resolves no links, so the members it returns
+  read `False` until a later call or pass does. Whether a random-access pass yields
+  before that point depends on whether the backend has resolved the listing before
+  the pass starts; the flag reports which. A ZIP read from a non-seekable source is
+  one such pass with more to change: its central directory follows the last member,
+  so until the pass has read it any field the directory gives can still change (type,
+  the name where a DOS host makes `\` a separator, `mode`, `create_system`, `comment`,
+  `uid` and `gid`, times from the directory's extra fields, and `is_current`;
+  `format-zip`). A listing that ends on damage, whose report carries an `error`
+  (salvage mode included), SHALL NOT complete: the part it lost could hold a later
+  member of the same name, or a pipe ZIP's directory. A member the archive's index
+  shows is not listed (a pipe ZIP's local header the directory leaves out) settles
+  when the index is read.
+- A symlink whose target is stored as member data (ZIP, 7z, a RAR 4 symlink) until a
+  read of that data has established the target or that the archive records none.
+  Reading it sets `link_target`, and a reparse point whose data is not a link buffer
+  becomes a `FILE`. `open()` and `extract_all()` read it on the member object they are
+  given, a copy included. A read that fails (damaged data, a method or codec this
+  install cannot decode) SHALL leave it `False`.
 - A single-file member whose `size` is `None` after listing, until a read from the
   start to the end that skips no byte fills it in (`format-single-file-compressors`).
   Likewise a ZIP member whose size is unknown because a macOS writer stored it modulo
   2³², until a full read whose length and CRC-32 check out fills it in (`format-zip`).
-  A `streaming=True` pass settles both when it ends: no read can reach them again.
+  The end of a `streaming=True` pass that did not fill the size SHALL leave it `False`:
+  the pass can no longer read the member, but it established no size. (A ZIP pass from
+  a pipe decodes an unread member to its end and keeps the size it counted, which
+  settles it.)
 
-It SHALL be `True` everywhere else. A walk that fails and cannot be resumed settles the
-members it handed out, and closing the reader settles every member it listed. A copy
-made with `replace()` belongs to no listing: it is never stamped, so it reads `False`
-only while it is a symlink whose data-stored target is unread, and no settle reaches
-it, so a copy whose target is never read reads `False` after the reader closes too.
-Attached `diagnostics` are not covered and MAY still grow. The documented meaning is
-"no field of this member will change"; each format's user documentation names the
-fields that change in practice.
+It SHALL be `True` everywhere else. A property the format does not record, or one that
+does not apply to the member, is a known absence and does not hold it back.
+
+A copy made with `replace()` belongs to no listing and is a snapshot: its
+`member_state_final` SHALL be the original's at the time of the copy, whatever fields
+the copy replaces, and nothing SHALL settle it afterwards, except that a read of an
+unread link target through the copy fills the copy in place. A read SHALL fill a late
+`size` into the reader's own member, never into a copy. The copy `extract_all()` hands
+a `filter` is such a copy.
+
+`member_state_final` covers metadata only. It SHALL NOT wait for `verified`, for the
+member's data to be read, or for the archive to be free of damage elsewhere, and
+attached `diagnostics` are not covered and MAY still grow. Each format's user
+documentation names the fields that change in practice.
 
 #### Scenario: member_state_final matrix
 
@@ -431,16 +454,23 @@ fields that change in practice.
 | `members()`, `members_report()`, or `stream_members()` after either | Every member reads `True`, except an unread symlink or a member whose `size` a read has not filled in yet (rows below) |
 | Random-access `stream_members()` with no listing call first | 7z (walks as it goes): `False` when yielded, `True` after the pass. ZIP (listing resolved first): `True` when yielded, except a macOS member whose `size` is unknown (row below) |
 | Peek (`members_report_if_available()`), either access mode | `False` until a later call or pass resolves links to members, then `True` |
-| Pass left early, then the reader closed | `True`: a closed reader updates nothing |
-| Copy made with `replace()` | `True`, unless it is a symlink whose data-stored target is unread: `False` until `open()` reads the target into the copy; one never read stays `False`, after the reader closes too |
+| Streaming pass left early (pass closed, or the loop body raised), then the reader closed | `False`, before and after the close, with or without a later member of the same name |
+| Reader closed while a pass is suspended | `False` for every member the pass yielded |
+| Random-access TAR pass left early, then `members_report()` | The member objects the pass yielded turn `True`, with the `is_current` the full listing decides |
+| Streaming pass that fails, or hits a listing limit, after yielding members | `False` for those members, after the reader closes too |
+| Listing that ends on damage (`report.error` set: a truncated TAR, a salvage listing) | `False` for every member it listed |
+| Fully materialized random-access listing with nothing pending | `True`, and still `True` after the reader closes |
+| Copy made with `replace()` | The original's value at the time of the copy, whatever field it replaces; a symlink copy whose data-stored target is unread reads `False` until `open()` reads the target into the copy; nothing else changes it |
 | TAR symlink, either `read_link_targets` | `True`: the header carries the target |
-| ZIP symlink under `read_link_targets=False` | `False` until `open()` or `extract_all()` reads its target, then `True` |
+| ZIP symlink under `read_link_targets=False` | `False` until `open()` or `extract_all()` reads its target, then `True`; `False` after the reader closes if nothing read it |
 | ZIP symlink under the default | `True` once listed |
-| `.gz` / `.bz2` after `members()` | `False` until a read from the start to EOF that skips no byte sets `size`, then `True`; `True` after the reader closes |
+| A data-stored link target whose read fails (damaged data) | `False` |
+| `.gz` / `.bz2` after `members()` | `False` until a read from the start to EOF that skips no byte sets `size`, then `True`; `False` after the reader closes if no such read ran |
 | `.xz` with a readable index, after `members()` | `True`: the index records the size |
-| macOS ZIP member whose size is unknown (stored modulo 2³²), after `members()` | `False` until a read whose length and CRC-32 check out sets `size`, then `True`; `True` after the reader closes |
-| A `.gz` member, or that ZIP member, `streaming=True`, after the pass | `True`, whether or not a read filled the size |
-| ZIP from a non-seekable source, `pipe=True`, `stream_members()` | Each member reads `False` when yielded, with `mode`, `create_system`, `comment`, `uid` and `gid` `None`; after the pass every member reads `True`, with the directory's fields |
+| macOS ZIP member whose size is unknown (stored modulo 2³²), after `members()` | `False` until a read whose length and CRC-32 check out sets `size`, then `True`; `False` after the reader closes if no such read ran |
+| A `.gz` member, or that ZIP member from a file, `streaming=True`, after the pass | `True` if the pass read it to the end and filled `size`; `False` otherwise |
+| That ZIP member from a pipe, after a pass that did not read it | `True` with the size the pass counted when it decoded the member to its end; `False` when it stopped short (a target cap) |
+| ZIP from a non-seekable source, `pipe=True`, `stream_members()` | Each member reads `False` when yielded, also after its data is read to the end, with `mode`, `create_system`, `comment`, `uid` and `gid` `None`; after the pass every member reads `True`, with the directory's fields; a pass left before the directory, or a reader closed before it, leaves them `False` |
 
 ### Requirement: Member diagnostics attach under the shared budget
 

@@ -13,6 +13,13 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `ArchiveMember.member_state_final` turns `True` only once archivey has
+  finished resolving the member's metadata. Closing the reader, leaving a pass early, a
+  pass or read that fails, and a listing that ends on damage no longer make it `True`,
+  so such a member stays `False` for good. A `replace()` copy keeps its member's value.
+
 ### Performance
 
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one

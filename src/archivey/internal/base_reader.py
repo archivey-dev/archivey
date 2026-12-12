@@ -403,21 +403,17 @@ def _apply_last_entry_wins_is_current(members: list[ArchiveMember]) -> None:
             seen.add(member.name)
 
 
-def _settle_listing(
-    members: list[ArchiveMember], *, links_too: bool = False, sizes_too: bool = False
-) -> None:
-    """The walk will not update ``members`` again (``member_state_final``).
+def _settle_listing(members: list[ArchiveMember]) -> None:
+    """The listing that holds ``members`` is complete: the walk will not update them
+    again (``member_state_final``).
 
-    ``links_too``: nor will anything read their unread link targets or fill their
-    unread size (the reader closed). ``sizes_too``: nor will a read fill their unread
-    size (a ``streaming=True`` pass ended or failed: its members cannot be read again).
+    Only for a listing that completed. A walk that stopped (a pass left early, a
+    failure, the reader closing) leaves the flag set: what it would have learned is
+    still unknown. The member's other reasons to wait (an unread link target, an
+    unread size) are cleared only by the read that resolves them.
     """
     for member in members:
         member._listing_pending = False
-        if links_too:
-            member._link_target_unread = False
-        if links_too or sizes_too:
-            member._size_unread = False
 
 
 def _problem_handling(
@@ -1656,19 +1652,12 @@ class BaseArchiveReader(ArchiveReader):
         try:
             try:
                 try:
-                    try:
-                        # No call is running now, so nothing writes the listing any
-                        # more: a pass left early or a link never read is as final as
-                        # it will get. Inside the guarded steps: teardown is claimed
-                        # and never retried, so an interrupt here must still reach the
-                        # releases below.
-                        _settle_listing(self._listed, links_too=True)
-                    finally:
-                        # A walk stopped part-way: close it before the backend, so its
-                        # ``finally`` blocks run now, on an open archive, and not when
-                        # a collector gets to the generator (on PyPy, not on one
-                        # collect).
-                        self._close_walk()
+                    # A walk stopped part-way: close it before the backend, so its
+                    # ``finally`` blocks run now, on an open archive, and not when a
+                    # collector gets to the generator (on PyPy, not on one collect).
+                    # Its members keep ``member_state_final`` false: closing stops the
+                    # listing, it does not complete it.
+                    self._close_walk()
                 finally:
                     self._close_archive()
             finally:
@@ -2658,9 +2647,13 @@ class BaseArchiveReader(ArchiveReader):
         members = self._listed
         # Links are resolved to members now, and is_current was stamped when the walk
         # ended, so nothing changes these members from here. Not when the walk ends: a
-        # peek can end it long before a pass resolves its links. A streaming pass
-        # ends here too, so no later read can fill a size it left unknown.
-        _settle_listing(members, sizes_too=self._streaming)
+        # peek can end it long before a pass resolves its links. A walk that ended on
+        # damage did not reach the archive's end: what it lost (a later member of the
+        # same name, a pipe ZIP's directory) could have changed them, so they stay
+        # provisional. A size a streaming pass left unread stays unknown, and so does
+        # its member: the end of the pass stops the read, it does not count the bytes.
+        if error is None:
+            _settle_listing(members)
         if error is not None:
             self._stamp_error_context(error)
         elif not members:
@@ -3057,7 +3050,8 @@ class BaseArchiveReader(ArchiveReader):
         # name's entry once per member.
         for name in {member.name for member in dropped}:
             self._unindex_members(name, gone)
-        _settle_listing(dropped, links_too=True)
+        # The index has spoken for them: they are not in it.
+        _settle_listing(dropped)
 
     def _close_walk(self) -> None:
         """Close a walk that has not ended: at reader teardown, or when a pull failed."""
@@ -3078,9 +3072,8 @@ class BaseArchiveReader(ArchiveReader):
             # The pass has already yielded the prefix, so it cannot be walked again
             # without handing the caller a second object for the same member.
             self._walk_failure = exc
-            # Nothing stamps the prefix now, and nothing can read it again, so it will
-            # not change.
-            _settle_listing(self._listed, sizes_too=True)
+            # The prefix keeps ``member_state_final`` false: the walk that would have
+            # completed its listing failed, which settles nothing.
             return
         # A later call starts over, and ``_iter_members`` yields the same order;
         # ``_pull_member`` replays the positions the failed walk reached onto the same
@@ -3872,14 +3865,10 @@ class BaseArchiveReader(ArchiveReader):
         found, and memo that the member is done."""
         if member.link_target is not None or member._link_target_resolved:
             return
-        try:
-            self._ensure_link_target(member)
-        except UNREADABLE_LINK_TARGET_ERRORS:
-            # Damaged target data stays damaged, and a method or codec this install
-            # cannot decode stays undecodable: a later read raises the same error and
-            # sets nothing, so the member will not change.
-            member._link_target_unread = False
-            raise
+        # A read that raises (damaged data, a method this install cannot decode)
+        # established neither a target nor that there is none, so
+        # ``_link_target_unread`` stays set and the member provisional.
+        self._ensure_link_target(member)
         if member.type is MemberType.SYMLINK and member.link_target == "":
             # A target stored as member data (ZIP, 7z) of zero bytes. Cleared
             # before the emit, the reverse of `_register_member`: if a strict policy

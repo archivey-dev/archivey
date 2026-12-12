@@ -182,7 +182,8 @@ name, so `stream_members(members=["a.txt"])` gives you each version. To pick one
 A `stream_members` loop can give you a member before archivey has seen the rest of the archive, so
 it can't yet tell whether a later copy replaces it. Each member then has `is_current` set to `True`
 until the loop ends, and the members you kept are updated then. `member.member_state_final` tells
-you which case you have: it's `False` while a member's fields can still change.
+you which case you have: it's `False` until archivey has finished working out a member's fields,
+and stays `False` if the loop stops before the end.
 
 ## Times
 

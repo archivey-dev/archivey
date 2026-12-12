@@ -353,6 +353,7 @@ re-type it. The archive comment SHALL be weighed against
 | Non-seekable ZIP with `pipe=True` | Opens; `stream_members()` and `extract_all()` read every member in one pass; after the pass the members equal the file read's |
 | Implementation lacks seekable source | No implicit seekable-copy, temp-file, or spool fallback of the source; the member data `extract_all` stages is not one |
 | `stream_members()` from a pipe, a Unix symlink member | Yielded as `FILE`, `member_state_final` false; after the pass `SYMLINK` with its target |
+| Same, pass left (or reader closed) before the central directory | Stays `FILE` with `member_state_final` false, also after its data was read to the end |
 | A pipe, many small files whose data passes `max_metadata_bytes`, a symlink after them | Lists every member and the link's target, as a file read does |
 | `extract_all()` from a pipe, a Unix symlink member | The link is made when the member is placed, after the directory is read; the filter sees it once, as a symlink |
 | `extract_all()` from a pipe that stops before the end of the pass (`abort_on`, `on_error="stop"`, a limit, a `STRICT` refusal at the directory, or any other reason) | No member is placed; the destination holds nothing the run wrote |
@@ -957,8 +958,8 @@ end record nothing is corrected.
   whose codec ended within the symlink target cap, and one whose data runs past the
   cap keeps `size` `None`, as from a file. Until its size is filled in, such a member's
   `member_state_final` SHALL be `False`; it SHALL be `True` once the size is filled
-  in, once a `streaming=True` pass ends (no read can reach the member again), and
-  once the reader closes (`archive-data-model`).
+  in, and stay `False` when a `streaming=True` pass ends or the reader closes without
+  filling it: they stop the read without establishing the size (`archive-data-model`).
 
 #### Scenario: members past 4 GiB with Archive Utility's marks
 
@@ -967,9 +968,9 @@ end record nothing is corrected.
 | A short member, a stored member of 2³² + 2²⁹ zero bytes, a short member | From a file and a pipe: the large member's size and compressed size are 2³² + 2²⁹, the members after it read, one `MEMBER_SIZE_WRAPPED` and the offset corrections |
 | The same without the `UX` fields | The stored sizes stay and the last member's read fails, as in the previous requirement |
 | A deflated member of 2³² + 100 zero bytes, about 4 MiB compressed | `size` is `None` and `extra["size_mod_2_32"]` 100 at listing; `DiagnosticPolicy.STRICT` lists it; a read to the end yields 2³² + 100 bytes and fills in `size`, and the key stays |
-| A deflated member of 100 bytes padded with empty stored blocks to about 10 MB, stored size 100 | `size` is `None`, not 2³² + 100, and `member_state_final` `False`; a read yields 100 bytes and fills in `size`, and the flag reads `True`; with no read, it reads `True` once the reader closes |
-| The same, one pass | After the pass the member reads `True`: from a pipe (`pipe=True`) with the size the pass counted, from a seekable source under `streaming=True` the caller did not read with `size` `None` |
-| The same with 5000 bytes, past the symlink target cap, `pipe=True` from a pipe, not read | After the pass the member reads `True` with `size` `None`, as from a file: the pass decoded it only to the byte past the cap |
+| A deflated member of 100 bytes padded with empty stored blocks to about 10 MB, stored size 100 | `size` is `None`, not 2³² + 100, and `member_state_final` `False`; a read yields 100 bytes and fills in `size`, and the flag reads `True`; with no read, it still reads `False` after the reader closes |
+| The same, one pass | After the pass, from a pipe (`pipe=True`), the member reads `True` with the size the pass counted; from a seekable source under `streaming=True` the caller did not read, `False` with `size` `None` |
+| The same with 5000 bytes, past the symlink target cap, `pipe=True` from a pipe, not read | After the pass the member reads `False` with `size` `None`, as from a file: the pass decoded it only to the byte past the cap |
 | A deflated member whose stored size is over 1032 times its compressed size | The stored size stays; the read raises `TruncatedError` |
 | A stream decoding to 101 bytes against a stored 100 | `size` is `None`; the read raises `CorruptionError` and `size` stays `None` |
 | A stream of unknown size with a wrong CRC-32 | The read raises `CorruptionError` and `size` stays `None` |

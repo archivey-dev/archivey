@@ -1608,7 +1608,9 @@ SHALL be asked about again at the end; taken then, it is placed when it needs no
 the stream has passed (a link, a folder, an empty file) and otherwise fails with
 `ExtractionError`. A predicate is therefore called twice for every member, and reads
 `member_state_final` as `False` on the first call. The `filter` SHALL NOT run during
-the pass: it is called once per member, at placement, on the final member.
+the pass: it is called once per member, at placement, on the member as the pass left
+it, whose `member_state_final` is `True` unless the pass ended on damage or something
+else the member waits on (an unread size) is still pending (`archive-data-model`).
 
 #### Scenario: selector matrix
 
