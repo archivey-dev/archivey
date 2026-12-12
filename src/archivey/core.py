@@ -524,6 +524,14 @@ def open_archive(
     and reads fewer formats (user docs, "Reading from a pipe"). Without ``pipe=True``,
     a source that cannot seek raises ``StreamNotSeekableError``.
 
+    **Under ``pipe=True``, a ZIP member's type can change after it is yielded.** A
+    ZIP keeps each member's type, permissions and link target in its index at the end
+    of the archive. Until a pass reaches that index, a symlink, a special entry or a
+    directory whose name has no trailing ``/`` has ``is_file`` ``True`` and
+    ``member_state_final`` ``False``; such a directory's ``name`` gains its ``/`` at
+    the index. Check ``member_state_final`` before you act on ``name``, ``is_file``,
+    ``is_dir``, ``is_link`` or ``type``.
+
     **Opt-ins.** By default a member stream is forward-only, one may be open at a time,
     and reader calls do not overlap.
 
@@ -577,7 +585,10 @@ def open_archive(
     ``DecoderLimits.max_nest_decoded_bytes``. A child's config can tighten those totals,
     never loosen them; with no ``config`` the child uses its parent's. A chain holds at
     most nine archives; opening a tenth raises
-    :exc:`~archivey.exceptions.UnsupportedFeatureError`.
+    :exc:`~archivey.exceptions.UnsupportedFeatureError`. The child does not take
+    ``seekable_members`` from its parent: to open a member of the child as an archive
+    too, pass ``seekable_members=True`` at that level again. Keep each member stream
+    open while the reader opened from it is in use.
 
     ``ArchiveyConfig(salvage=SalvageLimits())`` reads past damage that ends the
     default listing (salvage mode, see ``ArchiveyConfig.salvage``). It needs a
