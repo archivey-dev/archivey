@@ -638,8 +638,10 @@ existing scenario's table, under "Where does a new doc go?", is still allowed wh
 maintainer says so). If the case shows that a guarantee is missing, settle the decision
 first (see below) before you write it as a requirement.
 
-**Show the basis for a guarantee.** When a PR, spec or handbook page states that
-archivey promises a behaviour, cite where the promise comes from:
+**Show the basis for a guarantee.** When a PR or spec states that archivey promises a
+behaviour, cite where the promise comes from. A handbook Guarantees row carries the
+reason instead, and the PR that adds it carries the citation
+([`dev-docs/formats/README.md`](dev-docs/formats/README.md)):
 
 - a **decision**: point to the maintainer ruling, earlier PR or design note that made
   it. Record a ruling as AGENTS.md §"Recording a ruling" says: who decided, when, where
@@ -648,6 +650,8 @@ archivey promises a behaviour, cite where the promise comes from:
   guarantee, or its own OpenSpec change, is not a basis for it until the maintainer
   accepts it ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
 - a **consequence**: name the requirement or design rule (DR-n) that implies it;
+- a **public commitment**: a promise the user docs (`docs/`) already make. A property of
+  the format alone shows what is possible or valid, not what archivey promises;
 - an **observation**: behaviour seen only in code or tests is not yet a decision. Say
   "observed" and do not turn it into a requirement by repeating it.
 

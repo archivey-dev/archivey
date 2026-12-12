@@ -28,26 +28,29 @@ exposed, and the members of a thin archive are not followed to the files it name
 
 ## Guarantees
 
-What callers may rely on, as the smallest statement of each rule. Each row names its
-basis. Promises made in the public docs (`docs/formats.md`, ar) bind too, and each has a
-row here; anything else on this page describes how the reader behaves today and may change.
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. §6 holds the longer reasoning where a row needs more than a sentence. Rows also
+promised in the public docs (`docs/formats.md`, ar) change only together with that page.
+Anything else on this page describes how the reader behaves today and may change.
 Behaviour every reader shares (the reader API, `format=` spellings, detection, limits,
 extraction rules) is not repeated here. The tests in the files §8 runs explore each row's
 cases.
 
-| Guarantee | Basis |
+| Guarantee | Why |
 | --- | --- |
-| Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Migration decision (§6); §1 makes it possible |
-| Every listed member is a `FILE`; `format_version` is `None` | Public docs (`docs/formats.md`, ar); §6 (a dialect is not a version) |
-| Symbol tables are skipped; `extra["ar.symbol_table"]` says one was seen and `extra["ar.dialect"]` is `"gnu"` or `"bsd"`. Both are final once a complete walk ends; before that they never claim evidence the walk has not reached | §6 (ruling on the extra keys); public docs (`docs/formats.md`, ar) |
-| An archive holding only `!<arch>\n` is valid and lists zero members, with diagnostics under the ordinary policy | Format definition; migration decision (§6) |
-| `ar.dialect` is absent while the walk has seen no dialect evidence (a name or a symbol table). Zero listed members does not mean no evidence: a symbol table alone sets it | Migration decision (§6) |
-| The reported cost follows the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID`. A future wrapper with independent access may report otherwise | Shared cost model; migration decision (§6) |
-| A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | §6 (structural cap), DR-9 |
-| The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members | §4, DR-9; the charge's lifetime is `ReaderContext.charge_metadata`'s |
-| Padding a writer counts in a member's declared size (macOS `\n` padding to 8 bytes) stays in the member's bytes. The one alignment byte after an odd-sized member, outside its size, is never part of it | §6; public docs (`docs/formats.md`, ar) |
-| A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | §6; public docs (`docs/formats.md`, ar); the `format-detection` spec's magic table |
-| In salvage mode, members after damage are listed with `MEMBER_FOUND_BY_SCAN`; a `/n` name whose table was lost keeps its raw name with `"name"` unchecked; a found `//` table names the members after it | Salvage-mode design decision 8 (§2.2) |
+| Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Callers can process an archive as it arrives, without keeping a seekable copy. The format allows it: there is no index and no trailer (§1) |
+| Every listed member is a `FILE` | ar stores only files: the format has no directory or link entry, and mode bits do not make one |
+| `format_version` is `None` | GNU and BSD are dialects, and neither is a version of the other; the dialect is in `extra["ar.dialect"]` (§6) |
+| Symbol tables are skipped, not listed; `extra["ar.symbol_table"]` says one was seen | A symbol table is the linker's index, not a file the caller put in. Callers that care (a build tool checking for `ranlib`) can still ask (§6) |
+| `extra["ar.dialect"]` is `"gnu"` or `"bsd"` when the walk has seen dialect evidence (a name or a symbol table), and absent when it has not. Zero listed members does not mean no evidence: a symbol table alone sets it | Callers must be able to tell GNU, BSD and unknown apart, so archivey never guesses a dialect |
+| Both keys are final once a complete walk ends. During a streaming walk they may still change, but they never claim a symbol table or dialect the walk has not reached | A value read mid-walk is never wrong, and the reader stays free to change when it records evidence (§2.2) |
+| An archive holding only `!<arch>\n` is valid and lists zero members, with diagnostics under the ordinary policy | ar has no minimum member count and no trailer, so an empty archive is what `ar rc` writes with no files |
+| The reported costs follow the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID` | Callers choose between a sequential pass and lookups by these values. A future wrapper with independent access may report a cheaper cost |
+| A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | A damaged length must not decide the size of a buffer (§6, DR-9) |
+| The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members | The table is caller-controlled text of any length; charging first keeps one oversized table from being read before the limit applies (§4, DR-9) |
+| Padding a writer counts in a member's declared size (macOS `\n` padding to 8 bytes) stays in the member's bytes. The one alignment byte after an odd-sized member, outside its size, is never part of it | Removing counted padding would need a guess about which trailing bytes belong to the file; other readers keep them too (§6) |
+| A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | The caller learns the file is ar and what is missing, rather than that it is not an archive. Following its members would read files the caller did not hand over (§6) |
+| In salvage mode, members after damage are listed with `MEMBER_FOUND_BY_SCAN`; a `/n` name whose table was lost keeps its raw name with `"name"` unchecked; a found `//` table names the members after it | Salvage recovers what the bytes still show and marks what it could not check (§2.2) |
 
 ## 1. Shape
 
@@ -164,23 +167,6 @@ memory a header can ask for:
 
 ## 6. Decisions
 
-- **Rulings made while retiring the ar spec** (maintainer, 2026-12-12, project thread,
-  when the spec's rows were checked for a basis). The criterion: keep a row when a
-  reasonable caller could build on it and changing it should need a conscious
-  compatibility decision.
-  - Forward-only reading of both dialects is a product commitment, not just something
-    the format allows. It promises the capability, not one pass per operation.
-  - Cost values are kept because callers choose between a sequential pass and lookups
-    by them. The promise is that they follow the access model; `SOLID` is today's
-    answer for the compression streams archivey reads, not a rule for every wrapper.
-  - A magic-only archive is valid input; refusing it would be a regression.
-  - archivey does not invent a dialect: with no evidence, `ar.dialect` is absent, so a
-    caller can tell GNU, BSD and unknown apart.
-  - The two extra keys are promised final only once a complete walk ends. During a
-    streaming walk they may still change, but they never claim a symbol table or a
-    dialect the walk has not reached. When each value turns up mid-walk (§2.2) is
-    current behaviour, checked by a test, not a promise. Chosen on a decision card
-    over keeping the mid-walk wording as a guarantee or dropping the row.
 - **Built in, not a separate package.** The maintainer's call (2026-10-28): with
   explicit `register_format()` and no entry-point autoload, a package needs an install
   and a registration call, which breaks one library for every format. The reader still
@@ -192,7 +178,9 @@ memory a header can ask for:
 - **Symbol tables are skipped, not listed.** They are the linker's index, rewritten by
   `ranlib`, and every other reader (GNU ar `t`, bsdtar, llvm-ar) hides them.
 - **macOS padding stays part of the member.** It is counted in the size, and llvm-ar and
-  bsdtar extract it; trimming would need a guess about which trailing `\n` are padding.
+  bsdtar extract it; trimming would need a guess about which trailing `\n` are padding,
+  and a wrong guess removes real file contents. Reconsider if a reliable way to tell
+  padding from contents appears.
 - **Thin archives are refused, not followed.** Following a member to a path outside the
   archive would turn a read of one file into reads of others.
 - **A 64 KiB cap on a BSD name, as a module constant.** Structural, not policy: no file
