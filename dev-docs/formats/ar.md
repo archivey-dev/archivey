@@ -23,8 +23,8 @@ format added from outside uses, and is registered as a built-in the way ISO is.
 | Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
 
 Not here, though a reader might look for it: `ArchiveInfo.format_version` is always
-`None` (the dialect is in `extra["ar.dialect"]`, [Guarantees](#guarantees)), the symbol table's contents are not
-exposed, and the members of a thin archive are not followed to the files it names.
+`None` (the dialect is in `extra["ar.dialect"]`, [Guarantees](#guarantees)), the
+symbol table's contents are not exposed, and the members of a thin archive are not followed to the files it names.
 
 ## Guarantees
 
