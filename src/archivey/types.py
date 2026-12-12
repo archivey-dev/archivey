@@ -1699,8 +1699,7 @@ class ArchiveMember:
     before any link is resolved; not when a walk is left early, fails, or the reader
     closes, which stop the listing without completing it. A :meth:`replace` copy keeps
     it. Read it through the public :attr:`~archivey.ArchiveMember.member_state_final`.
-    Not part of the public
-    contract."""
+    Not part of the public contract."""
     _link_target_unread: bool = field(default=False, repr=False, compare=False)
     """Set while this symlink's target is stored as member data nobody has read yet.
 
