@@ -2014,10 +2014,16 @@ be a tuple of `(member, error)` pairs, one for each member whose read raised an
 `ArchiveyError`; an empty tuple SHALL mean no member failed. Its `structure_error`
 SHALL be the damage that stopped the walk through the archive (the same error as
 `members_report().error`), or `None`. Its `diagnostics` SHALL be the diagnostics the
-listing emitted (`open_archive` included), whether the listing ran before the call or
-during it, and the ones the call emitted on its own thread, each counted once. So the
-same archive gives the same `diagnostics` whatever ran before the call. Its `ok` SHALL
-be `True` exactly when `failures` is empty and `structure_error` is `None`; diagnostics
+listing emitted, whether the listing ran before the call or during it on the call's
+thread, and the ones the call emitted on its own thread, each counted once. The
+listing's include what the format's reader emitted while `open_archive` built and
+checked it; detection's findings and the notices about unused arguments stay on
+`reader.diagnostics` only, as does listing work another thread runs while the call is in
+progress. So the same archive gives the same listing diagnostics whatever ran before the
+call. A member read before the call is not part of the listing: the call skips a member
+an earlier read already verified, so what that read emitted (a `.gz` file's trailing
+data) is in the report only when the call reads the member again. Its `ok` SHALL be
+`True` exactly when `failures` is empty and `structure_error` is `None`; diagnostics
 SHALL NOT affect `ok`. Its `raise_for_failure()` SHALL raise `structure_error` when set,
 else the first failure's error, and do nothing when `ok`. The report SHALL NOT be a
 sequence, so a truth test of it cannot stand in for `ok`. A member whose password the
@@ -2065,6 +2071,7 @@ verification level.
 | TAR with no end-of-archive blocks | `ok` is `True`; `reader.diagnostics` holds `ARCHIVE_EOF_MARKER_MISSING` (raises only when the policy escalates it) |
 | Same, with `members()`, `members_report()` or `verify_all()` called first | the report's `diagnostics` hold `ARCHIVE_EOF_MARKER_MISSING` once, as when nothing ran first |
 | ZIP with bytes after its end of central directory, listed at open | the report's `diagnostics` hold `ARCHIVE_TRAILING_DATA` |
+| `.gz` with bytes after its gzip member, the member read to its end before the call | the report's `diagnostics` do not hold `ARCHIVE_TRAILING_DATA`; `reader.diagnostics` does |
 | 7z AES folder with no CRC, truncated | returns the member with `TruncatedError`, on a first and a second call |
 | Streaming-only reader, second call | raises `ArchiveyUsageError` |
 | Streaming-only reader, call after `stream_members()` has started | raises `ArchiveyUsageError` |

@@ -580,3 +580,28 @@ def test_findings_at_open_are_in_the_report(tmp_path: Path, list_first: bool) ->
         report = reader.verify_all()
     assert report.ok
     assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}
+
+
+def test_link_targets_read_after_the_walk_are_in_the_report(tmp_path: Path) -> None:
+    # The listing reads link targets after the walk's last step. A damaged one is the
+    # listing's finding too, so the report holds it with members() called first. Red
+    # if the listing work outside a walk step does not count in the listing's scope.
+    target = b"a.txt" * 40
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.txt", _DATA)
+        link = zipfile.ZipInfo("lnk")
+        link.create_system = 3
+        link.external_attr = (0o120777 << 16) | 0x20
+        link.compress_type = zipfile.ZIP_DEFLATED
+        zf.writestr(link, target)
+    raw = bytearray(buf.getvalue())
+    at = raw.index(b"lnk") + 3  # just past the name in the local header
+    raw[at : at + 4] = b"\xff\xff\xff\xff"
+    path = tmp_path / "badlink.zip"
+    path.write_bytes(bytes(raw))
+    with open_archive(path) as reader:
+        reader.members()
+        report = reader.verify_all()
+        assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in reader.diagnostics.counts
+    assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in report.diagnostics.counts

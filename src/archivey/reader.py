@@ -814,7 +814,9 @@ class ForwardArchiveReader(ABC):
         damage does not lower ``verifiable``.
 
         ``report.diagnostics`` holds the diagnostics the listing emitted, whether it
-        ran before this call or during it, and the ones this call emitted. They do not
+        ran before this call or during it, and the ones this call emitted. A member
+        an earlier read already verified is not read again, so what that read emitted
+        stays on ``reader.diagnostics`` only. They do not
         count toward ``ok``: the :class:`~archivey.DiagnosticPolicy` decides which
         codes are errors, and a code it raises on stops the call with
         :class:`~archivey.exceptions.DiagnosticRaisedError`.
