@@ -1327,7 +1327,7 @@ class ReaderContext:
 
         if not isinstance(name, str):
             raise ArchiveyUsageError(
-                "require_library() takes a module's import name, not a "
+                "require_library() takes a module's import name as a str, not "
                 + type(name).__name__
             )
         if not _IMPORT_NAME.fullmatch(name):
