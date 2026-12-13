@@ -44,14 +44,16 @@ class Claim:
     that file. ``key`` is the collision key it was claimed under. ``tenants`` are the
     results of earlier members whose file this one replaced under another key (a
     case variant under TRUSTED): they keep their EXTRACTED result while the entry
-    holds this file, and lose it with the entry.
+    holds this file. When the claim dies they become orphans
+    (``Placements.orphans``), for the caller to settle against what is on disk. A
+    later landing takes the list over rather than copying it.
     """
 
     path: Path
     result_index: int
     physical: Path
     key: str
-    tenants: tuple[int, ...] = ()
+    tenants: list[int] = field(default_factory=list, compare=False)
 
 
 def _same_spelling(a: Path, b: Path) -> bool:
@@ -88,6 +90,11 @@ class Placements:
     # Where each indexed claim sits in ``_by_id``, by ``id``, so retiring it is cheap.
     _slot: dict[int, tuple[_FileId, _FoldedEntryKey, str]] = field(default_factory=dict)
     _unindexed: list[Claim] = field(default_factory=list)
+    # Results of claims that died without a new claim taking them over: the claim's
+    # own and its tenants'. Results that may still report EXTRACTED for an entry that
+    # nothing records any more; the caller takes them (``take_orphans``) and settles
+    # each against what is on disk.
+    orphans: list[int] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.by_key)
@@ -117,29 +124,26 @@ class Placements:
         key: str,
         physical: Path,
         index: int,
-        tenants: tuple[int, ...] = (),
+        tenants: list[int] | None = None,
+        *,
+        carried: Claim | None = None,
     ) -> Claim:
         """Claim ``path`` under ``key`` for result ``index``. Claiming a key someone
-        else holds transfers it: a third member colliding revises the second."""
-        claim = Claim(path, index, physical, key, tenants)
+        else holds transfers it: a third member colliding revises the second. The
+        superseded claim's tenants become orphans unless it is ``carried``, whose
+        tenants the caller passed on in ``tenants``."""
+        claim = Claim(
+            path, index, physical, key, tenants if tenants is not None else []
+        )
         superseded = self.by_key.get(key)
         if superseded is not None:
             self._unindex(superseded)
+            if superseded is not carried:
+                self.orphans.extend(superseded.tenants)
         self.by_key[key] = claim
         self._key_of[os.fspath(path)] = key
         self._unindexed.append(claim)
         return claim
-
-    def add_tenants(self, claim: Claim, tenants: tuple[int, ...]) -> Claim:
-        """``claim`` again, with ``tenants`` added to its own: results that share
-        its file's entry and lose it with that entry."""
-        return self.claim(
-            claim.path,
-            claim.key,
-            claim.physical,
-            claim.result_index,
-            claim.tenants + tenants,
-        )
 
     def land(
         self,
@@ -158,17 +162,36 @@ class Placements:
         answer for the new file; its result, which stays EXTRACTED, joins the new
         claim's ``tenants``. A replaced claim under ``key`` itself is superseded by
         the new claim, which keeps its tenants."""
-        tenants: tuple[int, ...] = ()
-        if replaced is not None:
-            tenants = replaced.tenants
-            if replaced.key != key:
-                self.retire(replaced)
-                tenants += (replaced.result_index,)
-        return self.claim(path, key, physical, index, tenants)
+        if replaced is None or not self.is_live(replaced):
+            # A dead claim's results were made orphans when it died.
+            return self.claim(path, key, physical, index)
+        tenants = replaced.tenants
+        if replaced.key != key:
+            self._drop(replaced)
+            tenants.append(replaced.result_index)
+        return self.claim(path, key, physical, index, tenants, carried=replaced)
+
+    def add_tenant(self, claim: Claim, index: int) -> None:
+        """Add result ``index`` to live ``claim``'s tenants: it shares the claim's
+        file's entry."""
+        claim.tenants.append(index)
+
+    def take_orphans(self) -> list[int]:
+        """The orphans (``orphans``) gathered so far, which are cleared."""
+        orphans, self.orphans = self.orphans, []
+        return orphans
 
     def retire(self, claim: Claim) -> bool:
         """Drop ``claim`` once its file is gone (replaced, or removed by a write that
-        then failed), under whatever key it was made. Whether it was live."""
+        then failed), under whatever key it was made. Whether it was live. Its result
+        and its tenants become orphans (``orphans``)."""
+        if not self._drop(claim):
+            return False
+        self.orphans.append(claim.result_index)
+        self.orphans.extend(claim.tenants)
+        return True
+
+    def _drop(self, claim: Claim) -> bool:
         if not self.is_live(claim):
             return False
         del self.by_key[claim.key]

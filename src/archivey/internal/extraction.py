@@ -1083,9 +1083,6 @@ class _MemberState:
     # HARDLINK landing that finds its name taken since derives the next one from it,
     # so the numbering goes on from ``name (1)`` rather than ``name (1) (1)``.
     rename_base: Path | None = None
-    # The tenants (``Claim.tenants``) of the copies taken back for this member:
-    # settled once the member is handled (``_settle_tenants``).
-    tenants: list[int] = field(default_factory=list)
 
 
 def hardlink_chain_end(
@@ -1462,6 +1459,7 @@ class ExtractionCoordinator:
                 self._remove_staging()
             # Links first: remaking one changes its directory, whose times come next.
             self._settle_link_kinds()
+            self._settle_orphans()
             # The directories the run did write end with their stored metadata, as
             # the ones of a completed run do.
             self._apply_directory_metadata()
@@ -1594,8 +1592,6 @@ class ExtractionCoordinator:
             self._close(stream)
             if current.parked:
                 self._drop_parked_copies(original.name, recorded_index)
-            if current.tenants:
-                self._settle_tenants()
 
         with self._handling(
             original, kind=original.type.value, record=record, cleanup=cleanup
@@ -2261,9 +2257,6 @@ class ExtractionCoordinator:
             # Where the copy was written: ``path`` no longer leads there once a later
             # member replaced a caller's symlink on its way.
             physical = claim.physical if claim is not None else path
-            if claim is not None and claim.result_index == index:
-                # They shared this copy's entry: settled once the member is handled.
-                self._current.tenants.extend(claim.tenants)
             self._release_claim(path)
             content_kept = self._forget_source_path(path)
             if prior.member.type == MemberType.DIRECTORY:
@@ -2695,15 +2688,15 @@ class ExtractionCoordinator:
             # A write that failed once the old entry was gone (removed up front, or
             # replaced by a landing before a later step failed) has still taken the
             # earlier member's content, so that member's result must stop reporting
-            # it EXTRACTED. Under TRUSTED no prior claim is routed, so it is the claim
-            # of the file the entry held (``owner``), with the case variants that
-            # shared the entry (its tenants): one that cleared ``a`` and was then
-            # refused (``sym A -> a``, a loop to itself) leaves ``a`` with nothing on
-            # disk. One that failed before (``KEPT``) leaves the entry, its
-            # result and its claim as they were. This member's own result is recorded
+            # it EXTRACTED. Under TRUSTED no prior claim is routed: retiring the
+            # owner's claim makes its result and its tenants orphans, which
+            # ``_settle_orphans`` revises once the entry is found gone (``sym A ->
+            # a`` clears ``a`` and is then refused as a loop to itself). One that
+            # failed before (``KEPT``) leaves the entry, its result and its claim as
+            # they were. This member's own result is recorded
             # by the caller's handler.
             if self._current.old_entry in (_OldEntry.REMOVED, _OldEntry.REPLACED):
-                self._mark_entry_lost(prior or self._current.owner)
+                self._mark_overwritten(prior or self._replaced_kept_partial())
                 if self._retire_owner():
                     # The name is free again for a later RENAME.
                     self._state.rename_next.clear()
@@ -2760,12 +2753,7 @@ class ExtractionCoordinator:
             if transformed.type == MemberType.DIRECTORY:
                 self._retire_owner()
             if transformed.type == MemberType.DIRECTORY and result.path is not None:
-                dir_key = self._collision_key(result.path)
-                self._state.written_dirs.setdefault(dir_key, []).append(result_index)
-                if self._policy is ExtractionPolicy.TRUSTED:
-                    self._state.written_dir_folds.setdefault(
-                        _entry_fold(os.fspath(result.path)), set()
-                    ).add(dir_key)
+                self._record_written_dir(result.path, result_index)
                 self._state.written_dir_places[result_index] = self._physical_path(
                     result.path
                 )
@@ -3030,7 +3018,12 @@ class ExtractionCoordinator:
         # another directory (``X/`` beside ``x/``): only the same directory counts.
         for index in reversed(state.written_dirs.get(self._collision_key(path), ())):
             written = state.results[index].path
-            if written is None:
+            # An earlier member's file result whose entry the directory took
+            # (``_settle_orphans``) is not the directory's.
+            if (
+                written is None
+                or state.results[index].member.type is not MemberType.DIRECTORY
+            ):
                 continue
             if written == path:
                 return written
@@ -3211,6 +3204,7 @@ class ExtractionCoordinator:
             if cleanup is not None:
                 cleanup()
             link_error = self._recheck_links()
+            self._settle_orphans()
         if link_error is not None:
             raise link_error
 
@@ -4876,35 +4870,39 @@ class ExtractionCoordinator:
             return False
         return self._state.placements.retire(owner)
 
-    def _settle_tenants(self) -> None:
-        """Settle the tenants (``Claim.tenants``) of the copies taken back for the
-        member just handled: they shared each copy's entry, which the member may have
-        removed (a refused link that cleared it first). One whose entry is gone is
-        revised to OVERWRITTEN. One whose entry is still there stays EXTRACTED, as a
-        case variant landing over it leaves it, and moves to the claim on that
-        entry's file now, if there is one, to be settled with it later."""
-        held, self._current.tenants = self._current.tenants, []
+    def _settle_orphans(self) -> None:
+        """Settle the results whose claims died during the unit just handled
+        (``Placements.orphans``): a claim's own result, which stays EXTRACTED under
+        TRUSTED when a directory lands over its file, and its tenants, case variants
+        that shared its entry.
+
+        Each still EXTRACTED is checked against the disk. One whose entry is gone is
+        revised to OVERWRITTEN: a REPLACE took it, whatever removed it (a refused link
+        that cleared it, an anti-item, the parked copy it shared being dropped). One
+        whose entry is still there stays EXTRACTED, as a case variant landing over it
+        leaves it, and is recorded with what holds the entry now, to be settled again
+        when that goes: the claim on its file, or the run's directory there.
+        """
         placements = self._state.placements
-        for index in held:
-            tenant = self._state.results[index]
-            if tenant.status is not ExtractionStatus.EXTRACTED:
+        orphans = placements.take_orphans()
+        if not orphans:
+            return
+        results = self._state.results
+        for index in dict.fromkeys(orphans):
+            orphan = results[index]
+            if orphan.status is not ExtractionStatus.EXTRACTED:
                 continue
-            path = tenant.path
+            path = orphan.path
             if path is None or not os.path.lexists(long_path(path)):
                 self._revise_to_overwritten(index)
                 continue
             holder = placements.by_identity(path)
-            if holder is not None and holder.result_index != index:
-                placements.add_tenants(holder, (index,))
-
-    def _mark_entry_lost(self, claim: _Claim | None) -> None:
-        """Revise ``claim``'s result and its tenants' to OVERWRITTEN: a REPLACE
-        cleared the entry they share and then failed."""
-        self._mark_overwritten(claim)
-        if claim is None or self._overwrite is not OverwritePolicy.REPLACE:
-            return
-        for index in claim.tenants:
-            self._revise_to_overwritten(index)
+            if holder is not None:
+                if holder.result_index != index:
+                    placements.add_tenant(holder, index)
+                continue
+            if os.path.isdir(long_path(path)):
+                self._record_written_dir(path, index)
 
     def _mark_overwritten(self, prior: _Claim | None) -> None:
         """Revise a clobbered member's result to OVERWRITTEN: its content is gone.
@@ -4916,6 +4914,18 @@ class ExtractionCoordinator:
         if prior is None or self._overwrite is not OverwritePolicy.REPLACE:
             return
         self._revise_to_overwritten(prior.result_index)
+
+    def _record_written_dir(self, path: Path, index: int) -> None:
+        """Record result ``index`` as reporting the directory at ``path``
+        (``written_dirs``): a directory member that wrote it, or an earlier member
+        whose entry it took under TRUSTED (``_settle_orphans``)."""
+        state = self._state
+        key = self._collision_key(path)
+        state.written_dirs.setdefault(key, []).append(index)
+        if self._policy is ExtractionPolicy.TRUSTED:
+            state.written_dir_folds.setdefault(_entry_fold(os.fspath(path)), set()).add(
+                key
+            )
 
     def _revise_removed_directory(self, removed: Path) -> None:
         """Revise the directory results this run wrote at ``removed`` to OVERWRITTEN.

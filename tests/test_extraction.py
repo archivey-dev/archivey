@@ -1107,24 +1107,19 @@ def test_deferred_metadata_of_a_directory_removed_by_another_spelling_is_dropped
 @_posix_perms
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
 @pytest.mark.parametrize(
-    ("policy", "removed_status"),
-    [
-        (ExtractionPolicy.STANDARD, ExtractionStatus.OVERWRITTEN),
-        # TRUSTED keys results on the exact name, so ``D/``'s result is not revised;
-        # its pending metadata is still dropped.
-        (ExtractionPolicy.TRUSTED, ExtractionStatus.EXTRACTED),
-    ],
+    "policy",
+    [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED],
     ids=["standard", "trusted"],
 )
 def test_deferred_metadata_of_a_directory_removed_by_a_case_variant_is_dropped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     policy: ExtractionPolicy,
-    removed_status: ExtractionStatus,
 ) -> None:
     """On a case-insensitive filesystem ``D/`` and ``d`` are one entry. REPLACE removes
     the empty ``D/`` for the refused symlink ``d``, and ``d/x`` creates ``d`` again as a
-    plain parent, which must not get ``D/``'s mode and mtime."""
+    plain parent, which must not get ``D/``'s mode and mtime. ``D/`` is gone, so its
+    result is OVERWRITTEN under TRUSTED too, whose keys keep ``D`` and ``d`` apart."""
     dest = tmp_path / "out"
     dest.mkdir()
     if case_sensitive(dest):
@@ -1136,7 +1131,7 @@ def test_deferred_metadata_of_a_directory_removed_by_a_case_variant_is_dropped(
         policy,
     )
     assert statuses == [
-        removed_status,
+        ExtractionStatus.OVERWRITTEN,
         ExtractionStatus.BLOCKED,
         ExtractionStatus.EXTRACTED,
     ]
@@ -3786,6 +3781,33 @@ def test_a_link_landing_under_another_form_keeps_its_file(
             [("dir", "a/x", None), ("file", "a", b"1"), ("sym", "A/X", "x")],
             id="inner-directory",
         ),
+        # A directory that landed over a case variant's file under TRUSTED: the
+        # file's result stays EXTRACTED while the directory holds the entry.
+        pytest.param(
+            [("file", "ab", b"1"), ("dir", "AB", None), ("sym", "Ab", "ab")],
+            id="directory-over-file",
+        ),
+        pytest.param(
+            [
+                ("file", "ab", b"1"),
+                ("file", "AB", b"2"),
+                ("dir", "ab", None),
+                ("sym", "Ab", "ab"),
+            ],
+            id="directory-over-tenant",
+        ),
+        pytest.param(
+            [("file", "a", b"1"), ("file", "A", b"2"), ("dir", "a", None)]
+            + [("sym", "A", "a")],
+            id="directory-over-own-name",
+        ),
+        # The tenant moves to the claim of each later copy that keeps the entry.
+        pytest.param(
+            [("file", "b", b"1")]
+            + [("file", "B", bytes([n])) for n in range(3)]
+            + [("sym", "B", "b")],
+            id="tenant-moved",
+        ),
     ],
 )
 def test_a_refused_link_that_cleared_a_case_variant_reports_it_overwritten(
@@ -3811,6 +3833,36 @@ def test_a_refused_link_that_cleared_a_case_variant_reports_it_overwritten(
     for result in results:
         if result.status is ExtractionStatus.EXTRACTED:
             assert result.path is not None and os.path.lexists(result.path), result
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_case_variant_copy_taken_back_keeps_the_earlier_member_extracted(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """On a case-insensitive filesystem under REPLACE + TRUSTED: ``b``, ``B``, ``B``.
+    The second ``B`` takes the first one back and lands on the entry ``b`` shares,
+    which is still there: ``b`` stays EXTRACTED, as a case variant landing over it
+    leaves it."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where b and B are one entry")
+    archive = _tar_bytes(
+        [("file", "b", b"1"), ("file", "B", b"2"), ("file", "B", b"3")]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert results[0].path is not None and results[0].path.read_bytes() == b"3"
 
 
 @pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
