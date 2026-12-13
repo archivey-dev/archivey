@@ -161,7 +161,10 @@ still works with a `DeprecationWarning`.
 `member.name` is the decoded name, and `member.raw_name` is the bytes as stored. A name with an
 escaped byte, like `'caf\udce9.txt'`, can't be encoded as UTF-8, so printing or logging it can raise
 `UnicodeEncodeError`. `escape_control_chars(member.name)`, from `archivey.terminal`, gives a
-version that's safe to show.
+version that's safe to show. `json.dumps` writes the escape as `"\udce9"`, which Python reads back,
+but other JSON readers may refuse it or replace it, and with `ensure_ascii=False` writing the JSON
+as UTF-8 raises. To keep such a name in JSON, also store `member.raw_name` where it isn't `None`,
+for example as `member.raw_name.hex()`.
 
 ## Members with the same name
 
