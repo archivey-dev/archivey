@@ -19,6 +19,7 @@ block states checked as plain values.
 from __future__ import annotations
 
 import importlib
+from collections.abc import Callable
 from typing import TYPE_CHECKING, ClassVar
 
 from archivey.exceptions import ArchiveyError
@@ -35,6 +36,7 @@ from archivey.types import (
     ArchiveMember,
     ContainerFormat,
     MagicSignature,
+    MissingComponent,
     StreamFormat,
 )
 
@@ -86,9 +88,14 @@ def core_handler_codec(
     concatenated: bool,
     restart_points: bool,
     holds_back_errors: bool,
+    extension_aliases: tuple[str, ...] = (),
+    requirement: MissingComponent | None = None,
+    backend_present: Callable[[], bool] | None = None,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
-    read: each ``magic`` at offset 0, and the handler's flags."""
+    read: each ``magic`` at offset 0, and the handler's flags. A codec that needs an
+    optional package gives its ``requirement`` and ``backend_present``, whether the
+    package can be used here."""
     fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
     attrs: dict[str, object] = {
         "handler_path": handler,
@@ -98,7 +105,11 @@ def core_handler_codec(
         "concatenated": concatenated,
         "restart_points": restart_points,
         "holds_back_errors": holds_back_errors,
+        "extension_aliases": extension_aliases,
+        "requirement": requirement,
     }
+    if backend_present is not None:
+        attrs["_backend_present"] = lambda self: backend_present()
     name = handler.rpartition(":")[2]
     return type(f"{name}Codec", (CoreHandlerCodec,), attrs)()
 
@@ -126,4 +137,23 @@ def pbzx() -> CoreHandlerCodec:
         concatenated=False,
         restart_points=False,
         holds_back_errors=False,
+    )
+
+
+def mozlz4() -> CoreHandlerCodec:
+    """Firefox's mozlz4 files, which need lz4."""
+    from archivey.internal.streams.codecs import deps
+    from archivey.internal.streams.codecs.lz4_codec import LZ4_REQUIREMENT
+
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.mozlz4_codec:MozLz4Handler",
+        codec=Codec.MOZLZ4,
+        stream_format=StreamFormat.MOZLZ4,
+        magic=(b"mozLz40\x00",),
+        concatenated=False,
+        restart_points=False,
+        holds_back_errors=False,
+        extension_aliases=(".jsonlz4", ".baklz4"),
+        requirement=LZ4_REQUIREMENT,
+        backend_present=lambda: deps.lz4_block is not None,
     )

@@ -95,3 +95,21 @@ def test_turning_off_core_dumps_survives_a_python_without_ctypes() -> None:
         """
     )
     assert _run(probe) == "returned"
+
+
+def test_a_native_worker_class_of_archiveys_own_loads_without_archivey() -> None:
+    """A codec still in core names a worker class in a module under ``archivey``
+    (mozlz4's ``Lz4Block``). The child loads that one file by path: importing it as
+    ``archivey.…`` would import the whole package first, which costs more than
+    decoding a small member."""
+    worker = str(decoder_child.WORKER)
+    target = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
+    new = _modules_added_by(
+        "import importlib.util; "
+        f"d = importlib.util.spec_from_file_location('d', {worker!r}); "
+        "dw = importlib.util.module_from_spec(d); d.loader.exec_module(dw); "
+        f"made = dw._load_native({target!r}); "
+        "assert made.__name__ == 'Lz4Block', made"
+    )
+    assert "archivey" not in new, sorted(new)
+    assert "archivey.internal.streams.codecs.mozlz4_worker" in new

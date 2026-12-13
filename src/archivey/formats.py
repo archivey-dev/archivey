@@ -890,6 +890,14 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     return cast(BinaryIO, taken)
 
 
+def _check_declared(declared: object) -> None:
+    """Refuse a ``check_decoder_memory`` count that is not an ``int`` of 0 or more."""
+    if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
+        raise ArchiveyUsageError(
+            f"check_decoder_memory() takes an int of 0 or more, not {declared!r}"
+        )
+
+
 class _SpanningCheck(Protocol):
     """A check over the data of several members, which a built-in reader runs itself
     (a makeself payload's digests, a DMG partition's CRC-32s). The adapter's
@@ -1312,28 +1320,30 @@ class ReaderContext:
         out. The adapter calls it when the reader closes."""
         self._kernel_lease.release()
 
-    def check_decoder_memory(self, declared: int, *, what: str) -> None:
+    def check_decoder_memory(
+        self, declared: int, *, what: str, counted_from: str | None = None
+    ) -> None:
         """Refuse a decoder allocation the archive declares (an LZX window, a
         dictionary size) above ``DecoderLimits.max_decoder_memory``, with
         ``ResourceLimitError``.
 
         Call it with the number of bytes the header asks for, before the decoder that
         allocates them is made. ``what`` names the field for the message ("folder 2's
-        LZX window"). The declaration is noted in the reader's resource usage before
-        the comparison, so a refused one is noted at its full size. ``declared`` is an
-        ``int`` of 0 or more.
+        LZX window"). When ``declared`` is a count worked out from header values, not
+        one value a header holds, ``counted_from`` names those values ("twice the
+        4096-byte size the header declares"), and the message says the count is
+        counted from them. The declaration is noted in the reader's resource usage
+        before the comparison, so a refused one is noted at its full size.
+        ``declared`` is an ``int`` of 0 or more.
         """
         from archivey.internal.config import check_decoder_memory
 
-        if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
-            raise ArchiveyUsageError(
-                f"check_decoder_memory() takes an int of 0 or more, not {declared!r}"
-            )
-
+        _check_declared(declared)
         check_decoder_memory(
             declared,
             limits=self._config.decoder_limits,
             what=what,
+            counted_from=counted_from,
             usage=self._usage,
         )
 
@@ -2036,6 +2046,26 @@ class CodecCall:
         from archivey.internal.native_codec import build_native
 
         return build_native(self, args, kwargs)
+
+    def check_decoder_memory(
+        self, declared: int, *, what: str, counted_from: str | None = None
+    ) -> None:
+        """Refuse a decoder allocation the data declares above :attr:`limits`'
+        ``max_decoder_memory``, with ``ResourceLimitError``, as
+        :meth:`ReaderContext.check_decoder_memory` does for a format reader: call it
+        before the decoder allocates. The declaration is noted in the reader's
+        resource usage, as the reader's own are."""
+        from archivey.internal import kernels
+        from archivey.internal.config import check_decoder_memory
+
+        _check_declared(declared)
+        check_decoder_memory(
+            declared,
+            limits=self.limits,
+            what=what,
+            counted_from=counted_from,
+            usage=kernels.speedups_of(self).usage,
+        )
 
     def core_decompressor(self, stream_format: StreamFormat) -> Decompressor:
         """A decoder of archivey's own for one ``stream_format`` stream inside this
