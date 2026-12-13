@@ -487,6 +487,7 @@ def _folder_joins_by_path(folder: Path, name: str, other: str) -> bool:
         try:
             os.rmdir(long_path(probe))
         except OSError as exc:
+            _plain_os_error(exc)
             logger.warning("Could not remove probe folder %r: %s", str(probe), exc)
 
 
