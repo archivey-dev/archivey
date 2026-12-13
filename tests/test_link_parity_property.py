@@ -79,8 +79,20 @@ def _archives(draw: st.DrawFn) -> list[Spec]:
     members; a hard link names an earlier file."""
     specs: list[Spec] = [("file", "src1", b"1"), ("file", "src2", b"2")]
     files = list(_SOURCES)
+    used: list[str] = []
     for i in range(draw(st.integers(2, 7))):
-        name = draw(st.sampled_from(_NAMES))
+        # Half the time a name already used, or another case of it: the clashes and
+        # case variants that the bugs found so far needed are then common, not one
+        # archive in thousands.
+        name = draw(
+            st.sampled_from(_NAMES)
+            if not used
+            else st.one_of(
+                st.sampled_from(_NAMES),
+                st.sampled_from(sorted({*used, *(n.swapcase() for n in used)})),
+            )
+        )
+        used.append(name)
         kind = draw(st.sampled_from(["file", "dir", "sym", "hard", "hard"]))
         if kind == "file":
             specs.append(("file", name, f"f{i}".encode()))
@@ -90,7 +102,16 @@ def _archives(draw: st.DrawFn) -> list[Spec]:
         elif kind == "sym":
             specs.append(("sym", name, draw(st.sampled_from(_SYM_TARGETS))))
         else:
-            specs.append(("hard", name, draw(st.sampled_from(files))))
+            # Often the latest file, so a link can meet what came after its source,
+            # or a file of its own name, which the link takes back (``hard a -> a``).
+            target = draw(
+                st.one_of(
+                    st.sampled_from(files),
+                    st.just(files[-1]),
+                    st.just(name if name in files else files[-1]),
+                )
+            )
+            specs.append(("hard", name, target))
     return specs
 
 
@@ -267,6 +288,92 @@ def _quiet() -> Iterator[None]:
     overwrite=OverwritePolicy.REPLACE,
     policy=ExtractionPolicy.STRICT,
 )
+# On a case-insensitive filesystem only: the file ``A`` replaces ``a``'s entry, and the
+# hard link ``a -> a`` then takes back the first ``a``. The streaming run took ``A``'s
+# file for that copy and linked to it, so ``a`` got ``A``'s bytes (#2042).
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "a", b"f0"),
+        ("file", "A", b"f1"),
+        ("hard", "a", "a"),
+        ("file", "b", b"f3"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.TRUSTED,
+)
+# On a case-insensitive filesystem only: the link fails on the stream, and the last
+# ``A`` lands on the entry the second ``A`` left, under another spelling than the
+# parked copy's. The cleanup removed it, and ``A`` was EXTRACTED with no file.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "a", b"f0"),
+        ("file", "A", b"f1"),
+        ("hard", "a", "a"),
+        ("file", "A", b"f3"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STANDARD,
+)
+# On a case-insensitive filesystem only: the second ``a`` lands on ``A``'s entry, and
+# the last ``a``, a symlink or a hard link, lands there too under the same spelling as
+# the member but not the parked copy's (``A``). The cleanup removed it, so ``a`` was
+# EXTRACTED with nothing on disk, in random access too.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "A", b"f0"),
+        ("file", "a", b"f1"),
+        ("sym", "a", "b"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "A", b"f0"),
+        ("file", "a", b"f1"),
+        ("hard", "a", "src1"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
+# Case-sensitive disk, STRICT: ``B`` lands at ``b``'s claimed spelling and the
+# cleanup of the copy it supersedes must still tell the entries apart.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "b", b"f0"),
+        ("file", "B", b"f1"),
+        ("dir", "a", None),
+        ("hard", "B", "B"),
+        ("file", "a", b"f4"),
+        ("file", "a", b"f5"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("sym", "b", "a"),
+        ("hard", "B", "src2"),
+        ("dir", "a", None),
+        ("hard", "B", "src2"),
+        ("file", "a", b"f4"),
+        ("file", "a", b"f5"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
 def test_held_streamed_and_dry_runs_match_the_made_run(
     scratch: Path,
     specs: list[Spec],
@@ -303,6 +410,12 @@ def test_held_streamed_and_dry_runs_match_the_made_run(
         assert all(m.startswith("Skipping hardlink ") for m in _UNRECOVERABLE_LOG.seen)
         if not _UNRECOVERABLE_LOG.seen:
             assert _outcome(stream) == _outcome(ref), "the streaming run differs"
+        # What still holds where the runs are not compared: a member reported written
+        # has its entry on disk.
+        for run, dest in ((ref, "ref"), (held, "held"), (stream, "stream")):
+            for name, status, path, _ in run[0]:
+                if status == "EXTRACTED" and path is not None:
+                    assert os.path.lexists(base / dest / path), (dest, name, path)
         # Excluded sources on a forward-only stream: no link to one can be made.
         stream_held = _extract(
             data, base / "stream-held", held=True, streaming=True, **kw

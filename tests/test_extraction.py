@@ -11,6 +11,7 @@ import contextlib
 import errno
 import gzip
 import io
+import logging
 import os
 import re
 import shutil
@@ -2273,10 +2274,17 @@ def test_parent_resolves_within_root_takes_the_filesystem_root(rel: str) -> None
 
 def _link_chain_past_path_max(root: Path) -> None:
     """``root/up``: links whose expansion is longer than PATH_MAX, leading to
-    ``root``'s parent."""
-    component = "d" * 200
+    ``root``'s parent.
+
+    Linux counts the links of one lookup against its limit of 40 across the lookup's
+    retries too: a lookup that drops out of its lock-free walk starts again with the
+    count it had. So no lookup here goes through more than 20 links (``up``, the
+    chain, ``x``): with 200-character names the chain was 21 links long, and a retried
+    lookup failed with "Too many levels of symbolic links"."""
+    component = "d" * os.pathconf(root, "PC_NAME_MAX")
     path_max = os.pathconf(root, "PC_PATH_MAX")
-    depth = path_max // len(component) + 1
+    depth = path_max // (len(component) + 1) + 1
+    assert depth + 2 <= 20, depth
     here = root
     for _ in range(depth):
         (here / component).mkdir()
@@ -3678,6 +3686,338 @@ def test_streaming_duplicate_name_supersedes_the_written_copy(tmp_path: Path) ->
         (ExtractionStatus.EXTRACTED, dest / "a.txt"),
     ]
     assert (dest / "a.txt").read_bytes() == b"last"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_file_a_directory_landed_over_is_not_taken_back_as_the_file(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``file c``, ``dir c``, ``file c`` under REPLACE: the directory replaces the first
+    file, and the last file replaces the directory, under every policy. The take-back
+    of the first ``c`` parked the entry at ``c``, by then the directory, as that file
+    under TRUSTED, and the last ``c`` failed over it ("Is a directory")."""
+    archive = _tar_bytes(
+        [("file", "c", b"first"), ("dir", "c", None), ("file", "c", b"last")]
+    )
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=policy,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.OVERWRITTEN,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert (dest / "c").read_bytes() == b"last"
+
+
+_NFD_E, _NFC_E = (unicodedata.normalize(form, "\u00e9") for form in ("NFD", "NFC"))
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param(_NFD_E, _NFC_E, id="nfd-nfc"),
+        pytest.param("q", "q\u200b", id="zero-width-space"),
+        pytest.param("q", "q\u00ad", id="soft-hyphen"),
+    ],
+)
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+def test_a_link_landing_under_another_form_keeps_its_file(
+    tmp_path: Path, policy: ExtractionPolicy, first: str, second: str
+) -> None:
+    """On a filesystem that joins the two names into one entry (Linux casefold and
+    APFS join NFC and NFD; Linux casefold also drops a zero-width space or a soft
+    hyphen): ``first``, ``second``, then a hard link ``second`` to ``src``, under
+    REPLACE. The link lands on ``first``'s entry and the parked copy is that entry:
+    the cleanup told them apart by a fold narrower than the filesystem's and removed
+    the member's file."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / first).write_bytes(b"")
+    joined = (dest / second).exists()
+    (dest / first).unlink()
+    if not joined:
+        pytest.skip("needs a filesystem that joins the two names")
+    archive = _tar_bytes(
+        [
+            ("file", "src", b"data"),
+            ("file", first, b"1"),
+            ("file", second, b"2"),
+            ("hard", second, "src"),
+        ]
+    )
+    for streaming in (False, True):
+        out = dest / str(streaming)
+        with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+            results = reader.extract_all(
+                out,
+                overwrite=OverwritePolicy.REPLACE,
+                policy=policy,
+                on_problem="continue",
+            ).results
+        last = results[-1]
+        assert last.status is ExtractionStatus.EXTRACTED, streaming
+        assert last.path is not None and last.path.read_bytes() == b"data", streaming
+
+
+@pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
+def test_a_later_copy_landing_under_another_spelling_keeps_its_file(
+    tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    """On a case-insensitive filesystem: ``a``, ``A``, ``hard a -> a``, ``A`` under
+    REPLACE, streamed. ``A`` lands on ``a``'s entry; the link fails (its source's bytes
+    streamed past) and leaves ``A`` there. The last ``A`` takes that copy back and
+    lands on the same entry under its own spelling. The parked copy's cleanup told
+    the two apart by spelling and removed the entry, so the last ``A`` was reported
+    EXTRACTED with no file."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
+    archive = _tar_bytes(
+        [
+            ("file", "a", b"1"),
+            ("file", "A", b"2"),
+            ("hard", "a", "a"),
+            ("file", "A", b"4"),
+        ]
+    )
+    with open_archive(io.BytesIO(archive), streaming=True) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=policy,
+            on_problem="continue",
+        ).results
+    last = results[-1]
+    assert last.status is ExtractionStatus.EXTRACTED
+    assert last.path is not None
+    assert last.path.read_bytes() == b"4"
+    assert [p.read_bytes() for p in dest.iterdir()] == [b"4"]
+
+
+def test_a_superseded_link_elsewhere_to_the_landed_file_is_removed(
+    tmp_path: Path,
+) -> None:
+    """Two copies of ``a``, both hard links to ``src``, which a filter sends to ``x``
+    and ``y``: streamed, the later one takes the first back and lands at ``y``. The
+    parked ``x`` shares ``y``'s file but is a separate link, so it is removed as
+    random access never writes it; only another spelling of ``y`` in its folder is
+    ``y``'s own entry."""
+    archive = _tar_bytes(
+        [("file", "src", b"data"), ("hard", "a", "src"), ("hard", "a", "src")]
+    )
+    dest = tmp_path / "out"
+    seen: list[str] = []
+
+    def spread(member: ArchiveMember) -> ArchiveMember:
+        if member.name != "a":
+            return member
+        seen.append(member.name)
+        return member.replace(name="x" if len(seen) == 1 else "y")
+
+    with open_archive(io.BytesIO(archive), streaming=True) as reader:
+        results = reader.extract_all(
+            dest,
+            filter=spread,
+            overwrite=OverwritePolicy.REPLACE,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert sorted(p.name for p in dest.iterdir()) == ["src", "y"]
+    assert (dest / "y").read_bytes() == b"data"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_link_landing_through_a_folder_alias_keeps_its_file(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """Two hard links named ``a`` (to ``src1``, then ``src2``) that a filter sends to
+    ``alias/f`` and ``real/f``, where ``alias`` is the caller's own symlink to ``real``
+    in the destination: the second lands on the first's entry through another folder
+    spelling. Its file stays, with ``src2``'s bytes."""
+    if not hasattr(os, "symlink"):
+        pytest.skip("no symlinks")
+    archive = _tar_bytes(
+        [
+            ("file", "src1", b"one"),
+            ("file", "src2", b"two"),
+            ("hard", "a", "src1"),
+            ("hard", "a", "src2"),
+        ]
+    )
+    dest = tmp_path / "out"
+    (dest / "real").mkdir(parents=True)
+    try:
+        os.symlink("real", dest / "alias", target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot make a symlink here")
+    seen: list[str] = []
+
+    def spread(member: ArchiveMember) -> ArchiveMember:
+        if member.name != "a":
+            return member
+        seen.append(member.name)
+        return member.replace(name="alias/f" if len(seen) == 1 else "real/f")
+
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            filter=spread,
+            overwrite=OverwritePolicy.REPLACE,
+            on_problem="continue",
+        ).results
+    assert results[-1].status is ExtractionStatus.EXTRACTED
+    assert (dest / "real" / "f").read_bytes() == b"two"
+
+
+def test_the_join_probe_tells_a_case_sensitive_folder_and_leaves_nothing(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "f"
+    folder.mkdir()
+    joined = not case_sensitive(folder)
+    assert extraction_module._folder_joins(folder, "b", "B") is joined
+    assert extraction_module._folder_joins(folder, "b", "b") is True
+    assert list(folder.iterdir()) == []
+
+
+def _folder_this_deep(root: Path, length: int) -> Path:
+    """A folder under ``root`` whose absolute path is ``length`` bytes long."""
+    here = root.resolve()
+    while len(os.fsencode(str(here))) < length:
+        left = length - len(os.fsencode(str(here))) - 1
+        # Never leave a remainder of 0, which a next step would overshoot by one.
+        here = here / ("d" * (left if left <= 200 else min(200, left - 2)))
+        here.mkdir()
+    assert len(os.fsencode(str(here))) == length, here
+    return here
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX PATH_MAX")
+@pytest.mark.parametrize(
+    ("name", "other"),
+    [
+        pytest.param("b", "B", id="case"),
+        pytest.param(
+            "q" * 50 + unicodedata.normalize("NFC", "\u00e9"),
+            "q" * 50 + unicodedata.normalize("NFD", "\u00e9"),
+            id="nfc-nfd",
+        ),
+        pytest.param("q" * 50, "q" * 50 + "\u200b", id="zero-width-space"),
+    ],
+)
+def test_the_join_probe_answers_for_the_disk_in_a_deep_folder(
+    tmp_path: Path, name: str, other: str
+) -> None:
+    """Near PATH_MAX the probe's own folder made ``probe/other`` too long to look up
+    (``other`` is longer in bytes than ``name``): the lookup error read as "kept
+    apart" on a disk that joins them, and the cleanup removed the member's file; on
+    a disk that keeps them apart, a probe too long to make said "joined"."""
+    shallow = tmp_path / "shallow"
+    shallow.mkdir()
+    (shallow / name).write_bytes(b"")
+    joined = os.path.lexists(shallow / other)
+    path_max = os.pathconf(tmp_path, "PC_PATH_MAX")
+    # The probe folder (``/.archivey-tmp-`` and 32 hex digits) and ``/other`` pass
+    # PATH_MAX by one byte.
+    length = (
+        path_max
+        - len("/" + extraction_module._TMP_PREFIX)
+        - 32
+        - 1
+        - len(os.fsencode(other))
+    )
+    (tmp_path / "deep").mkdir()
+    folder = _folder_this_deep(tmp_path / "deep", length)
+    assert extraction_module._folder_joins(folder, name, other) is joined
+    assert list(folder.iterdir()) == []
+
+
+def test_a_probe_whose_close_fails_answers_joined(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error the probe did not expect (a deferred ``close`` error on a network or
+    FUSE disk) must not leave ``_is_entry_at``: its caller runs in a ``finally``, where
+    it would replace the member's own result. The unanswered probe keeps the file."""
+    folder = tmp_path / "f"
+    folder.mkdir()
+    (folder / "b").write_bytes(b"")
+    try:
+        os.link(folder / "b", folder / "B")
+    except FileExistsError:  # One entry on a case-insensitive disk: link it elsewhere.
+        os.link(folder / "b", tmp_path / "x")
+    real_close = os.close
+    failed: list[int] = []
+
+    def close_then_fail(fd: int) -> None:
+        real_close(fd)
+        if not failed:
+            failed.append(fd)
+            raise OSError(errno.EIO, "deferred write error")
+
+    monkeypatch.setattr(extraction_module.os, "close", close_then_fail)
+    assert extraction_module._is_entry_at(folder / "b", folder / "B") is True
+    monkeypatch.undo()
+    assert failed
+
+
+def test_the_join_probe_says_joined_when_it_cannot_make_its_scratch(
+    tmp_path: Path,
+) -> None:
+    """The safe answer: a superseded file kept, never the member's own removed. A
+    file where the folder should be fails the probe's ``mkdir`` even as root."""
+    not_a_folder = tmp_path / "f"
+    not_a_folder.write_bytes(b"")
+    assert extraction_module._folder_joins(not_a_folder, "b", "B") is True
+
+
+def test_a_probe_folder_left_behind_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A probe folder the filesystem will not remove (an antivirus holding the file
+    inside on Windows) stays in the destination, so it is named in a warning."""
+
+    def refuse(path: object, **_: object) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    folder = tmp_path / "f"
+    folder.mkdir()
+    monkeypatch.setattr(extraction_module.os, "rmdir", refuse)
+    with caplog.at_level(logging.WARNING):
+        extraction_module._folder_joins(folder, "b", "B")
+    monkeypatch.undo()
+    assert any(
+        "Could not remove probe folder" in r.getMessage() for r in caplog.records
+    )
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions that bind (not root)",
+)
+def test_the_join_probe_says_joined_in_a_folder_it_cannot_write(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "f"
+    folder.mkdir()
+    folder.chmod(0o500)
+    try:
+        assert extraction_module._folder_joins(folder, "b", "B") is True
+    finally:
+        folder.chmod(0o700)
 
 
 def test_streaming_duplicate_name_removes_the_copy_a_filter_drops(

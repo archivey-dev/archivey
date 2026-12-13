@@ -7,6 +7,8 @@ finds the walk already past the member it opens (TAR's and the sequential adapte
 
 from __future__ import annotations
 
+import contextlib
+
 from archivey.exceptions import TruncatedError
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools import (
@@ -57,7 +59,15 @@ class MemberDataView(DelegatingStream):
             # view's stream holds for its next read (a codec's verdict on the bytes
             # after those it handed back) comes out as itself. Only an empty read is
             # the cut.
-            more = read_blocking(self._inner, want - len(data))
+            try:
+                more = read_blocking(self._inner, want - len(data))
+            except BaseException:
+                # The bytes gathered are not returned: put the view back before them,
+                # so the retry reads them again. The view seeks without cost.
+                data = b""
+                with contextlib.suppress(Exception):
+                    self._inner.seek(position)
+                raise
             if not more:
                 break
             data += more

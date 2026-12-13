@@ -20,11 +20,39 @@ format added from outside uses, and is registered as a built-in the way ISO is.
 | Checksums | None. Damage shows only as a header that does not parse |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Refuses | A thin archive (`!<thin>\n`), with `UnsupportedFeatureError` |
-| Spec | `openspec/specs/format-ar/spec.md` |
+| Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
 
 Not here, though a reader might look for it: `ArchiveInfo.format_version` is always
-`None` (the dialect is in `extra["ar.dialect"]`, §6), the symbol table's contents are not
-exposed, and the members of a thin archive are not followed to the files it names.
+`None` (the dialect is in `extra["ar.dialect"]`, [Guarantees](#guarantees)), the symbol
+table's contents are not exposed, and the members of a thin archive are not followed to
+the files it names.
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. §6 holds the longer reasoning where a row needs more than a sentence. Rows also
+promised in the public docs (`docs/formats.md`, ar) change only together with that page.
+Anything else on this page describes how the reader behaves today and may change.
+Behaviour every reader shares (the reader API, `format=` spellings, detection, limits,
+extraction rules) is not repeated here. The tests in the files §8 runs explore each
+row's cases.
+
+| Guarantee | Why |
+| --- | --- |
+| Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Callers can process an archive as it arrives, without keeping a seekable copy. The format allows it: there is no index and no trailer (§1) |
+| Every listed member is a `FILE` | Callers can treat every member as a regular file. ar has no directory or link entry, and mode bits from the archive never make one, so extraction never creates a link the archive chose |
+| Reading an uncompressed ar archive needs no optional dependency; a compression wrapper may need its own | Static libraries and `.deb` packages are read by build and packaging tools, which should not need an extra install; the format needs only header parsing |
+| `format_version` is `None` | GNU and BSD are dialects, and neither is a version of the other; the dialect is in `extra["ar.dialect"]`. TAR, whose dialects (v7, ustar, GNU, PAX) are the nearest precedent, reports `None` too |
+| Symbol tables are skipped, not listed; `extra["ar.symbol_table"]` says one was seen | A symbol table is the linker's index, not a file the caller put in. GNU ar `t`, bsdtar and llvm-ar hide them too. Callers that care (a build tool checking for `ranlib`) can still ask |
+| `extra["ar.dialect"]` is `"gnu"` or `"bsd"` when the walk has seen dialect evidence (a name or a symbol table), and absent when it has not. Zero listed members does not mean no evidence: a symbol table alone sets it | Callers must be able to tell GNU, BSD and unknown apart, so archivey never guesses a dialect |
+| Both keys are final once a complete walk ends. During a streaming walk they may still change, but they never claim a symbol table or dialect the walk has not reached | Callers can inspect the evidence gathered so far; only a completed walk sets the final values (a streaming walk can see `ar.dialect` go from `"bsd"` to `"gnu"`, §2.2). The reader stays free to change when it records evidence |
+| An archive holding only `!<arch>\n` is valid and lists zero members, with diagnostics under the ordinary policy | ar has no minimum member count and no trailer, so an empty archive is what `ar rc` writes with no files |
+| The reported costs follow the shared cost model's access model. Today: plain ar is `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID` | Callers choose between a sequential pass and lookups by these values. A future wrapper with independent access may report a cheaper cost |
+| A BSD name over 64 KiB, or longer than its member, raises `CorruptionError` before its bytes are read | A damaged length must not decide the size of a buffer (§6, DR-9) |
+| The `//` table is charged to `max_metadata_bytes` before it is read, in one total with the members | The table is archive-controlled text of any length; charging first keeps one oversized table from being read before the limit applies (§4, DR-9) |
+| Padding a writer counts in a member's declared size (macOS `\n` padding to 8 bytes) stays in the member's bytes. The one alignment byte after an odd-sized member, outside its size, is never part of it | Removing counted padding would need a guess about which trailing bytes belong to the file; other readers keep them too (§6). The alignment byte is outside the size the writer declared (§1) |
+| A thin archive raises `UnsupportedFeatureError` at the open, never `FormatDetectionError` | The caller learns the file is ar and what is missing, rather than that it is not an archive. Following its members would read files the caller did not hand over (§6) |
+| In salvage mode, members after damage are listed with `MEMBER_FOUND_BY_SCAN`; a `/n` name whose table was lost keeps its raw name with `"name"` unchecked; a found `//` table names the members after it | Salvage recovers what the bytes still show and marks what it could not check (§2.2) |
 
 ## 1. Shape
 
@@ -66,8 +94,10 @@ per file:
 - **Symbol tables** (`/`, `/SYM64/`, `__.SYMDEF` and its `SORTED` and `_64` forms, as a
   name field or as a BSD `#1/` name) are the linker's index, not files. The walk skips
   them, and `ArchiveInfo.extra["ar.symbol_table"]` says whether one was seen.
-- `extra["ar.dialect"]` is `"gnu"` or `"bsd"`, from the first name or symbol table spelled
-  in one dialect's own way, and absent for an archive with no members.
+- `extra["ar.dialect"]` is `"gnu"` or `"bsd"`, and absent until the walk sees a name or
+  a symbol table. A GNU name spelling (a `//` table, a `/123` name, a short name ending
+  in `/`) sets `"gnu"` whenever it appears. Anything else (a symbol table of either
+  dialect, a `#1/` name, a bare short name) sets its dialect only while none is set.
 - Both keys say what the walk has seen so far: in a streaming pass over an archive with
   the table after a file, `ar.symbol_table` turns true when the walk reaches it. GNU ar
   and llvm-ar write it first.
@@ -135,7 +165,7 @@ memory a header can ask for:
 | A thin archive raises `UnsupportedFeatureError` | **archivey** | Its members are paths outside the archive; following them would read files the caller did not hand over (§6) |
 | An archive cut exactly between members lists as complete | **format** | There is no trailer or count to compare against (§1) |
 | A macOS member is a few bytes longer than the file that went in | **format** | The `\n` padding is counted in the member's size (§3) |
-| `format_version` is `None` | **archivey** | The dialect is in `extra["ar.dialect"]` (§6) |
+| `format_version` is `None` | **archivey** | The dialect is in `extra["ar.dialect"]` ([Guarantees](#guarantees)) |
 
 ## 6. Decisions
 
@@ -144,18 +174,15 @@ memory a header can ask for:
   and a registration call, which breaks one library for every format. The reader still
   imports only public names (core's format table registers its handler), so it stays an
   example of a format written against `archivey.formats`.
-- **The dialect goes in `extra["ar.dialect"]`, not `format_version`.** A dialect is not
-  a version, and TAR, whose dialects (v7, ustar, GNU, PAX) are the nearest precedent,
-  reports `format_version=None`.
-- **Symbol tables are skipped, not listed.** They are the linker's index, rewritten by
-  `ranlib`, and every other reader (GNU ar `t`, bsdtar, llvm-ar) hides them.
 - **macOS padding stays part of the member.** It is counted in the size, and llvm-ar and
-  bsdtar extract it; trimming would need a guess about which trailing `\n` are padding.
+  bsdtar extract it; trimming would need a guess about which trailing `\n` are padding,
+  and a wrong guess removes real file contents. Reconsider if a reliable way to tell
+  padding from contents appears.
 - **Thin archives are refused, not followed.** Following a member to a path outside the
   archive would turn a read of one file into reads of others.
 - **A 64 KiB cap on a BSD name, as a module constant.** Structural, not policy: no file
   system takes a path that long, and the cap keeps a damaged length from growing one
-  buffer to the member's size. It has its spec row (DR-9).
+  buffer to the member's size. Its guarantee is under [Guarantees](#guarantees) (DR-9).
 
 ## 7. Open questions
 
@@ -164,7 +191,7 @@ None are open.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_ar.py
+./scripts/test.sh tests/test_ar.py tests/test_salvage_cpio_ar.py
 ```
 
 The fixtures in `tests/fixtures/ar/` were written by GNU ar 2.42, bsdtar 3.7.2 and

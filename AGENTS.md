@@ -64,6 +64,11 @@ tooling, type-checked with Pyrefly and ty.
   commitments). Open issues and deferred findings are tracked internally.
 - When specs disagree with the handbook, prose docs, or each other, **pause and surface
   the discrepancy to the maintainer** rather than silently picking a winner.
+- A new case under an existing rule gets a test, not a new scenario; if it shows a
+  missing guarantee, settle the decision first. Every guarantee a PR, spec or handbook
+  page states cites its basis: a maintainer ruling, an earlier PR, a design note, or the
+  requirement or DR that implies it. Behaviour seen only in code or tests is an
+  observation, not a decision. See CONTRIBUTING §"Working with the specs".
 
 ## Writing English (unslop + ASD-STE100)
 
@@ -222,9 +227,11 @@ section is how to work and how to ask.
 [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet, which also
 holds what every packet adds on top of its fields. The full finding list stays on the PR.
 
-**Recording a ruling.** Keep the decider and date, and add the reasons and what would
-reopen it: "just citing doesn't help us reevaluate or accept later". Put format-specific
-rulings on the handbook page, and general ones in `dev-docs/design-rules.md`.
+**Recording a ruling.** A ruling comes from a maintainer message, review or an option
+picked on a decision card. Write it in your own words, not as a quote. Keep the decider,
+date and place, and add the reasons and what would reopen it, because a bare citation
+does not let anyone re-evaluate or accept the ruling later. Put format-specific rulings
+on the handbook page, and general ones in `dev-docs/design-rules.md`.
 
 **Pull requests.**
 - Split work by context: one concern per PR, and a separate PR per fix in a batch. A
