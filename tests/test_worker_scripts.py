@@ -113,3 +113,36 @@ def test_a_native_worker_class_of_archiveys_own_loads_without_archivey() -> None
     )
     assert "archivey" not in new, sorted(new)
     assert "archivey.internal.streams.codecs.mozlz4_worker" in new
+
+
+def test_a_failed_worker_module_load_leaves_nothing_behind() -> None:
+    """A child answers a failed ``OPEN`` and serves on, so a second load must see the
+    real import error again, not a half-made module (``AttributeError``)."""
+    worker = str(decoder_child.WORKER)
+    target = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
+    probe = textwrap.dedent(
+        f"""
+        import importlib.util
+        d = importlib.util.spec_from_file_location("d", {worker!r})
+        dw = importlib.util.module_from_spec(d)
+        d.loader.exec_module(dw)
+        real = importlib.util.spec_from_file_location
+
+        def failing(*args, **kwargs):
+            spec = real(*args, **kwargs)
+            def boom(module):
+                raise ImportError("import-time failure")
+            spec.loader.exec_module = boom
+            return spec
+
+        importlib.util.spec_from_file_location = failing
+        seen = []
+        for _ in range(2):
+            try:
+                dw._load_native({target!r})
+            except Exception as exc:
+                seen.append(type(exc).__name__)
+        print(",".join(seen))
+        """
+    )
+    assert _run(probe) == "ImportError,ImportError"

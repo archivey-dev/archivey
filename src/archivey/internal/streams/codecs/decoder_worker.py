@@ -483,7 +483,12 @@ def _import_native_module(module_name: str) -> Any:
         raise ModuleNotFoundError(f"No module named {module_name}", name=module_name)
     module = importlib_util.module_from_spec(spec)
     sys.modules[module_name] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # As importlib does: a failed import leaves no half-made module behind.
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 

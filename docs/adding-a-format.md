@@ -952,7 +952,9 @@ Four more calls cover work a reader does outside the walk and the member streams
 
 - `check_decoder_memory(declared, what=...)` refuses a decoder allocation the archive
   declares, such as a window size, when it passes `max_decoder_memory`. Call it before
-  making the decoder, with the size the header gives.
+  making the decoder, with the size the header gives. For a count worked out from
+  header values, `counted_from=` names them, and the message says the count is counted
+  from them.
 - A table the reader keeps for as long as it is open, read on first use, is not a
   `charge_metadata` charge. Count its bytes yourself against
   `config.listing_limits.max_metadata_bytes` and, past it, raise
@@ -1171,8 +1173,12 @@ archivey raises `TruncatedError`.
 - `size` and `properties`: what a format reader passed to `ReaderContext.decompress`.
   `size` is the most the data may decode to. Both are `None` for a file of the format.
 - `limits`: the caller's `DecoderLimits`. When the data declares a working set (a window,
-  a dictionary, a block size), refuse one over `limits.max_decoder_memory` with
-  `ResourceLimitError` before allocating it. archivey applies the ratio limits itself.
+  a dictionary, a block size), call `call.check_decoder_memory(declared, what=...)`
+  before allocating it: it notes the declaration in the reader's resource usage and
+  raises `ResourceLimitError` past `limits.max_decoder_memory`. For a count worked out
+  from header values, say which with `counted_from=` ("twice the size the header
+  declares"). A call your own tests build notes nowhere. archivey applies the ratio
+  limits itself.
 - `probe_bound`: set while detection decodes the start of the data, as the most output
   it reads. A decoder that would reserve much more than that may raise
   `ResourceLimitError`, which detection reads as "can't tell".
