@@ -49,6 +49,7 @@ the one that worked.
 
 from __future__ import annotations
 
+import datetime
 import io
 import struct
 import threading
@@ -141,6 +142,7 @@ __all__ = [
     "RestartableDecompressor",
     "SequentialFormatHandler",
     "SequentialReader",
+    "StoredMetadata",
     "block_stream",
     "buffered_stream",
     "collision_key",
@@ -184,6 +186,46 @@ class MemberRecord(NamedTuple, Generic[LocatorT]):
     encrypted image): how sure that unlock was. ``CONFIRMED`` makes the member's
     ``verified`` ``UNLOCKED`` from the listing. ``None`` (the default) makes no claim:
     an encrypted member stays ``NONE`` until a read proves more."""
+
+
+@dataclass(frozen=True)
+class StoredMetadata:
+    """What a single-file format stores about the file it compressed, as
+    :meth:`CodecHandler.stored_metadata` reads it from the file's first bytes.
+    archivey puts it on the member; a field left ``None`` changes nothing.
+
+    The member's ``name`` stays the one archivey gives every single file, from the
+    source's own name, so a stored name cannot place the file elsewhere.
+    """
+
+    name: bytes | None = None
+    """The stored file name, as bytes: the member's ``raw_name``, and decoded, the
+    value of ``extra[name_key]``."""
+
+    name_encoding: str | None = None
+    """The encoding the format declares for :attr:`name` (``"latin-1"``). ``None``:
+    UTF-8, with bytes that are not UTF-8 kept as surrogates (``surrogateescape``)."""
+
+    name_key: str | None = None
+    """The ``extra`` key the decoded name goes under (``"lzop.original_filename"``).
+    Required with :attr:`name`."""
+
+    modified: datetime.datetime | None = None
+    """The stored modification time: the member's ``modified``."""
+
+    mode: int | None = None
+    """The stored permission bits: the member's ``mode``."""
+
+    size: int | None = None
+    """The decoded size the header declares, when a read raises unless the data
+    decodes to exactly that size: the member's ``size``."""
+
+    extra: Mapping[str, object] = field(default_factory=dict)
+    """More values for the member's ``extra``, under the format's own keys."""
+
+    def __post_init__(self) -> None:
+        if self.name is not None and self.name_key is None:
+            raise ValueError("StoredMetadata with a name needs its name_key")
 
 
 class Hasher(Protocol):
@@ -2056,6 +2098,20 @@ class CodecHandler(ABC):
     archivey decodes that part again to find those bytes before it raises, unless
     ``ArchiveyConfig.recover_partial_data`` is ``OFF`` for a stream. A detection
     probe's decompressor need not hold back its errors."""
+
+    metadata_head: ClassVar[int] = 0
+    """How many of the file's first bytes :meth:`stored_metadata` reads: at least
+    the longest header it parses. ``0``: the format stores no metadata, and the
+    method is not called."""
+
+    def stored_metadata(self, head: bytes) -> StoredMetadata | None:
+        """What the file stores about the file it compressed, from ``head``: its first
+        :attr:`metadata_head` bytes, or all of them for a shorter file. archivey calls
+        it when it lists a single file of the format. Return ``None`` when there is
+        nothing to add. An ``ArchiveyError`` (a damaged header) adds nothing and is
+        left to the read, which raises it."""
+        del head
+        return None
 
     @abstractmethod
     def decompressor(self, call: CodecCall) -> Decompressor:

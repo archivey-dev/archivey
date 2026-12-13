@@ -33,6 +33,7 @@ from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams.codecs.base import (
     CodecParams,
+    MetadataContext,
     StreamCodec,
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
@@ -41,6 +42,7 @@ from archivey.internal.streams.codecs.xz_decoder import XzStreamDecompressor
 from archivey.internal.streams.decompressor_stream import release_decoder
 from archivey.types import (
     ArchiveFormat,
+    ArchiveMember,
     BackendKindStr,
     ContainerFormat,
     MagicSignature,
@@ -132,6 +134,39 @@ class PluginCodec(StreamCodec):
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
         return self.handler.translate_exception(exc)
+
+    @override
+    def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
+        apply_stored_metadata(self.handler, ctx, member)
+
+
+def apply_stored_metadata(
+    handler: CodecHandler, ctx: MetadataContext, member: ArchiveMember
+) -> None:
+    """Put what ``handler.stored_metadata`` reads from the file's first bytes on
+    ``member``. A damaged header (an ``ArchiveyError``) adds nothing: the read
+    raises for it."""
+    if handler.metadata_head <= 0:
+        return
+    try:
+        record = handler.stored_metadata(ctx.peek_header(handler.metadata_head))
+    except ArchiveyError:
+        return
+    if record is None:
+        return
+    if record.name is not None and record.name_key is not None:
+        member.raw_name = record.name
+        member.extra[record.name_key] = record.name.decode(
+            record.name_encoding or "utf-8", "surrogateescape"
+        )
+    for key, value in record.extra.items():
+        member.extra[key] = value
+    if record.modified is not None:
+        member.modified = record.modified
+    if record.mode is not None:
+        member.mode = record.mode
+    if record.size is not None:
+        member.size = record.size
 
 
 class LeasedDecompressor:
