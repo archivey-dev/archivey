@@ -21,13 +21,72 @@ own TAR reader, in the one forward pass.
 | Checksums | MD5 per installed file, from `DEBIAN/md5sums`, in `member.hashes` and checked on a full read |
 | Name encoding | Bytes, as TAR's: UTF-8 first, then `fallback_encoding`, then escaped |
 | Refuses | A format version other than 2.x (`UnsupportedFeatureError`); a member other than `_*` before the data tar, a data-tar member in `DEBIAN/`, or a control-tar member outside it (`CorruptionError`) |
-| Spec | `openspec/specs/format-deb/spec.md` |
+| Contract | [Guarantees](#guarantees) below, with the tests in §4. No OpenSpec spec |
 
 Not here, though a reader might look for it: the old pre-ar format (`0.939000`), signature
 checking (a `_gpgorigin` member is skipped, not verified), `conffiles` and the other
 control files beyond `control` and `md5sums` (listed, not parsed), and a `.deb` inside a
 compression stream (detected as `deb.gz` and so on, as any sequential format is, but no
 tool writes one).
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. §2.2 holds the longer reasoning and the rejected alternatives. Rows also
+promised in the public docs (`docs/formats.md`, Debian packages) change only together
+with that page. Anything else on this page describes how the reader behaves today and
+may change. Behaviour every reader shares (the reader API, `format=` spellings,
+detection, limits, extraction rules) is not repeated here, and neither is what the ar
+layer ([`ar.md`](ar.md)) and the TAR reader promise for their own bytes. The tests in
+the file §4 names explore each row's cases.
+
+**Reading a package**
+
+| Guarantee | Why |
+| --- | --- |
+| A package lists as the files it installs: the data tar's members under their own names and the control tar's under `DEBIAN/`. `debian-binary` is not listed | This is the tree `dpkg-deb -R` unpacks, so a caller sees what the package installs and the scripts it runs in one listing, without opening a tar inside an ar by hand |
+| A package can be read forward-only: from a file, a seekable stream or a pipe (`pipe=True`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The control tar comes before the data tar (§1), so nothing later in the file is needed to list an earlier member |
+| `format=ArchiveFormat.AR` reads the ar layer instead: `debian-binary` and the two tars as three members | A caller who wants a tar whole, to hand to another tool, can have it. An explicit `format=` is the caller's override of detection |
+| Tars compressed with xz, gzip, bzip2 or LZMA need no optional dependency. A Zstandard tar needs what a `.zst` file needs | Packaging and build tools read packages and should not need an extra install for the compressions `dpkg-deb` wrote for years |
+| `ArchiveInfo.format_version` is the version in `debian-binary` (`"2.0"` for every package `dpkg-deb` writes today) | It is the format's own version field, so a caller can report it without reading the member that the listing hides |
+| `ArchiveInfo.extra` has `deb.package`, `deb.version` and `deb.architecture`, from the first paragraph of the control file, once the listing or an iteration has read the control tar, on any source. Before that they may be absent | A caller can name the package without parsing `control`. Reading it at the open would decompress the control tar there, and an open does no expensive work (DR-15b) |
+
+**Checksums**
+
+| Guarantee | Why |
+| --- | --- |
+| Each data-tar `FILE` that `DEBIAN/md5sums` lists has that MD5 in `member.hashes[HashAlgorithm.MD5]`. A read of the file to its end raises `CorruptionError` when the data does not match, and leaves `verified` at `Verification.CHECKSUM` when it does | `md5sums` is the package's own record of its files, the one `dpkg --verify` checks. Bytes that differ from it must not pass as the file (DR-1) |
+| An `md5sums` line that is not 32 hex digits and a name is skipped. The file it would cover is listed with no digest | `dpkg --verify` skips such a line too. A line that cannot be read says nothing about the file, so the file is neither refused nor reported as checked (DR-6) |
+
+**Which packages and members are read**
+
+| Guarantee | Why |
+| --- | --- |
+| A format version whose major number is not 2 raises `UnsupportedFeatureError` | `dpkg-deb` reads 2.x and refuses the rest. A later format is something archivey does not read, which is not damage (DR-4) |
+| A package raises `CorruptionError` when `debian-binary` is not its first member, when the control tar does not follow it, or when a member whose name does not start with `_` sits before the data tar | This is the order `dpkg-deb` requires, so a package archivey reads is one `dpkg-deb` reads (DR-6) |
+| A member whose name starts with `_` is skipped, and nothing after the data tar is read | `dpkg-deb` does the same: signing tools add `_` members (§1), and a listing must not show bytes as installed files that the installer never looks at |
+
+**The two tars stay apart**
+
+A refusal in this group is a `CorruptionError` with the member's name in `member_name`,
+and the link's target in `link_target` when a link's target is the cause. The listing or
+iteration raises it when it reaches the member, after the members before it, and before
+that member is listed.
+
+| Guarantee | Why |
+| --- | --- |
+| A data-tar member is refused when its path extracts to `DEBIAN` or under it, and so is a data-tar hard link whose target does. A control-tar member is refused when its `DEBIAN/`-prefixed path extracts outside `DEBIAN/`, and so is a control-tar hard link whose target does | A caller who reads `DEBIAN/postinst` must get the control tar's file. Without the refusal a data member would replace a control file in the listing and on disk, and a hard link would read the other tar's bytes. `dpkg-deb -R` refuses these packages too (§2.2) |
+| The path is read as extraction can write it: the root is dropped (a drive root too), `..` is resolved, and `/` and `\` both separate segments. The data side compares the first segment with `DEBIAN` after folding both as the extraction collision key folds a name (NFC, case-folded, a trailing dot or space trimmed), so a data tar that holds `debian/x` is refused. The control side compares it exactly | One package extracts the same way on every OS or is refused on all of them (DR-5): an extraction rewrite or a case-insensitive filesystem would otherwise join the two trees. This is stricter than `dpkg-deb -R`, and only a crafted package holds such a name. Folding the control side would accept a control `../debian/x`, which is a data path on Linux (§2.2) |
+| Only the first segment counts. Data names such as `usr/DEBIAN/x` and `debianx/x`, a data symlink that stays outside `DEBIAN`, and a symlink loop are listed and read | Refusing is for what would cross between the trees. Everything else a package may hold stays readable (DR-17) |
+| A data-tar symlink is refused when its target lands in `DEBIAN`, either followed through the data tar's symlinks made so far or read from the symlink's own directory with no symlink followed. A data-tar member or hard link target that reaches `DEBIAN` through those symlinks is refused too. When a later symlink moves an earlier symlink's target into `DEBIAN`, the later one is refused | Extraction writes a member through a symlink the archive made, and a read of a symlink resolves its target, so without this `foo -> DEBIAN` then `foo/control` overwrites a control file. The later symlink is the one refused because the earlier one may already be on disk. Stricter than `dpkg-deb -R` (§2.2) |
+| These refusals hold for every selection of members a caller extracts and for every overwrite policy. To make that so, the data tar may not hold a member whose path passes through one of its symlinks, a symlink at the path of a directory member, of a member's parent or of another symlink, or a directory member at a symlink's path. A file or hard link at a symlink's path leaves the symlink in the check. A hard link to a symlink, through any number of hard links, is checked as that symlink at the hard link's own path. The control tar may not hold a member under one of its symlinks, a symlink at the path of a directory or of another symlink, or a directory at a symlink's path | A caller can extract any subset, and which of two entries at one path survives depends on the overwrite policy, so a check of the whole tar in order would not cover what lands on disk. Real packages hold none of these shapes: `dpkg-deb` builds the tar from a tree (§2.2) |
+
+**Limits**
+
+| Guarantee | Why |
+| --- | --- |
+| The path steps the symlink checks take inside a target they follow, and every step of resolving earlier targets again, count against `ListingLimits.max_members`. Crossing it raises `ResourceLimitError` naming `max_members` | Each later symlink can move every earlier one, so a small crafted tar asks for links times links resolutions. The cost needs a public limit a caller can set (DR-9, §2.2) |
+| `debian-binary`, the control file and `md5sums` are held whole, and together count against `ListingLimits.max_metadata_bytes`. Each is checked by its declared size before it is read | Their sizes come from the package. A declared size must not decide how much memory a read takes before the limit applies (DR-9) |
 
 ## 1. Shape
 
