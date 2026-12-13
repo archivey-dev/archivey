@@ -323,6 +323,37 @@ def test_the_version_member_must_come_first() -> None:
         open_archive(io.BytesIO(raw), format=DEB)
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [_deb(before=((b"x", b"y"),)), _deb(version_name=b"other")],
+    ids=["a-member-first", "another-first-name"],
+)
+def test_without_format_a_file_not_starting_with_the_version_member_reads_as_ar(
+    raw: bytes,
+) -> None:
+    """Detection knows a package by its first member's name, so the refusal in
+    test_the_version_member_must_come_first needs ``format=``."""
+    assert detect_format(io.BytesIO(raw)).format == ArchiveFormat.AR
+    with open_archive(io.BytesIO(raw)) as reader:
+        assert reader.info.format == ArchiveFormat.AR
+        assert "data.tar.xz" in [m.name for m in reader.members()]
+    with pytest.raises(CorruptionError, match="debian-binary"):
+        open_archive(io.BytesIO(raw), format=DEB)
+
+
+def test_the_raw_ar_view_lists_every_ar_member() -> None:
+    raw = _deb(between=((b"_gpgorigin", b"sig"),), after=((b"trailing", b"t"),))
+    with open_archive(io.BytesIO(raw), format=ArchiveFormat.AR) as reader:
+        names = [m.name for m in reader.members()]
+    assert names == [
+        "debian-binary",
+        "control.tar",
+        "_gpgorigin",
+        "data.tar.xz",
+        "trailing",
+    ]
+
+
 def test_the_control_tar_must_come_before_the_data_tar() -> None:
     raw = _ar((b"debian-binary", b"2.0\n"), (b"data.tar", _tar([("a", b"a")])))
     with pytest.raises(CorruptionError, match="no control.tar"):
