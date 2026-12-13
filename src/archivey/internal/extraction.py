@@ -4898,6 +4898,9 @@ class ExtractionCoordinator:
                 self._revise_group(dead)
                 continue
             if stat.S_ISDIR(st.st_mode):
+                if st.st_ino == 0:
+                    # Not identifiable (``_settle_removed_directory``).
+                    continue
                 self._state.groups_by_dir.setdefault((st.st_dev, st.st_ino), []).append(
                     dead
                 )
@@ -4934,7 +4937,10 @@ class ExtractionCoordinator:
         if self._policy is ExtractionPolicy.TRUSTED:
             with contextlib.suppress(OSError):
                 st = os.lstat(long_path(path))
-                state.dirs_by_id.setdefault((st.st_dev, st.st_ino), []).append(index)
+                if st.st_ino:
+                    state.dirs_by_id.setdefault((st.st_dev, st.st_ino), []).append(
+                        index
+                    )
 
     def _settle_removed_directory(
         self,
@@ -4950,7 +4956,10 @@ class ExtractionCoordinator:
         directory result ``taken_back`` is left to its caller, which supersedes it.
         An anti-item's removal settles the groups only (``groups_only``): the
         directory results it deletes keep the status an anti-item leaves them.
-        Looked up by identity, so only what was on this directory is visited."""
+        Looked up by identity, so only what was on this directory is visited, and
+        all of it is forgotten, so a directory made later at a reused inode inherits
+        none of it. With inode 0 the directory cannot be identified, so nothing
+        recorded on it is settled: those results stay EXTRACTED, as at base."""
         if st.st_ino == 0:
             return
         state = self._state
@@ -4958,9 +4967,12 @@ class ExtractionCoordinator:
         for dead in state.groups_by_dir.pop(file_id, ()):
             if not os.path.lexists(long_path(dead.path)):
                 self._revise_group(dead)
+        # Dropped in every case: a directory written later at a reused inode must not
+        # inherit them.
+        directory_results = state.dirs_by_id.pop(file_id, ())
         if groups_only:
             return
-        for index in state.dirs_by_id.pop(file_id, ()):
+        for index in directory_results:
             result = state.results[index]
             if (
                 index != taken_back

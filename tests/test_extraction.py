@@ -7520,6 +7520,42 @@ def test_anti_delete_releases_the_collision_claim(tmp_path: Path) -> None:
     assert collision_map == {}  # the claim went with the content
 
 
+def test_an_anti_item_removing_a_directory_forgets_its_identity(
+    tmp_path: Path,
+) -> None:
+    """An anti-item that removes a run directory drops what was recorded under the
+    directory's identity, unrevised: a directory written later at a reused inode
+    must not inherit the removed one's result (``d/``, anti-item ``d``, ``e/``,
+    file ``e`` would otherwise revise ``d/`` once ``e/`` goes, on a filesystem that
+    hands the inode out again)."""
+    from archivey.internal.extraction import _RunState
+    from archivey.internal.placements import Placements
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    coordinator = ExtractionCoordinator(policy=ExtractionPolicy.TRUSTED)
+    member = ArchiveMember(type=MemberType.DIRECTORY, name="d")
+    coordinator._state = _RunState(
+        dest=dest,
+        dest_root=dest.resolve(),
+        tracker=BombTracker(None, None),
+        reader=cast("BaseArchiveReader", SimpleNamespace()),
+        links=LinkWatch(dest.resolve(), None),
+        written_paths=set(),
+        placements=Placements(),
+    )
+    coordinator._state.results.append(
+        ExtractionResult(member, dest / "d", ExtractionStatus.EXTRACTED, None)
+    )
+    coordinator._state.dirs_by_id[(1, 2)] = [0]
+    removed = cast("os.stat_result", SimpleNamespace(st_dev=1, st_ino=2))
+
+    coordinator._settle_removed_directory(removed, groups_only=True)
+
+    assert coordinator._state.dirs_by_id == {}
+    assert coordinator._state.results[0].status is ExtractionStatus.EXTRACTED
+
+
 def test_anti_no_op_leaves_an_unrelated_claim_alone(tmp_path: Path) -> None:
     """A no-op anti (nothing written this run at that path) releases nothing."""
     from archivey.internal.extraction import _Claim, _RunState
