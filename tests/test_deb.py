@@ -1272,6 +1272,13 @@ def test_the_package_fields_appear_once_the_control_tar_is_read() -> None:
         assert reader.info.extra["deb.package"] == "tiny"
 
 
+def test_a_package_field_the_control_file_lacks_gets_no_key() -> None:
+    raw = _deb(control=[("./control", b"Package: test\n")])
+    with open_archive(_source(raw, True), pipe=True) as reader:
+        reader.members_report()
+        assert dict(reader.info.extra) == {"deb.package": "test"}
+
+
 def test_md5_is_checked_where_fips_refuses_it_for_security(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
