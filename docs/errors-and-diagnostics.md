@@ -60,7 +60,9 @@ from inside archivey is a bug, and we'd like to hear about it.
 
 Exception messages are safe to print. Control characters from the archive, such as a member name
 built to move the terminal cursor, are escaped in the message. Attributes like `e.member_name` keep
-the raw value.
+the raw value. `str(e)` ends with the archive's path and the member's name, as in
+`... (archive='upload.zip', member='a.txt', format=ZIP)`, and `e.message` is the text before them.
+Use `e.message` when you show those names yourself or keep paths out of a log.
 
 ### Mistakes in the calling code
 
