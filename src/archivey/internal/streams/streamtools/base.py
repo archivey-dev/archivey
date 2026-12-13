@@ -90,7 +90,14 @@ class ReadOnlyIOStream(io.RawIOBase, BinaryIO):
         returns nothing. A subclass's ``read(-1)`` must therefore never call
         ``readall()``, and must not return bytes and hold an error for the next call:
         that call is this one's, whose raise drops them. It raises at once and keeps
-        the bytes for the retry instead (``ReadAheadStream``, the ratio checks).
+        the bytes for the retry instead (``ReadAheadStream``, the ratio checks,
+        ``SparseStream``).
+
+        Only a ``read(-1)`` that reaches the end keeps that guarantee. When a stream
+        of several runs (``_ForwardInput``, the RAR solid runs) fails on a later run,
+        this loop drops the runs before it, which the stream counted as delivered.
+        None of them is read whole by a caller that retries; one that is must
+        override this method with a loop that keeps what it gathered.
         """
         data = self.read(-1)
         if not data:
