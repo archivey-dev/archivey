@@ -127,8 +127,9 @@ stays whole. `modified` is the DOS date and time, naive; an invalid one is `None
 
 The member order is set by the [Member order rules](#member-order-rules) below. To apply
 rule 1, `iter_members` reads the whole table before the first member comes (at most 65
-535 records, each read once from the table: about 6 MiB more at the peak for 65 535
-files) and replays the kept decoder (§2.3) over it (`_decodes_twice`). When a table that
+535 records, each read once from the table; the peak memory this adds is in
+[CAB measurements](../investigations/cab-measurements.md)) and replays the kept decoder
+(§2.3) over it (`_decodes_twice`). When a table that
 lists one name twice is sorted, the entries a later record supersedes come first, in
 data order, and then the others, in data order, which meets rule 3 and keeps each block
 to two decodes; §6 says why. Each later entry of the name, by table position, reports
@@ -228,17 +229,17 @@ no encoder writes such a tree and the bytes after it come out wrong (maintainer 
 code, at most 10 bits, and a sub-table under each root entry whose codes are longer. A
 block may be empty and still carry up to six trees, so a table's cost follows its tree: a
 stream of nothing but block headers, with the deepest pretrees the format allows, decodes
-at about 2 µs an input byte (0.5 MB/s, CPython 3.11), against 12 µs with one 65 536-entry
-table per tree. No byte comes out, so `ExtractionLimits` does not see it (threat model,
-§No CPU or wall-clock bound).
-Past the end of the input come two zero bytes, as in `lzxd.c`, and the decoder refuses a
-stream (`TruncatedError`) that `lzxd.c` would *read* further for. That counts its look-ahead,
-not just the bits the stream uses: 16 bits ahead of each Huffman symbol, and one more word
-to realign at the end of a frame. So a stream whose last frame ends inside the zero bytes
-can still be refused. Stored bytes may read the two zero bytes too: in a folder without
-block checksums, an uncompressed block up to 2 bytes short decodes with zeros for the
-missing bytes, as cabextract 1.11 does, and 3 bytes short is refused. It runs at about
-5-10 MB/s.
+several times faster than with one 65 536-entry table per tree ([CAB
+measurements](../investigations/cab-measurements.md)). No byte comes out, so
+`ExtractionLimits` does not see it (threat model, §No CPU or wall-clock bound). Past the
+end of the input come two zero bytes, as in `lzxd.c`, and the decoder refuses a stream
+(`TruncatedError`) that `lzxd.c` would *read* further for. That counts its look-ahead,
+not just the bits the stream uses: 16 bits ahead of each Huffman symbol, and one more
+word to realign at the end of a frame. So a stream whose last frame ends inside the zero
+bytes can still be refused. Stored bytes may read the two zero bytes too: in a folder
+without block checksums, an uncompressed block up to 2 bytes short decodes with zeros
+for the missing bytes, as cabextract 1.11 does, and 3 bytes short is refused. Its speed
+is in [CAB measurements](../investigations/cab-measurements.md).
 
 The reader decodes through `kernels.lzx(...).Decompressor`, the API of
 `archivey_speedups.lzx`: archivey-speedups' Rust port of this decoder when it is
@@ -271,42 +272,41 @@ are added.)
   The maintainer's call (2026-11-08), the same rule as for SquashFS fragments
   ([SquashFS §6](squashfs.md#6-decisions)). A file table in reverse data order made
   `stream_members()` and `extract_all` decode the folder from its start for each
-  member, so the cost grew with the square of the member count: 400 files of 32 KiB in
-  one LZX folder streamed in 12.6 s reversed against 0.1 s forward (MSZIP 2.0 s against
-  0.05 s); sorted, the reversed table takes 0.1 s. Table order is kept whenever the
-  replay of the one kept decoder says each block decodes once, which is every cabinet
-  whose writer lists files in data order, and any table whose members of each folder
-  are in order, whatever the order of the folders. Like SquashFS, the order changes for
-  `members()` too: there is one member order, and it is the one the stream pass reads.
-  A cabinet that lists a name twice is sorted too: see the next decision. Rejected:
-  keeping more than one
-  decoder (a crafted table interleaves one folder more), and sorting every table (it
-  changes the order of cabinets that read well as they are). 7z needs no such rule:
-  its parser assigns a folder's members in data order. Reopen if a writer is found
-  whose table order matters to its users and still decodes a block twice, or if
-  overlapping members, which decode their folder again in any order, turn up outside
-  crafted input.
+  member, so the cost grew with the square of the member count; sorted, a reversed table
+  reads as fast as a forward one ([CAB
+  measurements](../investigations/cab-measurements.md)). Table order is kept whenever
+  the replay of the one kept decoder says each block decodes once, which is every
+  cabinet whose writer lists files in data order, and any table whose members of each
+  folder are in order, whatever the order of the folders. Like SquashFS, the order
+  changes for `members()` too: there is one member order, and it is the one the stream
+  pass reads. A cabinet that lists a name twice is sorted too: see the next decision.
+  Rejected: keeping more than one decoder (a crafted table interleaves one folder more),
+  and sorting every table (it changes the order of cabinets that read well as they are).
+  7z needs no such rule: its parser assigns a folder's members in data order. Reopen if
+  a writer is found whose table order matters to its users and still decodes a block
+  twice, or if overlapping members, which decode their folder again in any order, turn
+  up outside crafted input.
 
 - **A name listed twice: the entry listed last stays current, and the sort stays on.**
   The maintainer's call (2026-11-08), on round 1 of the review of this order, is that
   the entry the table lists last is the current one. Until 2026-11-17 the reader kept
   table order for such a cabinet to honour it, and paid for that: a crafted table that
   repeats one name and is out of data order decoded its folder again for each member
-  (1200 MSZIP members of 32 KiB, reversed, 95 KB: 18.2 s; found in a sweep of
-  `cab_reader.py`). Now the table is sorted in two groups: first the entries that a
-  later record supersedes, in data order, then the others, in data order. The entry the
-  table lists last comes after every entry it supersedes, so the generic last-entry-wins
-  rule picks it, and each block decodes at most twice (the same cabinet: 0.16 s). With
-  three or more copies of a name, the superseded copies come in data order among
-  themselves, not table order, so the generic `MEMBER_NAME_DUPLICATE` (walk order) can
-  land on another superseded copy than `MEMBER_NAME_DUPLICATE_UNEXPECTED` (table order);
-  the current copy carries both. Ordering the first group by table position was
-  rejected: one name repeated many times would bring back a decode per member. The
-  listing order of such a cabinet changes; no writer makes one (next decision).
-  Rejected: keeping table order (the cost above), plain data order (another entry
-  becomes current), and marking the superseded entries not current in the reader (the
-  generic `MEMBER_NAME_DUPLICATE` then stops, since it compares only current members).
-  Reopen if a real writer is found that repeats names in a cabinet.
+  (found in a sweep of `cab_reader.py`; [CAB
+  measurements](../investigations/cab-measurements.md)). Now the table is sorted in two
+  groups: first the entries that a later record supersedes, in data order, then the
+  others, in data order. The entry the table lists last comes after every entry it
+  supersedes, so the generic last-entry-wins rule picks it, and each block decodes at
+  most twice. With three or more copies of a name, the superseded copies come in data
+  order among themselves, not table order, so the generic `MEMBER_NAME_DUPLICATE` (walk
+  order) can land on another superseded copy than `MEMBER_NAME_DUPLICATE_UNEXPECTED`
+  (table order); the current copy carries both. Ordering the first group by table
+  position was rejected: one name repeated many times would bring back a decode per
+  member. The listing order of such a cabinet changes; no writer makes one (next
+  decision). Rejected: keeping table order (the cost above), plain data order (another
+  entry becomes current), and marking the superseded entries not current in the reader
+  (the generic `MEMBER_NAME_DUPLICATE` then stops, since it compares only current
+  members). Reopen if a real writer is found that repeats names in a cabinet.
 
 - **A name listed twice is reported as unexpected, and `STRICT` refuses it.** The
   maintainer's call (davi, 2026-11-11). A cabinet has no append, update or file
