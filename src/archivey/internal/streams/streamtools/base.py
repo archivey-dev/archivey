@@ -99,6 +99,12 @@ class ReadOnlyIOStream(io.RawIOBase, BinaryIO):
         it, which the stream counted as delivered. Such a stream that a caller reads
         whole and retries must override this method with a loop that keeps what it
         gathered.
+
+        This method keeps its side only. A subclass whose own ``read(-1)`` gathers
+        several reads and drops them when a later one raises still loses them; the
+        ones known (``BlockStream``, ``ArchiveSource``'s replay, ``RespawnStream``'s
+        end probe, ``BudgetDrawStream``, ``ForwardSource``, the format adapter's
+        windows, ``_UnconfirmedZipCryptoStream``) are tracked internally.
         """
         data = self.read(-1)
         if not data:

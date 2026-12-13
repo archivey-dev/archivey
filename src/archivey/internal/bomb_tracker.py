@@ -31,7 +31,10 @@ from archivey.config import (
 from archivey.exceptions import ResourceLimitError
 from archivey.internal.callback_scope import own_refusal
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_callers_source
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_callback,
+)
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
@@ -510,22 +513,29 @@ class _RatioCheck:
             try:
                 data = read_blocking(self._inner, step)
             except BaseException as e:
-                # A stop from ``on_source_read`` (or the caller's source failing)
-                # raises from this read: it is the caller's, not a decoder error that
-                # waits behind the bytes gathered before it. Those bytes are dropped,
-                # and the position stays past them. That is safe for a stop, which
-                # every later read raises again; an error from the caller's source
-                # that does not repeat lets a retry skip them.
-                if not parts or from_callers_source(e):
+                # A stop from ``on_source_read`` raises from this read: it is the
+                # caller's, not a decoder error that waits behind the bytes gathered
+                # before it. Those bytes are dropped, and the position stays past
+                # them, which is safe: every later read raises the stop again.
+                if not parts or from_source_callback(e):
                     raise
-                if self._holds_errors and left >= 0 and isinstance(e, Exception):
+                if (
+                    self._holds_errors
+                    and left >= 0
+                    and isinstance(e, Exception)
+                    and not from_callers_source(e)
+                ):
                     self._held = e
                     break
                 # A read to the end, whose caller expects every byte from this one
                 # call (``readall()`` drops the bytes of a read the next one raises
                 # after); a stream that raises from the call that meets the error;
-                # an interrupt: raise now, and keep the bytes for the retry.
+                # an interrupt; the caller's source failing, which may not fail
+                # again: raise now, and keep the bytes for the retry. The frame's
+                # own references go first: the raise's traceback keeps the frame.
                 self._unread = b"".join(parts)
+                parts.clear()
+                data = b""
                 raise
             if not data:
                 break
@@ -551,10 +561,18 @@ class _RatioCheck:
             self._unread = unread[n:]
             return unread[:n]
         self._unread = b""
+        before = self._pos
         try:
             more = self.read(-1 if n is None or n < 0 else n - len(unread))
         except BaseException:
-            self._unread = unread + self._unread
+            if self._pos - len(self._unread) == before:
+                # The failed read kept every byte it took: the old ones go first.
+                self._unread = unread + self._unread
+            else:
+                # It dropped bytes past them (a ratio refusal, a caller's stop),
+                # which every later read raises again: the kept bytes no longer
+                # sit right before the position, so they go too.
+                self._unread = b""
             raise
         return unread + more
 

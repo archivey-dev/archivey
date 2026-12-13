@@ -200,7 +200,10 @@ class SparseStream(DelegatingStream):
                     or not isinstance(exc, Exception)
                     or (self._raise_now is not None and self._raise_now(exc))
                 ):
+                    # The frame's own list goes first: the raise's traceback keeps
+                    # the frame.
                     self._unread = b"".join(parts)
+                    parts.clear()
                     raise
                 self._pending = exc
                 break
