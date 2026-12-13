@@ -28,7 +28,7 @@ import io
 import textwrap
 import threading
 from collections.abc import Callable, Mapping, Set as AbstractSet
-from typing import BinaryIO, cast
+from typing import TYPE_CHECKING, BinaryIO, cast
 
 import pytest
 from _pytest.mark import ParameterSet
@@ -74,6 +74,9 @@ from tests.test_stream_bases import (
     _import_all_archivey_modules,
     _readonly_stream_subclasses,
 )
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 DATA = bytes(range(256)) * 4
 
@@ -780,3 +783,60 @@ def test_a_program_stream_whose_terminate_raises_is_closed_and_the_program_gone(
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+class _FailsOnceMidway(io.BytesIO):
+    """A full-count inner whose first read from halfway on, before the end, fails
+    once and takes no bytes: a transient error, gone on the next call, the way an
+    interrupted read is."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.failed = False
+
+    def _fail_once(self) -> None:
+        if not self.failed and len(DATA) // 2 <= self.tell() < len(DATA):
+            self.failed = True
+            raise OSError("transient")
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n != 0:
+            self._fail_once()
+        return super().read(n)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        self._fail_once()
+        return super().readinto(b)
+
+
+@pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
+def test_a_readall_that_raised_loses_no_bytes(
+    cls: type, factory: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``readall()`` that raises returns nothing, so the bytes its earlier reads
+    took must still be there: the next ``readall()`` raises, or returns every byte a
+    clean ``readall()`` returns. The failing read takes no bytes itself, so only a
+    ``readall`` that drops what its own earlier reads returned fails this. A small
+    buffer size makes the base ``readall`` read in several pieces."""
+    monkeypatch.setattr(io, "DEFAULT_BUFFER_SIZE", 64)
+    clean = factory(io.BytesIO(DATA))
+    try:
+        expected = b"".join(iter(lambda: clean.read(64), b""))
+    finally:
+        clean.close()
+    stream = factory(cast("BinaryIO", _FailsOnceMidway(DATA)))
+    try:
+        try:
+            first = stream.readall()
+        except Exception:  # noqa: BLE001 - any error: the bytes must not be lost
+            first = None
+        if first is not None:
+            assert first == expected
+            return
+        try:
+            again = stream.readall()
+        except Exception:  # noqa: BLE001 - raising again keeps the rule
+            return
+        assert again == expected
+    finally:
+        stream.close()
