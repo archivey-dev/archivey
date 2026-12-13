@@ -388,6 +388,30 @@ def test_a_payload_that_fails_its_xar_checksum_is_refused() -> None:
         archive.members()
 
 
+def test_a_payload_checksum_archivey_cannot_compute_expands_unchecked() -> None:
+    """A style archivey does not compute checks nothing: a changed byte lists, and the
+    payload's ``DIGEST_UNVERIFIABLE`` says it was not checked."""
+    files = _component()
+    files[2] = XarFile(
+        "Payload",
+        make_pbzx(_PAYLOAD, store=True),
+        encoding="none",
+        digest_style="whirlpool",
+    )
+    blob = bytearray(write_xar(files))
+    blob[blob.index(b"hello")] ^= 0x20
+    with open_archive(io.BytesIO(bytes(blob))) as archive:
+        names = [m.name for m in archive.members()]
+        assert "Payload/Applications/App.txt" in names
+        assert archive.read("Payload/Applications/App.txt") == b"Hello"
+        unverifiable = [
+            d
+            for d in archive.diagnostics.retained
+            if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE
+        ]
+    assert len(unverifiable) == 1
+
+
 @pytest.mark.parametrize(
     ("entries", "links"),
     [
@@ -528,6 +552,19 @@ def test_a_payload_symlink_that_stays_in_its_folder_is_listed() -> None:
         link = archive.get("app0.pkg/Payload/l")
         assert link.type is MemberType.SYMLINK
         assert link.link_target == "a"
+
+
+def test_a_payload_file_under_a_symlink_inside_its_folder_is_refused() -> None:
+    """``l -> a`` stays in the folder, but ``l/x`` lands in ``a/x`` only when the
+    symlink is extracted: where it lands depends on the members selected."""
+    entries: list[tuple[str, bytes | None]] = [("./a", None), ("./l", b"a")]
+    payload = odc_cpio([*entries, ("./l/x", b"x")], modes={"./l": 0o120777})
+    with (
+        pytest.raises(CorruptionError, match="under a symlink") as raised,
+        open_archive(io.BytesIO(_product(_component(payload)))) as archive,
+    ):
+        archive.members()
+    assert raised.value.member_name == "app0.pkg/Payload/l/x"
 
 
 def test_a_hard_link_inside_a_payload_names_its_prefixed_target() -> None:

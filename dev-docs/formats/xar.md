@@ -79,18 +79,18 @@ cases.
 | --- | --- |
 | The table of contents' stored and decoded sizes, as the header gives them, are checked against `ListingLimits.max_metadata_bytes` before any byte is decoded, and the files it lists count against `max_members` while it is parsed. Either raises `ResourceLimitError` at open, before any member is delivered | The header's sizes come from the archive and must not decide how much memory the open takes (DR-9). The public docs promise that XAR checks the limits before it gives any member |
 | A table of contents that declares a document type raises `CorruptionError`, so no XML entity is ever expanded | Entity expansion turns a few bytes into gigabytes and can name outside files; XAR writers never declare a document type (DR-9) |
-| A table of contents shaped to make the XML parser hold far more than its size (a tag of a huge number of attributes, deep nesting, or a text encoding that hides such a tag from the scan) raises `CorruptionError` at open | The parser builds a tag's attributes before any check can weigh them, so `max_metadata_bytes` alone does not bound the memory. The bound is a maintainer ruling (§2, Open) |
+| A table of contents shaped to make the XML parser hold far more than its size (a tag of a huge number of attributes, deep nesting, or a text encoding that hides such a tag from the scan) raises `CorruptionError` at open | The parser builds a tag's attributes before any check can weigh them, and keeps a frame for each open element, so `max_metadata_bytes` alone does not bound the memory (DR-9). The tag bound is a maintainer ruling (§2, Open) |
 
 **Installer packages (`PKG`)**
 
 | Guarantee | Why |
 | --- | --- |
-| A `.pkg`, `.mpkg` or `.xip` opens as `ArchiveFormat.PKG`: each payload is replaced by the files of its CPIO, under a folder of the payload's name (`app.pkg/Payload/...`), and every other XAR member is listed as it is. [Payload rules](#payload-rules) has which members are payloads and when one is listed as a file instead | This is the tree `pkgutil --expand-full` unpacks, so a caller sees what a package installs and its scripts in one listing |
+| A XAR named `.pkg`, `.mpkg` or `.xip` (in any case) opens as `ArchiveFormat.PKG`: each payload is replaced by the files of its CPIO, under a folder of the payload's name (`app.pkg/Payload/...`), and every other XAR member is listed as it is. [Payload rules](#payload-rules) has which members are payloads and when one is listed as a file instead | This is the tree `pkgutil --expand-full` unpacks, so a caller sees what a package installs and its scripts in one listing |
 | `format=ArchiveFormat.XAR` reads the same file as a plain XAR, each payload one file | A caller who wants a payload whole, to hand to another tool, can have it. An explicit `format=` is the caller's override of detection |
 | Without a package extension, a XAR is a package when the start of its table of contents names a `Distribution` or `PackageInfo`, or both `Content` and `Metadata`, unless its name ends in `.xar` | A package downloaded into memory has no name, and should open as what it is. A `.xar` name is the caller's statement that it is a plain XAR |
 | A payload compressed with gzip or pbzx, or not compressed, needs no optional dependency | These are the forms `pkgbuild`, `productbuild` and Xcode write |
 | Listing decodes every payload, and the cost receipt says so (`REQUIRES_SCANNING`, `SOLID` access). In one payload, `stream_members()` and `extract_all()` decode it once | A caller can tell before listing that a package is costly, and an in-order pass does not pay once per file (DR-10) |
-| Each payload's XAR checksum is checked as the listing reads it; a mismatch raises `CorruptionError`. Files from a payload have nothing in `member.hashes`; the other XAR files keep their XAR checksum there | The CPIO stores no checksum of its own, so the payload's is the only check on those files (DR-1) |
+| A payload whose XAR checksum is in a style archivey computes (Checksums, above) is checked as the listing reads it; a mismatch raises `CorruptionError`. Files from a payload have nothing in `member.hashes`; the other XAR files keep their XAR checksum there | The CPIO stores no checksum of its own, so the payload's is the only check on those files (DR-1). The archive picks the style, so this holds only for the styles archivey computes, as for any XAR file |
 | A payload's files stay in the payload's folder, through hard links and the payload's symlinks, and no other member lands in that folder. A package that would break this raises `CorruptionError` during the listing. [Payload rules](#payload-rules) has the exact conditions | A caller who extracts a package, or writes files from `stream_members()`, must not have one member overwrite or write through another (DR-18) |
 
 ## 1. Shape
@@ -267,13 +267,17 @@ here. Each rule is stated once, here.
    listed.
 5. An expanded payload's files are listed under a folder of the payload's name
    (`app.pkg/Payload/Applications/...`); the CPIO's `.` is that folder.
-6. The payload's XAR checksum is checked over all its bytes; a mismatch raises
-   `CorruptionError` once the listing has read that payload.
+6. A payload's XAR checksum in a style archivey computes (MD5, SHA-1 or SHA-2) is
+   checked over all its bytes; a mismatch raises `CorruptionError` once the listing has
+   read that payload. A payload whose checksum has another style, or no style, expands
+   unchecked, with the `DIGEST_UNVERIFIABLE` report any such XAR file gets (it names the
+   payload, which the listing does not show). A payload with no checksum expands
+   unchecked, with no report.
 7. A payload file whose name leaves the payload's folder (`../Bom`,
    `a/../../Scripts/x`), or a hard link whose target does, raises `CorruptionError`.
-8. A payload file under one of the payload's own symlinks that leads out of the folder
-   (`l -> ..`, then `l/Bom`) raises `CorruptionError`. A symlink that stays inside the
-   folder lists.
+8. A payload file under one of the payload's own symlinks raises `CorruptionError`,
+   wherever the symlink points (`l -> ..`, then `l/Bom`; also `l -> a`, then `l/x`). The
+   symlink itself lists.
 9. A XAR member that is not a payload and would land in a payload's folder, compared as
    extraction compares names (`extracted_segments`, folded with `collision_key`, so
    `PAYLOAD/x` lands in `Payload/`), raises `CorruptionError`, whether the table of
@@ -297,7 +301,9 @@ here. Each rule is stated once, here.
   member of the package. Archivey's extraction refuses a path through a symlink it
   created, but a caller writing files from `stream_members()` would write through it, so
   the listing holds the border, as a `.deb` does. Core checks a payload's own names,
-  hard links and symlinks (7, 8); pkg knows every payload folder from the table of
+  hard links and symlinks (7, 8). A file under a symlink that stays inside the folder is
+  refused too: where it lands would depend on whether the caller extracts the symlink,
+  and so on which members they select. pkg knows every payload folder from the table of
   contents before it lists anything, so it refuses any other member that could land in
   one (9). Another payload is such a member too, since each payload's symlinks are
   checked against its own files only (10).

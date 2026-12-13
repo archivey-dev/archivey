@@ -430,9 +430,10 @@ the other files are listed as they are. Packages need nothing extra.
 - **Not supported:** signatures are not checked, so use `pkgutil --check-signature` for that.
 - **Listing** decodes every payload. Within one payload, reading a file decodes the payload up to
   it, so `stream_members()` and `extract_all()` decode each payload once.
-- **Checksums:** each payload's XAR checksum is checked as the listing reads it, and a payload
-  that fails raises `CorruptionError`. Files from a payload have nothing in `member.hashes`;
-  `Distribution`, `Bom` and the other XAR files keep their XAR checksum there.
+- **Checksums:** each payload's XAR checksum, when it is one archivey checks, is checked as the
+  listing reads it, and a payload that fails raises `CorruptionError`. Files from a payload have
+  nothing in `member.hashes`; `Distribution`, `Bom` and the other XAR files keep their XAR checksum
+  there.
 - **The raw layout:** `format=ArchiveFormat.XAR` lists the XAR files instead, with each payload
   as one file.
 
