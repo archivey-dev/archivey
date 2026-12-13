@@ -47,16 +47,16 @@ the file §4 names explore each row's cases.
 | A package lists as the files it installs: the data tar's members under their own names and the control tar's under `DEBIAN/`. `debian-binary` is not listed | This is the tree `dpkg-deb -R` unpacks, so a caller sees what the package installs and the scripts it runs in one listing, without opening a tar inside an ar by hand |
 | A package can be read forward-only: from a file, a seekable stream or a pipe (`pipe=True`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The control tar comes before the data tar (§1), so nothing later in the file is needed to list an earlier member |
 | `format=ArchiveFormat.AR` reads the ar layer instead: every ar member as stored, which is `debian-binary`, the two tars, and any `_` or trailing member | A caller who wants a tar whole, to hand to another tool, can have it. An explicit `format=` is the caller's override of detection |
-| Tars compressed with xz, gzip, bzip2 or LZMA need no optional dependency. A Zstandard tar needs what a `.zst` file needs | Packaging and build tools read packages and should not need an extra install for the compressions `dpkg-deb` wrote for years |
+| For the tar names in §1, a tar compressed with xz, gzip, bzip2 or LZMA needs no optional dependency. A Zstandard tar needs what a `.zst` file needs | Packaging and build tools read packages and should not need an extra install for the compressions `dpkg-deb` wrote for years |
 | `ArchiveInfo.format_version` is the version in `debian-binary` (`"2.0"` for every package `dpkg-deb` writes today) | It is the format's own version field, so a caller can report it without reading the member that the listing hides |
-| `ArchiveInfo.extra` has `deb.package`, `deb.version` and `deb.architecture`, from the first paragraph of the control file, once the listing or an iteration has read the control tar, on any source. Before that they may be absent | A caller can name the package without parsing `control`. Reading it at the open would decompress the control tar there, and an open does no expensive work (DR-15b) |
+| Once the listing or an iteration has read the control tar, `ArchiveInfo.extra` has `deb.package`, `deb.version` and `deb.architecture`, each for the field of that name when the control file's first paragraph has it, on any source. Before that the keys may be absent | A caller can name the package without parsing `control`. Reading it at the open would decompress the control tar there, and an open does no expensive work (DR-15b) |
 
 **Checksums**
 
 | Guarantee | Why |
 | --- | --- |
-| Each data-tar `FILE` that `DEBIAN/md5sums` lists has that MD5 in `member.hashes[HashAlgorithm.MD5]`. A read of the file to its end raises `CorruptionError` when the data does not match, and leaves `verified` at `Verification.CHECKSUM` when it does | `md5sums` is the package's own record of its files, the one `dpkg --verify` checks. Bytes that differ from it must not pass as the file (DR-1) |
-| An `md5sums` line that is not 32 hex digits and a name is skipped. The file it would cover is listed with no digest | `dpkg --verify` skips such a line too. A line that cannot be read says nothing about the file, so the file is neither refused nor reported as checked (DR-6) |
+| Each data-tar `FILE` that `DEBIAN/md5sums` lists has that MD5 in `member.hashes[HashAlgorithm.MD5]`. A full read checks the data against it. A mismatch raises `CorruptionError`, at the point the shared rules for a failed check give (`recover_partial_data` decides whether the bytes are delivered first). A match sets `verified` to `Verification.CHECKSUM` | `md5sums` is the package's own record of its files, the one `dpkg --verify` checks. Bytes that differ from it must not pass as the file (DR-1) |
+| An `md5sums` line that is not 32 hex digits and a name is ignored: it gives no digest and does not stop the file it names from being listed. A valid line for the same file still counts | `dpkg --verify` skips such a line too. A line that cannot be read says nothing about the file, so the file is neither refused nor reported as checked (DR-6) |
 
 **Which packages and members are read**
 
@@ -64,7 +64,7 @@ the file §4 names explore each row's cases.
 | --- | --- |
 | A format version whose major number is not 2 raises `UnsupportedFeatureError` | `dpkg-deb` reads 2.x and refuses the rest. A later format is something archivey does not read, which is not damage (DR-4) |
 | A package raises `CorruptionError` when the control tar does not follow `debian-binary`, or when a member whose name does not start with `_` sits before the data tar. With `format=ArchiveFormat.DEB`, a file whose first member is not `debian-binary` raises `CorruptionError` too. Without it, such a file is not detected as a package and reads as ar (§2.1) | This is the order `dpkg-deb` requires, so a package archivey reads is one `dpkg-deb` reads (DR-6) |
-| A member whose name starts with `_` is skipped, and nothing after the data tar is read | `dpkg-deb` does the same: signing tools add `_` members (§1), and a listing must not show bytes as installed files that the installer never looks at |
+| After `debian-binary`, ar members whose names start with `_` are skipped while the reader looks for the control and data tars, and ar members after the data tar are ignored. This is about which members are read as the package, not about where a pipe is left | `dpkg-deb` does the same: signing tools add `_` members (§1), and a listing must not show bytes as installed files that the installer never looks at |
 
 **The two tars stay apart**
 
