@@ -139,7 +139,14 @@ def dos_fields(d: int, t: int) -> tuple[int, int, int, int, int, int]:
 
 @lru_cache(maxsize=64)
 def _dos_modified(date: int, time: int) -> datetime | None:
-    """Share repeated immutable stamps. Invalid ones need a report per name."""
+    """A DOS stamp as a ``datetime``, cached process-wide (every reader shares it).
+
+    Safe to share: a pure function of the two words, and ``datetime`` is
+    immutable. ``(0, 0)`` is the no-timestamp stamp and gives ``None``. An
+    invalid stamp raises ``ValueError``, and ``lru_cache`` keeps no exceptions,
+    so the caller reports each member that has one. Do not catch it here: a
+    cached ``None`` would leave every later member with that stamp unreported.
+    """
     if date == 0 and time == 0:
         return None
     return datetime(*dos_fields(date, time))

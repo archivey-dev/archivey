@@ -1,8 +1,11 @@
 # ZIP listing: shared attributes and deferred CRCs (2026-12)
 
-What [PR #2053](https://github.com/archivey-dev/archivey/pull/2053) bought, measured
-end to end on local archives, and how to repeat it. The older profile of where listing
-time goes is [`listing-speed.md`](listing-speed.md).
+What [PR #2070](https://github.com/archivey-dev/archivey/pull/2070) bought, measured end
+to end on local archives, and how to repeat it. #2070 carries the prototype of
+[PR #2053](https://github.com/archivey-dev/archivey/pull/2053) (2bfd02bd), which the
+numbers below measure, and adds only how `_ZipHashes` copies and pickles, which a
+listing does not run. The older profile of where listing time goes is
+[`listing-speed.md`](listing-speed.md).
 
 ## The change
 
@@ -20,7 +23,7 @@ Linux, CPython 3.11.18, f8911956 against 2bfd02bd. Medians of six alternating ru
 revision of [`benchmarks/archive_workloads.py`](../../benchmarks/archive_workloads.py).
 Peak Python allocations came from separate tracemalloc runs.
 
-| Workload | Base | Prototype |
+| Workload | Base | This change |
 | --- | ---: | ---: |
 | List 25,000 deflated files of 512 bytes | 432 ms | 344 ms |
 | Open and read one named file | 377 ms | 334 ms |
@@ -34,7 +37,7 @@ measurable hashing cost. Listing fell from about 346 to 305 ms there.
 
 Instruction counts (valgrind, PYTHONHASHSEED=0, one pass) are steadier than wall time:
 
-| Workload | Base | Prototype |
+| Workload | Base | This change |
 | --- | ---: | ---: |
 | List 25,000 deflated files of 512 bytes | 3,288M | 2,986M (-9.2%) |
 | Open and read one | 3,293M | 2,989M |

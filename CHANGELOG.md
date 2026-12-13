@@ -17,6 +17,9 @@ line. How to write the entry: see
 
 - Reading a ZIP from a pipe decodes each small deflated member (64 KiB or less) in one
   step instead of through a streaming decoder, as reading from a file already did.
+- Listing a ZIP with many small files takes about 10% less time and 20% less memory. A
+  ZIP member's `hashes` is now a read-only mapping rather than a `dict`; copy it with
+  `dict(member.hashes)` to change it.
 
 ## [0.6.0] - 2026-12-10
 
