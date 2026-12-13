@@ -344,6 +344,36 @@ def _quiet() -> Iterator[None]:
     overwrite=OverwritePolicy.REPLACE,
     policy=ExtractionPolicy.STRICT,
 )
+# Case-sensitive disk, STRICT: ``B`` lands at ``b``'s claimed spelling and the
+# cleanup of the copy it supersedes must still tell the entries apart.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "b", b"f0"),
+        ("file", "B", b"f1"),
+        ("dir", "a", None),
+        ("hard", "B", "B"),
+        ("file", "a", b"f4"),
+        ("file", "a", b"f5"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("sym", "b", "a"),
+        ("hard", "B", "src2"),
+        ("dir", "a", None),
+        ("hard", "B", "src2"),
+        ("file", "a", b"f4"),
+        ("file", "a", b"f5"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.STRICT,
+)
 def test_held_streamed_and_dry_runs_match_the_made_run(
     scratch: Path,
     specs: list[Spec],

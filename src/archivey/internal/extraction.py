@@ -148,7 +148,8 @@ _CHUNK = 1024 * 1024  # 1 MiB copy chunk
 
 # Prefix of the temp files atomic FILE writes stage in the destination directory
 # (``_new_temp_file`` appends the run's token and a count), and of the staging directory
-# of a pass that stages its members (``_write_staged``: a ZIP from a pipe). Python-level
+# of a pass that stages its members (``_write_staged``: a ZIP from a pipe), and of the
+# scratch folder ``_folder_joins`` probes a filesystem with. Python-level
 # failures remove them; a removal the filesystem refuses (logged) or a hard kill
 # (SIGKILL, power loss) can leave one: leftover ``.archivey-tmp-*`` files and
 # directories in an extraction destination are archivey's and are safe to delete once no
@@ -352,15 +353,13 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
     anything with one link. A file with several links (a hard link landed) shares it
     with its other names, so it counts as the same entry only when the two names are
     one folder (by spelling, or by identity when a caller's symlink or a case
-    variant spells it differently) and one name folded (``_entry_fold``): other
-    names of the file are separate links. Which
-    spelling a case-insensitive filesystem keeps on a replace is its own (Linux
-    casefold keeps the old one), and only a folder listing would show it, one per
-    parked copy, which many copies in one folder make quadratic; this asks two
-    ``lstat`` calls. What it gives up: on a disk that keeps them apart, a filter that
-    sends two copies of one name to two names one fold joins (``A`` and ``a``, NFC and
-    NFD) as hard links to one file keeps the superseded one, a file left over rather
-    than the member's file lost."""
+    variant spells it differently) and one name: the same spelling, or two that fold
+    alike (``_entry_fold``) and that the folder's filesystem joins
+    (``_folder_joins``). Other names of the file are separate links. Which spelling a
+    case-insensitive filesystem keeps on a replace is its own (Linux casefold keeps
+    the old one), and only a folder listing would show it, one per parked copy, which
+    many copies in one folder make quadratic; this asks two ``lstat`` calls, and a
+    scratch probe only for two spellings one fold joins."""
     try:
         st = os.lstat(long_path(path))
         landed_st = os.lstat(long_path(landed))
@@ -372,7 +371,128 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
         return True
     if _entry_fold(path.name) != _entry_fold(landed.name):
         return False
-    return path.parent == landed.parent or _same_folder(path.parent, landed.parent)
+    if path.parent != landed.parent and not _same_folder(path.parent, landed.parent):
+        return False
+    if path.name == landed.name:
+        return True
+    try:
+        return _folder_joins(landed.parent, path.name, landed.name)
+    except OSError:
+        # Its caller runs in a ``finally``: an unanswered probe keeps the file.
+        return True
+
+
+def _folder_joins(folder: Path, name: str, other: str) -> bool:
+    """Whether ``folder``'s filesystem makes ``name`` and ``other`` one entry.
+
+    One fold cannot say: a case-sensitive disk keeps ``b`` and ``B`` apart, so two
+    links of one file under them are two entries, and STRICT sends a case variant to
+    the claimed spelling there without any filter. So this asks the disk: a fresh
+    scratch folder next to the names (a Linux casefold flag is per folder and is
+    inherited), ``name`` made in it, ``other`` looked up. Only a parked copy with
+    several links, the same folded name and another spelling gets here. The probe
+    goes by names relative to folder descriptors, so a folder near PATH_MAX answers
+    as a short one. When the scratch cannot be made, or the lookup fails other than
+    with "no such entry", the answer is yes: a superseded file left over rather than
+    the member's file lost."""
+    if not _DIR_FD_PROBE:
+        return _folder_joins_by_path(folder, name, other)
+    try:
+        folder_fd = os.open(long_path(folder), os.O_RDONLY | _O_DIRECTORY)
+    except OSError:
+        return True
+    probe = f"{_TMP_PREFIX}{uuid.uuid4().hex}"
+    try:
+        try:
+            os.mkdir(probe, 0o700, dir_fd=folder_fd)
+        except OSError:
+            return True
+        # Removed from here on, whatever is raised.
+        try:
+            return _probe_joins(folder_fd, probe, name, other)
+        finally:
+            try:
+                os.rmdir(probe, dir_fd=folder_fd)
+            except OSError as exc:
+                logger.warning(
+                    "Could not remove probe folder %r: %s", str(folder / probe), exc
+                )
+    finally:
+        os.close(folder_fd)
+
+
+def _probe_joins(folder_fd: int, probe: str, name: str, other: str) -> bool:
+    """``_folder_joins``'s question inside its scratch folder ``probe``, by names
+    relative to the folders' descriptors: an absolute path near PATH_MAX would fail a
+    lookup a name alone does not. Any error but "no such entry" answers yes."""
+    try:
+        probe_fd = os.open(
+            probe, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=folder_fd
+        )
+    except OSError:
+        return True
+    try:
+        try:
+            made = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW,
+                0o600,
+                dir_fd=probe_fd,
+            )
+        except OSError:
+            return True
+        try:
+            os.close(made)
+            try:
+                os.stat(other, dir_fd=probe_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            except OSError:
+                return True
+            return True
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=probe_fd)
+    finally:
+        os.close(probe_fd)
+
+
+def _folder_joins_by_path(folder: Path, name: str, other: str) -> bool:
+    """``_folder_joins`` where ``dir_fd`` is missing (Windows, whose ``long_path``
+    lifts the length limit): the same probe by full paths."""
+    probe = folder / f"{_TMP_PREFIX}{uuid.uuid4().hex}"
+    try:
+        os.mkdir(long_path(probe), 0o700)
+    except OSError:
+        return True
+    try:
+        made = probe / name
+        try:
+            fd = _open_new_file(made, 0o600)
+        except OSError:
+            return True
+        try:
+            os.close(fd)
+            try:
+                os.lstat(long_path(probe / other))
+            except FileNotFoundError:
+                return False
+            except OSError:
+                return True
+            return True
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(long_path(made))
+    finally:
+        try:
+            os.rmdir(long_path(probe))
+        except OSError as exc:
+            logger.warning("Could not remove probe folder %r: %s", str(probe), exc)
+
+
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_DIR_FD_PROBE = {os.open, os.mkdir, os.rmdir, os.unlink, os.stat} <= os.supports_dir_fd
 
 
 def _same_folder(first: Path, second: Path) -> bool:
