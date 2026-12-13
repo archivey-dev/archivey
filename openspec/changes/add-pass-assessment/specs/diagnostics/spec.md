@@ -11,6 +11,9 @@ used by the operation, and the operation's own events and outcomes.
 
 #### Scenario: Membership under the selected format
 
+- **WHEN** the reader evaluates membership
+- **THEN** it distinguishes uncertainty about the format from a gap in the listing.
+
 | Evidence | Listing | Independent evidence |
 |---|---|---|
 | Valid empty TAR selected by extension alone | `COMPLETE` | `format_unconfirmed=True` |
@@ -22,13 +25,15 @@ used by the operation, and the operation's own events and outcomes.
 
 A complete listing covers logical members under the selected format.
 A filter does not establish completeness by itself. Known gaps take
-precedence over uncertainty. No observed omission makes no claim about
+precedence over uncertainty. An indexed read alone cannot rule out
 physical records outside the scope of an indexed read.
 
 #### Scenario: Combine evidence without losing coverage
 
-The first matching row determines `integrity`. Other fields SHALL retain
-all applicable evidence.
+- **WHEN** several conditions apply
+- **THEN** the first matching row determines `integrity`.
+
+Other fields SHALL retain all applicable evidence.
 
 | Condition | Integrity |
 |---|---|
@@ -42,8 +47,10 @@ alone SHALL NOT imply damage.
 
 #### Scenario: Retention and call order
 
-The same relevant events SHALL produce the same classification with zero
-retained messages, with ignored but counted diagnostics, and with a cached
-listing instead of a fresh listing. Reuse SHALL NOT re-emit events. An
+- **WHEN** only retention, disposition or listing call order changes for the same events
+- **THEN** the classification stays the same.
+
+This includes zero retained messages, ignored but counted diagnostics and a
+cached listing instead of a fresh listing. Reuse SHALL NOT re-emit events. An
 unrelated concurrent read or another operation's payload failure SHALL NOT
 alter the result.

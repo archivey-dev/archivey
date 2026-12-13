@@ -11,6 +11,9 @@ current meaning. The assessment SHALL reject truth testing with `TypeError`.
 
 #### Scenario: Lifetime of a pass
 
+- **WHEN** a caller requests the assessment
+- **THEN** the pass state determines availability and the end reason.
+
 | Event | Result |
 |---|---|
 | Not started or paused, including a bare break with a live reference | Access raises `ArchiveyUsageError` with instructions to exhaust or close the pass |
@@ -24,6 +27,9 @@ verification report, a stopped walk maps to `FAILED` and a completed walk
 to `EXHAUSTED`, including a completed walk with individual failures.
 
 #### Scenario: Scope of content checks
+
+- **WHEN** the operation ends
+- **THEN** it reports all observed check outcomes, including failures the caller handled.
 
 `assessment.checks` SHALL be a frozen set of applicable outcomes for payloads
 in the operation's selection. Multiple outcomes can coexist. A shared check
