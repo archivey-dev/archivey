@@ -906,14 +906,14 @@ class _RunState:
     # Kept so a REPLACE that removes an empty directory this run wrote can revise
     # that result to OVERWRITTEN.
     written_dirs: dict[str, list[int]] = field(default_factory=dict)
-    # Under TRUSTED, whose keys keep case variants apart, the ``written_dirs`` keys
-    # by ``_entry_fold`` of the written path: a variant the filesystem joins removes
-    # the same directory (``_revise_removed_directory``).
-    written_dir_folds: dict[str, set[str]] = field(default_factory=dict)
-    # Under TRUSTED, the groups of results (a dead claim's, ``_settle_orphans``)
-    # whose entry a directory this run wrote took, by that directory's collision key:
-    # settled with the directory (``_revise_removed_directory``).
-    written_dir_groups: dict[str, list[_Claim]] = field(default_factory=dict)
+    # Under TRUSTED, whose keys keep case variants apart, the directory results of
+    # ``written_dirs`` again by the directory's identity: a variant the filesystem
+    # joins removes the same directory (``_settle_removed_directory``).
+    dirs_by_id: dict[tuple[int, int], list[int]] = field(default_factory=dict)
+    # The groups of results (a dead claim's, ``_settle_orphans``) whose entry a
+    # directory took, by that directory's identity: settled whenever it is removed
+    # (``_settle_removed_directory``).
+    groups_by_dir: dict[tuple[int, int], list[_Claim]] = field(default_factory=dict)
     # Where each directory member this run wrote physically is, by result index, so
     # taking it back (``_take_back_written``) acts on that directory even after a
     # later member re-pointed a caller's symlink on its spelled path.
@@ -2294,6 +2294,8 @@ class ExtractionCoordinator:
                         state.written_paths.discard(path)
                         # A later link may take the name (``_record_run_symlink``).
                         self._resolutions_changed()
+                        # What was recorded on it loses its entry with it.
+                        self._settle_removed_directory(st, taken_back=index)
                 else:
                     # Gone, or no longer the directory this run wrote: nothing of
                     # this copy is left there to take back.
@@ -3700,6 +3702,8 @@ class ExtractionCoordinator:
                 os.rmdir(long_path(dest_path))
                 # Its member's metadata has no directory left to go on.
                 self._drop_pending_dir(dest_path)
+                # The groups whose entry it held lose it with it.
+                self._settle_removed_directory(st, groups_only=True)
                 # A later link may take the name (``_record_run_symlink``).
                 self._resolutions_changed()
             else:
@@ -4888,20 +4892,20 @@ class ExtractionCoordinator:
         if not orphans:
             return
         for dead in {id(claim): claim for claim in orphans}.values():
-            path = dead.path
-            if not os.path.lexists(long_path(path)):
+            try:
+                st = os.lstat(long_path(dead.path))
+            except OSError:
                 self._revise_group(dead)
                 continue
-            holder = placements.by_identity(path)
-            if holder is not None:
-                if holder is not dead:
-                    holder.tenants.add(dead.result_index)
-                    holder.tenants.adopt(dead.tenants)
+            if stat.S_ISDIR(st.st_mode):
+                self._state.groups_by_dir.setdefault((st.st_dev, st.st_ino), []).append(
+                    dead
+                )
                 continue
-            if os.path.isdir(long_path(path)):
-                key = self._collision_key(path)
-                self._state.written_dir_groups.setdefault(key, []).append(dead)
-                self._note_dir_fold(path, key)
+            holder = placements.by_identity(dead.path)
+            if holder is not None and holder is not dead:
+                holder.tenants.add(dead.result_index)
+                holder.tenants.adopt(dead.tenants)
 
     def _revise_group(self, dead: _Claim) -> None:
         """Revise to OVERWRITTEN the results of ``dead``'s group still EXTRACTED: its
@@ -4924,50 +4928,62 @@ class ExtractionCoordinator:
 
     def _record_written_dir(self, path: Path, index: int) -> None:
         """Record directory result ``index`` as reporting the directory at ``path``
-        (``written_dirs``)."""
-        key = self._collision_key(path)
-        self._state.written_dirs.setdefault(key, []).append(index)
-        self._note_dir_fold(path, key)
-
-    def _note_dir_fold(self, path: Path, key: str) -> None:
-        """Under TRUSTED, note ``key`` under ``path``'s fold (``written_dir_folds``)."""
+        (``written_dirs``), and under TRUSTED by its identity too (``dirs_by_id``)."""
+        state = self._state
+        state.written_dirs.setdefault(self._collision_key(path), []).append(index)
         if self._policy is ExtractionPolicy.TRUSTED:
-            self._state.written_dir_folds.setdefault(
-                _entry_fold(os.fspath(path)), set()
-            ).add(key)
+            with contextlib.suppress(OSError):
+                st = os.lstat(long_path(path))
+                state.dirs_by_id.setdefault((st.st_dev, st.st_ino), []).append(index)
 
-    def _revise_removed_directory(self, removed: Path) -> None:
+    def _settle_removed_directory(
+        self,
+        st: os.stat_result,
+        *,
+        taken_back: int | None = None,
+        groups_only: bool = False,
+    ) -> None:
+        """Settle what was recorded on the directory ``st`` described, which this run
+        just removed: the groups whose entry it held (``groups_by_dir``) and, under
+        TRUSTED, the directory results of case variants that reached it
+        (``dirs_by_id``). Each whose entry is gone is revised to OVERWRITTEN; a
+        directory result ``taken_back`` is left to its caller, which supersedes it.
+        An anti-item's removal settles the groups only (``groups_only``): the
+        directory results it deletes keep the status an anti-item leaves them.
+        Looked up by identity, so only what was on this directory is visited."""
+        if st.st_ino == 0:
+            return
+        state = self._state
+        file_id = (st.st_dev, st.st_ino)
+        for dead in state.groups_by_dir.pop(file_id, ()):
+            if not os.path.lexists(long_path(dead.path)):
+                self._revise_group(dead)
+        if groups_only:
+            return
+        for index in state.dirs_by_id.pop(file_id, ()):
+            result = state.results[index]
+            if (
+                index != taken_back
+                and result.status is ExtractionStatus.EXTRACTED
+                and result.path is not None
+                and not os.path.lexists(long_path(result.path))
+            ):
+                self._revise_to_overwritten(index)
+
+    def _revise_removed_directory(self, removed: Path, st: os.stat_result) -> None:
         """Revise the directory results this run wrote at ``removed`` to OVERWRITTEN.
 
         Looked up by collision key, so a result that reached the same directory through
         a symlink or a case variant is found. A casefolded key can also cover a
         different directory on a case-sensitive filesystem (``X/`` beside ``x/``), so a
         result is revised only when its own path is gone; the others stay recorded.
-        Under TRUSTED, whose keys keep case variants apart, the keys of every written
-        path that folds alike are looked at too (``written_dir_folds``): ``sym A ->
-        a`` removes ``a/`` on a case-insensitive filesystem. It also settles the
-        groups ``_settle_orphans`` recorded with a directory at these keys
-        (``written_dir_groups``): a group whose entry is gone is revised
-        (``_revise_group``), and the others stay recorded."""
-        keys = {self._collision_key(removed)}
-        if self._policy is ExtractionPolicy.TRUSTED:
-            keys |= self._state.written_dir_folds.get(
-                _entry_fold(os.fspath(removed)), set()
-            )
-        for key in keys:
-            groups = self._state.written_dir_groups.pop(key, None)
-            if groups:
-                kept_groups = []
-                for dead in groups:
-                    if os.path.lexists(long_path(dead.path)):
-                        kept_groups.append(dead)
-                    else:
-                        self._revise_group(dead)
-                if kept_groups:
-                    self._state.written_dir_groups[key] = kept_groups
-            indices = self._state.written_dirs.pop(key, None)
-            if not indices:
-                continue
+        What else was recorded on the directory (``st``, its ``lstat`` before the
+        removal) is settled by identity (``_settle_removed_directory``): under TRUSTED,
+        whose keys keep case variants apart, ``sym A -> a`` removes ``a/`` on a
+        case-insensitive filesystem."""
+        key = self._collision_key(removed)
+        indices = self._state.written_dirs.pop(key, None)
+        if indices:
             kept: list[int] = []
             for index in indices:
                 path = self._state.results[index].path
@@ -4977,6 +4993,7 @@ class ExtractionCoordinator:
                     self._revise_to_overwritten(index)
             if kept:
                 self._state.written_dirs[key] = kept
+        self._settle_removed_directory(st)
 
     def _revise_to_overwritten(self, index: int) -> None:
         """Revise result ``index`` to OVERWRITTEN, keeping where it had written."""
@@ -5263,7 +5280,7 @@ class ExtractionCoordinator:
                 # result is revised (directories are never claimed, so there is no
                 # claim to hand over; ``_resolve_collision`` set this member's
                 # ``collided_with`` from ``_run_directory_at``).
-                self._revise_removed_directory(dest_path)
+                self._revise_removed_directory(dest_path, st)
                 return True
         # Reached by a parked copy of this name (never a directory), and by REPLACE
         # over an existing file or symlink.

@@ -1107,19 +1107,26 @@ def test_deferred_metadata_of_a_directory_removed_by_another_spelling_is_dropped
 @_posix_perms
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
 @pytest.mark.parametrize(
-    "policy",
-    [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED],
+    ("policy", "removed_status"),
+    [
+        (ExtractionPolicy.STANDARD, ExtractionStatus.OVERWRITTEN),
+        # TRUSTED keys results on the exact name and finds a case variant's directory
+        # by its identity, which inode 0 hides: ``D/``'s result is not revised. With
+        # real inodes it is (``test_a_refused_link_that_cleared_...``). Its pending
+        # metadata is still dropped.
+        (ExtractionPolicy.TRUSTED, ExtractionStatus.EXTRACTED),
+    ],
     ids=["standard", "trusted"],
 )
 def test_deferred_metadata_of_a_directory_removed_by_a_case_variant_is_dropped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     policy: ExtractionPolicy,
+    removed_status: ExtractionStatus,
 ) -> None:
     """On a case-insensitive filesystem ``D/`` and ``d`` are one entry. REPLACE removes
     the empty ``D/`` for the refused symlink ``d``, and ``d/x`` creates ``d`` again as a
-    plain parent, which must not get ``D/``'s mode and mtime. ``D/`` is gone, so its
-    result is OVERWRITTEN under TRUSTED too, whose keys keep ``D`` and ``d`` apart."""
+    plain parent, which must not get ``D/``'s mode and mtime."""
     dest = tmp_path / "out"
     dest.mkdir()
     if case_sensitive(dest):
@@ -1131,7 +1138,7 @@ def test_deferred_metadata_of_a_directory_removed_by_a_case_variant_is_dropped(
         policy,
     )
     assert statuses == [
-        ExtractionStatus.OVERWRITTEN,
+        removed_status,
         ExtractionStatus.BLOCKED,
         ExtractionStatus.EXTRACTED,
     ]
@@ -3886,6 +3893,74 @@ def test_taking_back_copies_of_a_shared_entry_costs_linear_lookups(
         specs += [("file", spellings[-1], b"y")] * count
         dest = tmp_path / f"out{count}"
         dest.mkdir()
+        calls = 0
+        real_lstat = os.lstat
+
+        def counting_lstat(*args: object, **kwargs: object) -> os.stat_result:
+            nonlocal calls
+            calls += 1
+            return real_lstat(*args, **kwargs)  # type: ignore[arg-type]
+
+        archive = _tar_bytes(specs)
+        with open_archive(io.BytesIO(archive), streaming=True) as reader:
+            monkeypatch.setattr(os, "lstat", counting_lstat)
+            try:
+                reader.extract_all(
+                    dest,
+                    overwrite=OverwritePolicy.REPLACE,
+                    policy=ExtractionPolicy.TRUSTED,
+                    on_problem="continue",
+                )
+            finally:
+                monkeypatch.setattr(os, "lstat", real_lstat)
+        return calls
+
+    small, large = lookups(40), lookups(160)
+    # Linear: about 4x for 4x the members; quadratic would be about 16x.
+    assert large < 8 * small, (small, large)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_file_whose_directory_is_taken_back_reports_it_overwritten(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """Under REPLACE + TRUSTED: ``a``, ``a/``, ``a/`` with the last one filtered out.
+    The first ``a/`` lands over ``a``, which stays EXTRACTED while the directory
+    holds its entry. The second ``a/`` takes the first one back, which removes it,
+    and then writes nothing: ``a`` has nothing on disk."""
+    archive = _tar_bytes([("file", "a", b"1"), ("dir", "a", None), ("dir", "a", None)])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            tmp_path / "out",
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+            filter=lambda m: None if m.member_id == 2 else m,
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.OVERWRITTEN,
+        ExtractionStatus.SUPERSEDED,
+    ]
+
+
+def test_removing_directories_costs_linear_lookups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under REPLACE + TRUSTED: n directories whose names differ only by where a soft
+    hyphen sits, then a file of each name, which removes its empty directory. The
+    names are separate directories on every filesystem, so each removal looks at its
+    own directory only: the lookups grow linearly with n."""
+
+    def lookups(count: int) -> int:
+        names = [
+            "".join(
+                c + ("\u00ad" if n >> i & 1 else "") for i, c in enumerate("abcdefgh")
+            )
+            for n in range(count)
+        ]
+        specs: list[tuple] = [("dir", name, None) for name in names]
+        specs += [("file", name, b"x") for name in names]
+        dest = tmp_path / f"out{count}"
         calls = 0
         real_lstat = os.lstat
 
