@@ -32,13 +32,16 @@ tool writes one).
 ## Guarantees
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
-keeping. §2.2 holds the longer reasoning and the rejected alternatives. Rows also
-promised in the public docs (`docs/formats.md`, Debian packages) change only together
-with that page. Anything else on this page describes how the reader behaves today and
-may change. Behaviour every reader shares (the reader API, `format=` spellings,
-detection, limits, extraction rules) is not repeated here, and neither is what the ar
-layer ([`ar.md`](ar.md)) and the TAR reader promise for their own bytes. The tests in
-the file §4 names explore each row's cases.
+keeping. The contract is these rows and the exact rules a row links to by name: today
+that is [Separation rules](#separation-rules) only. A link to a section for its
+reasoning does not make that section binding, so the rest of §2.2, which holds the
+longer reasoning and the rejected alternatives, describes how the reader behaves today
+and may change, as does anything else on this page. Rows also promised in the public
+docs (`docs/formats.md`, Debian packages) change only together with that page. Behaviour
+every reader shares (the reader API, `format=` spellings, detection, limits, extraction
+rules) is not repeated here, and neither is what the ar layer ([`ar.md`](ar.md)) and the
+TAR reader promise for their own bytes. The tests in the file §4 names explore each
+row's cases.
 
 **Reading a package**
 
@@ -68,18 +71,10 @@ the file §4 names explore each row's cases.
 
 **The two tars stay apart**
 
-A refusal in this group is a `CorruptionError` with the member's name in `member_name`,
-and the link's target in `link_target` when a link's target is the cause. The listing or
-iteration raises it when it reaches the member, after the members before it, and before
-that member is listed.
-
 | Guarantee | Why |
 | --- | --- |
-| A data-tar member is refused when its path extracts to `DEBIAN` or under it, and so is a data-tar hard link whose target does. A control-tar member is refused when its `DEBIAN/`-prefixed path extracts outside `DEBIAN/`, and so is a control-tar hard link whose target does | A caller who reads `DEBIAN/postinst` must get the control tar's file. Without the refusal a data member would replace a control file in the listing and on disk, and a hard link would read the other tar's bytes. `dpkg-deb -R` refuses these packages too (§2.2) |
-| The path is read as extraction can write it: the root is dropped (a drive root too), `..` is resolved, and `/` and `\` both separate segments. The data side compares the first segment with `DEBIAN` after folding both as the extraction collision key folds a name (NFC, case-folded, a trailing dot or space trimmed), so a data tar that holds `debian/x` is refused. The control side compares it exactly | One package extracts the same way on every OS or is refused on all of them (DR-5): an extraction rewrite or a case-insensitive filesystem would otherwise join the two trees. This is stricter than `dpkg-deb -R`, and only a crafted package holds such a name. Folding the control side would accept a control `../debian/x`, which is a data path on Linux (§2.2) |
-| Only the first segment counts. Data names such as `usr/DEBIAN/x` and `debianx/x`, a data symlink that stays outside `DEBIAN`, and a symlink loop are listed and read | Refusing is for what would cross between the trees. Everything else a package may hold stays readable (DR-17) |
-| A data-tar symlink is refused when its target lands in `DEBIAN`, either followed through the data tar's symlinks made so far or read from the symlink's own directory with no symlink followed. A data-tar member or hard link target that reaches `DEBIAN` through those symlinks is refused too. When a later symlink moves an earlier symlink's target into `DEBIAN`, the later one is refused | Extraction writes a member through a symlink the archive made, and a read of a symlink resolves its target, so without this `foo -> DEBIAN` then `foo/control` overwrites a control file. The later symlink is the one refused because the earlier one may already be on disk. Stricter than `dpkg-deb -R` (§2.2) |
-| These refusals hold for every selection of members a caller extracts and for every overwrite policy. To make that so, the data tar may not hold a member whose path passes through one of its symlinks, a symlink at the path of a directory member, of a member's parent or of another symlink, or a directory member at a symlink's path. A file or hard link at a symlink's path leaves the symlink in the check. A hard link to a symlink, through any number of hard links, is checked as that symlink at the hard link's own path. The control tar may not hold a member under one of its symlinks, a symlink at the path of a directory or of another symlink, or a directory at a symlink's path | A caller can extract any subset, and which of two entries at one path survives depends on the overwrite policy, so a check of the whole tar in order would not cover what lands on disk. Real packages hold none of these shapes: `dpkg-deb` builds the tar from a tree (§2.2) |
+| The control tree and the data tree stay separate, through symlinks and hard links too, for every selection of members a caller extracts and every overwrite policy. A package that would join them is refused. [Separation rules](#separation-rules) has the exact conditions | A caller who reads or extracts `DEBIAN/postinst` gets the control tar's file, and installed files stay installed files, also when only part of a package is extracted |
+| A package that breaks a separation rule raises `CorruptionError` when the listing or iteration reaches the offending member: after the members before it are delivered, and before that member is listed. The error has the member's name in `member_name`, and the link's target in `link_target` when a link's target is the cause | A caller keeps the earlier members and can say what stopped the walk (DR-2). Raising before the member is listed means extraction has not written it |
 
 **Limits**
 
@@ -275,6 +270,77 @@ members, and hands each tar to `open_nested` through `stream.take(size)`:
 
 Every inner span is yielded, in order, so the inner reader's member numbers match the
 outer listing (`open_nested`'s contract), and the outer listing checks every name once.
+
+#### Separation rules
+
+**This subsection is part of the guarantee** "the control tree and the data tree stay
+separate" ([Guarantees](#guarantees)): each numbered rule is a promise, and a change to
+one needs the decision a Guarantees row needs. The bullet "The two tars stay apart"
+above gives the reasons, the rejected alternatives and the measurements, and is not part
+of it. The tests explore each rule's cases.
+
+How a path is read, for every rule below:
+
+1. A member's path is read as extraction can write it: the root is dropped (a drive root
+   too), `..` is resolved, and `/` and `\` both separate segments. Only the first
+   segment of the result is compared with `DEBIAN`, so a data tar that holds
+   `usr\..\DEBIAN/x` or `C:/DEBIAN/x` is refused.
+2. The data side folds that segment and `DEBIAN` as the extraction collision key folds a
+   name (NFC, case-folded, a trailing dot or space trimmed) before comparing, so a data
+   tar that holds `debian/x`, `DEBIAN./x` or `DEBIAN /x` is refused. Rules 1 and 2 are
+   stricter than `dpkg-deb -R`: one package extracts the same way on every OS or is
+   refused on all of them (DR-5).
+3. The control side compares the segment of the `DEBIAN/`-prefixed path with `DEBIAN`
+   exactly, with no folding: folding would accept a control `../debian/x`, which is a
+   data path on Linux.
+
+What is refused by name:
+
+4. A data-tar member whose path lands in `DEBIAN` or under it, and a data-tar hard link
+   whose target does.
+5. A control-tar member whose prefixed path lands outside `DEBIAN/`, and a control-tar
+   hard link whose prefixed target does.
+
+What is refused through the data tar's symlinks:
+
+6. A data-tar symlink whose target lands in `DEBIAN`. The target is checked two ways,
+   and either refuses it: followed through the data tar's symlinks made so far (from the
+   symlink's directory, or from the root when the target is rooted), and read from the
+   symlink's own directory with its `..` taken lexically and no symlink followed.
+7. A data-tar member, or a hard link's target, whose path lands in `DEBIAN` after
+   following the data tar's symlinks made so far.
+8. When a later symlink moves an earlier symlink's target into `DEBIAN`, the later one
+   is the member refused: it completes the crossing, and the earlier one may already be
+   on disk.
+9. A data-tar hard link whose target is a data-tar symlink, through any number of hard
+   links, is checked as that symlink with the same target text at the hard link's own
+   path, as extraction writes it.
+
+What is refused so that rules 4 to 9 hold for every selection and overwrite policy
+(which of two entries at one path survives depends on the policy, and a symlink left out
+of a selection changes what a path through it means):
+
+10. In the data tar: a member whose path passes through a data-tar symlink; a symlink at
+    the path of a directory member, of a member's parent or of another symlink; and a
+    directory member at a symlink's path. The later of the two members is the one
+    refused.
+11. A file or a hard link at a data-tar symlink's path is not refused, and the symlink
+    stays in the checks.
+12. In the control tar: a member under a control-tar symlink; a symlink at the path of a
+    directory or of another symlink; and a directory at a symlink's path.
+
+What stays readable:
+
+13. Everything rules 4 to 12 do not name. Among the data names that list and read:
+    `usr/DEBIAN/x` and `debianx/x` (only the first segment counts), a symlink into
+    `usr/`, a symlink loop, and a symlink chain that stays outside `DEBIAN`. Refusing is
+    for what would join the trees (DR-17).
+
+Not part of the guarantee, and free to change: how many symlink targets one path
+resolution follows before it gives up (40 today, as Linux does), the structures that
+hold the symlinks and find which targets to resolve again, and the unit the work is
+counted in. The bound on that work is a guarantee of its own ([Guarantees](#guarantees),
+Limits).
 
 ### 2.3 Member data
 

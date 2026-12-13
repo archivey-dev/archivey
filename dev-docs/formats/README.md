@@ -107,6 +107,15 @@ name) is a test. So:
   rejected alternatives, and when to reconsider. A simple reason in the table is not
   repeated there. The page explains the design as it stands; the history explains how
   it got there.
+- **Short rows; exact rules behind a link when they interact.** State each guarantee
+  briefly enough that a caller can understand it on its own. When several conditions or
+  exceptions interact, link the row to a named subsection that holds the exact rules,
+  and label that subsection as part of the guarantee
+  ([`deb.md`](deb.md) "Separation rules" is the worked example). The page's Guarantees
+  introduction says that the rows and the rules they link to by name form the contract;
+  a link to a section for its reasoning does not make that section binding. Keep each
+  rule in one place, explain consequential choices where the page records decisions,
+  and put individual cases in tests. A simple guarantee needs no separate subsection.
 - **No copies of shared guarantees.** A format page inherits what every reader promises
   and lists only its own additions and departures.
 - **No scenario inventories.** Another fixture for the same rule is a test, not a row.
