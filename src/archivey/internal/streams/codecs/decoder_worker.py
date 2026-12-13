@@ -459,11 +459,13 @@ def _load_native(target: str) -> Callable[..., Any]:
 
 
 def _import_native_module(module_name: str) -> Any:
-    """``module_name`` imported, or, for a module of archivey's own (the worker class
-    of a codec still in core until it moves to its package, such as mozlz4's), loaded
-    from its file: importing it as ``archivey.…`` imports the whole package first.
-    Such a module imports no ``archivey`` module itself."""
-    if module_name.partition(".")[0] != "archivey":
+    """``module_name`` imported, or, in a child for a module of archivey's own (the
+    worker class of a codec still in core until it moves to its package, such as
+    mozlz4's), loaded from its file: importing it as ``archivey.…`` imports the whole
+    package first. Such a module imports no ``archivey`` module itself. The parent,
+    which resolves a path with this code too, has ``archivey`` imported already and
+    imports the module as usual."""
+    if module_name.partition(".")[0] != "archivey" or "archivey" in sys.modules:
         return importlib.import_module(module_name)
     found = sys.modules.get(module_name)
     if found is not None:
