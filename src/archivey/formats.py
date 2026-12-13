@@ -1325,9 +1325,14 @@ class ReaderContext:
         """
         from archivey.internal.excluded_libraries import library_missing
 
-        if not isinstance(name, str) or not _IMPORT_NAME.fullmatch(name):
+        if not isinstance(name, str):
             raise ArchiveyUsageError(
-                f"require_library() takes a module's import name, not {name!r}"
+                "require_library() takes a module's import name, not a "
+                + type(name).__name__
+            )
+        if not _IMPORT_NAME.fullmatch(name):
+            raise ArchiveyUsageError(
+                f"require_library() takes a module's import name, not {quoted(name)}"
             )
         missing = library_missing(name, purpose, self._config.formats._libraries_off)
         if missing is not None:
