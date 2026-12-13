@@ -121,7 +121,7 @@ _FACTORIES: dict[type, Factory] = {
     SegmentedStream: SegmentedStream,
     SharedView: lambda inner: SharedView(inner, 2, 100, lock=threading.Lock()),
     SlicingStream: lambda inner: SlicingStream(inner, 2, 100, owns_inner=True),
-    SparseStream: lambda inner: SparseStream(inner, [0], [100], 200),
+    SparseStream: lambda inner: SparseStream(inner, [0, 300], [100, 100], 500),
     UnverifiedPasswordReadWatch: lambda inner: UnverifiedPasswordReadWatch(
         inner, size=None, on_unverified=lambda _s: None
     ),
@@ -786,16 +786,17 @@ def test_a_program_stream_whose_terminate_raises_is_closed_and_the_program_gone(
 
 
 class _FailsOnceMidway(io.BytesIO):
-    """A full-count inner whose first read from halfway on, before the end, fails
+    """A full-count inner whose first read from ``at`` on, before the end, fails
     once and takes no bytes: a transient error, gone on the next call, the way an
     interrupted read is."""
 
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, at: int) -> None:
         super().__init__(data)
         self.failed = False
+        self._at = at
 
     def _fail_once(self) -> None:
-        if not self.failed and len(DATA) // 2 <= self.tell() < len(DATA):
+        if not self.failed and self._at <= self.tell() < len(DATA):
             self.failed = True
             raise OSError("transient")
 
@@ -809,9 +810,10 @@ class _FailsOnceMidway(io.BytesIO):
         return super().readinto(b)
 
 
+@pytest.mark.parametrize("at", [1, 100, len(DATA) // 2, 900])
 @pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
 def test_a_readall_that_raised_loses_no_bytes(
-    cls: type, factory: Factory, monkeypatch: pytest.MonkeyPatch
+    cls: type, factory: Factory, at: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A ``readall()`` that raises returns nothing, so the bytes its earlier reads
     took must still be there: the next ``readall()`` raises, or returns every byte a
@@ -824,7 +826,7 @@ def test_a_readall_that_raised_loses_no_bytes(
         expected = b"".join(iter(lambda: clean.read(64), b""))
     finally:
         clean.close()
-    stream = factory(cast("BinaryIO", _FailsOnceMidway(DATA)))
+    stream = factory(cast("BinaryIO", _FailsOnceMidway(DATA, at)))
     try:
         try:
             first = stream.readall()
@@ -840,3 +842,22 @@ def test_a_readall_that_raised_loses_no_bytes(
         assert again == expected
     finally:
         stream.close()
+
+
+def test_replay_keeps_its_head_when_the_source_read_raises() -> None:
+    """``_Replay`` counts its kept head as read only once the source read after it
+    returns, so a retry still starts with the head."""
+
+    class _FailsFirst(io.BytesIO):
+        failed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if not self.failed:
+                self.failed = True
+                raise OSError("transient")
+            return super().read(n)
+
+    stream = _Replay(b"HEAD", _FailsFirst(DATA))
+    with pytest.raises(OSError, match="transient"):
+        stream.readall()
+    assert stream.readall() == b"HEAD" + DATA
