@@ -16,10 +16,13 @@ from typing import ClassVar
 
 import pytest
 
-from archivey import CorruptionError, open_archive
+from archivey import ArchiveMember, CorruptionError, open_archive
 from archivey.formats import CodecCall, PluginStream, StoredMetadata, register_codec
 from archivey.internal.format_adapter import registration_scope
-from tests.test_codec_api import ToyDecompressor, ToyHandler, toy_compress
+from archivey.internal.streams.codecs.base import Codec, MetadataContext
+from archivey.internal.streams.codecs.core_handler import core_handler_codec
+from archivey.types import MemberType, StreamFormat
+from tests.test_codec_api import ToyDecompressor, ToyError, ToyHandler, toy_compress
 
 _TEXT = b"stored metadata\n" * 50
 _WHEN = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
@@ -43,8 +46,13 @@ class _MetaHandler(ToyHandler):
 
     def stored_metadata(self, head: bytes) -> StoredMetadata | None:
         type(self).heads.append(head)
-        if head[5:6] == b"!":
+        mark = head[5:6]
+        if mark == b"!":
             raise CorruptionError("a damaged header is left to the read")
+        if mark == b"?":
+            raise ToyError("a damaged header, in the library's own error")
+        if mark == b"~":
+            raise KeyError("a bug in the hook")
         return type(self).record
 
 
@@ -57,7 +65,7 @@ def _registered() -> Iterator[None]:
         yield
 
 
-def _member(tmp_path: Path, data: bytes = _TEXT):  # type: ignore[no-untyped-def]
+def _member(tmp_path: Path, data: bytes = _TEXT) -> ArchiveMember:
     path = tmp_path / "notes.txt.toym"
     path.write_bytes(toy_compress(data))
     with open_archive(path) as reader:
@@ -107,12 +115,73 @@ def test_no_record_leaves_the_member_as_it_was(tmp_path: Path) -> None:
     assert member.modified is None
 
 
-def test_an_archivey_error_from_the_hook_is_left_to_the_read(tmp_path: Path) -> None:
-    data = b"!" * 4 + _TEXT  # the first record's 2nd byte is "!"
-    member = _member(tmp_path, data)
+_A_RECORD = StoredMetadata(name=b"x", name_key="toym.original_filename")
+
+
+@pytest.mark.parametrize("mark", [b"!", b"?"], ids=["archivey-error", "translated"])
+def test_a_damaged_header_adds_nothing(tmp_path: Path, mark: bytes) -> None:
+    """An ``ArchiveyError`` from the hook, or an error its ``translate_exception``
+    maps, stops the record and leaves the open alone."""
+    _MetaHandler.record = _A_RECORD
+    member = _member(tmp_path, mark * 4 + _TEXT)  # the first record's 2nd byte
     assert member.raw_name is None
+
+
+def test_an_untranslated_error_from_the_hook_propagates(tmp_path: Path) -> None:
+    """An error no translation maps is a bug in the hook, as for the decoder."""
+    _MetaHandler.record = _A_RECORD
+    with pytest.raises(KeyError, match="a bug in the hook"):
+        _member(tmp_path, b"~" * 4 + _TEXT)
 
 
 def test_a_name_needs_its_key() -> None:
     with pytest.raises(ValueError, match="name_key"):
         StoredMetadata(name=b"x")
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        ({"name": b"x", "name_key": "k", "name_encoding": "nope"}, "encoding"),
+        ({"size": -1}, "size"),
+        ({"mode": 0o100644}, "mode"),
+        ({"mode": -1}, "mode"),
+        ({"name": b"x", "name_key": "k", "extra": {"k": 1}}, "name_key"),
+    ],
+    ids=["encoding", "size", "file-type-bits", "negative-mode", "key-in-extra"],
+)
+def test_a_record_refuses_values_a_member_cannot_hold(
+    fields: dict[str, object], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        StoredMetadata(**fields)  # type: ignore[arg-type]  # values vary by case
+
+
+def test_a_core_table_entry_applies_its_handlers_record() -> None:
+    """Core's own handler-based codecs (``core_handler``) fill the member from the
+    record too: the path lzop and mozlz4 take once ported."""
+
+    class _CoreMeta(_MetaHandler):
+        pass
+
+    _MetaHandler.record = StoredMetadata(size=7, mode=0o600)
+    entry = core_handler_codec(
+        f"{__name__}:_CoreMeta",
+        codec=Codec.MOZLZ4,
+        stream_format=StreamFormat.MOZLZ4,
+        magic=(b"TOYM",),
+        concatenated=False,
+        restart_points=False,
+        holds_back_errors=False,
+    )
+    entry._handler = _CoreMeta()
+    data = toy_compress(_TEXT)
+    ctx = MetadataContext(
+        peek_header=lambda n: data[:n],
+        probe_decompressed_size=lambda: None,
+        probe_lzip_index=lambda: None,
+        peek_trailer=lambda n: None,
+    )
+    member = ArchiveMember(type=MemberType.FILE, name="x")
+    entry.extract_metadata(ctx, member)
+    assert (member.size, member.mode) == (7, 0o600)

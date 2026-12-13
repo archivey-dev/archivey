@@ -1266,6 +1266,42 @@ raise only on a later call. Set `holds_back_errors` on the handler when it does:
 source that can seek, archivey otherwise decodes that part again to find those bytes
 before it raises (unless `recover_partial_data` is `OFF` for a stream).
 
+### Reporting what the header stores
+
+Some single-file formats store facts about the file they compressed: its name, its
+modification time, its permission bits or its decoded size. A codec reports them by
+setting `metadata_head` to the number of leading bytes it needs, and by returning a
+`StoredMetadata` from `stored_metadata(head)`. archivey calls it when it lists a file
+of the format, with the file's first `metadata_head` bytes (fewer for a shorter file):
+
+```python
+class MyHandler(CodecHandler):
+    metadata_head = 64
+
+    def stored_metadata(self, head: bytes) -> StoredMetadata | None:
+        if not head.startswith(MY_MAGIC):
+            return None
+        return StoredMetadata(
+            name=stored_name_bytes,
+            name_key="myformat.original_filename",
+            modified=stored_time,
+            mode=stat.S_IMODE(stored_mode),
+        )
+```
+
+archivey puts each field that is not `None` on the member. The member's `name` stays
+the one every single file gets, from the source's own name, so a stored name cannot
+place the file elsewhere. The stored name goes to `raw_name` and, decoded with
+`name_encoding` (UTF-8 by default, other bytes kept as surrogates), to
+`extra[name_key]`. Set `size` only when your decoder raises unless the data decodes to
+exactly that size. `extra` holds more values under the format's own keys.
+
+A damaged header adds nothing: raise an `ArchiveyError`, or an error your
+`translate_exception` maps, and the read raises for the damage. Any other exception
+propagates, as a bug in the hook. A record checks its own fields when you make it: an
+unknown encoding, a negative size, a mode with more than permission bits, or a
+`name_key` that is also in `extra` raises `ValueError`.
+
 ### Seeking to a block
 
 Some formats store a stream as blocks that each decode on their own, as bzip2 and lzop
