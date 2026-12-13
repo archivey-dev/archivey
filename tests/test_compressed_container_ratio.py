@@ -197,3 +197,63 @@ def test_a_seek_to_the_end_of_a_forward_only_decoder_decodes_nothing() -> None:
     with pytest.raises(io.UnsupportedOperation):
         guard.seek(0, io.SEEK_END)
     assert decoder.furthest == 0
+
+
+class _FailsOnceAt(io.BytesIO):
+    """Full-count bytes whose first read from ``at`` on fails once and takes nothing:
+    a transient error, gone on the next call."""
+
+    def __init__(self, data: bytes, at: int, error: BaseException) -> None:
+        super().__init__(data)
+        self._at = at
+        self._error: BaseException | None = error
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self._error is not None and n != 0 and self.tell() >= self._at:
+            error, self._error = self._error, None
+            raise error
+        return super().read(n)
+
+
+@pytest.mark.parametrize("holds_errors", [True, False])
+@pytest.mark.parametrize(
+    "error", [OSError("transient"), KeyboardInterrupt()], ids=["oserror", "interrupt"]
+)
+def test_a_guarded_read_to_the_end_that_raised_keeps_its_steps(
+    holds_errors: bool, error: BaseException
+) -> None:
+    """A read to the end goes to the decoder a step at a time near the limit. When a
+    later step raises, the steps before it are kept for the retry, not returned with
+    the error held (``readall()`` would drop them) nor dropped."""
+    data = bytes(range(256)) * (3 * 4096)  # 3 MiB, three steps
+    guard = DecodeRatioGuard(
+        _FailsOnceAt(data, len(data) // 2, error),  # type: ignore[arg-type]
+        limits=DecoderLimits(max_ratio=1e9),
+        static_size=10,
+        consumed=None,
+        holds_errors=holds_errors,
+    )
+    assert guard.read(5) == data[:5]
+    with pytest.raises(type(error)):
+        guard.readall()
+    assert guard.tell() == 5
+    assert guard.readall() == data[5:]
+    assert guard.tell() == len(data)
+
+
+def test_a_seek_counts_from_before_the_kept_steps() -> None:
+    """With steps kept after a failed read to the end, ``tell()`` and a ``SEEK_CUR``
+    count from the caller's position, and the seek drops the kept bytes."""
+    data = bytes(range(256)) * (3 * 4096)
+    guard = DecodeRatioGuard(
+        _FailsOnceAt(data, len(data) // 2, OSError("transient")),  # type: ignore[arg-type]
+        limits=DecoderLimits(max_ratio=1e9),
+        static_size=10,
+        consumed=None,
+    )
+    assert guard.read(5) == data[:5]
+    with pytest.raises(OSError, match="transient"):
+        guard.read()
+    assert guard.seek(10, io.SEEK_CUR) == 15
+    assert guard.tell() == 15
+    assert guard.read(7) == data[15:22]
