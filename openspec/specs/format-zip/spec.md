@@ -10,6 +10,10 @@ source is read through its central directory. A non-seekable source is read unde
 `streaming=True` in one forward pass over the local headers. Read-only: writing is
 not shipped for any format.
 
+Two topics are not in this spec: the order members are listed in, and a member
+whose local header disagrees with its central directory entry. Their contract is the
+Guarantees section of `dev-docs/formats/zip.md`.
+
 ## Related specs
 
 | Spec | Relationship |
@@ -29,7 +33,7 @@ The ZIP backend SHALL expose these properties for every opened ZIP archive:
 | Property | Value |
 | --- | --- |
 | Backend dependency | None: archivey's parser for the structure (no `zipfile` import); shared codec layer for member data |
-| Listing cost | `ListingCost.INDEXED` — end record read at open, central directory walked as members are listed; the local header of a file or link (not WinZip AE-2) whose central CRC-32 is 0 over data is read too (the requirement on headers that disagree) |
+| Listing cost | `ListingCost.INDEXED` — end record read at open, central directory walked as members are listed; the local header of a file or link (not WinZip AE-2) whose central CRC-32 is 0 over data is read too (`dev-docs/formats/zip.md` §5) |
 | Access cost | `AccessCost.DIRECT` — independent local file offsets |
 | Stream capability | `StreamCapability.SEEKABLE`; `FORWARD_ONLY` for a non-seekable source |
 | Read source | Seekable in both access modes; non-seekable under `pipe=True` only; no implicit buffering/spooling |
@@ -258,8 +262,9 @@ extra field carries them, the type is `FILE` or `DIRECTORY` from the name (a nam
 in `\` is a `DIRECTORY`), and `member_state_final` is `False` (`archive-data-model`).
 Once the directory has been read, before the pass ends, each member SHALL be updated in
 place from its directory entry, matched by offset, as the same archive read from a file
-lists it, and `is_current` SHALL follow the directory order; member ids and listing
-order stay those of the file. A local entry no directory entry points to SHALL be
+lists it, and `is_current` SHALL follow the directory order; member ids
+stay those the pass gave at the yield (an unlisted local entry's id is not reused), and
+the listing stays in data order. A local entry no directory entry points to SHALL be
 dropped from the listing and reported as `ARCHIVE_UNLISTED_DATA`. The walk SHALL stop at
 the first bytes after a member that are no local header and keep the rest of the stream;
 a directory entry that points into the kept bytes (bytes a writer left between two
@@ -287,8 +292,8 @@ reverses their file order; and a directory entry with no local entry. `stream_me
 SHALL raise `CorruptionError` at the end of the pass for each but the reversed pair,
 which only updates the members. A local header that stores another name than the
 directory entry SHALL NOT fail the member: the member takes the directory's name, and a
-file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, as a file read reports it (the
-requirement on headers that disagree). Nor SHALL one that names another compression
+file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, as a file read reports it
+(`dev-docs/formats/zip.md`, Guarantees). Nor SHALL one that names another compression
 method, unless one of the two is WinZip AES (99): the pass decoded by the local method,
 as a file read decodes, and a file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, as a
 file read reports it once the member's local header passes its checks, before the data
@@ -430,31 +435,6 @@ halts with `DiagnosticRaisedError`.
 | Encrypted symlink target unavailable | Listing continues with `link_target=None`; `SYMLINK_TARGET_UNAVAILABLE` contains no secret |
 | ZipCrypto symlink target fails its integrity check under an unconfirmed password | Listing continues with `link_target=None`; `SYMLINK_TARGET_UNAVAILABLE` with reason `"password_or_damage"` |
 | Encrypted symlink, `read_link_targets=False` | Listing reads no target data; `link_target=None`; no diagnostic |
-
-### Requirement: List ZIP members in data order
-
-A ZIP read from a seekable source SHALL list its members in the order of their local
-headers in the file (data order), the order a forward pass over a non-seekable source
-meets them, in `members()`, `members_report()`, iteration and `stream_members()`
-alike, and a member's id SHALL be its position in that order. Entries over one local
-header SHALL keep the directory's order among themselves, and members a walk over the
-local headers found past a damaged directory SHALL take their place by offset. Of two
-members with one name, the one the directory lists last SHALL be current, set before
-the first member is listed, and a lookup by name SHALL return it;
-`MEMBER_NAME_DUPLICATE` SHALL be reported in listing order, as for every format: on
-the copy listed later, naming the copy listed before it; the directory decides only
-which copy is current. When the walk stops, at a listing limit or a failure, before the
-directory's current copy is kept, that copy SHALL supersede none of the kept copies: of
-the kept copies, the one the directory lists last SHALL be current.
-
-#### Scenario: ZIP directory out of file order
-
-| Archive | Expected |
-| --- | --- |
-| Local entries `a`, `b`, `c`; directory `c`, `a`, `b` | Every read, from a file or a pipe, lists `a`, `b`, `c` with ids 0, 1, 2 |
-| Local entries `dup` ("first"), `other`, `dup` ("second"); directory lists the second `dup` first | Listed in file order; the first `dup` is current, `open("dup")` reads "first", extraction writes "first" (streaming too); `MEMBER_NAME_DUPLICATE` on the second `dup`, naming the first |
-| Local entries `same` ("first"), `same` ("second"), `b`; directory `same` ("first"), `b`, `same` ("second"); `max_metadata_bytes` stops `stream_members()` before the second `same` is kept | The first `same` is yielded with `is_current=True`, then `ResourceLimitError` |
-| A directory in file order | Listed as before |
 
 ### Requirement: Join split and spanned ZIP sets
 
@@ -653,82 +633,6 @@ needs is named by its method and flags, which are checked when it opens (DR-4). 
 | --- | --- |
 | Stored member, both headers marking version 8.4 | Listed and read |
 | The same with method 77 | Listed; reading it raises `UnsupportedFeatureError` naming method 77 |
-
-### Requirement: Read ZIP members whose local header disagrees with the directory
-
-The local header repeats most of a member's central directory entry. Three
-disagreements SHALL NOT refuse the member (maintainer rulings 2026-10-10 and 2026-10-21)
-and SHALL report a code with `LocalHeaderContext`:
-
-- **The name** (`MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses: a tool that trusts
-  the local header shows another name). The local header stores other name bytes than
-  the directory: another code page, or `\` where the directory has `/`. Every field
-  comes from the directory, so the member keeps the directory's name. A file read reads
-  a local header only when it opens a member's data, so the report comes then
-  (`field="name"`, the local bytes in `local_raw_name_base64`), once per member; a
-  policy that raises on the code raises on every open. Only a file or link reports it:
-  extraction reads no directory's data, so a directory reports nothing, even after a
-  `read()` of data it declares, and nor does the pass from a pipe, which reads every
-  local header.
-- **The compression method** (`MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses: a
-  tool that trusts the other header decodes other bytes or fails). The member SHALL be
-  decoded by the local header's method: it sits next to the data, and a read from a pipe
-  has nothing else, so a file and a pipe read the same bytes, which the CRC-32 still
-  checks. A file read reports when it opens the member (`field="method"`,
-  `local_method`, `central_method`), once its local header passes its checks and before
-  the data is decoded, once per member, a file or link only, as for the name; the pass
-  reports once it has read the directory, also for a member whose data then fails on a
-  CRC or size, as a file read does. A member the overlap guard refuses reports nothing
-  from a file and still reports from the pass (DR-5a; the forward-pass requirement
-  lists it). The listing
-  keeps the directory's method: `compression` and `extra["zip.compress_type"]` name it,
-  as every listed field comes from the directory (a CRC-32 of 0 aside, below), and the
-  diagnostic carries both.
-  WinZip AES (method 99) in one header only SHALL refuse the member, from a file and a
-  pipe, without the report: its record is read from the directory's extra field, so the
-  two headers disagree on the encryption. So SHALL method 99 in both headers when the
-  two AES records differ in any field (version, strength, real method) or one side's is
-  missing or unparseable: the pass would decode by the local record and a file read by
-  the directory's. So SHALL data encrypted in one header only (bit 0, or method 99):
-  a file read refuses it when it opens the member, and the pass at the end, unless
-  the local header alone says encrypted and the pass fails on the password first
-  (the scenarios below).
-- **A CRC-32 of 0** (`MEMBER_LOCAL_CRC_USED`, which `STRICT` reads: the data is still
-  checked; maintainer ruling 2026-10-15). The directory stores 0 for a file or link of
-  one byte or more, not WinZip AE-2 (whose HMAC checks the data, above), and the local
-  header, with no data descriptor (bit 3 clear), a non-zero value. Adobe AIR's packager
-  stores `META-INF/AIR/hash` this way. The member's `hashes` and every check of its data
-  (the CRC, the ZipCrypto check byte) take the local value. A file read reads that local
-  header when it lists the member, the only listing-time read of a local header, and
-  reports then (`field="crc32"`, `local_crc32`); a crafted plaintext archive whose every
-  entry stores 0 so costs one positioned read per member while listing. An AE-2 entry
-  costs none and reports nothing. A directory that declares data under a CRC-32 of 0
-  keeps no digest, from a file and a pipe alike (`DIGEST_UNVERIFIABLE`), and reports
-  nothing more.
-
-Both headers understating the size, with a CRC-32 over the longer output, SHALL stay
-refused: the declared size is the bound that stops decoding (DR-9a). A read from a pipe
-SHALL behave as a file read: the same members, data, reports and files on disk.
-
-#### Scenario: headers that disagree
-
-| Archive | Expected |
-| --- | --- |
-| Local name `Patag\x93nia.mp3`, directory `Patag\xf4nia.mp3` | Reads; the member's name from the directory; `MEMBER_LOCAL_HEADER_DIFFERS` (`field="name"`) when its data is read |
-| Local name `crack\`, directory `crack/`, with or without declared data | A directory, `crack/`; no report |
-| Directory `crack/` declaring data, its CRC-32 0, the local CRC-32 right | `DIGEST_UNVERIFIABLE` and `MEMBER_DATA_IGNORED`, from a file and a pipe alike |
-| Central CRC-32 0, local CRC-32 right | Listed with the local CRC-32 in `hashes`; reads; `MEMBER_LOCAL_CRC_USED` (`field="crc32"`) at listing, also under `DiagnosticPolicy.STRICT` |
-| Central CRC-32 0, local CRC-32 wrong, or 0 in both | `CorruptionError` when read |
-| The first under `DiagnosticPolicy.STRICT`, or the fourth under `DiagnosticPolicy.PEDANTIC` | `DiagnosticRaisedError` |
-| Both headers declare 3.5% less than the data decodes to | `CorruptionError` ("exceeds its declared size") |
-| Local method stored, directory method deflate, over stored data (or deflate against stored or bzip2), from a file and a pipe | Reads the data; `MEMBER_LOCAL_HEADER_DIFFERS` (`field="method"`); `DiagnosticRaisedError` under `DiagnosticPolicy.STRICT` |
-| Local method stored over a deflated body, directory deflate | `CorruptionError` from a file and a pipe |
-| Directory method 99 (WinZip AES), local method 8 | `CorruptionError` from a file; from a pipe the local header says ZipCrypto, so `EncryptionError` |
-| Local method 99 (WinZip AES), directory method 8 | `CorruptionError` from a file, and from a pipe at the end of the pass |
-| Method 99 in both, local AES record naming stored, the directory's deflate | `CorruptionError` from a file, and from a pipe at the end of the pass |
-| Bit 0 (encrypted) in the directory only, over stored data | `CorruptionError` from a file, with or without a password, and from a pipe at the end of the pass |
-| Bit 0 in the local header only, over stored data | `CorruptionError` from a file; from a pipe the local header says ZipCrypto, so `EncryptionError` |
-| Directory names stored over a deflated body the local header names | `compression` and `extra["zip.compress_type"]` say stored; the data reads deflated |
 
 ### Requirement: Report bytes after the end of a ZIP archive
 
@@ -988,10 +892,9 @@ directory at least 46 bytes per declared entry long, SHALL be refused at
 a wrong field (reported as a count mismatch, see above), and the walk charges the
 entries really there: past `max_members` it SHALL raise `ResourceLimitError`. The
 members listed before the limit SHALL read, also when they are opened before the
-listing reaches it. The listing holds the directory's entries until the walk ends (to
-list in data order, see "List ZIP members in data order"), and SHALL weigh the names,
-extra fields and comments it holds against `max_metadata_bytes` as they arrive, raising
-`ResourceLimitError` past it, as a forward pass does.
+listing reaches it. The listing holds the directory's entries until the walk ends, to
+list in data order; how their text is weighed is in the Guarantees section of
+`dev-docs/formats/zip.md`.
 
 A forward pass over a non-seekable source has no directory to read first: it SHALL
 charge `max_members` on the local headers as it yields members, and again on the

@@ -730,7 +730,7 @@ def __contains__(self, member: ArchiveMember) -> bool: ...  # identity, O(1), an
 
 `get()` looks up by normalized name; duplicates → the **current** copy (`is_current`,
 the sequential extraction winner): the last listed, except where a format's index
-decides otherwise (`format-zip`, "List ZIP members in data order"). On `streaming=True`
+decides otherwise (ZIP: the Guarantees section of `dev-docs/formats/zip.md`). On `streaming=True`
 SHALL raise `ArchiveyUsageError` regardless of loaded index. A `name` that is not a
 `str` (a `bytes` name, an `ArchiveMember`) SHALL raise `ArchiveyUsageError`: answering
 `default` for it would report a member that exists as absent. `open()` refuses a `bytes`
@@ -1803,8 +1803,8 @@ The walk ends when it completes or when it stops on terminal archive damage
 recovered prefix that the incomplete report holds. Every member yielded or returned after
 that point SHALL carry its final value. A ZIP read from a file whose directory lists two
 copies of a name out of data order is the exception: it SHALL set `is_current` before the
-first member is listed, from the directory (see "List ZIP members in data order" in the
-ZIP format spec).
+first member is listed, from the directory (the Guarantees section of
+`dev-docs/formats/zip.md`).
 
 #### Scenario: is_current stamping matrix
 

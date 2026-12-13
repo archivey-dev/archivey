@@ -6,6 +6,10 @@ that PR, so the next listing-performance change starts from it rather than from 
 profile. Wall times are from one Linux x86_64 4-core VM, CPython 3.12; the shares are what
 to compare, not the absolute numbers.
 
+Later: [`zip-listing-sharing-2026-12.md`](zip-listing-sharing-2026-12.md) measures the
+shared attribute caches and deferred CRCs end to end (listing, reading one, hashing
+all).
+
 The totals re-measure with
 [`benchmarks/zip_listing_baseline.py`](../../benchmarks/zip_listing_baseline.py) and
 [`benchmarks/tar_listing_baseline.py`](../../benchmarks/tar_listing_baseline.py). The

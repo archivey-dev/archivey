@@ -4,9 +4,11 @@ fail-fast, multi-volume rejection) and the ZIP slice of access-mode-and-cost."""
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import io
 import os
+import pickle
 import random
 import stat
 import struct
@@ -221,6 +223,102 @@ def test_file_member_exposes_stored_crc32(simple_zip: Path) -> None:
         assert member.hashes[HashAlgorithm.CRC32] == crc32_digest(
             zlib.crc32(b"hello world")
         )
+
+
+def test_listing_defers_crc_conversion(
+    simple_zip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from archivey.internal.backends.zip import reader as zip_reader
+
+    converted = []
+
+    def record(crc: int) -> bytes:
+        converted.append(crc)
+        return crc32_digest(crc)
+
+    monkeypatch.setattr(zip_reader, "crc32_digest", record)
+    with open_archive(simple_zip) as reader:
+        members = reader.members()
+        assert not converted
+        member = next(m for m in members if m.name == "hello.txt")
+        assert list(member.hashes) == [HashAlgorithm.CRC32]
+        assert not converted
+        value = member.hashes[HashAlgorithm.CRC32]
+        assert converted == [zlib.crc32(b"hello world")]
+        assert value == crc32_digest(converted[0])
+
+
+def test_zip_metadata_shared_only_where_identical(tmp_path: Path) -> None:
+    # One host, mode and timestamp, but a different type or CRC on each member.
+    path = tmp_path / "shared.zip"
+    with zipfile.ZipFile(path, "w") as writer:
+        for name, payload in (("a", b"first"), ("b", b"second"), ("dir/", b"")):
+            info = zipfile.ZipInfo(name, (2020, 1, 2, 3, 4, 6))
+            info.create_system = 3
+            info.external_attr = 0o644 << 16
+            writer.writestr(info, payload)
+
+    with open_archive(path) as archive:
+        first, second, directory = archive.members()
+    assert directory.type is MemberType.DIRECTORY
+    assert not directory.hashes
+    for member, data in ((first, b"first"), (second, b"second")):
+        assert member.type is MemberType.FILE
+        assert member.modified == datetime(2020, 1, 2, 3, 4, 6)
+        assert member.mode == 0o644
+        expected = {HashAlgorithm.CRC32: crc32_digest(zlib.crc32(data))}
+        assert dict(member.hashes) == expected
+        assert member.hashes == expected
+        assert repr(member.hashes) == repr(expected)
+        assert member.hashes.get(HashAlgorithm.MD5) is None
+        with pytest.raises(KeyError):
+            member.hashes[HashAlgorithm.MD5]
+
+
+def test_zip_typing_cache_keeps_directory_and_data_apart(tmp_path: Path) -> None:
+    # Pairs that share host, attributes and stamp, and differ only in a trailing
+    # separator or in having data. A cache key without either fact types the
+    # second entry of a pair like the first.
+    path = tmp_path / "typing.zip"
+    entries = (
+        ("empty", 0o100644, b""),
+        ("empty-dir/", 0o100644, b""),
+        ("fifo-with-data", 0o010644, b"piped"),
+        ("fifo-empty", 0o010644, b""),
+    )
+    with zipfile.ZipFile(path, "w") as writer:
+        for name, mode, payload in entries:
+            info = zipfile.ZipInfo(name, (2020, 1, 2, 3, 4, 6))
+            info.create_system = 3
+            info.external_attr = mode << 16
+            writer.writestr(info, payload)
+
+    with open_archive(path) as archive:
+        types = {m.name.rstrip("/"): m.type for m in archive.members()}
+    assert types == {
+        "empty": MemberType.FILE,
+        "empty-dir": MemberType.DIRECTORY,
+        "fifo-with-data": MemberType.FILE,
+        "fifo-empty": MemberType.OTHER,
+    }
+
+
+def test_zip_hashes_copy_as_plain_dict(simple_zip: Path) -> None:
+    # Like ``_ReadOnlyDict``: a copy, a deep copy or a pickle round trip of a
+    # member gives the caller a plain ``dict`` and names no internal class.
+    with open_archive(simple_zip) as reader:
+        member = next(m for m in reader.members() if m.name == "hello.txt")
+    expected = {HashAlgorithm.CRC32: crc32_digest(zlib.crc32(b"hello world"))}
+    for copied in (
+        copy.copy(member.hashes),
+        copy.deepcopy(member.hashes),
+        copy.deepcopy(member).hashes,
+        pickle.loads(pickle.dumps(member)).hashes,
+        dataclasses.asdict(member)["hashes"],
+    ):
+        assert type(copied) is dict
+        assert copied == expected
+    assert b"_ZipHashes" not in pickle.dumps(member.hashes)
 
 
 def test_directory_member_has_no_crc32(tmp_path: Path) -> None:
