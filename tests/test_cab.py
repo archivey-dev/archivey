@@ -1376,6 +1376,30 @@ def test_a_folder_that_opens_no_stream_does_not_count_in_the_order_replay() -> N
 
 
 @pytest.mark.parametrize(
+    ("between", "listed"),
+    [("stored", ["a", "b", "s"]), ("empty", ["a", "s", "b"])],
+)
+def test_a_stored_member_between_two_of_a_compressed_folder_counts(
+    between: str, listed: list[str]
+) -> None:
+    # A stored member opens a folder stream, which takes the kept one's place, so `b`
+    # would start the MSZIP folder again: the table is sorted. An empty member opens
+    # nothing, so the table keeps its order.
+    middle = b"stored bytes" if between == "stored" else b""
+    files = [
+        CabFile("a", TEXT[:9000], folder=0),
+        CabFile("b", TEXT[9000:18000], folder=0),
+        CabFile("s", middle, folder=1),
+    ]
+    raw = _with_table_order(
+        write_cab(files, [CabFolder("mszip"), CabFolder("none")]), [0, 2, 1]
+    )
+    with open_archive(io.BytesIO(raw)) as reader:
+        assert [m.name for m in reader.members()] == listed
+        assert reader.read("b") == TEXT[9000:18000]
+
+
+@pytest.mark.parametrize(
     ("second", "twice"),
     [(9000, False), (4000, True), (0, True)],
     ids=["after", "inside", "at-start"],
