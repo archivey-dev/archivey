@@ -21,6 +21,7 @@ from archivey import (
     ContainerFormat,
     CorruptionError,
     EncryptionError,
+    FormatPolicy,
     PackageNotInstalledError,
     ResourceLimitError,
     StreamFormat,
@@ -32,10 +33,10 @@ from archivey import (
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.formats import SequentialReader
+from archivey.internal import registry
 from archivey.internal.backends import makeself_reader
 from archivey.internal.backends.makeself_reader import MakeselfReader
-from archivey.internal.streams import crypto
-from archivey.types import Verification
+from archivey.types import BackendUse, Verification
 from tests.conftest import requires_zstd
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
@@ -839,9 +840,28 @@ def test_a_payload_cut_in_the_salt_is_truncated() -> None:
 def test_without_cryptography_the_package_is_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(crypto, "_crypto_available", lambda: False)
+    found = registry._optional
+    monkeypatch.setattr(
+        registry,
+        "_optional",
+        lambda name: None if name == "cryptography" else found(name),
+    )
     with pytest.raises(PackageNotInstalledError, match="cryptography"):
         open_archive(DATA / "openssl-2.7.1.run", password="secret")
+
+
+def test_a_policy_without_cryptography_refuses_the_encrypted_payload() -> None:
+    config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"cryptography"}))
+    with pytest.raises(PackageNotInstalledError, match="turns it off"):
+        open_archive(DATA / "openssl-2.7.1.run", password="secret", config=config)
+
+
+@_requires("cryptography")
+def test_the_decryption_is_in_the_backends_used() -> None:
+    with open_archive(DATA / "openssl-2.7.1.run", password="secret") as reader:
+        assert BackendUse("library", "cryptography", "AES decryption") in (
+            reader.backends_used
+        )
 
 
 def test_the_tar_check_needs_a_valid_header_checksum() -> None:
