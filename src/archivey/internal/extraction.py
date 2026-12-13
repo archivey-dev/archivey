@@ -4945,7 +4945,10 @@ class ExtractionCoordinator:
         result is revised only when its own path is gone; the others stay recorded.
         Under TRUSTED, whose keys keep case variants apart, the keys of every written
         path that folds alike are looked at too (``written_dir_folds``): ``sym A ->
-        a`` removes ``a/`` on a case-insensitive filesystem."""
+        a`` removes ``a/`` on a case-insensitive filesystem. It also settles the
+        groups ``_settle_orphans`` recorded with a directory at these keys
+        (``written_dir_groups``): a group whose entry is gone is revised
+        (``_revise_group``), and the others stay recorded."""
         keys = {self._collision_key(removed)}
         if self._policy is ExtractionPolicy.TRUSTED:
             keys |= self._state.written_dir_folds.get(
