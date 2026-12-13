@@ -866,12 +866,12 @@ class SpanningCheck(Protocol):
     :meth:`ReaderContext.spanning_check` gives one.
 
     Call :meth:`cover` on each member the check covers before yielding it, then
-    :meth:`passed` or :meth:`failed` once the check ran, or :meth:`did_not_run` when
-    it cannot run. Until it passes, a covered file's ``verifiable`` is ``CHECKSUM``,
-    as for a member whose own checksum is stored; a pass raises every covered file to
-    ``CHECKSUM``, read or not, and a failure makes each one a failure of
-    ``verify_all()``. A walk that stops before the check runs leaves the covered
-    files as failures of ``verify_all()`` too.
+    :meth:`passed` or :meth:`failed` once the check ran, or :meth:`did_not_run` when it
+    cannot run. Until it passes, each file it proves has ``verifiable`` ``CHECKSUM``, as
+    for a member whose own checksum is stored; a pass raises those files' ``verified``
+    to ``CHECKSUM``, read or not, and a failure makes every covered file a failure of
+    ``verify_all()``. A walk that stops before the check runs leaves the covered files
+    as failures of ``verify_all()`` too.
     """
 
     def cover(self, member: ArchiveMember, *, proves_data: bool = True) -> None:
@@ -1317,12 +1317,11 @@ class ReaderContext:
         installed, or when the caller's ``FormatPolicy`` turns it off
         (``exclude_libraries=``, ``only_libraries=``); then it is not imported.
         ``purpose`` says what the archive needs it for, in the error's message ("AES
-        decryption"). The install hint is archivey's own for one of its optional
-        packages (an :class:`~archivey.types.OptionalLibrary` value) and ``install
-        <name>`` for any other. When the package can be used, it is recorded in
-        ``ArchiveReader.backends_used`` with ``purpose``, and the reader imports it
-        itself. A format that cannot work at all without a package names it in
-        ``FormatHandler.requires`` instead.
+        decryption"). The install hint is archivey's own for ``cryptography`` and
+        ``install <name>`` for any other package. When the package can be used, it is
+        recorded in ``ArchiveReader.backends_used`` with ``purpose``, and the reader
+        imports it itself. A format that cannot work at all without a package names it
+        in ``FormatHandler.requires`` instead.
         """
         from archivey.internal.excluded_libraries import library_missing
 
