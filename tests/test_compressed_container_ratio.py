@@ -286,3 +286,41 @@ def test_read_ahead_serves_the_kept_steps_first() -> None:
     guard = _guard_after_a_failed_read_to_the_end(data)
     assert guard.read_ahead(10, 50) == data[5:55]
     assert guard.tell() == 55
+
+
+def test_a_source_failure_keeps_the_steps_before_it() -> None:
+    """An error from the caller's own source may not repeat: the steps before it are
+    kept for the retry, which returns every byte."""
+    from archivey.internal.streams.callers_source import mark_callers_source
+
+    error = OSError("transient")
+    mark_callers_source(error)
+    data = bytes(range(256)) * (4 * 4096)  # 4 MiB
+    guard = DecodeRatioGuard(
+        _FailsOnceAt(data, 2 * len(data) // 4, error),  # type: ignore[arg-type]
+        limits=DecoderLimits(max_ratio=1e9),
+        static_size=10,
+        consumed=None,
+    )
+    with pytest.raises(OSError, match="transient"):
+        guard.readall()
+    assert guard.tell() == 0
+    assert guard.readall() == data
+
+
+def test_a_refused_retry_does_not_serve_the_kept_steps_again() -> None:
+    """A retry whose own steps cross the ratio drops them, so the kept steps no longer
+    sit right before the position: they go too, and every later read is refused."""
+    data = bytes(range(256)) * (4 * 4096)  # 4 MiB
+    guard = DecodeRatioGuard(
+        _FailsOnceAt(data, len(data) // 4, OSError("transient")),  # type: ignore[arg-type]
+        limits=DecoderLimits(max_ratio=2_000_000 / 10, ratio_activation_threshold=1),
+        static_size=10,
+        consumed=None,
+    )
+    with pytest.raises(OSError, match="transient"):
+        guard.readall()
+    with pytest.raises(ResourceLimitError):
+        guard.readall()
+    with pytest.raises(ResourceLimitError):
+        guard.read(16)
