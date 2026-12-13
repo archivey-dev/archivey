@@ -460,11 +460,13 @@ maintainer.
 - **A guard test must be shown to fail.** Red–green is not only for bug fixes. A new
   property test, inventory test, static guard, or assertion added to defend an invariant
   is done only once you have broken the thing it names and watched it fail. Write down in
-  the PR which mutation you applied. A test that passes against the unfixed or
-  un-guarded code is worse than no test, because it reports coverage that does not
-  exist — this repo has shipped a property test that passed a `return block_start`
-  mutant, an inventory test that passed vacuously, and a test whose fixture could not
-  reach the path it named. For a test the PR says fails on `main`,
+  the PR which mutation you applied. Run the mutated code with
+  `PYTHONDONTWRITEBYTECODE=1` (or clear `__pycache__` first): a stale `.pyc` can run the
+  unbroken code and make a mutant look caught or missed. A test that passes against the
+  unfixed or un-guarded code is worse than no test, because it reports coverage that
+  does not exist — this repo has shipped a property test that passed a
+  `return block_start` mutant, an inventory test that passed vacuously, and a test whose
+  fixture could not reach the path it named. For a test the PR says fails on `main`,
   `uv run python scripts/review/review_prep.py red-on-base <test ids>` runs it against the
   merge base's `src/` and prints a table for the PR body.
 - **A test you move or refactor still tests what it did.** When a change moves tests
@@ -650,8 +652,9 @@ reason instead, and the PR that adds it carries the citation
   guarantee, or its own OpenSpec change, is not a basis for it until the maintainer
   accepts it ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
 - a **consequence**: name the requirement or design rule (DR-n) that implies it;
-- a **public commitment**: a promise the user docs (`docs/`) already make. A property of
-  the format alone shows what is possible or valid, not what archivey promises;
+- a **public commitment**: a promise the user docs (`docs/`) already make, including the
+  API reference that `docs/` renders from docstrings. A property of the format alone
+  shows what is possible or valid, not what archivey promises;
 - an **observation**: behaviour seen only in code or tests is not yet a decision. Say
   "observed" and do not turn it into a requirement by repeating it.
 
