@@ -2290,19 +2290,28 @@ class DecompressorStream(ReadOnlyIOStream):
         # bytes(buffer) copy would cost a measurable share of a ZIP read-all.
         chunks: list[bytes] = []
         with self._deferring_raises() as pending:
-            while True:
-                if self._restart_pending:
-                    # Everything this call holds came from the restarted decoder.
-                    chunks.clear()
-                    self._restart_at_position()
-                if self._buffer:
-                    chunks.append(bytes(self._buffer))
-                    self._buffer.clear()
-                if self._eof:
-                    break
-                chunk = self._read_decompressed_chunk()
-                if chunk:
-                    chunks.append(chunk)
+            try:
+                while True:
+                    if self._restart_pending:
+                        # Everything this call holds came from the restarted decoder.
+                        chunks.clear()
+                        self._restart_at_position()
+                    if self._buffer:
+                        chunks.append(bytes(self._buffer))
+                        self._buffer.clear()
+                    if self._eof:
+                        break
+                    chunk = self._read_decompressed_chunk()
+                    if chunk:
+                        chunks.append(chunk)
+            except BaseException:
+                # A read that raised (the source failing, Ctrl-C): the bytes decoded
+                # before it are not delivered, so they go back, unconsumed, for the
+                # next read, as below. Dropped, they would be lost for good: the
+                # decoder has moved past them.
+                self._buffer[:0] = b"".join(chunks)
+                chunks.clear()
+                raise
             held = pending()
             if held is not None:
                 # Put back what was decoded, unconsumed. A decode that finished clean

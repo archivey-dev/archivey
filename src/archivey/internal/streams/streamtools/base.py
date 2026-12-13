@@ -6,9 +6,11 @@
 ``writable()->False`` and supply a ``readinto``. These bases invert that once:
 
 - :class:`ReadOnlyIOStream` provides the read-only surface (``readable``/``writable``/``write``)
-  and a single canonical ``readinto``/``readall`` built on the subclass's ``read``. A subclass
-  implements ``read`` (+ whatever it actually changes); ``read`` is left abstract so a subclass
-  that forgets it fails loudly instead of looping through ``RawIOBase``.
+  and a single canonical ``readinto``/``readall`` built on the subclass's ``read``
+  (``readall`` on ``read(-1)``, so a subclass's ``read(-1)`` must not call ``readall``).
+  A subclass implements ``read`` (+ whatever it actually changes); ``read`` is left
+  abstract so a subclass that forgets it fails loudly instead of looping through
+  ``RawIOBase``.
 - :class:`DelegatingStream` additionally holds one inner ``BinaryIO`` and forwards
   ``read``/``readinto``/``seek``/``tell``/``seekable``/``close`` to it, so a wrapper that only
   changes one operation overrides just that method.
@@ -78,13 +80,26 @@ class ReadOnlyIOStream(io.RawIOBase, BinaryIO):
 
     @override
     def readall(self) -> bytes:
-        chunks = bytearray()
-        while True:
-            chunk = self.read(io.DEFAULT_BUFFER_SIZE)
-            if not chunk:
-                break
-            chunks.extend(chunk)
-        return bytes(chunks)
+        """Every byte to the end, through the subclass's ``read(-1)``.
+
+        ``read(-1)`` is the subclass's read to the end, so the bytes a failed one
+        took stay wherever its own failure rule keeps them. A loop of bounded reads
+        here would drop the chunks it had gathered when a later read raised, though
+        each read was right to count its bytes as delivered. A ``read(-1)`` that
+        returns before the end (a stream of several runs) is read again until it
+        returns nothing. A subclass's ``read(-1)`` must therefore never call
+        ``readall()``.
+        """
+        data = self.read(-1)
+        if not data:
+            return data
+        more = self.read(-1)
+        if not more:
+            return data
+        chunks = [data, more]
+        while more := self.read(-1):
+            chunks.append(more)
+        return b"".join(chunks)
 
     @override
     def readable(self) -> bool:
