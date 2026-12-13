@@ -20,11 +20,58 @@ SquashFS and ar are.
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format. The `_A_NAME_IS_UTF` attribute adds nothing: valid UTF-8 already wins |
 | Checksums | A 32-bit XOR checksum per data block, over its stored bytes and two size fields; 0 means none |
 | Refuses | Cabinet sets (a `PREV`/`NEXT` flag) at open; Quantum folders and unknown methods when a member is read; a pipe, with `StreamNotSeekableError` |
-| Spec | `openspec/specs/format-cab/spec.md` |
+| Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
 Not here, though a reader might look for it: the header reserve area (where Authenticode
 signatures of signed cabinets live) is skipped, not read; bytes after `cbCabinet` are not
 looked at; a cabinet embedded in an executable is not searched for.
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows and the exact rules a row links to by name: [Member
+order rules](#member-order-rules) and [File layout rules](#file-layout-rules). A link to
+a section for its reasoning does not make that section binding, so the rest of §2 and
+§6, which hold the longer reasoning and the rejected alternatives, describe how the
+reader behaves today and may change, as does anything else on this page. Rows also
+promised in the public docs (`docs/formats.md`, CAB) change only together with that
+page. Behaviour every reader shares (the reader API, `format=` spellings, detection,
+limits, invalid timestamps, how `verifiable` settles, extraction rules) is not repeated
+here. The tests in the file §3 names explore each row's cases.
+
+**Reading a cabinet**
+
+| Guarantee | Why |
+| --- | --- |
+| Every listed member is a `FILE`, one for each file record. Its name is the stored name decoded, then with `\` turned into `/`, so a name in a double-byte code page such as cp932 stays whole | A cabinet stores paths, not folders, and has no directory or link entry, so extraction never makes one the cabinet chose. Turning `\` into `/` before decoding would split cp932 characters whose second byte is `0x5C` |
+| A cabinet needs a source that can seek. A pipe raises `StreamNotSeekableError` at the open | The file table points at folders anywhere in the file (§1), so no forward-only pass exists. The caller learns at once that a copy to a file or a `BytesIO` is the fix |
+| Stored, MSZIP and LZX folders (LZX windows 2^15 to 2^21 bytes) read with no optional dependency | These are the methods `makecab` and `gcab` write. Windows updates and installer payloads are read by tools that should not need an extra install |
+| A cabinet that is part of a set (header flag `PREV` or `NEXT`) raises `UnsupportedFeatureError` at the open. A Quantum member, or one of a method archivey does not know, is listed, and reading it raises `UnsupportedFeatureError` | A valid feature archivey cannot decode is not damage (DR-4). Listing the Quantum member lets a caller see what the cabinet holds and read the members of its other folders |
+| `ArchiveInfo.is_solid` is true and the access cost is `SOLID` when any folder is compressed; otherwise the access cost is `DIRECT`. The listing comes from the file table | Reaching a member of a compressed folder decodes the folder from its start, so a caller who reads many members should read them in listed order. Callers choose between a pass and lookups by these values |
+| `modified` is the record's DOS date and time, naive. `windows_attrs` is the record's attribute word without the cabinet-only bits `0x40` (`_A_EXEC`) and `0x80` (`_A_NAME_IS_UTF`) | A cabinet stores local time with no zone, so a naive value claims nothing it does not know. In a Windows attribute mask those two bits mean `FILE_ATTRIBUTE_DEVICE` and `FILE_ATTRIBUTE_NORMAL`, so passing them on would give a wrong value (DR-1) |
+| `ArchiveInfo.format_version` is `"major.minor"` from the header (`"1.3"` for every cabinet the known writers make) | It is the format's own version field, so a caller can report it |
+
+**Member order and repeated names**
+
+| Guarantee | Why |
+| --- | --- |
+| Members come in the order the [Member order rules](#member-order-rules) give: the table's order unless that order would decode a block twice. Reading the members in listed order, as `stream_members()` and `extract_all` do, decodes each block at most twice, and once when no name repeats | A table out of data order would otherwise make a pass decode a folder from its start for each member, a cost that grows with the square of the member count. Keeping table order whenever it costs nothing keeps the writer's order for every cabinet a known writer makes (§6) |
+| A name listed twice, compared after normalization, is reported with `MEMBER_NAME_DUPLICATE_UNEXPECTED` on each entry after the first in the table, and `DiagnosticPolicy.STRICT` refuses the cabinet. The entry the table lists last is the current one | A cabinet has no append or update, so no writer lists a name twice: the shape is a sign of a crafted or damaged table. The last entry wins as it does in every format that can repeat a name (§6) |
+
+**Checksums and the file table**
+
+| Guarantee | Why |
+| --- | --- |
+| Each data block's checksum, when not 0, is checked as the block is read, and a mismatch raises `CorruptionError`. A member read to its end is `Verification.CHECKSUM` when every block from its folder's start through its last byte has a checksum, else `LENGTH`. The listing gives `verifiable == CHECKSUM` for each non-empty member of a stored, MSZIP or LZX folder | Bytes that differ from what the writer checksummed must not pass as the member (DR-1). An LZX member depends on the decoder history of every earlier block in its folder, so a block with no checksum before the member leaves damage unchecked |
+| The file records must lay each folder's files out exactly, as the [File layout rules](#file-layout-rules) say. A cabinet that breaks them raises `CorruptionError` | No checksum covers a file record. A moved offset would make a member read other bytes of its folder, which pass every block checksum, so the layout is the only check that a member's bytes are its own (DR-1) |
+
+**Damage and limits**
+
+| Guarantee | Why |
+| --- | --- |
+| A damaged or cut folder fails only the members whose bytes reach the damage: the members before it in the folder still read. A cut cabinet raises `TruncatedError` for what the cut removes | A caller keeps every intact member (DR-2) |
+| LZX streams decode as libmspack's `lzxd.c` decodes them (what cabextract reads), and one that `lzxd.c` refuses raises `CorruptionError` or `TruncatedError`. The one exception: a tree that overfills its code space with a code longer than `lzxd.c`'s first table level is refused, where `lzxd.c` decodes on | No other LZX reference is widely available, so agreeing with it is how a cabinet reads the same everywhere (DR-6). Past such a tree `lzxd.c`'s output is wrong, and no encoder writes one (§2.4) |
+| The block tables the reader keeps count against `ListingLimits.max_metadata_bytes` as they are read, and an LZX window larger than `DecoderLimits.max_decoder_memory` raises `ResourceLimitError` before a member of its folder opens | Folders may all name one run of block headers, so a small cabinet could otherwise ask for unbounded memory. Both costs need a public limit a caller can raise (DR-9) |
 
 ## 1. Shape
 
@@ -78,18 +125,34 @@ stays whole. `modified` is the DOS date and time, naive; an invalid one is `None
 `MEMBER_TIMESTAMP_INVALID`. `compression` is `STORED`, `DEFLATE` (MSZIP), `LZX` or
 `QUANTUM`. `ArchiveInfo.format_version` is `major.minor`.
 
-The members come in table order, unless reading them in that order would decode a block
-twice (§2.3); then they come sorted by folder and offset, the order of their bytes. To
-decide, `iter_members` reads the whole table before the first member comes (at most
-65 535 records, each read once from the table: about 6 MiB more at the peak for 65 535
-files) and replays the kept decoder over it (`_decodes_twice`). In a cabinet that lists
-one name twice, the entry the table lists last is the current one. When such a table is
-sorted, the entries a later record supersedes come first, in data order, and then the
-others, in data order: the current entry still comes after the entries it supersedes,
-and each block decodes at most twice. Each later entry of the name, by table position,
-reports `MEMBER_NAME_DUPLICATE_UNEXPECTED`, which `STRICT` refuses (§6). A damaged
-table yields the members before the damage, sorted by the same rule, then the error: one
+The member order is set by the [Member order rules](#member-order-rules) below. To apply
+rule 1, `iter_members` reads the whole table before the first member comes (at most 65
+535 records, each read once from the table: about 6 MiB more at the peak for 65 535
+files) and replays the kept decoder (§2.3) over it (`_decodes_twice`). When a table that
+lists one name twice is sorted, the entries a later record supersedes come first, in
+data order, and then the others, in data order, which meets rule 3 and keeps each block
+to two decodes; §6 says why. Each later entry of the name, by table position, reports
+`MEMBER_NAME_DUPLICATE_UNEXPECTED`, which `STRICT` refuses (§6). A damaged table yields
+the members before the damage, sorted by the same rules, then the error: one
 bad record at the end of a crafted table does not turn the sort off.
+
+#### Member order rules
+
+**This subsection is part of the guarantee** on member order
+([Guarantees](#guarantees)): each numbered rule is a promise, and a change to one needs
+the decision a Guarantees row needs. This is the one place that lists the conditions; §6
+gives the reasons.
+
+1. The members come in the order of the file table when reading them in that order,
+   with the one folder decoder the reader keeps (§2.3), decodes no block twice. A
+   member that decodes nothing does not count: an empty one, one of a stored folder,
+   and one whose folder archivey cannot decode (Quantum).
+2. Otherwise they come sorted by folder index and then by offset in the folder, except
+   as rule 3 allows.
+3. When the table lists a name twice and is sorted, the entry the table lists last
+   still comes after every entry with its name, so it stays the current one. Reading
+   the sorted members in order decodes each block at most twice. Where the entries it
+   supersedes go is not promised beyond that.
 
 ### 2.3 Read
 
@@ -111,35 +174,44 @@ the last one up to the folder's total, whatever size each block says.
 When a member stream closes, the reader keeps its folder decoder; the next member of the
 same folder, at or after where that one stopped, continues from it. Any other member of a
 compressed folder decodes the folder again from its first block. Writers list files in
-data order, so `stream_members()` and `extract_all` decode each folder once; a table in
-an order that would decode a block twice is sorted into data order first (§2.2, §6). A
-table that lists a name twice is sorted in two groups, so a block decodes at most twice.
-Members whose bytes overlap still decode their folder again in any order. Only one
-decoder is kept: memory stays at one LZX window (at most 2 MiB), and the window is
-checked against `max_decoder_memory` before a member of the folder opens. A member of
+data order, so `stream_members()` and `extract_all` decode each folder once; other
+tables are sorted first ([Member order rules](#member-order-rules)). Members whose bytes
+overlap still decode their folder again in any order. Only one decoder is kept: memory
+stays at one LZX window (at most 2 MiB), and the window is checked against
+`max_decoder_memory` before a member of the folder opens. A member of
 size 0 reads as empty and decodes nothing.
 
-A member is `checked` (`Verification.CHECKSUM` once read to the end) when every block
-from the folder's start through its last byte has a checksum. LZX history means an
-earlier block's damage reaches the member, so the earlier blocks count too. The listing
-estimates `CHECKSUM` for every non-empty member of a stored, MSZIP or LZX folder, and the
-first open settles it at `LENGTH` when one of those blocks has none.
+Which members end at `Verification.CHECKSUM`, and what the listing estimates, is the
+checksum row of [Guarantees](#guarantees). The first open of a member reads its folder's
+block table, so that is where an estimate of `CHECKSUM` settles at `LENGTH`.
 
 The block checksums cover the folder's bytes, not the file table: nothing checks a
 `CFFILE` record's offset or size. A damaged offset would make a file read other bytes of
-its folder, which pass every block checksum. So at open the reader checks the layout
-(`_check_file_layout`): every writer lays a folder's files back to back from byte 0, in
-some order, so the non-empty files of a folder, sorted by offset, must each start where
-the one before ended. A gap or an overlap is `CorruptionError` for the whole cabinet,
-because the damage does not show which record is wrong (maintainer ruling, 2026-11-11).
-When a folder's block table is read, the end of its last file must also be the folder's
-decoded size, which catches a last file's size made smaller. cabextract checks neither.
-The check is its own step so that a salvage read can skip it later and return the members
-marked damaged. A file table that ends early or holds a bad record is left to the listing,
-which reports it at that record. The records before it are still checked for overlaps,
-which no later record can undo. A gap could be filled by a record past the bad one, so
-gaps and the folder's end are not judged, and the members before it read at `LENGTH`:
-nothing vouched for their offsets.
+its folder, which pass every block checksum. So the reader checks the layout against the
+[File layout rules](#file-layout-rules): rules 1 and 2 at open (`_check_file_layout`),
+and rule 3 when a folder's block table is read. Every writer lays a folder's files back
+to back from byte 0, in some order, so no cabinet a writer makes breaks them. cabextract
+checks none of them. The check is its own step so that a salvage read can skip it later
+and return the members marked damaged.
+
+#### File layout rules
+
+**This subsection is part of the guarantee** on the file table
+([Guarantees](#guarantees)): each numbered rule is a promise, and a change to one needs
+the decision a Guarantees row needs. This is the one place that lists the conditions.
+
+1. The non-empty files of a folder, sorted by offset, start at byte 0 and each starts
+   where the one before ends. A gap or an overlap raises `CorruptionError` at the open,
+   for the whole cabinet: the damage does not show which record is wrong (maintainer
+   ruling, 2026-11-11). An empty file may sit at any offset.
+2. When the file table ends early or holds a bad record, the listing raises at that
+   record, after the members before it. Those records are still refused for an overlap,
+   which no later record can undo. A gap is not judged, since a record past the bad one
+   could fill it, and the members before the bad record read at `LENGTH`, not
+   `CHECKSUM`: nothing vouched for their offsets.
+3. The last file of a folder must end where the folder's decoded output ends. When it
+   ends before, reading a member of that folder raises `CorruptionError`. Rule 2's
+   members are not judged by this rule either.
 
 ### 2.4 The LZX decoder
 

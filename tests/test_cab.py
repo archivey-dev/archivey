@@ -33,7 +33,12 @@ from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.backends import cab_reader
 from archivey.internal.streams.codecs import deps, huffman_table, lzx_decoder
 from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
-from archivey.types import CompressionAlgorithm, ExtractionStatus, Verification
+from archivey.types import (
+    CompressionAlgorithm,
+    ExtractionStatus,
+    MemberType,
+    Verification,
+)
 from tests.cab_util import (
     FRAME,
     BitWriter,
@@ -294,6 +299,17 @@ def test_names_and_attributes() -> None:
         assert second.name == "café.txt"
         # _A_EXEC and _A_NAME_IS_UTF are cabinet-only: not Windows attributes.
         assert second.windows_attrs == 0x21
+
+
+def test_every_member_is_a_file_even_when_its_name_ends_in_a_separator() -> None:
+    # A cabinet has no directory entry: a record whose name ends in `\` is still a
+    # file, and the separator is normalized away, not read as a directory marker.
+    files = [CabFile("dir\\", b""), CabFile("other\\", b"data")]
+    with open_archive(io.BytesIO(_cab(CabFolder("none"), files))) as reader:
+        members = reader.members()
+        assert [m.name for m in members] == ["dir", "other"]
+        assert [m.type for m in members] == [MemberType.FILE, MemberType.FILE]
+        assert reader.read("other") == b"data"
 
 
 def test_detection() -> None:
