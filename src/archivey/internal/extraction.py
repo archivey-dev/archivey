@@ -910,6 +910,10 @@ class _RunState:
     # by ``_entry_fold`` of the written path: a variant the filesystem joins removes
     # the same directory (``_revise_removed_directory``).
     written_dir_folds: dict[str, set[str]] = field(default_factory=dict)
+    # Under TRUSTED, the groups of results (a dead claim's, ``_settle_orphans``)
+    # whose entry a directory this run wrote took, by that directory's collision key:
+    # settled with the directory (``_revise_removed_directory``).
+    written_dir_groups: dict[str, list[_Claim]] = field(default_factory=dict)
     # Where each directory member this run wrote physically is, by result index, so
     # taking it back (``_take_back_written``) acts on that directory even after a
     # later member re-pointed a caller's symlink on its spelled path.
@@ -2689,12 +2693,12 @@ class ExtractionCoordinator:
             # replaced by a landing before a later step failed) has still taken the
             # earlier member's content, so that member's result must stop reporting
             # it EXTRACTED. Under TRUSTED no prior claim is routed: retiring the
-            # owner's claim makes its result and its tenants orphans, which
+            # owner's claim makes it an orphan, whose result and tenants
             # ``_settle_orphans`` revises once the entry is found gone (``sym A ->
             # a`` clears ``a`` and is then refused as a loop to itself). One that
             # failed before (``KEPT``) leaves the entry, its result and its claim as
-            # they were. This member's own result is recorded
-            # by the caller's handler.
+            # they were. This member's own result is recorded by the caller's
+            # handler.
             if self._current.old_entry in (_OldEntry.REMOVED, _OldEntry.REPLACED):
                 self._mark_overwritten(prior or self._replaced_kept_partial())
                 if self._retire_owner():
@@ -3018,12 +3022,7 @@ class ExtractionCoordinator:
         # another directory (``X/`` beside ``x/``): only the same directory counts.
         for index in reversed(state.written_dirs.get(self._collision_key(path), ())):
             written = state.results[index].path
-            # An earlier member's file result whose entry the directory took
-            # (``_settle_orphans``) is not the directory's.
-            if (
-                written is None
-                or state.results[index].member.type is not MemberType.DIRECTORY
-            ):
+            if written is None:
                 continue
             if written == path:
                 return written
@@ -4871,38 +4870,46 @@ class ExtractionCoordinator:
         return self._state.placements.retire(owner)
 
     def _settle_orphans(self) -> None:
-        """Settle the results whose claims died during the unit just handled
+        """Settle the claims that died during the unit just handled
         (``Placements.orphans``): a claim's own result, which stays EXTRACTED under
         TRUSTED when a directory lands over its file, and its tenants, case variants
         that shared its entry.
 
-        Each still EXTRACTED is checked against the disk. One whose entry is gone is
-        revised to OVERWRITTEN: a REPLACE took it, whatever removed it (a refused link
-        that cleared it, an anti-item, the parked copy it shared being dropped). One
-        whose entry is still there stays EXTRACTED, as a case variant landing over it
-        leaves it, and is recorded with what holds the entry now, to be settled again
-        when that goes: the claim on its file, or the run's directory there.
+        All of them share one entry, so one look at it settles the group, whatever
+        its size. Gone: each still EXTRACTED is revised to OVERWRITTEN, a REPLACE took
+        it, whatever removed it (a refused link that cleared it, an anti-item, the
+        parked copy it shared being dropped). Still there: they stay EXTRACTED, as a
+        case variant landing over the entry leaves them, and the group is recorded
+        with what holds the entry now, to be settled again when that goes: the claim
+        on its file, which adopts it, or the run's directory there.
         """
         placements = self._state.placements
         orphans = placements.take_orphans()
         if not orphans:
             return
-        results = self._state.results
-        for index in dict.fromkeys(orphans):
-            orphan = results[index]
-            if orphan.status is not ExtractionStatus.EXTRACTED:
-                continue
-            path = orphan.path
-            if path is None or not os.path.lexists(long_path(path)):
-                self._revise_to_overwritten(index)
+        for dead in {id(claim): claim for claim in orphans}.values():
+            path = dead.path
+            if not os.path.lexists(long_path(path)):
+                self._revise_group(dead)
                 continue
             holder = placements.by_identity(path)
             if holder is not None:
-                if holder.result_index != index:
-                    placements.add_tenant(holder, index)
+                if holder is not dead:
+                    holder.tenants.add(dead.result_index)
+                    holder.tenants.adopt(dead.tenants)
                 continue
             if os.path.isdir(long_path(path)):
-                self._record_written_dir(path, index)
+                key = self._collision_key(path)
+                self._state.written_dir_groups.setdefault(key, []).append(dead)
+                self._note_dir_fold(path, key)
+
+    def _revise_group(self, dead: _Claim) -> None:
+        """Revise to OVERWRITTEN the results of ``dead``'s group still EXTRACTED: its
+        own and its tenants'. Their shared entry is gone."""
+        results = self._state.results
+        for index in (dead.result_index, *dead.tenants):
+            if results[index].status is ExtractionStatus.EXTRACTED:
+                self._revise_to_overwritten(index)
 
     def _mark_overwritten(self, prior: _Claim | None) -> None:
         """Revise a clobbered member's result to OVERWRITTEN: its content is gone.
@@ -4916,16 +4923,18 @@ class ExtractionCoordinator:
         self._revise_to_overwritten(prior.result_index)
 
     def _record_written_dir(self, path: Path, index: int) -> None:
-        """Record result ``index`` as reporting the directory at ``path``
-        (``written_dirs``): a directory member that wrote it, or an earlier member
-        whose entry it took under TRUSTED (``_settle_orphans``)."""
-        state = self._state
+        """Record directory result ``index`` as reporting the directory at ``path``
+        (``written_dirs``)."""
         key = self._collision_key(path)
-        state.written_dirs.setdefault(key, []).append(index)
+        self._state.written_dirs.setdefault(key, []).append(index)
+        self._note_dir_fold(path, key)
+
+    def _note_dir_fold(self, path: Path, key: str) -> None:
+        """Under TRUSTED, note ``key`` under ``path``'s fold (``written_dir_folds``)."""
         if self._policy is ExtractionPolicy.TRUSTED:
-            state.written_dir_folds.setdefault(_entry_fold(os.fspath(path)), set()).add(
-                key
-            )
+            self._state.written_dir_folds.setdefault(
+                _entry_fold(os.fspath(path)), set()
+            ).add(key)
 
     def _revise_removed_directory(self, removed: Path) -> None:
         """Revise the directory results this run wrote at ``removed`` to OVERWRITTEN.
@@ -4943,6 +4952,16 @@ class ExtractionCoordinator:
                 _entry_fold(os.fspath(removed)), set()
             )
         for key in keys:
+            groups = self._state.written_dir_groups.pop(key, None)
+            if groups:
+                kept_groups = []
+                for dead in groups:
+                    if os.path.lexists(long_path(dead.path)):
+                        kept_groups.append(dead)
+                    else:
+                        self._revise_group(dead)
+                if kept_groups:
+                    self._state.written_dir_groups[key] = kept_groups
             indices = self._state.written_dirs.pop(key, None)
             if not indices:
                 continue

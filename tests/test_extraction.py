@@ -3865,6 +3865,54 @@ def test_a_case_variant_copy_taken_back_keeps_the_earlier_member_extracted(
     assert results[0].path is not None and results[0].path.read_bytes() == b"3"
 
 
+def test_taking_back_copies_of_a_shared_entry_costs_linear_lookups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a case-insensitive filesystem under REPLACE + TRUSTED, streamed: T case
+    spellings of one name share its entry, and K more copies of the last spelling
+    each take the one before back. Settling the earlier spellings once per take-back
+    must not look each of them up again: the lookups grow linearly with T + K."""
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    if case_sensitive(probe):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
+
+    def lookups(count: int) -> int:
+        spellings = [
+            "".join(c.upper() if n >> i & 1 else c for i, c in enumerate("abcdefgh"))
+            for n in range(count)
+        ]
+        specs = [("file", name, b"x") for name in spellings]
+        specs += [("file", spellings[-1], b"y")] * count
+        dest = tmp_path / f"out{count}"
+        dest.mkdir()
+        calls = 0
+        real_lstat = os.lstat
+
+        def counting_lstat(*args: object, **kwargs: object) -> os.stat_result:
+            nonlocal calls
+            calls += 1
+            return real_lstat(*args, **kwargs)  # type: ignore[arg-type]
+
+        archive = _tar_bytes(specs)
+        with open_archive(io.BytesIO(archive), streaming=True) as reader:
+            monkeypatch.setattr(os, "lstat", counting_lstat)
+            try:
+                reader.extract_all(
+                    dest,
+                    overwrite=OverwritePolicy.REPLACE,
+                    policy=ExtractionPolicy.TRUSTED,
+                    on_problem="continue",
+                )
+            finally:
+                monkeypatch.setattr(os, "lstat", real_lstat)
+        return calls
+
+    small, large = lookups(40), lookups(160)
+    # Linear: about 4x for 4x the members; quadratic would be about 16x.
+    assert large < 8 * small, (small, large)
+
+
 @pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
 def test_a_later_copy_landing_under_another_spelling_keeps_its_file(
     tmp_path: Path, policy: ExtractionPolicy
