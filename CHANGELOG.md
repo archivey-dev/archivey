@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Performance
+
+- Listing a ZIP with many small files takes about 10% less time and about 20% less peak
+  Python memory. A ZIP member's `hashes` is now a read-only mapping rather than a
+  `dict`; copy it with `dict(member.hashes)` to change it.
+
 ## [0.6.1] - 2026-12-13
 
 A patch release: one security fix for reading a ZIP from a pipe, extraction fixes on

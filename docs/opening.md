@@ -204,7 +204,8 @@ as a Rock Ridge ISO, a Unix RAR, a PAX TAR, and a 7z or ZIP written on Unix. Tha
 
 `member.hashes` holds the digests the archive already stores, so they can be read without
 decompressing anything. A CRC-32 is four big-endian bytes, so one you computed compares as
-`zlib.crc32(data).to_bytes(4, "big")`.
+`zlib.crc32(data).to_bytes(4, "big")`. It is a read-only mapping, not always a `dict`: copy it
+with `dict(member.hashes)` to change it.
 
 - **CRC-32** (`HashAlgorithm.CRC32`): ZIP, 7z and ARJ files, RAR5 files that store one, and `.lz`
   files read from a source that can seek.
