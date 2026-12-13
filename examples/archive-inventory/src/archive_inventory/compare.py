@@ -175,16 +175,19 @@ def _select_entries(
     else:
         selected = list(inv.entries)
 
-    # In content mode, non-empty directories are implied by their descendants, so
-    # an explicit directory entry with children is normalized away. Empty directories
-    # are preserved because they cannot be inferred from any child entry.
+    # In content mode, non-empty directories are implied by their descendants, and
+    # an explicit root '.' directory (common in TAR) is always implicit. Empty
+    # non-root directories are preserved because they cannot be inferred from children.
     if mode == "content":
         all_ancestors: set[str] = set()
         for e in selected:
             all_ancestors.update(_ancestors_of(e.name))
         filtered: list[EntryRecord] = []
         for e in selected:
-            if e.member_type == "directory" and _normalize_dir_name(e.name) in all_ancestors:
+            norm_dir = _normalize_dir_name(e.name)
+            if e.member_type == "directory" and (
+                norm_dir in ("", ".") or norm_dir in all_ancestors
+            ):
                 continue
             filtered.append(e)
         selected = filtered

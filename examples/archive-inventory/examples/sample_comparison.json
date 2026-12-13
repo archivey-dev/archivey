@@ -1,0 +1,48 @@
+{
+  "mode": "content",
+  "view": "logical",
+  "status": "different",
+  "complete": true,
+  "equivalent": false,
+  "limitations": [],
+  "summary": {
+    "added": 1,
+    "removed": 1,
+    "renamed": 1,
+    "content_changed": 1,
+    "type_changed": 0,
+    "link_target_changed": 0,
+    "metadata_changed": 0,
+    "uncertain": 0,
+    "unchanged": 1
+  },
+  "added": [
+    "CHANGELOG.md"
+  ],
+  "removed": [
+    "legacy.txt"
+  ],
+  "renamed": [
+    {
+      "old_name": "config/settings.json",
+      "new_name": "etc/settings.json",
+      "sha256": "589ea70eb20d88d594206c8f9bc39c35c91b8711d24b22f5e3daf69000d1887c",
+      "bytes_read": 17
+    }
+  ],
+  "content_changed": [
+    {
+      "name": "README.md",
+      "kind": "content_changed",
+      "reason": "Observed SHA-256 differs.",
+      "left_type": "file",
+      "right_type": "file",
+      "left_sha256": "ede308fce058b6d10454bb3b0cf4e0e5c4597f1ed69159c2b1ee6a8aa6d16e7a",
+      "right_sha256": "eb1073fb914c08b28dd4cfe7265c8d3cf172545d92c55e500b23a855ce053bdd"
+    }
+  ],
+  "type_changed": [],
+  "link_target_changed": [],
+  "metadata_changed": [],
+  "uncertain": []
+}

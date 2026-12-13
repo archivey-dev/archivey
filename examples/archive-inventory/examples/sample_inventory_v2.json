@@ -1,0 +1,294 @@
+{
+  "schema_version": "1.0",
+  "archive": {
+    "container_format": "tar",
+    "stream_format": "gz",
+    "format_display": "TAR_GZ",
+    "format_version": null,
+    "is_solid": true,
+    "is_encrypted": false,
+    "is_multivolume": false,
+    "reported_member_count": null,
+    "comment": null,
+    "listing_cost": "requires_decompression",
+    "access_cost": "solid",
+    "stream_capability": "seekable"
+  },
+  "completeness": {
+    "status": "complete",
+    "complete": true,
+    "listing_complete": true,
+    "all_files_hashed": true,
+    "nested_complete": true,
+    "error": null,
+    "limitations": []
+  },
+  "summary": {
+    "total_entries": 4,
+    "current_entries": 4,
+    "duplicate_entries": 0,
+    "regular_files": 4,
+    "directories": 0,
+    "symlinks": 0,
+    "hardlinks": 0,
+    "other_entries": 0,
+    "hashed_files": 4,
+    "unreadable_files": 0,
+    "total_observed_bytes": 196,
+    "nested_archives_scanned": 1,
+    "nested_archives_incomplete": 0
+  },
+  "entries": [
+    {
+      "occurrence_index": 0,
+      "name": "README.md",
+      "member_type": "file",
+      "is_current": true,
+      "is_current_final": true,
+      "reported": {
+        "size": 18,
+        "compressed_size": null,
+        "modified_utc": "2023-11-14T22:13:20+00:00",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "uname": null,
+        "gname": null,
+        "link_target": null,
+        "link_target_unrecorded": false,
+        "is_encrypted": false,
+        "is_sparse": false,
+        "compression": [
+          "CompressionMethod(algo=<CompressionAlgorithm.STORED: 'stored'>, level=None, properties=None)"
+        ],
+        "archive_hashes": {},
+        "comment": null,
+        "create_system": null,
+        "windows_attrs": null,
+        "name_encoding": null
+      },
+      "observed": {
+        "read_status": "ok",
+        "bytes_read": 18,
+        "sha256": "eb1073fb914c08b28dd4cfe7265c8d3cf172545d92c55e500b23a855ce053bdd",
+        "verified": "checksum",
+        "verifiable": "checksum",
+        "archive_checksum_verified": true,
+        "error": null
+      },
+      "diagnostics": []
+    },
+    {
+      "occurrence_index": 1,
+      "name": "etc/settings.json",
+      "member_type": "file",
+      "is_current": true,
+      "is_current_final": true,
+      "reported": {
+        "size": 17,
+        "compressed_size": null,
+        "modified_utc": "2023-11-14T22:13:20+00:00",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "uname": null,
+        "gname": null,
+        "link_target": null,
+        "link_target_unrecorded": false,
+        "is_encrypted": false,
+        "is_sparse": false,
+        "compression": [
+          "CompressionMethod(algo=<CompressionAlgorithm.STORED: 'stored'>, level=None, properties=None)"
+        ],
+        "archive_hashes": {},
+        "comment": null,
+        "create_system": null,
+        "windows_attrs": null,
+        "name_encoding": null
+      },
+      "observed": {
+        "read_status": "ok",
+        "bytes_read": 17,
+        "sha256": "589ea70eb20d88d594206c8f9bc39c35c91b8711d24b22f5e3daf69000d1887c",
+        "verified": "checksum",
+        "verifiable": "checksum",
+        "archive_checksum_verified": true,
+        "error": null
+      },
+      "diagnostics": []
+    },
+    {
+      "occurrence_index": 2,
+      "name": "CHANGELOG.md",
+      "member_type": "file",
+      "is_current": true,
+      "is_current_final": true,
+      "reported": {
+        "size": 23,
+        "compressed_size": null,
+        "modified_utc": "2023-11-14T22:13:20+00:00",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "uname": null,
+        "gname": null,
+        "link_target": null,
+        "link_target_unrecorded": false,
+        "is_encrypted": false,
+        "is_sparse": false,
+        "compression": [
+          "CompressionMethod(algo=<CompressionAlgorithm.STORED: 'stored'>, level=None, properties=None)"
+        ],
+        "archive_hashes": {},
+        "comment": null,
+        "create_system": null,
+        "windows_attrs": null,
+        "name_encoding": null
+      },
+      "observed": {
+        "read_status": "ok",
+        "bytes_read": 23,
+        "sha256": "37012ff5374cc13a759f876b2fb451ff79565d111419d58e5f076146f2fd82f1",
+        "verified": "checksum",
+        "verifiable": "checksum",
+        "archive_checksum_verified": true,
+        "error": null
+      },
+      "diagnostics": []
+    },
+    {
+      "occurrence_index": 3,
+      "name": "docs.zip",
+      "member_type": "file",
+      "is_current": true,
+      "is_current_final": true,
+      "reported": {
+        "size": 138,
+        "compressed_size": null,
+        "modified_utc": "2023-11-14T22:13:20+00:00",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "uname": null,
+        "gname": null,
+        "link_target": null,
+        "link_target_unrecorded": false,
+        "is_encrypted": false,
+        "is_sparse": false,
+        "compression": [
+          "CompressionMethod(algo=<CompressionAlgorithm.STORED: 'stored'>, level=None, properties=None)"
+        ],
+        "archive_hashes": {},
+        "comment": null,
+        "create_system": null,
+        "windows_attrs": null,
+        "name_encoding": null
+      },
+      "observed": {
+        "read_status": "ok",
+        "bytes_read": 138,
+        "sha256": "15af98bd080b2a332e42b0c1f2f0cdba8646a7c66c78258c822714a392eb81bf",
+        "verified": "checksum",
+        "verifiable": "checksum",
+        "archive_checksum_verified": true,
+        "error": null
+      },
+      "diagnostics": [],
+      "nested_status": "scanned",
+      "nested_inventory": {
+        "schema_version": "1.0",
+        "archive": {
+          "container_format": "zip",
+          "stream_format": "uncompressed",
+          "format_display": "ZIP",
+          "format_version": null,
+          "is_solid": false,
+          "is_encrypted": false,
+          "is_multivolume": false,
+          "reported_member_count": 1,
+          "comment": null,
+          "listing_cost": "indexed",
+          "access_cost": "direct",
+          "stream_capability": "seekable"
+        },
+        "completeness": {
+          "status": "complete",
+          "complete": true,
+          "listing_complete": true,
+          "all_files_hashed": true,
+          "nested_complete": true,
+          "error": null,
+          "limitations": []
+        },
+        "summary": {
+          "total_entries": 1,
+          "current_entries": 1,
+          "duplicate_entries": 0,
+          "regular_files": 1,
+          "directories": 0,
+          "symlinks": 0,
+          "hardlinks": 0,
+          "other_entries": 0,
+          "hashed_files": 1,
+          "unreadable_files": 0,
+          "total_observed_bytes": 18,
+          "nested_archives_scanned": 0,
+          "nested_archives_incomplete": 0
+        },
+        "entries": [
+          {
+            "occurrence_index": 0,
+            "name": "manual.txt",
+            "member_type": "file",
+            "is_current": true,
+            "is_current_final": true,
+            "reported": {
+              "size": 18,
+              "compressed_size": 20,
+              "modified_utc": "2026-12-13T03:03:32+00:00",
+              "mode": 384,
+              "uid": null,
+              "gid": null,
+              "uname": null,
+              "gname": null,
+              "link_target": null,
+              "link_target_unrecorded": false,
+              "is_encrypted": false,
+              "is_sparse": false,
+              "compression": [
+                "CompressionMethod(algo=<CompressionAlgorithm.DEFLATE: 'deflate'>, level=None, properties=None)"
+              ],
+              "archive_hashes": {
+                "crc32": "e36d3828"
+              },
+              "comment": null,
+              "create_system": "UNIX",
+              "windows_attrs": null,
+              "name_encoding": null
+            },
+            "observed": {
+              "read_status": "ok",
+              "bytes_read": 18,
+              "sha256": "9a409801bbab3e895132e320590f1f9f22db3f1b192745d059eb19c652624704",
+              "verified": "checksum",
+              "verifiable": "checksum",
+              "archive_checksum_verified": true,
+              "error": null
+            },
+            "diagnostics": [],
+            "container_path": [
+              {
+                "member_name": "docs.zip",
+                "occurrence_index": 3
+              }
+            ]
+          }
+        ],
+        "diagnostics": [],
+        "diagnostics_dropped": 0
+      }
+    }
+  ],
+  "diagnostics": [],
+  "diagnostics_dropped": 0
+}

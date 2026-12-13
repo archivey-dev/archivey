@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
+
+SourceInput = str | Path | BinaryIO | io.RawIOBase | io.BufferedIOBase
 
 import archivey
 from archivey import (
@@ -62,17 +65,37 @@ class ScanOptions:
     config: ArchiveyConfig | None = None
 
 
+def _sanitize_text(value: str) -> str:
+    """Replace lone UTF-16 surrogates (e.g. from surrogateescape) with U+FFFD so JSON/UTF-8 never crashes."""
+    try:
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _sanitize_optional(value: str | None) -> str | None:
+    return _sanitize_text(value) if value is not None else None
+
+
 def _error_record(exc: BaseException, *, member_name: str | None = None) -> ErrorRecord:
     missing: tuple[str, ...] = ()
     if isinstance(exc, PackageNotInstalledError):
-        missing = tuple(str(m) for m in getattr(exc, "missing", ()))
+        comps: list[str] = []
+        for m in exc.missing:
+            comp_name = m.name.value if hasattr(m.name, "value") else str(m.name)
+            comps.append(f"{comp_name} ({m.install_hint})" if m.install_hint else comp_name)
+        missing = tuple(comps)
     err_member = member_name
     if err_member is None and isinstance(exc, ArchiveyError):
         err_member = exc.member_name
+    # Use exc.message on ArchiveyError to avoid leaking machine-specific archive paths
+    # that str(exc) appends as "(archive='/abs/path', ...)".
+    raw_msg = exc.message if isinstance(exc, ArchiveyError) else str(exc)
     return ErrorRecord(
         kind=type(exc).__name__,
-        message=str(exc),
-        member_name=err_member,
+        message=_sanitize_text(raw_msg),
+        member_name=_sanitize_optional(err_member),
         missing_components=missing,
     )
 
@@ -81,8 +104,8 @@ def _diagnostic_record(diag: Diagnostic) -> DiagnosticRecord:
     ctx_member = getattr(diag.context, "member_name", None)
     return DiagnosticRecord(
         code=str(diag.code.value if hasattr(diag.code, "value") else diag.code),
-        message=diag.message,
-        member_name=ctx_member if isinstance(ctx_member, str) else None,
+        message=_sanitize_text(diag.message),
+        member_name=_sanitize_text(ctx_member) if isinstance(ctx_member, str) else None,
     )
 
 
@@ -107,15 +130,15 @@ def _reported_from_member(member: ArchiveMember) -> ReportedMetadata:
         mode=member.mode,
         uid=member.uid,
         gid=member.gid,
-        uname=member.uname,
-        gname=member.gname,
-        link_target=member.link_target,
+        uname=_sanitize_optional(member.uname),
+        gname=_sanitize_optional(member.gname),
+        link_target=_sanitize_optional(member.link_target),
         link_target_unrecorded=member.link_target_unrecorded,
         is_encrypted=member.is_encrypted,
         is_sparse=member.is_sparse,
         compression=compression,
         archive_hashes=archive_hashes,
-        comment=member.comment,
+        comment=_sanitize_optional(member.comment),
         create_system=create_sys,
         windows_attrs=member.windows_attrs,
         name_encoding=member.name_encoding,
@@ -247,7 +270,7 @@ class _PendingEntry:
     stream_verifiable: Verification | None
 
 
-def _is_non_seekable_stream(source: str | Path | BinaryIO) -> bool:
+def _is_non_seekable_stream(source: SourceInput) -> bool:
     if isinstance(source, (str, Path)):
         return False
     try:
@@ -257,7 +280,7 @@ def _is_non_seekable_stream(source: str | Path | BinaryIO) -> bool:
 
 
 def scan_archive(
-    source: str | Path | BinaryIO,
+    source: SourceInput,
     *,
     options: ScanOptions | None = None,
     on_progress: Callable[[int, str], None] | None = None,
@@ -301,7 +324,7 @@ def scan_archive(
 
 
 def _scan_opened_source(
-    source: str | Path | BinaryIO,
+    source: SourceInput,
     *,
     opts: ScanOptions,
     effective_pipe: bool,
@@ -316,7 +339,7 @@ def _scan_opened_source(
 
     try:
         reader = open_archive(
-            source,
+            cast(str | Path | BinaryIO, source),
             format=opts.format if depth == 0 else None,
             streaming=effective_streaming,
             pipe=effective_pipe,
@@ -490,41 +513,91 @@ def _scan_reader(
                     ):
                         nested_complete = False
 
+    # Reconcile against members_report() when listing completed, keyed by member_id.
+    # This handles piped ZIPs where local headers may omit/reorder entries relative to
+    # the central directory, or where a symlink appeared as FILE during the pass.
+    pending_by_id: dict[int, _PendingEntry] = {
+        p.member.member_id: p for p in pending
+    }
+    final_members: list[tuple[int, ArchiveMember, _PendingEntry | None]] = []
+    if listing_complete:
+        try:
+            report = reader.members_report()
+            if report.error is not None:
+                listing_complete = False
+                structure_error = _error_record(report.error)
+            for idx, m in enumerate(report.members):
+                final_members.append((idx, m, pending_by_id.get(m.member_id)))
+        except (ArchiveyError, OSError) as exc:
+            listing_complete = False
+            structure_error = _error_record(exc)
+            final_members = [(p.occurrence_index, p.member, p) for p in pending]
+    else:
+        final_members = [(p.occurrence_index, p.member, p) for p in pending]
+
     # Finalize entries AFTER the pass ends so late-bound fields (is_current, size,
-    # verified, verifiable, diagnostics) reflect their settled values.
+    # type, verified, verifiable, diagnostics) reflect their settled values.
     entries: list[EntryRecord] = []
-    for p in pending:
-        m = p.member
-        eff_verified = m.verified
-        if p.stream_verified is not None and p.stream_verified > eff_verified:
-            eff_verified = p.stream_verified
-        eff_verifiable = m.verifiable
-        if p.stream_verifiable is not None:
-            eff_verifiable = p.stream_verifiable
-
-        checksum_verified: bool | None
+    for idx, m, obs in final_members:
         if not m.is_file:
-            checksum_verified = None
-        elif eff_verifiable == Verification.CHECKSUM:
-            checksum_verified = eff_verified == Verification.CHECKSUM
+            # Even if a piped ZIP symlink was provisionally read as FILE during the pass,
+            # its settled type is SYMLINK and its target is in reported.link_target.
+            observed = ObservedData(
+                read_status="not_applicable",
+                bytes_read=None,
+                sha256=None,
+                verified=None,
+                verifiable=None,
+                archive_checksum_verified=None,
+                error=None,
+            )
+        elif obs is None:
+            observed = ObservedData(
+                read_status="unreadable",
+                bytes_read=None,
+                sha256=None,
+                verified=_verification_label(m.verified),
+                verifiable=_verification_label(m.verifiable),
+                archive_checksum_verified=False,
+                error=ErrorRecord(
+                    kind="MissingObservation",
+                    message="Member appeared in final listing without a corresponding pass payload.",
+                    member_name=_sanitize_text(m.name),
+                ),
+            )
         else:
-            checksum_verified = False
+            eff_verified = m.verified
+            if obs.stream_verified is not None and obs.stream_verified > eff_verified:
+                eff_verified = obs.stream_verified
+            eff_verifiable = m.verifiable
+            if obs.stream_verifiable is not None:
+                eff_verifiable = obs.stream_verifiable
 
-        observed = ObservedData(
-            read_status=p.read_status,
-            bytes_read=p.bytes_read,
-            sha256=p.sha256,
-            verified=_verification_label(eff_verified) if m.is_file else None,
-            verifiable=_verification_label(eff_verifiable) if m.is_file else None,
-            archive_checksum_verified=checksum_verified,
-            error=p.error,
+            checksum_verified: bool | None
+            if eff_verifiable == Verification.CHECKSUM:
+                checksum_verified = eff_verified == Verification.CHECKSUM
+            else:
+                checksum_verified = False
+
+            observed = ObservedData(
+                read_status=obs.read_status,
+                bytes_read=obs.bytes_read,
+                sha256=obs.sha256,
+                verified=_verification_label(eff_verified),
+                verifiable=_verification_label(eff_verifiable),
+                archive_checksum_verified=checksum_verified,
+                error=obs.error,
+            )
+
+        n_status, n_inv = (
+            nested_results.get(obs.occurrence_index, ("none", None))
+            if obs is not None and m.is_file
+            else ("none", None)
         )
-
-        n_status, n_inv = nested_results.get(p.occurrence_index, ("none", None))
         entries.append(
             EntryRecord(
-                occurrence_index=p.occurrence_index,
-                name=m.name,
+                occurrence_index=idx,
+                name=_sanitize_text(m.name),
                 member_type=m.type.value,
                 is_current=m.is_current,
                 is_current_final=m.member_state_final,
@@ -546,6 +619,29 @@ def _scan_reader(
 
     diag_summary = reader.diagnostics
     archive_diags = tuple(_diagnostic_record(d) for d in diag_summary.retained)
+
+    # Check archive-level physical completeness diagnostics (e.g. TAR missing EOF zero blocks).
+    # ARCHIVE_INTEGRITY_CODES also includes advisory/naming codes like extension_format_unconfirmed
+    # (emitted on valid empty TARs) and member_name_normalized, so we must filter to physical
+    # truncation/omission codes.
+    _completeness_suspect_codes = {
+        "archive_eof_marker_missing",
+        "archive_structure_inconsistent",
+        "archive_unlisted_data",
+        "member_header_damaged",
+        "member_header_record_skipped",
+        "scan_entry_vanished",
+    }
+    integrity_hits = [
+        code.value
+        for code, count in diag_summary.counts.items()
+        if count > 0 and code.value in _completeness_suspect_codes
+    ]
+    if integrity_hits:
+        listing_complete = False
+        limitations.append(
+            f"Archive integrity diagnostic(s) recorded: {', '.join(sorted(integrity_hits))}."
+        )
 
     complete = listing_complete and all_files_hashed and nested_complete
     if complete:
