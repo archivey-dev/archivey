@@ -2605,6 +2605,71 @@ def test_the_pass_decodes_a_bit3_member_it_reads_past_only_as_far_as_a_link_need
     assert listing[0].size == size
 
 
+def _zeros_bzip2_members(size: int, count: int, *, bad_crc: bool) -> bytes:
+    """``count`` bit-3 bzip2 members of ``size`` zero bytes, then ``b.txt``. With
+    ``bad_crc`` each block's stored CRC is wrong: ``bz2`` decodes the whole block
+    before it finds that out."""
+    packed = bytearray(bz2.compress(bytes(size), 9))
+    if bad_crc:
+        # The block CRC follows the 4-byte stream header and the 6-byte block magic.
+        packed[10] ^= 0xFF
+    second = zlib.compressobj(9, zlib.DEFLATED, -15)
+    tail = second.compress(b"after") + second.flush()
+    names = [f"bomb{i}.bin" for i in range(count)]
+    return _bit3_deflate_zip(
+        [(name, bytes(packed), bytes(size)) for name in names]
+        + [("b.txt", tail, b"after")],
+        methods=dict.fromkeys(names, 12),
+    )
+
+
+def _b_txt_or_tiny(member: ArchiveMember) -> bool:
+    """A selection only the directory settles (a streamed member's size), so a pipe
+    extraction leaves the other members unstaged and checks whether they have data
+    (``ExtractionCoordinator._verify_unstaged``)."""
+    return member.name == "b.txt" or (member.size is not None and member.size < 10)
+
+
+@pytest.mark.parametrize("bad_crc", [False, True], ids=["good", "bad-crc"])
+@pytest.mark.parametrize(
+    "extract", [None, ["b.txt"], _b_txt_or_tiny], ids=["listing", "by-name", "by-size"]
+)
+def test_the_pass_decodes_only_a_window_of_a_bzip2_member_it_skips(
+    tmp_path: Path, extract: object, bad_crc: bool
+) -> None:
+    """A bzip2 decoder that holds each block until its CRC passes decodes the whole
+    first block, up to 46.6 MB from a few dozen bytes, for the few KiB the pass takes
+    of a bit-3 member nobody reads. The pass decodes such a member only as far as a
+    link target or a reparse buffer could reach, with nothing held, so no block is
+    made whole: a 16 MiB block of zeros costs the pass about the window, whether its
+    CRC is right or not. The listing is a file read's."""
+    size = 16 << 20
+    data = _zeros_bzip2_members(size, 3, bad_crc=bad_crc)
+    with archivey.open_archive(io.BytesIO(data)) as reader:
+        from_file = [_visible(m) for m in reader.members()]
+
+    listing: list[ArchiveMember] = []
+    runs = iter(range(2))
+
+    def run() -> None:
+        dest = tmp_path / str(next(runs))
+        with archivey.open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+            if extract is not None:
+                reader.extract_all(dest, members=extract)  # type: ignore[arg-type]
+            else:
+                for _ in reader.stream_members():
+                    pass
+            listing.extend(reader.members_report().members)
+
+    run()  # first-use costs (imports, caches) stay out of the measured run
+    listing.clear()
+    # The bz2 decoder's own tables take about 3.6 MiB; a held block 16 MiB more.
+    assert traced_peak(run) < 8 << 20
+    assert [_visible(m) for m in listing] == from_file
+    if extract is not None:
+        assert (tmp_path / "1" / "b.txt").read_bytes() == b"after"
+
+
 def test_a_descriptor_planted_in_a_bit3_member_nobody_read_fails_it() -> None:
     """The scan matches a descriptor on its size and the signature after it, as on
     ciphertext: one planted in a DEFLATE stored block ends the member early, and the

@@ -445,3 +445,45 @@ def test_a_complete_deflate_stream_ends_without_flush_setting_eof() -> None:
         assert b"".join(pieces) == payload
         assert stream._decoder.finished
         assert stream._decoder.pending_error is None
+
+
+class _FailsOnceAt(io.BytesIO):
+    """Compressed input whose first read from ``at`` on fails once and takes
+    nothing: a transient error, gone on the next call."""
+
+    def __init__(self, data: bytes, at: int, error: BaseException) -> None:
+        super().__init__(data)
+        self._at = at
+        self._error: BaseException | None = error
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self._error is not None and n != 0 and self.tell() >= self._at:
+            error, self._error = self._error, None
+            raise error
+        return super().read(n)
+
+    def readinto(self, b) -> int:  # type: ignore[override]  # test double; broad buffer type
+        if self._error is not None and self.tell() >= self._at:
+            error, self._error = self._error, None
+            raise error
+        return super().readinto(b)
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("transient"), KeyboardInterrupt()], ids=["oserror", "interrupt"]
+)
+def test_a_readall_that_raised_keeps_what_it_decoded(error: BaseException) -> None:
+    """A source read that fails partway through ``readall()`` leaves the output
+    decoded before it for the retry: ``tell()`` stays where the caller is, and the
+    retry returns every byte."""
+    data = bytes(range(256)) * 1024  # 256 KiB, four feed slices
+    stream = DecompressorStream(
+        _FailsOnceAt(data, 2 * 65536, error),
+        make_decoder=lambda point, inner: _ScalingDecoder(1, honour_max_length=True),
+    )
+    with stream:
+        assert stream.read(10) == data[:10]
+        with pytest.raises(type(error)):
+            stream.readall()
+        assert stream.tell() == 10
+        assert stream.readall() == data[10:]

@@ -668,20 +668,34 @@ whose result SHALL be used.
 The decoder SHALL refuse with `CorruptionError` a stream that does not start with the
 stream identifier, a reserved unskippable chunk (types `0x02` to `0x7f`), a data chunk
 shorter than its CRC or longer than a 64 KiB chunk can be, a raw block that declares
-more than 65,536 decoded bytes (before decoding it), and a chunk whose masked CRC-32C
-does not match its decoded data. It SHALL skip reserved skippable chunks and padding
-(`0x80` to `0xfe`) without holding them in memory. Input that ends inside a chunk SHALL
-raise `TruncatedError`; input that ends between chunks SHALL end the stream. Four or
-more zero bytes after a chunk that run to the end of the input SHALL be padding, read
-past with no diagnostic, as for the codecs in "Bytes after a compressed stream are read
-past and reported"; one to three zero bytes there are a chunk header cut short and SHALL
-raise `TruncatedError`; zero bytes followed by a non-zero byte SHALL raise
-`CorruptionError`, as other bytes after the last chunk do.
+more than 65,536 decoded bytes (before decoding it), and a chunk whose stored CRC does
+not match its decoded data in the stream's CRC form. The form is the masked CRC-32C, or,
+as Firefox writes, the mask of the CRC-32C without its final inversion; the first data
+chunk of the input SHALL fix it for every chunk after. It SHALL skip reserved skippable
+chunks and padding (`0x80` to `0xfe`) without holding them in memory. Input that ends
+inside a chunk SHALL raise `TruncatedError`; input that ends between chunks SHALL end
+the stream. Four or more zero bytes after a chunk that run to the end of the input SHALL
+be padding, read past with no diagnostic, as for the codecs in "Bytes after a compressed
+stream are read past and reported"; one to three zero bytes there are a chunk header cut
+short and SHALL raise `TruncatedError`; zero bytes followed by a non-zero byte SHALL
+raise `CorruptionError`, as other bytes after the last chunk do.
 
 #### Scenario: A bad CRC is refused
 - **GIVEN** a `.sz` file whose chunk CRC does not match its data
 - **WHEN** it is read
 - **THEN** `CorruptionError` is raised before that chunk's data is returned
+
+#### Scenario: Firefox's CRC form is read
+- **GIVEN** a `.sz` file whose chunks store the masked CRC-32C without its final
+  inversion
+- **WHEN** it is read
+- **THEN** its data is returned
+
+#### Scenario: The two CRC forms do not mix
+- **GIVEN** a `.sz` file whose first data chunk uses one CRC form and a later chunk the
+  other
+- **WHEN** it is read
+- **THEN** `CorruptionError` is raised before that later chunk's data is returned
 
 #### Scenario: Zero padding at the end is read past
 - **GIVEN** a `.sz` file followed by 512 zero bytes, and the same file followed by 512

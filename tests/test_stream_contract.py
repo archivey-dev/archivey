@@ -28,7 +28,7 @@ import io
 import textwrap
 import threading
 from collections.abc import Callable, Mapping, Set as AbstractSet
-from typing import BinaryIO, cast
+from typing import TYPE_CHECKING, BinaryIO, cast
 
 import pytest
 from _pytest.mark import ParameterSet
@@ -75,6 +75,9 @@ from tests.test_stream_bases import (
     _readonly_stream_subclasses,
 )
 
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
+
 DATA = bytes(range(256)) * 4
 
 # A factory builds the stream over ``inner``; the classes that ignore it are in
@@ -118,7 +121,7 @@ _FACTORIES: dict[type, Factory] = {
     SegmentedStream: SegmentedStream,
     SharedView: lambda inner: SharedView(inner, 2, 100, lock=threading.Lock()),
     SlicingStream: lambda inner: SlicingStream(inner, 2, 100, owns_inner=True),
-    SparseStream: lambda inner: SparseStream(inner, [0], [100], 200),
+    SparseStream: lambda inner: SparseStream(inner, [0, 300], [100, 100], 500),
     UnverifiedPasswordReadWatch: lambda inner: UnverifiedPasswordReadWatch(
         inner, size=None, on_unverified=lambda _s: None
     ),
@@ -780,3 +783,130 @@ def test_a_program_stream_whose_terminate_raises_is_closed_and_the_program_gone(
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+class _FailsOnceMidway(io.BytesIO):
+    """A full-count inner whose first read from ``at`` on, before the end, fails
+    once and takes no bytes: a transient error, gone on the next call, the way an
+    interrupted read is. Not while ``armed`` is off."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self.failed = False
+        self.armed = True
+        self._at = at
+
+    def _fail_once(self) -> None:
+        if self.armed and not self.failed and self._at <= self.tell() < len(DATA):
+            self.failed = True
+            raise OSError("transient")
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n != 0:
+            self._fail_once()
+        return super().read(n)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        self._fail_once()
+        return super().readinto(b)
+
+
+class _ShortFailsOnceMidway(_FailsOnceMidway):
+    """:class:`_FailsOnceMidway` whose bounded reads return at most 64 bytes, as a
+    pipe's do: a wrapper that gathers several inner reads into one of its own reads
+    then holds bytes when the failure comes."""
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n is not None and n > 64:
+            n = 64
+        return super().read(n)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        with memoryview(b) as view, view.cast("B") as flat, flat[:64] as head:
+            return super().readinto(head)
+
+
+# (prefix, at): the bytes read before ``readall()``, and where the inner fails. A
+# prefix leaves a buffering stream holding bytes and puts the inner at the failure.
+_RETRY_CASES = [(0, 1), (0, 100), (0, len(DATA) // 2), (0, 900), (5, 0), (100, 0)]
+
+
+@pytest.mark.parametrize(("prefix", "at"), _RETRY_CASES)
+@pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
+def test_a_readall_that_raised_loses_no_bytes(
+    cls: type, factory: Factory, prefix: int, at: int
+) -> None:
+    """A ``readall()`` that raises returns nothing, so the bytes its earlier reads
+    took must still be there: the next ``readall()`` raises, or returns every byte a
+    clean read to the end returns. The failing inner read takes no bytes itself, so
+    only a stream that drops what it already took fails this."""
+    _check_readall_retry(factory, _FailsOnceMidway(DATA, at), prefix)
+
+
+@pytest.mark.parametrize(("prefix", "at"), _RETRY_CASES)
+@pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
+def test_a_readall_over_short_reads_that_raised_loses_no_bytes(
+    cls: type, factory: Factory, prefix: int, at: int
+) -> None:
+    """The same over an inner whose bounded reads come back short, so a stream that
+    gathers inner reads holds some when the failure comes."""
+    _check_readall_retry(factory, _ShortFailsOnceMidway(DATA, at), prefix)
+
+
+def _check_readall_retry(
+    factory: Factory, inner: _FailsOnceMidway, prefix: int
+) -> None:
+    """Read ``prefix`` bytes, then ``readall()``; on a raise, ``readall()`` again.
+    The prefix moves the inner up to the failure and leaves a buffering stream
+    holding bytes, so the read to the end meets the failure."""
+    clean = factory(io.BytesIO(DATA))
+    try:
+        expected = b"".join(iter(lambda: clean.read(64), b""))
+    finally:
+        clean.close()
+    stream = factory(cast("BinaryIO", inner))
+    try:
+        inner.armed = False
+        head = b""
+        while len(head) < prefix:
+            part = stream.read(min(64, prefix - len(head)))
+            if not part:
+                break
+            head += part
+        assert head == expected[: len(head)]
+        inner.armed = True
+        try:
+            first = stream.readall()
+        except Exception:  # noqa: BLE001 - any error: the bytes must not be lost
+            first = None
+        if first is not None:
+            assert head + first == expected
+            return
+        try:
+            again = stream.readall()
+        except Exception:  # noqa: BLE001 - raising again keeps the rule
+            return
+        assert head + again == expected
+    finally:
+        stream.close()
+    if len(expected) > prefix:
+        assert inner.failed, "the read to the end never met the failure"
+
+
+def test_replay_keeps_its_head_when_the_source_read_raises() -> None:
+    """``_Replay`` counts its kept head as read only once the source read after it
+    returns, so a retry still starts with the head."""
+
+    class _FailsFirst(io.BytesIO):
+        failed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if not self.failed:
+                self.failed = True
+                raise OSError("transient")
+            return super().read(n)
+
+    stream = _Replay(b"HEAD", _FailsFirst(DATA))
+    with pytest.raises(OSError, match="transient"):
+        stream.readall()
+    assert stream.readall() == b"HEAD" + DATA

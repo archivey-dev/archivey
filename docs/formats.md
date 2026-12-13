@@ -212,8 +212,9 @@ files](#seeking-in-compressed-files)).
 - **Checksums:** gzip, bzip2, xz, lzip, zlib, bzip3, lzop and Snappy files carry checksums, and so
   do the Zstandard and LZ4 files their command-line tools write. Each is checked as the data is
   read. Most cover a block or one stream rather than the whole file, so they don't appear in
-  `member.hashes`. Brotli, `.Z`, LZMA Alone, mozlz4 and legacy LZ4 files have none, so damaged data
-  can decode to wrong bytes with no error.
+  `member.hashes`. Snappy files written by Firefox use a variant checksum, which archivey reads
+  although other Snappy tools refuse it. Brotli, `.Z`, LZMA Alone, mozlz4 and legacy LZ4 files have
+  none, so damaged data can decode to wrong bytes with no error.
 - **Cut files:** `.Z`, `.bz3`, Snappy and legacy LZ4 files have no end marker, so a file cut
   between two blocks reads short with no error. A cut mozlz4 file raises `CorruptionError`, and in
   the other formats a cut raises `TruncatedError`.

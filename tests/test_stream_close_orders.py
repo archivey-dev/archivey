@@ -443,15 +443,7 @@ def test_a_sibling_collected_inside_a_read_closes_after_it(
             concurrent_operations=True,
         ) as reader:
             a = reader.open(a_name)
-            b = reader.open(b_name)
-            assert len(b.read(1)) == 1
-            held.extend((reader, b))
-            del b
-            assert _leases(reader) == 2
-            if backend == "plugin":
-                # Its data is read at open: make the read reach the source.
-                _hooks().read_in_read = True
-            elif backend == "rar":
+            if backend == "rar":
                 # ``unrar`` reads the archive itself, so no source read runs inside
                 # A's read: drop B from inside A's call instead, as a collection
                 # triggered there would.
@@ -462,8 +454,28 @@ def test_a_sibling_collected_inside_a_read_closes_after_it(
                     return real_read(n)
 
                 a._read = read_after_a_collection  # type: ignore[attr-defined]
-            thread, out = _run(a.read)
+
+            def open_b_then_read_a() -> bytes:
+                # B is made on the reading thread. On a free-threaded build an object
+                # belongs to the thread that made it, and a drop on another thread
+                # only queues it to that thread: a B made here on the main thread
+                # would be freed, and closed, by the main thread as soon as it runs
+                # any bytecode, outside A's read.
+                b = reader.open(b_name)
+                assert len(b.read(1)) == 1
+                held.extend((reader, b))
+                del b
+                assert _leases(reader) == 2
+                if backend == "plugin":
+                    # Its data is read at open: make A's read reach the source.
+                    _hooks().read_in_read = True
+                return a.read()
+
+            thread, out = _run(open_b_then_read_a)
+            # The main thread only waits here: no spin loop. PyPy can run B's
+            # finalizer on any thread that runs bytecode, outside A's read.
             _joined(thread)
+            assert not (out and isinstance(out[0], BaseException)), out
             assert dropped == ["dropped"], "no source read inside A's read"
             # Not closed inside the read: queued to its way out.
             assert leases_in_callback == [2]

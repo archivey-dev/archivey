@@ -1532,6 +1532,7 @@ def test_an_unstaged_streamed_member_with_data_is_not_decoded_to_its_end(
     # a read from a file never touches.
     from typing import BinaryIO, cast
 
+    from archivey.internal.base_reader import BaseArchiveReader
     from archivey.internal.extraction import _CHUNK, ExtractionCoordinator, _Staging
 
     read: list[int] = []
@@ -1547,10 +1548,13 @@ def test_an_unstaged_streamed_member_with_data_is_not_decoded_to_its_end(
             return data
 
     def counting(
-        self: ExtractionCoordinator, entry: _Staging, stream: BinaryIO | None
+        self: ExtractionCoordinator,
+        reader: BaseArchiveReader,
+        entry: _Staging,
+        stream: BinaryIO | None,
     ) -> None:
         spy = None if stream is None else cast("BinaryIO", _Counting(stream))
-        verify(self, entry, spy)
+        verify(self, reader, entry, spy)
 
     monkeypatch.setattr(ExtractionCoordinator, "_verify_unstaged", counting)
     data = _streamed(

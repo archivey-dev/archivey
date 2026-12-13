@@ -246,7 +246,15 @@ _BOUNDARY_CODE = getattr(public_boundary(_probe), "__code__")  # noqa: B009
 
 # The dunder methods a caller calls on a public object.
 _PUBLIC_DUNDERS = frozenset(
-    {"__iter__", "__next__", "__enter__", "__exit__", "__contains__", "__len__"}
+    {
+        "__iter__",
+        "__next__",
+        "__enter__",
+        "__exit__",
+        "__contains__",
+        "__len__",
+        "__getitem__",
+    }
 )
 
 
@@ -275,11 +283,11 @@ def public_methods(
 ) -> _T:
     """Make each public method and property ``cls`` defines a public boundary
     (:func:`public_boundary`): every name without a leading underscore, and the
-    dunders a caller calls (iteration, ``with``, ``in``). With ``private_too``, the
-    single-underscore names as well, for a class a framework's base calls through
-    its own hooks (fsspec's ``_open``). With ``inherited``, the public names its
-    base classes define and it does not, for a class whose framework base answers
-    the caller itself (fsspec's ``isfile``, ``find``): each gets a boundary on
+    dunders a caller calls (iteration, indexing, ``with``, ``in``). With
+    ``private_too``, the single-underscore names as well, for a class a framework's base
+    calls through its own hooks (fsspec's ``_open``). With ``inherited``, the public
+    names its base classes define and it does not, for a class whose framework base
+    answers the caller itself (fsspec's ``isfile``, ``find``): each gets a boundary on
     ``cls``, so a stop from a call it makes on ``cls`` passes the base's own
     ``except Exception`` as a carrier."""
     for name, value in list(vars(cls).items()):

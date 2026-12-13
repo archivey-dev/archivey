@@ -91,10 +91,13 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
     def read(self, n: int = -1, /) -> bytes:
         if self.closed:
             raise ValueError("I/O operation on closed file.")
-        if n is None or n < 0:
-            return self.readall()
         if self._past_end is not None:
             return b""
+        if n is None or n < 0:
+            # The rest of the output, and one byte past it: a full count that
+            # reaches the end, so the end check runs as for any read that does.
+            # Not ``readall()``, which reads through ``read(-1)``.
+            n = self._size - self.tell() + 1
         out, self._held = self._held[:n], self._held[n:]
         if len(out) == n:
             return out

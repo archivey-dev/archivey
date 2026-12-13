@@ -48,8 +48,7 @@ And a few class flags, each answering one question about the format:
 `_iter_with_data()` is the generator behind `stream_members()`. The default serves both
 access modes: a streaming reader's one forward pass, and in random access either a walk
 that reads data as it goes (`_pass_reads_through_walk`) or the listed members. Each
-member with data gets the stream `_pass_member_stream()` makes, lazy by default; TAR
-streaming overrides that hook to open the data at once, which costs less there. A format
+member with data gets the lazy stream `_pass_member_stream()` makes. A format
 whose members share one decoder or process (7z, RAR) overrides `_iter_with_data()`
 itself, because its pass owns that decoder. RAR's nonsolid pass sets up its batches,
 then runs the default pass with the hook serving the batched members.

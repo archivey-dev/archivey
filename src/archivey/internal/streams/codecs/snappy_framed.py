@@ -11,6 +11,10 @@ chunk followed by chunks, each a 1-byte type and a 3-byte little-endian length::
     80-fd, fe                                  reserved skippable / padding: skipped
 
 The CRC-32C covers the **decoded** data of a chunk, masked as the format describes.
+A stream may instead store the mask of the CRC without its final inversion, which is
+what Firefox writes (``xpcom/io/SnappyFrameUtils.cpp``) in its Cache API bodies and
+IndexedDB blobs. The first data chunk fixes which of the two forms the whole input uses,
+and a later chunk in the other form is a CRC mismatch.
 There is no end mark: the stream ends where the input does, which must be between
 chunks, or in four or more zero bytes after a chunk that run to the end. Those zeros
 are padding, the zero-tail rule of ``dev-docs/formats/single-file.md`` §6. Four zeros
@@ -552,6 +556,10 @@ class SnappyFramedDecompressor:
         self._skip = 0
         self._identified = False
         self._ended = False
+        # What the CRC is XORed with before masking: 0 as the format says, or all ones
+        # as Firefox writes. ``None`` until the first data chunk fixes it. A restart
+        # starts at a chunk already checked, so it fixes the same one.
+        self._crc_xor: int | None = None
         # Where a run of zero bytes after a chunk started, once a whole chunk header
         # of zeros was seen; ``None`` before. Zeros that run to the end of the input
         # are padding (``end_input``); a non-zero byte after them is refused.
@@ -668,7 +676,7 @@ class SnappyFramedDecompressor:
                     data, crc = self._chunks(kind == _COMPRESSED, body)
                 except SnappyFormatError as exc:
                     raise SnappyFormatError(f"chunk at offset {at}: {exc}") from exc
-                if masked_crc(crc) != stored:
+                if not self._crc_matches(crc, stored):
                     raise SnappyFormatError(f"CRC-32C mismatch in chunk at offset {at}")
                 self._output = memoryview(data)
                 # An empty chunk is not reported: the next chunk starts at the same
@@ -686,6 +694,16 @@ class SnappyFramedDecompressor:
             # Reserved skippable chunk or padding: dropped as it arrives.
             self._consume(_HEADER)
             self._skip = length
+
+    def _crc_matches(self, crc: int, stored: int) -> bool:
+        """Whether ``stored`` is the chunk's CRC in the stream's form, fixing the form
+        if this is the first data chunk."""
+        forms = (0, 0xFFFFFFFF) if self._crc_xor is None else (self._crc_xor,)
+        for xor in forms:
+            if masked_crc(crc ^ xor) == stored:
+                self._crc_xor = xor
+                return True
+        return False
 
     def _drop_zeros(self) -> None:
         """Drop the zero bytes buffered after a zero chunk header, or refuse the first

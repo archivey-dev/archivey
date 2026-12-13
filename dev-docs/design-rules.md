@@ -703,7 +703,8 @@ up where the field would be false for most members of an ordinary read.
   `ExtractionLimits`, `DecoderLimits`, `SpoolLimits`), with `None`/`UNLIMITED` as the
   escape hatch. Not a module constant, unless the bound is structural rather than
   policy; then the reason goes in a comment at the constant and the bound gets a spec
-  row (CONTRIBUTING §Coding standards).
+  row, or a Guarantees row on a format page that has no spec (CONTRIBUTING §Coding
+  standards).
 - Defaults admit the real archives real tools write. Tighter numbers belong in a preset,
   not the default.
 - Work the archive chooses counts against the limits. Work the destination causes counts
@@ -1155,7 +1156,8 @@ known limitation due to being untestable" (2026-09-24).
 - Handbook and topic pages explain how things work today and why ("we do Y because X
   would cause…"), not a history.
 - A recorded decision keeps its decider and date, and adds its reasons and what would
-  reopen it: "just citing doesn't help us reevaluate or accept later" (2026-10-02).
+  reopen it, because a bare citation does not let anyone re-evaluate or accept the
+  decision later (2026-10-02).
 - User-facing numbers are ballparks: higher precision gives a false sense of exactness.
 
 **Rulings.** Top-level docs review (2026-09-28). Detection topic page (2026-09-26).

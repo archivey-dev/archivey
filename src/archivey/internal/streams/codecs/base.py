@@ -564,12 +564,14 @@ class StreamCodec:
         A codec with ``restart_points`` must return a decompressor that reports its
         blocks, and one without must not, or its blocks would never be seek points:
         either raises ``ArchiveyUsageError``. A detection probe is exempt, since it
-        keeps no seek points (bzip2 probes with the standard library's decompressor).
+        keeps no seek points (bzip2 probes with the standard library's decompressor),
+        and so is a bounded read that takes bytes before their check
+        (``StreamConfig.bounded_unchecked_read``).
         """
         if restart is not None:
             params = replace(params, restart=restart)
         decompressor = self.decompressor(params, config)
-        if config.probe_read_bound is None:
+        if config.probe_read_bound is None and not config.bounded_unchecked_read:
             reports = callable(getattr(decompressor, "block_starts", None))
             if reports != self.restart_points:
                 release_decoder(decompressor)

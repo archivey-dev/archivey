@@ -339,8 +339,8 @@ maintainer.
   hostile input belong on the limits objects of `ArchiveyConfig`, where a user who needs a
   bigger archive can raise them, including to `UNLIMITED`. Do **not** add a second ceiling
   as a module constant inside a parser or reader: it cannot be lifted. A bound that is
-  structural rather than policy says why in a comment at the constant and gets a spec row,
-  not a quiet `_MAX_…`.
+  structural rather than policy says why in a comment at the constant and gets a spec
+  row (or a Guarantees row on a format page that has no spec), not a quiet `_MAX_…`.
 - **Never silently drop or clamp data.** Truncating an over-long read, clamping a seek
   past a boundary, or discarding a consumed count desynchronizes the stream for every
   later caller and turns a detectable error into wrong bytes. Raise, with a message that
@@ -460,13 +460,17 @@ maintainer.
 - **A guard test must be shown to fail.** Red–green is not only for bug fixes. A new
   property test, inventory test, static guard, or assertion added to defend an invariant
   is done only once you have broken the thing it names and watched it fail. Write down in
-  the PR which mutation you applied. A test that passes against the unfixed or
-  un-guarded code is worse than no test, because it reports coverage that does not
-  exist — this repo has shipped a property test that passed a `return block_start`
-  mutant, an inventory test that passed vacuously, and a test whose fixture could not
-  reach the path it named. For a test the PR says fails on `main`,
-  `uv run python scripts/review/review_prep.py red-on-base <test ids>` runs it against the
-  merge base's `src/` and prints a table for the PR body.
+  the PR which mutation you applied. Clear `__pycache__` before each run in the cycle,
+  or set `PYTHONDONTWRITEBYTECODE=1` on every run, unmutated ones included: Python
+  checks a `.pyc` only by the source's size and its mtime in whole seconds, so a
+  same-size edit in the same second runs the old code. A stale unmutated `.pyc` makes a
+  mutant look missed; a stale mutant `.pyc` makes the reverted code look broken. A test
+  that passes against the unfixed or un-guarded code is worse than no test, because it
+  reports coverage that does not exist — this repo has shipped a property test that
+  passed a `return block_start` mutant, an inventory test that passed vacuously, and a
+  test whose fixture could not reach the path it named. For a test the PR says fails on
+  `main`, `uv run python scripts/review/review_prep.py red-on-base <test ids>` runs it
+  against the merge base's `src/` and prints a table for the PR body.
 - **A test you move or refactor still tests what it did.** When a change moves tests
   between files or swaps their setup for a shared helper, run the suite before it (twice,
   for the coverage baseline) and after it, and compare the runs with
@@ -630,6 +634,37 @@ On every PR that touches `openspec/specs/` or a change delta:
 - Leave that capability **no denser than you found it** (preferably thinner).
 - Keep in the spec only what tests cannot say well (signatures, non-goals, MUST refuse,
   packaging / threat posture).
+
+**A new case under an existing rule gets a test, not a scenario.** A second fixture
+that triggers the same required error, or another producer that follows the same
+requirement, needs a pytest only: no new scenario and no change folder (widening an
+existing scenario's table, under "Where does a new doc go?", is still allowed when the
+maintainer says so). If the case shows that a guarantee is missing, settle the decision
+first (see below) before you write it as a requirement.
+
+**Show the basis for a guarantee.** When a PR or spec states that archivey promises a
+behaviour, cite where the promise comes from. A handbook Guarantees row carries the
+reason instead, and the PR that adds it carries the citation
+([`dev-docs/formats/README.md`](dev-docs/formats/README.md)):
+
+- a **decision**: point to the maintainer ruling, design note, or earlier PR that made
+  it. An earlier PR counts when its body stated the rule as a decision the maintainer
+  made or accepted; spec text the PR only added does not. Record a ruling as AGENTS.md
+  §"Recording a ruling" says: who decided, when, where (a message, a review, or an
+  option picked on a decision card) and the decision in your own words. Do not quote the
+  maintainer's messages. The PR that states the guarantee, or its own OpenSpec change,
+  is not a basis for it until the maintainer accepts it
+  ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
+- a **consequence**: name the requirement or design rule (DR-n) that implies it;
+- a **public commitment**: a promise the user docs (`docs/`) already make, including the
+  API reference that `docs/` renders from docstrings. A property of the format alone
+  shows what is possible or valid, not what archivey promises;
+- an **observation**: behaviour seen only in code or tests is not yet a decision. Say
+  "observed" and do not turn it into a requirement by repeating it.
+
+The same behaviour written in code, tests and a spec is one decision, not three. If
+you find no basis for a behaviour you are about to keep or change, ask the maintainer,
+with the smallest example that tells the choices apart.
 
 ## Where does a new doc go?
 

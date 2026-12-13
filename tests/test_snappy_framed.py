@@ -10,6 +10,7 @@ cases named after a package's own writer need that package.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import random
@@ -394,6 +395,51 @@ def test_a_backend_that_returns_the_wrong_length_is_refused() -> None:
 # --- damage, one test per kind, both backends -------------------------------------------
 
 _GOOD = _sample(5000, 3)
+
+_FIREFOX_BODY = Path(__file__).parent / "fixtures/snappy/firefox-cache-body.final"
+
+
+def test_a_firefox_cache_body_reads() -> None:
+    """A file Firefox 161 wrote, whose CRC leaves out the final inversion."""
+    sz = _FIREFOX_BODY.read_bytes()
+    assert hashlib.sha256(sz).hexdigest() == (
+        "9331452635d142a4bf6b27b9b3901f6dd662629e9b75054eb34906298d242617"
+    )
+    with open_stream(io.BytesIO(sz), format="sz") as stream:
+        assert stream.read() == b"hello snappy " * 1000
+
+
+def _firefox_chunk(data: bytes, *, compressed: bool = True) -> bytes:
+    crc = masked_crc(crc32c_python(data) ^ 0xFFFFFFFF)
+    return _data_chunk(data, compressed=compressed, crc=crc)
+
+
+@pytest.mark.parametrize(
+    "first, second", [(_firefox_chunk, _data_chunk), (_data_chunk, _firefox_chunk)]
+)
+def test_the_first_chunk_fixes_the_crc_form(
+    first: Callable[[bytes], bytes], second: Callable[[bytes], bytes]
+) -> None:
+    same = _frame(first(_GOOD), first(_GOOD))
+    with open_stream(io.BytesIO(same), format="sz") as stream:
+        assert stream.read() == _GOOD * 2
+    mixed = _frame(first(_GOOD), second(_GOOD))
+    with (
+        pytest.raises(CorruptionError, match="CRC-32C mismatch"),
+        open_stream(io.BytesIO(mixed), format="sz") as stream,
+    ):
+        stream.read()
+
+
+def test_a_firefox_crc_off_by_one_bit_is_refused() -> None:
+    crc = masked_crc(crc32c_python(_GOOD) ^ 0xFFFFFFFF) ^ 1
+    sz = _frame(_data_chunk(_GOOD, compressed=False, crc=crc))
+    with (
+        pytest.raises(CorruptionError, match="CRC-32C mismatch"),
+        open_stream(io.BytesIO(sz), format="sz") as stream,
+    ):
+        stream.read()
+
 
 _DAMAGED: dict[str, tuple[Callable[[], bytes], type[Exception], str]] = {
     "bad CRC": (
