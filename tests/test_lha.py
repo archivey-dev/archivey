@@ -605,6 +605,19 @@ def test_a_dos_name_uses_backslashes() -> None:
         assert [m.name for m in reader.members()] == ["dir/file"]
 
 
+def test_the_os_id_names_the_system_only_when_stored() -> None:
+    members = [
+        Member(b"dos", b"x", method="-lh0-", level=0),
+        Member(b"odd", b"x", method="-lh0-", level=1, os_id=b"Z"),
+    ]
+    with _open(archive(members)) as reader:
+        dos, odd = reader.members()
+    assert dos.create_system is None
+    assert "lha.os_id" not in dos.extra
+    assert odd.create_system is CreateSystem.UNKNOWN
+    assert odd.extra["lha.os_id"] == "Z"
+
+
 def test_a_dos_time() -> None:
     member = Member(b"f", b"x", method="-lh0-", level=0)
     with _open(archive([member])) as reader:
@@ -1017,6 +1030,19 @@ def test_decoder_a_table_that_overfills_its_code_space_is_damage() -> None:
     bits.write(0, 2)
     bits.write(0, 64)
     with pytest.raises(CorruptionError, match="overfills"):
+        _decode(bits.getvalue(), 1)
+
+
+def test_decoder_a_table_that_underfills_its_code_space_is_damage() -> None:
+    bits = BitWriter()
+    bits.write(1, 16)
+    bits.write(3, 5)  # temp table: lengths 1, 2, 0 fill three quarters of the space
+    for length in (1, 2, 0):
+        bits.write(length, 3)
+        # the 2-bit skip follows the third length
+    bits.write(0, 2)
+    bits.write(0, 64)
+    with pytest.raises(CorruptionError, match="does not fill"):
         _decode(bits.getvalue(), 1)
 
 
