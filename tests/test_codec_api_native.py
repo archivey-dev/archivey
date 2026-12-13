@@ -1,0 +1,215 @@
+"""``CodecCall.native``: a codec's native decoder object, built in this process or in
+a decoder child (plugin platform ruling R4), with every error the library raises
+reaching ``translate_exception`` as one ``NativeError`` in both places (R25).
+
+The handlers here decode bzip2 through ``bz2.BZ2Decompressor``, a native object every
+Python has, named by its dotted path as a package names its own library."""
+
+from __future__ import annotations
+
+import bz2
+import io
+from collections.abc import Iterator
+from typing import Any, ClassVar
+
+import pytest
+
+from archivey import (
+    ArchiveyConfig,
+    ArchiveyError,
+    ArchiveyUsageError,
+    CorruptionError,
+    open_stream,
+)
+from archivey.config import ProcessIsolation
+from archivey.exceptions import ResourceUnavailableError
+from archivey.formats import (
+    CodecCall,
+    CodecHandler,
+    Decompressor,
+    NativeError,
+    PluginStream,
+    register_codec,
+)
+from archivey.internal import native_codec
+from archivey.internal.format_adapter import registration_scope
+from archivey.types import ArchiveFormat, ContainerFormat
+
+_TEXT = b"the native object decodes this\n" * 200
+
+
+class _NativeStream(PluginStream):
+    NBZ = "nbz"
+    NBZ_FLOOR = "nbzk"
+    NBZ_PLAIN = "nbzp"
+
+
+class _Bz2Handler(CodecHandler):
+    """bzip2 through ``call.native()``: the plain shape of a native codec."""
+
+    stream_format = _NativeStream.NBZ
+    native = "bz2:BZ2Decompressor"
+    native_errors = ("OSError",)
+    made: ClassVar[list[Any]] = []
+    seen: ClassVar[list[Exception]] = []
+
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        decoder = call.native()
+        type(self).made.append(decoder)
+        return decoder
+
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        type(self).seen.append(exc)
+        if isinstance(exc, NativeError):
+            return CorruptionError(f"bad nbz data: {exc.message}")
+        return None
+
+
+class _FloorHandler(_Bz2Handler):
+    """The same, isolated under ``KNOWN_CRASHES`` too, as bzip3 is."""
+
+    stream_format = _NativeStream.NBZ_FLOOR
+    native_isolation = "known_crashes"
+
+
+class _PlainHandler(CodecHandler):
+    """A codec with no native object."""
+
+    stream_format = _NativeStream.NBZ_PLAIN
+
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        return call.native()
+
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _registered() -> Iterator[None]:
+    _Bz2Handler.made.clear()
+    _Bz2Handler.seen.clear()
+    with registration_scope():
+        register_codec(_Bz2Handler)
+        register_codec(_FloorHandler)
+        register_codec(_PlainHandler)
+        yield
+
+
+def _read(
+    stream: _NativeStream, data: bytes, isolation: ProcessIsolation | None = None
+) -> bytes:
+    config = None if isolation is None else ArchiveyConfig(process_isolation=isolation)
+    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream)
+    with open_stream(io.BytesIO(data), format=fmt, config=config) as out:
+        return out.read()
+
+
+def _in_child(decoder: object) -> bool:
+    return bool(getattr(type(decoder), "holds_decoder_child", False))
+
+
+@pytest.mark.parametrize(
+    ("isolation", "child"),
+    [
+        (ProcessIsolation.NONE, False),
+        (None, False),
+        (ProcessIsolation.NATIVE_DECODERS, True),
+    ],
+    ids=["none", "default", "native-decoders"],
+)
+def test_the_native_object_runs_where_the_setting_puts_it(
+    isolation: ProcessIsolation | None, child: bool
+) -> None:
+    assert _read(_NativeStream.NBZ, bz2.compress(_TEXT), isolation) == _TEXT
+    (decoder,) = _Bz2Handler.made
+    assert _in_child(decoder) is child
+
+
+@pytest.mark.parametrize(
+    ("isolation", "child"),
+    [(ProcessIsolation.NONE, False), (None, True)],
+    ids=["none", "default"],
+)
+def test_a_codec_may_ask_for_a_child_under_known_crashes(
+    isolation: ProcessIsolation | None, child: bool
+) -> None:
+    assert _read(_NativeStream.NBZ_FLOOR, bz2.compress(_TEXT), isolation) == _TEXT
+    (decoder,) = _FloorHandler.made
+    assert _in_child(decoder) is child
+
+
+@pytest.mark.parametrize(
+    "isolation",
+    [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS],
+    ids=["in-process", "child"],
+)
+def test_a_listed_library_error_is_one_native_error_in_both_places(
+    isolation: ProcessIsolation,
+) -> None:
+    damaged = bytearray(bz2.compress(_TEXT))
+    damaged[20:40] = bytes(20)
+    with pytest.raises(CorruptionError, match="bad nbz data: Invalid data stream"):
+        _read(_NativeStream.NBZ, bytes(damaged), isolation)
+    native = [exc for exc in _Bz2Handler.seen if isinstance(exc, NativeError)]
+    assert native
+    assert (native[0].type_name, native[0].message) == (
+        "OSError",
+        "Invalid data stream",
+    )
+    if isolation is ProcessIsolation.NONE:
+        assert isinstance(native[0].__cause__, OSError)
+
+
+def test_a_native_error_is_a_plain_exception() -> None:
+    error = NativeError("LZ4BlockError", "corrupt input")
+    assert not isinstance(error, ArchiveyError)
+    assert (error.type_name, error.message, str(error)) == (
+        "LZ4BlockError",
+        "corrupt input",
+        "LZ4BlockError: corrupt input",
+    )
+
+
+def test_a_codec_without_a_native_object_cannot_ask_for_one() -> None:
+    with pytest.raises(ArchiveyUsageError, match="native"):
+        _read(_NativeStream.NBZ_PLAIN, b"x")
+
+
+def test_the_in_process_object_keeps_its_surface() -> None:
+    _read(_NativeStream.NBZ, bz2.compress(_TEXT), ProcessIsolation.NONE)
+    (decoder,) = _Bz2Handler.made
+    assert decoder.eof
+    assert decoder.unused_data == b""
+    assert not decoder.needs_input
+
+
+def test_the_child_is_given_back_when_the_stream_closes() -> None:
+    _read(_NativeStream.NBZ, bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
+    (decoder,) = _Bz2Handler.made
+    assert decoder._child._lease.process is None
+
+
+def test_the_child_stand_in_has_only_the_objects_methods() -> None:
+    _read(_NativeStream.NBZ, bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
+    (decoder,) = _Bz2Handler.made
+    assert callable(decoder.decompress)
+    assert not hasattr(decoder, "flush")
+    assert not hasattr(decoder, "block_starts")
+
+
+@pytest.mark.parametrize(
+    ("stream", "advice"),
+    [
+        (_NativeStream.NBZ, "ProcessIsolation.KNOWN_CRASHES"),
+        (_NativeStream.NBZ_FLOOR, "ProcessIsolation.NONE"),
+    ],
+    ids=["default-floor", "known-crashes-floor"],
+)
+def test_no_child_names_the_setting_that_helps(
+    monkeypatch: pytest.MonkeyPatch, stream: _NativeStream, advice: str
+) -> None:
+    monkeypatch.setattr(
+        native_codec, "decoder_child_unavailable_reason", lambda name: "no child here"
+    )
+    with pytest.raises(ResourceUnavailableError, match=advice):
+        _read(stream, bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)

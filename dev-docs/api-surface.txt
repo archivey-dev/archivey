@@ -1312,6 +1312,7 @@ field archivey.formats.CodecCall.properties: bytes | None = None
 field archivey.formats.CodecCall.restart: BlockStart | None = None
 field archivey.formats.CodecCall.size: int | None = None
 method archivey.formats.CodecCall.core_decompressor(self, stream_format: StreamFormat) -> Decompressor
+method archivey.formats.CodecCall.native(self, *args: Any, **kwargs: Any) -> Any
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
 attribute archivey.formats.CodecHandler.checks_content = False
@@ -1321,6 +1322,9 @@ attribute archivey.formats.CodecHandler.extension_aliases = ()
 attribute archivey.formats.CodecHandler.holds_back_errors = False
 attribute archivey.formats.CodecHandler.install_hint = None
 attribute archivey.formats.CodecHandler.magic = ()
+attribute archivey.formats.CodecHandler.native = None
+attribute archivey.formats.CodecHandler.native_errors = ()
+attribute archivey.formats.CodecHandler.native_isolation = 'native_decoders'
 attribute archivey.formats.CodecHandler.probe = None
 attribute archivey.formats.CodecHandler.requires = ()
 attribute archivey.formats.CodecHandler.restart_points = False
@@ -1400,6 +1404,8 @@ field archivey.formats.MemberSpan.data_length: int
 field archivey.formats.MemberSpan.digests: tuple[MemberDigest, ...]
 field archivey.formats.MemberSpan.member: ArchiveMember
 field archivey.formats.MemberSpan.unlocked: PasswordConfirmVerdict | None
+class archivey.formats.NativeError(Exception)
+init archivey.formats.NativeError(type_name: str, message: str) -> None
 class archivey.formats.NeedsPassword(Generic[UnlockedT, ResultT])
 init archivey.formats.NeedsPassword(what: str, check: Callable[[bytes], tuple[UnlockedT | None, PasswordConfirmVerdict]], full_check: Callable[[bytes], tuple[UnlockedT | None, PasswordConfirmVerdict]] | None = None, member: ArchiveMember | None = None, then: Callable[[UnlockedT, PasswordConfirmVerdict], ResultT] | None = None) -> None
 field archivey.formats.NeedsPassword.check: Callable[[bytes], tuple[UnlockedT | None, PasswordConfirmVerdict]]

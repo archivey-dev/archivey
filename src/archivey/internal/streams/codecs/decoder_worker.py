@@ -443,6 +443,30 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "archivey_speedups": _load_archivey_speedups,
 }
 
+# The prefix of a codec name that is a package codec's native object
+# (``CodecHandler.native``): ``"native:bz3.backends:BZ3Decompressor"``.
+NATIVE_PREFIX = "native:"
+
+
+def _load_native(target: str) -> Callable[..., Any]:
+    """The object ``"module:Name"`` names (``Name`` may be dotted), imported here:
+    a package codec's native decoder class, or a worker class of its package."""
+    module_name, _, name = target.partition(":")
+    found: Any = importlib.import_module(module_name)
+    for part in name.split("."):
+        found = getattr(found, part)
+    return found
+
+
+def _methods(decoder: object) -> list[str]:
+    """The public methods of ``decoder``."""
+    return sorted(
+        name
+        for name in dir(decoder)
+        if not name.startswith("_") and callable(getattr(decoder, name, None))
+    )
+
+
 # Codecs whose decoder's ``unused_data`` is not part of the state, because reading it
 # changes it: pyppmd builds that value once, on its first read after ``eof``, and keeps
 # it, so read at an early ``eof`` it would go stale. The parent asks with ``GET``.
@@ -516,10 +540,20 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
             if tag == OPEN:
                 decoder = None
                 codec, args, kwargs = marshal.loads(payload)
-                build = LOADERS[codec]()
+                if codec.startswith(NATIVE_PREFIX):
+                    build = _load_native(codec[len(NATIVE_PREFIX) :])
+                else:
+                    build = LOADERS[codec]()
                 _reply(stdout, codec, None)
                 decoder = build(*args, **kwargs)
-                _reply(stdout, codec, decoder)
+                # A package codec's object: its public methods, so the parent's
+                # stand-in has exactly those (``native_codec.ChildNative``).
+                _reply(
+                    stdout,
+                    codec,
+                    decoder,
+                    _methods(decoder) if codec.startswith(NATIVE_PREFIX) else None,
+                )
             elif tag == CALL:
                 method, args, kwargs, has_data = marshal.loads(payload[:arg])
                 function = getattr(decoder, method)

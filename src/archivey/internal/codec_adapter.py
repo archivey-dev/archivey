@@ -181,8 +181,17 @@ def handler_decompressor(
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
     the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
     own table (``codecs/core_handler.py``)."""
+    native = handler.native
     speedups = CallSpeedups(
-        config.excluded_libraries, isolated=config.natives.isolated, usage=config.usage
+        config.excluded_libraries,
+        isolated=config.natives.isolated,
+        usage=config.usage,
+        isolation=config.process_isolation.name,
+        native=(
+            None
+            if native is None
+            else (native, handler.native_isolation, tuple(handler.native_errors))
+        ),
     )
     call = codec_call(params, config, speedups)
     try:

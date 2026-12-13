@@ -300,10 +300,17 @@ def rebuild_error(
     payload: bytes,
     known: dict[tuple[str, str], type[Exception]],
     unknown: type[Exception] = DecoderChildReportedError,
+    native: frozenset[str] = frozenset(),
 ) -> Exception:
-    """The exception an ``ERR`` payload reports: the type ``known`` or the builtins
-    table names, built from the message, else ``unknown`` naming the type."""
+    """The exception an ``ERR`` payload reports: a ``NativeError`` when ``native``
+    names its type (a package codec's ``CodecHandler.native_errors``, a builtin
+    too), else the type ``known`` or the builtins table names, built from the
+    message, else ``unknown`` naming the type."""
     module, name, _errno, message = parse_error_payload(payload)
+    if name in native:
+        from archivey.formats import NativeError
+
+        return NativeError(name, message)
     cls = (
         known.get((module, name))
         or known.get(("*", name))
@@ -356,12 +363,14 @@ class DecoderChild:
         known: dict[tuple[str, str], type[Exception]] | None = None,
         reuse: bool = True,
         setting: str = "NATIVE_DECODERS",
+        native_errors: frozenset[str] = frozenset(),
     ) -> None:
         self._codec = codec
         self._setting = setting
         message: tuple[Any, ...] = (codec, args, kwargs or {})
         self._open_message = marshal.dumps(message)
         self._known = known or {}
+        self._native_errors = native_errors
         self._reuse = reuse
         self._state: dict[str, object] = {}
         self._input = b""
@@ -419,7 +428,7 @@ class DecoderChild:
         self._building = False
         tag, state, output = self._exchange(OPEN, 0, (self._open_message,))
         if tag != OK:
-            exc = rebuild_error(output, self._known)
+            exc = rebuild_error(output, self._known, native=self._native_errors)
             if isinstance(exc, KeyError):
                 # No loader for this codec name: a bug in this process.
                 raise start_error(str(exc))
@@ -433,7 +442,7 @@ class DecoderChild:
         self._building = True
         tag, state, output = self._receive_raw()
         if tag != OK:
-            raise rebuild_error(output, self._known)
+            raise rebuild_error(output, self._known, native=self._native_errors)
         self._building = False
         self._state = marshal.loads(state) if state else {}
 
@@ -520,7 +529,7 @@ class DecoderChild:
             if self._log is not None:
                 return self._rerun_fresh(tag, arg, parts)
             self._lease.reusable = False
-            raise rebuild_error(output, self._known)
+            raise rebuild_error(output, self._known, native=self._native_errors)
         self._state = marshal.loads(state) if state else {}
         if self._log is not None:
             self._log.append((tag, arg, parts, zlib.crc32(output)))
