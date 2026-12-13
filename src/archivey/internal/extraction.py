@@ -106,7 +106,7 @@ from archivey.internal.filters import (
 )
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.logs import extraction as logger
-from archivey.internal.long_paths import long_path, make_dirs, plain
+from archivey.internal.long_paths import long_path, make_dirs, plain, plain_os_error
 from archivey.internal.member_pass import MemberPassImpl
 from archivey.internal.overrides import override
 from archivey.internal.placements import Claim as _Claim, Placements
@@ -300,14 +300,6 @@ def _past_max_path(exc: OSError) -> bool:
     return False
 
 
-def _plain_os_error(exc: OSError) -> None:
-    """Name the paths in ``exc`` without the extended prefix, in place."""
-    for attr in ("filename", "filename2"):
-        value = getattr(exc, attr, None)
-        if isinstance(value, str):
-            setattr(exc, attr, plain(value))
-
-
 def _is_regular_file(path: Path) -> bool:
     """Whether ``path`` is a regular file itself, not a symlink to one."""
     try:
@@ -487,7 +479,7 @@ def _folder_joins_by_path(folder: Path, name: str, other: str) -> bool:
         try:
             os.rmdir(long_path(probe))
         except OSError as exc:
-            _plain_os_error(exc)
+            plain_os_error(exc)
             logger.warning("Could not remove probe folder %r: %s", str(probe), exc)
 
 
@@ -1238,7 +1230,7 @@ class ExtractionCoordinator:
             try:
                 return self._run(reader, dest)
             except OSError as exc:
-                _plain_os_error(exc)
+                plain_os_error(exc)
                 raise
         with scratch_for(dest) as dry:
             self._dry = dry
@@ -1301,7 +1293,7 @@ class ExtractionCoordinator:
     def _rebase_os_error(self, exc: OSError) -> None:
         """Point a filesystem error at the paths the caller sees, in place: without the
         long-path prefix, and under a dry run at the caller's dest."""
-        _plain_os_error(exc)
+        plain_os_error(exc)
         if self._dry is not None:
             self._dry.rebase_os_error(exc)
 
@@ -1309,7 +1301,7 @@ class ExtractionCoordinator:
         """``_rebase_os_error`` for an error that names a path built from
         ``dest_root``, the resolved dest: a real run names it so, and a dry run shows
         it under the resolved dest too."""
-        _plain_os_error(exc)
+        plain_os_error(exc)
         if self._dry is not None:
             self._dry.rebase_os_error(exc, resolved=True)
 

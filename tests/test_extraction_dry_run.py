@@ -1820,3 +1820,23 @@ def test_a_trimmed_name_finds_its_exact_spelling_before_a_case_variant(
         dry._bring(dry.scratch, "a.")
         monkeypatch.undo()
         assert os.listdir(dry.scratch) == ["a"]
+
+
+def test_a_scratch_left_behind_is_logged_without_the_extended_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cleanup walks the scratch tree in the long-path form (``\\\\?\\`` on
+    Windows); a removal it could not make is named as the caller would write it."""
+    root = tmp_path / "scratch"
+    root.mkdir()
+
+    def refuse(path: object, *args: object, **kwargs: object) -> None:
+        raise OSError(13, "Permission denied", "\\\\?\\" + os.fspath(path))  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dry_run_module.os, "rmdir", refuse)
+    with caplog.at_level(logging.WARNING):
+        dry_run_module.remove_scratch(root)
+    monkeypatch.undo()
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("Could not remove dry-run scratch directory" in m for m in messages)
+    assert not any("\\\\?\\" in m for m in messages), messages
