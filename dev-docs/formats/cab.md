@@ -87,7 +87,7 @@ From the Microsoft Cabinet Format specification (MS-CAB) and libmspack's `cabd.c
 - **`CFFILE`** per file, at `coffFiles`: size, offset in its folder's output, folder index
   (`0xFFFD`-`0xFFFF` continue a file across cabinets), DOS date and time, attributes, then
   a NUL-terminated name with `\` separators. Two attribute bits are the cabinet's own
-  (`_A_EXEC`, `_A_NAME_IS_UTF`); the `windows_attrs` row of Guarantees says what that
+  (`_A_EXEC`, `_A_NAME_IS_UTF`); the **Reading a cabinet** rows of Guarantees say what that
   means for the member.
 - **`CFDATA`** blocks per folder: checksum, stored size, decoded size (at most 32 KiB),
   the data reserve, then the stored bytes. A decoded size of 0 marks a block split across
@@ -123,7 +123,7 @@ time: each record, then a name that must end within 256 bytes and not be empty, 
 `\` become `/` after decoding, so a code page whose second byte can be `0x5C` (cp932)
 stays whole. An invalid DOS date gives `None` with `MEMBER_TIMESTAMP_INVALID`.
 `compression` is `STORED`, `DEFLATE` (MSZIP), `LZX` or `QUANTUM`. The other fields
-follow the Reading rows of [Guarantees](#guarantees).
+follow the **Reading a cabinet** rows of [Guarantees](#guarantees).
 
 The member order is set by the [Member order rules](#member-order-rules) below. To apply
 rule 1, `iter_members` reads the whole table before the first member comes (at most 65
@@ -314,9 +314,10 @@ are added.)
   versions, so no writer lists a name twice, unlike TAR (`tar -r`) or cabal sdists,
   where the generic `MEMBER_NAME_DUPLICATE` stays advisory and out of `STRICT`. The
   reader compares each name, normalized as the listing presents it, with the earlier
-  ones (`CabReader._repeated_names`) for the Repeated names row of Guarantees. The code
-  is in `ARCHIVE_INTEGRITY_CODES`, which is how `STRICT` comes to refuse it; the default
-  policy lists the cabinet. The same member also reports
+  ones (`CabReader._repeated_names`) and reports `MEMBER_NAME_DUPLICATE_UNEXPECTED` on
+  each later entry, as the **Member order and repeated names** rows of Guarantees say.
+  That code is in `ARCHIVE_INTEGRITY_CODES`, which is how `STRICT` comes to refuse the
+  cabinet; the default policy lists it. Each such entry also reports
   `MEMBER_NAME_DUPLICATE`, from the check every format runs: accepted, since that code
   carries the earlier member's id and a caller who already raises on it keeps working.
   The code is not CAB's own: another format with no way to repeat a name, such as XAR,
