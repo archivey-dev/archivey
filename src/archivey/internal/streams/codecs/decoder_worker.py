@@ -501,6 +501,10 @@ def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
             state[name] = bool(method())
     if result is not None and not isinstance(result, bytes):
         state["result"] = result
+    elif result is None and codec.startswith(NATIVE_PREFIX):
+        # A package object's method that returns ``None``: its stand-in returns
+        # ``None`` too, not the empty output a reply without a result reads as.
+        state["result_none"] = True
     if isinstance(decoder, _Codecs):
         state["report"] = decoder.report()
     return state
@@ -545,7 +549,13 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
                 else:
                     build = LOADERS[codec]()
                 _reply(stdout, codec, None)
-                decoder = build(*args, **kwargs)
+                # A package's object is guarded as a kernel is: a Rust panic comes
+                # back as ``KernelPanic``, which the parent raises as corruption.
+                decoder = (
+                    _kernel_call(build, args, kwargs)
+                    if codec.startswith(NATIVE_PREFIX)
+                    else build(*args, **kwargs)
+                )
                 # A package codec's object: its public methods, so the parent's
                 # stand-in has exactly those (``native_codec.ChildNative``).
                 _reply(
@@ -558,7 +568,9 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
                 method, args, kwargs, has_data = marshal.loads(payload[:arg])
                 function = getattr(decoder, method)
                 if has_data:
-                    result = function(payload[arg:], *args, **kwargs)
+                    args = (payload[arg:], *args)
+                if codec.startswith(NATIVE_PREFIX):
+                    result = _kernel_call(function, args, kwargs)
                 else:
                     result = function(*args, **kwargs)
                 _reply(stdout, codec, decoder, result)
