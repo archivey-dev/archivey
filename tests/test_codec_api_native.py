@@ -213,3 +213,118 @@ def test_no_child_names_the_setting_that_helps(
     )
     with pytest.raises(ResourceUnavailableError, match=advice):
         _read(stream, bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
+
+
+# --- errors and results that must not depend on where the object runs ----------------
+
+_FAKE = "archivey_test_fakenative"
+_FAKE_SOURCE = '''
+class PanicException(BaseException):
+    """What PyO3 raises for a Rust panic: a BaseException, by name."""
+
+
+class LibError(Exception):
+    pass
+
+
+class Obj:
+    def __init__(self, mode=""):
+        if mode == "panic":
+            raise PanicException("boom at build")
+        if mode == "error":
+            raise LibError("bad header")
+        self.eof = False
+        self.needs_input = True
+        self.unused_data = b""
+
+    def decompress(self, data, max_length=-1):
+        if data.startswith(b"P"):
+            raise PanicException("boom")
+        return bytes(data)
+
+    def reset(self):
+        return None
+'''
+
+
+@pytest.fixture
+def fake_native(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A native module of a package, importable here and in a fresh child."""
+    import sys
+
+    from archivey.internal.streams.codecs.decoder_child import POOL
+
+    (tmp_path / f"{_FAKE}.py").write_text(_FAKE_SOURCE, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    POOL.close_idle()  # children started before this cannot import it
+    yield
+    POOL.close_idle()
+    sys.modules.pop(_FAKE, None)
+
+
+def _call(isolation: str) -> CodecCall:
+    from archivey.internal.kernels import CallSpeedups
+
+    speedups = CallSpeedups(
+        frozenset(),
+        isolated=False,
+        isolation=isolation,
+        native=(f"{_FAKE}:Obj", "native_decoders", ("LibError",)),
+    )
+    return CodecCall(_speedups=speedups)
+
+
+_PLACES = pytest.mark.parametrize(
+    "isolation", ["NONE", "NATIVE_DECODERS"], ids=["here", "child"]
+)
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_panic_is_corruption_and_the_object_is_not_used_again(
+    isolation: str,
+) -> None:
+    call = _call(isolation)
+    decoder = call.native()
+    try:
+        assert decoder.decompress(b"fine") == b"fine"
+        with pytest.raises(CorruptionError, match="panicked"):
+            decoder.decompress(b"P")
+        with pytest.raises(CorruptionError, match="panicked"):
+            decoder.decompress(b"fine")
+    finally:
+        from archivey.internal.kernels import speedups_of
+
+        speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_the_constructors_errors_follow_the_same_rules(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        with pytest.raises(NativeError) as listed:
+            call.native("error")
+        assert (listed.value.type_name, listed.value.message) == (
+            "LibError",
+            "bad header",
+        )
+        with pytest.raises(CorruptionError, match="panicked"):
+            call.native("panic")
+    finally:
+        speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_method_that_returns_none_returns_none(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        assert call.native().reset() is None
+    finally:
+        speedups_of(call).lease.release()

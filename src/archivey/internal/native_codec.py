@@ -12,7 +12,6 @@ public ``NativeError``, so a codec writes and tests one branch.
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +23,7 @@ from archivey.internal.streams.codecs.decoder_child import (
     decoder_child_unavailable_reason,
     isolation_error,
 )
-from archivey.internal.streams.codecs.decoder_worker import NATIVE_PREFIX
+from archivey.internal.streams.codecs.decoder_worker import NATIVE_PREFIX, _load_native
 
 if TYPE_CHECKING:
     from archivey.formats import CodecCall
@@ -57,19 +56,46 @@ def build_native(call: CodecCall, args: tuple[Any, ...], kwargs: dict[str, Any])
         return speedups.lease.track(_child_native)(
             path, speedups.isolation, floor, frozenset(errors), args, kwargs
         )
-    target = _resolve(path)
-    return speedups.lease.track(InProcessNative)(
-        target(*args, **kwargs), frozenset(errors)
-    )
+    listed = frozenset(errors)
+    # Resolved by the code the child runs, so the two cannot disagree on a path.
+    target = _guarded(_load_native(path), listed, args, kwargs, None)
+    return speedups.lease.track(InProcessNative)(target, listed)
 
 
-def _resolve(path: str) -> Callable[..., Any]:
-    """The object ``"module:Name"`` names, imported in this process."""
-    module_name, _, name = path.partition(":")
-    found: Any = importlib.import_module(module_name)
-    for part in name.split("."):
-        found = getattr(found, part)
-    return found
+class _NativePanic(CorruptionError):
+    """A Rust panic in a package codec's native object, here or in a child (where
+    the worker reports it as ``KernelPanic``)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(f"native decoder panicked: {message}")
+
+
+def _guarded(
+    function: Callable[..., Any],
+    errors: frozenset[str],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    on_panic: Callable[[CorruptionError], None] | None,
+) -> Any:
+    """``function(*args, **kwargs)`` with the rules of ``CodecCall.native``: an
+    exception of a type ``errors`` names raises as ``NativeError``, and a Rust panic
+    as ``CorruptionError``, which ``on_panic`` keeps so the object is not used
+    again. The constructor and every method go through it."""
+    try:
+        return function(*args, **kwargs)
+    except Exception as exc:
+        if type(exc).__name__ in errors:
+            from archivey.formats import NativeError
+
+            raise NativeError(type(exc).__name__, str(exc)) from exc
+        raise
+    except BaseException as exc:
+        if type(exc).__name__ != "PanicException":
+            raise
+        panic = _NativePanic(str(exc))
+        if on_panic is not None:
+            on_panic(panic)
+        raise panic from None
 
 
 def _child_native(
@@ -87,7 +113,14 @@ def _child_native(
         raise isolation_error(reason, setting, isolated_unless_none=unless_none)
     child_class = _FloorChild if unless_none else DecoderChild
     try:
-        child = child_class(codec, args, kwargs, setting=setting, native_errors=errors)
+        child = child_class(
+            codec,
+            args,
+            kwargs,
+            known={("*", "KernelPanic"): _NativePanic},
+            setting=setting,
+            native_errors=errors,
+        )
     except DecoderChildStartError as exc:
         raise isolation_error(
             str(exc), setting, isolated_unless_none=unless_none
@@ -115,6 +148,7 @@ class ChildNative:
         # The object's public methods, which the child sent once it was built.
         methods = child.result
         self._methods = frozenset(methods) if isinstance(methods, list) else frozenset()
+        self._panicked: CorruptionError | None = None
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
@@ -130,10 +164,18 @@ class ChildNative:
             raise AttributeError(name)
 
         def method(*args: Any, **kwargs: Any) -> Any:
-            if args and isinstance(args[0], (bytes, bytearray, memoryview)):
-                out = child.call(name, args[0], args[1:], kwargs)
-            else:
-                out = child.call(name, None, args, kwargs)
+            if self._panicked is not None:
+                raise CorruptionError(str(self._panicked))
+            try:
+                if args and isinstance(args[0], (bytes, bytearray, memoryview)):
+                    out = child.call(name, args[0], args[1:], kwargs)
+                else:
+                    out = child.call(name, None, args, kwargs)
+            except _NativePanic as panic:
+                self._panicked = panic
+                raise
+            if child.has("result_none"):
+                return None
             result = child.result
             return out if result is None else result
 
@@ -168,21 +210,12 @@ class InProcessNative:
         def method(*args: Any, **kwargs: Any) -> Any:
             if self._panicked is not None:
                 raise CorruptionError(str(self._panicked))
-            try:
-                return value(*args, **kwargs)
-            except Exception as exc:
-                if type(exc).__name__ in self._errors:
-                    from archivey.formats import NativeError
-
-                    raise NativeError(type(exc).__name__, str(exc)) from exc
-                raise
-            except BaseException as exc:
-                if type(exc).__name__ != "PanicException":
-                    raise
-                self._panicked = CorruptionError(f"native decoder panicked: {exc}")
-                raise self._panicked from None
+            return _guarded(value, self._errors, args, kwargs, self._keep_panic)
 
         return method
+
+    def _keep_panic(self, panic: CorruptionError) -> None:
+        self._panicked = panic
 
     def close(self) -> None:
         """Nothing to give back; the lease calls it on every object it tracked."""
