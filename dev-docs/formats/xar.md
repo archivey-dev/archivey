@@ -20,7 +20,7 @@ and registered as a built-in, as ISO, SquashFS and ar are.
 | Name encoding | UTF-8 text in the XML, or base64 of raw bytes (`enctype="base64"`), then UTF-8 first, `fallback_encoding`, escaped |
 | Checksums | The TOC's (SHA-1 by default, MD5, or a named algorithm), checked at open; each file's `extracted-checksum` as `member.hashes`, checked by the verifying stream. One whose style is not MD5, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512, or that names no style, is not a hash: the file reads unchecked and reports `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_backend"`, the style in `algorithm`) |
 | Refuses | Version other than 1; a DOCTYPE in the TOC; a pipe, with `StreamNotSeekableError` |
-| Spec | `openspec/specs/format-xar/spec.md` |
+| Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
 A macOS installer package or `.xip` is read as `ArchiveFormat.PKG`, with its payloads
 expanded (§4); `format=ArchiveFormat.XAR` keeps the XAR members as they are.
@@ -29,6 +29,69 @@ Not here, though a reader might look for it: the `archived-checksum` over the en
 bytes is not checked, since the decoded bytes' checksum and the decoder's own check
 already cover them; extended attributes (`<ea>`) and Finder info are not read;
 signatures are not verified.
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows and the exact rules a row links to by name: today
+that is [Payload rules](#payload-rules) only. A link to a section for its reasoning does
+not make that section binding, so the rest of the page describes how the reader behaves
+today and may change. Rows also promised in the public docs (`docs/formats.md`, XAR and
+macOS installer packages) change only together with that page. Behaviour every reader
+shares (the reader API, archive order, `format=` spellings, limits, extraction rules,
+when a failed check raises) is not repeated here, and neither is what the CPIO reader
+promises for a payload's own bytes. The tests in the files §3 names explore each row's
+cases.
+
+**Reading a XAR**
+
+| Guarantee | Why |
+| --- | --- |
+| Each `<file>` element is one member, named by its enclosing directories' names and its own joined with `/`, a directory listed before the files inside it | The table of contents nests files in their directories; joining the names gives the path every other format gives, and a caller walking the listing meets a folder before its contents |
+| A file may be read from a file or a stream that can seek. A pipe (`pipe=True`) raises `StreamNotSeekableError` | The table of contents points at data anywhere in the heap after it, so a forward-only read cannot serve it. Refusing at open says so before any work |
+| The listing comes from the table of contents, read whole at open, and each file's data is its own stream (`DIRECT` access) | A caller can read one file without decoding the others, which is the reason to pick XAR's layout. The cost receipt is a declaration callers plan around (DR-10) |
+| Data stored, or encoded as zlib (`application/x-gzip`), bzip2, LZMA Alone (`application/x-lzma`) or xz, reads with no optional dependency. Any other encoding lists, with `CompressionAlgorithm.UNKNOWN`, and raises `UnsupportedFeatureError` when read | These are the encodings Apple's `xar` and bsdtar write. A file archivey cannot decode is something it does not read, not damage, and the rest of the archive stays readable (DR-4) |
+| A name stored as base64 (`enctype="base64"`) is decoded from base64 and then as any stored name: UTF-8 first, then `fallback_encoding`. `raw_name` holds the decoded bytes | Writers store names that are not UTF-8 this way, so the caller's `fallback_encoding` must reach them as it reaches every other format's byte names |
+| A `<name>` given twice with the same text is one name. Two different names raise `CorruptionError` | Apple's `productbuild` writes each top-level name twice, so real installer packages need the first; picking one of two different names would be a guess (DR-1) |
+| Members carry the stored `mode`, `uid`, `gid`, `uname` and `gname`, and `mtime`, `atime` and `ctime` as `modified`, `accessed` and `ctime`, in UTC. `created` is `None`. A time with no zone, or not a date, is `None` with `MEMBER_TIMESTAMP_INVALID` | These are the fields a caller restores on extraction. XAR stores no birth time, and `ctime` is the change time. A time stored without its `Z` has no defined zone, and guessing one would give a wrong time rather than none (DR-1) |
+| A `hardlink` marked `link="original"` is a `FILE`. Every other `hardlink` is a `HARDLINK` whose `link_target` is the member with the id it names, listed after that member even when the archive writes it first. An id that no entry has raises `CorruptionError` | A hard link resolves to an earlier member only, in every format. bsdtar can write a link before its original, and those archives still read |
+| `fifo`, `character special`, `block special` and `socket` entries are `OTHER`. A type archivey does not know is a `FILE` when it has data and `OTHER` otherwise, with `MEMBER_TYPE_UNKNOWN` | Special files are not extracted as data. An unknown type loses no bytes and says why (DR-25) |
+| `ArchiveInfo.format_version` is `"1"`, the header's version, for every XAR and package archivey reads | It is the format's own version field, so a caller can report it as for other formats |
+
+**Checksums**
+
+| Guarantee | Why |
+| --- | --- |
+| The table of contents' checksum (SHA-1, MD5, or an algorithm the header names) is checked at open; a mismatch raises `CorruptionError`. A named algorithm archivey does not compute raises `UnsupportedFeatureError` | The table of contents says where every file is and what its checksum is, so nothing listed from a damaged one can be trusted (DR-1). An algorithm archivey cannot compute is not damage (DR-4) |
+| A file's `extracted-checksum` in MD5, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512 is in `member.hashes`. A full read checks the data against it: a match sets `verified` to `Verification.CHECKSUM`, and a mismatch raises `CorruptionError` at the point the shared rules for a failed check give | It is the archive's own record of each file, so bytes that differ from it must not pass as the file (DR-1) |
+| A file checksum of another style, or with no style, gives no hash and reports `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_backend"`). A file with no checksum reports nothing | The archive claims a check archivey cannot run, so the file reads unchecked and the caller is told, as for ZIP and 7z members nothing can check |
+
+**Which archives are read**
+
+| Guarantee | Why |
+| --- | --- |
+| A header version other than 1 raises `UnsupportedFeatureError` | Every writer emits version 1. A later version is something archivey does not read, which is not damage (DR-4) |
+| An archive cut short in its heap still lists every member. A member whose data lies past the end raises `TruncatedError` when read | The table of contents is whole, so what it lists can be delivered, and files whose data is all there stay readable (DR-2) |
+
+**Limits on the table of contents**
+
+| Guarantee | Why |
+| --- | --- |
+| The table of contents' stored and decoded sizes, as the header gives them, are checked against `ListingLimits.max_metadata_bytes` before any byte is decoded, and the files it lists count against `max_members` while it is parsed. Either raises `ResourceLimitError` at open, before any member is delivered | The header's sizes come from the archive and must not decide how much memory the open takes (DR-9). The public docs promise that XAR checks the limits before it gives any member |
+| A table of contents that declares a document type raises `CorruptionError`, so no XML entity is ever expanded | Entity expansion turns a few bytes into gigabytes and can name outside files; XAR writers never declare a document type (DR-9) |
+| A table of contents shaped to make the XML parser hold far more than its size (a tag of a huge number of attributes, deep nesting, or a text encoding that hides such a tag from the scan) raises `CorruptionError` at open | The parser builds a tag's attributes before any check can weigh them, so `max_metadata_bytes` alone does not bound the memory. The bound is a maintainer ruling (§2, Open) |
+
+**Installer packages (`PKG`)**
+
+| Guarantee | Why |
+| --- | --- |
+| A `.pkg`, `.mpkg` or `.xip` opens as `ArchiveFormat.PKG`: each payload is replaced by the files of its CPIO, under a folder of the payload's name (`app.pkg/Payload/...`), and every other XAR member is listed as it is. [Payload rules](#payload-rules) has which members are payloads and when one is listed as a file instead | This is the tree `pkgutil --expand-full` unpacks, so a caller sees what a package installs and its scripts in one listing |
+| `format=ArchiveFormat.XAR` reads the same file as a plain XAR, each payload one file | A caller who wants a payload whole, to hand to another tool, can have it. An explicit `format=` is the caller's override of detection |
+| Without a package extension, a XAR is a package when the start of its table of contents names a `Distribution` or `PackageInfo`, or both `Content` and `Metadata`, unless its name ends in `.xar` | A package downloaded into memory has no name, and should open as what it is. A `.xar` name is the caller's statement that it is a plain XAR |
+| A payload compressed with gzip or pbzx, or not compressed, needs no optional dependency | These are the forms `pkgbuild`, `productbuild` and Xcode write |
+| Listing decodes every payload, and the cost receipt says so (`REQUIRES_SCANNING`, `SOLID` access). In one payload, `stream_members()` and `extract_all()` decode it once | A caller can tell before listing that a package is costly, and an in-order pass does not pay once per file (DR-10) |
+| Each payload's XAR checksum is checked as the listing reads it; a mismatch raises `CorruptionError`. Files from a payload have nothing in `member.hashes`; the other XAR files keep their XAR checksum there | The CPIO stores no checksum of its own, so the payload's is the only check on those files (DR-1) |
+| A payload's files stay in the payload's folder, through hard links and the payload's symlinks, and no other member lands in that folder. A package that would break this raises `CorruptionError` during the listing. [Payload rules](#payload-rules) has the exact conditions | A caller who extracts a package, or writes files from `stream_members()`, must not have one member overwrite or write through another (DR-18) |
 
 ## 1. Shape
 
@@ -151,53 +214,31 @@ choice).
   folder per component (`app.pkg/`) with those inside. A `.xip` holds `Content` and
   `Metadata`. `Payload` and `Scripts` are odc CPIOs, gzip-compressed (older packages,
   and `Scripts` today) or pbzx (`Payload` since about 10.10); `Content` is a pbzx CPIO.
-- **Listing.** Each `Payload` and `Scripts` at the top or in a top-level folder, and a
-  top-level `Content`, is replaced by its CPIO's files under a folder of its own name
-  (`app.pkg/Payload/Applications/...`), the layout `pkgutil --expand-full` writes; the
-  CPIO's `.` is that folder. The format is told from the payload's first bytes (gzip,
-  `pbzx`, `0707`); anything else, a payload stored with a XAR encoding archivey does not
-  read or the configuration turns off (a codec, or an xz filter such as BCJ, that
-  `FormatPolicy` excludes; reading it raises `UnsupportedFeatureError`), or a payload
-  whose first CPIO header cannot be read (`CorruptionError` before the first member), is
-  listed as the file it is. A failure after the first member raises, since files are
-  already listed. The CPIO is read through `ReaderContext.open_nested`, so listing
-  decodes every payload. The payload's XAR checksum is computed as the listing reads it,
-  the rest of the payload drained after the CPIO ends, and a mismatch raises
-  `CorruptionError`. A payload file, or a hard link's target, that extracts outside its
-  folder (`../Bom`, `a/../../Scripts/x`) is refused: it would replace another member of
-  the package. So is a file under a symlink of the payload (`l -> ..`, then `l/Bom`):
-  archivey's extraction refuses a path through a symlink it created, but a caller
-  writing files from `stream_members()` would write through it, so the listing holds
-  the border as a `.deb` does. The payload is read with
-  `ReaderContext.open_nested(under=)`, and core follows its symlinks. Until the deb
-  port moved that check into core, pkg checked names and hard links only. And no other
-  XAR member may land in a payload's folder (a XAR directory `Payload/` beside the
-  payload file, holding `l/Bom`): pkg knows every payload folder from the table of
-  contents before it lists anything, and refuses such a member, compared with
-  `extracted_segments` and folded with `collision_key`, before or after the payload.
-  Another payload is such a member too: each payload's symlinks are checked against its
-  own files only, so pkg refuses two payloads at one folder (two XAR files `Payload`)
-  and a payload inside another's folder (a file `Payload` with a child `Scripts`). A
-  component folder that is no folder (`../x`, `x\..\y`, `C:`) keeps its `Payload` as
-  the file it is.
+- **Listing.** Payloads are found from the table of contents, before anything is
+  listed, and each is replaced by its CPIO's files, the layout `pkgutil --expand-full`
+  writes. [Payload rules](#payload-rules) below has the exact conditions, and [Why the
+  payload rules are what they are](#why-the-payload-rules-are-what-they-are) the
+  reasons. The format is told from the payload's first bytes, after its XAR encoding.
+  The CPIO is read through `ReaderContext.open_nested(under=)`, so listing decodes every
+  payload, and core holds the folder border for names, hard links and the payload's
+  symlinks. The payload's XAR checksum is computed as the listing reads it, the rest of
+  the payload drained after the CPIO ends.
 - **Opening a file.** `open_member` opens the payload again and calls `open_nested`,
   which yields the one span asked for (`format-plugins`, "An indexed reader reads an
   archive stored inside its archive"). The adapter mutes the inner reader's reports on
   the way, since the listing delivered them, and parks the inner walk when the member's
   stream closes, so `extract_all` and `stream_members()` read each payload once more,
   not once per file.
-- **Detection.** XAR magic is refined to `PKG` (`ReadBackend.MAGIC_REFINEMENTS`) when
-  the name ends in `.pkg`, `.mpkg` or `.xip`, or, for a name that is not `.xar`, when
-  the start of the table of contents names a `Distribution` or `PackageInfo`, or both
-  `Content` and `Metadata`. On a source that can seek, detection reads up to the first
-  64 KiB of the stored (compressed) table of contents for this, past the 4 KiB near
-  window when the table is longer, and decodes at most 256 KiB of it. A forward-only
-  source (a pipe) gives the check only what detection already holds, so a signed package
-  there is answered `XAR`: waiting on the pipe could hold detection, and a package
-  cannot be opened from a pipe in any case (`StreamNotSeekableError`). The extra read
-  happens on XAR magic only: a signed package or `.xip` puts its certificate chain
-  (`<signature>`, `<x-signature>`) before the first `<file>`, and base64 certificates
-  hardly compress, so the names often lie past the near window.
+- **Detection.** XAR magic is refined to `PKG` (`ReadBackend.MAGIC_REFINEMENTS`) by the
+  rule in [Guarantees](#guarantees). On a source that can seek, detection reads up to
+  the first 64 KiB of the stored (compressed) table of contents for this, past the 4 KiB
+  near window when the table is longer, and decodes at most 256 KiB of it. A
+  forward-only source (a pipe) gives the check only what detection already holds, so a
+  signed package there is answered `XAR`: waiting on the pipe could hold detection, and
+  a package cannot be opened from a pipe in any case (`StreamNotSeekableError`). The
+  extra read happens on XAR magic only: a signed package or `.xip` puts its certificate
+  chain (`<signature>`, `<x-signature>`) before the first `<file>`, and base64
+  certificates hardly compress, so the names often lie past the near window.
 - **pbzx** (`StreamFormat.PBZX`, `streams/codecs/pbzx_codec.py`). `pbzx`, a 64-bit chunk
   size (Apple writes 16 MiB), then per chunk a 64-bit decoded size, a 64-bit stored
   length and the bytes: stored when the two sizes are equal, else one xz stream. A chunk
@@ -206,3 +247,57 @@ choice).
   `max_decoder_memory` (`new_capped_decompressor`) and notes the dictionary its first
   block declares to the usage record (`declared_memory.noting`), as plain xz does, so
   an archive read inside pbzx output gets the cap less it. Nothing is held whole.
+
+### Payload rules
+
+Part of the guarantee: the [Guarantees](#guarantees) rows on installer packages link
+here. Each rule is stated once, here.
+
+1. A **payload** is a XAR `file` with data named `Payload` or `Scripts`, at the top or
+   inside one top-level folder (`app.pkg/Payload`), or named `Content` at the top. The
+   same names anywhere else are plain files.
+2. A name that starts with a drive (`C:`), or that has a part, split at `/` or `\`,
+   that is empty, `.` or `..`, names no payload: the member is the file it is.
+3. A payload whose data, after its XAR encoding, starts as gzip, pbzx or a CPIO (`0707`)
+   is expanded. One that starts otherwise, one stored with a XAR encoding archivey does
+   not read or the configuration turns off (`FormatPolicy`: a codec, or an xz filter
+   such as BCJ), and one whose first CPIO header cannot be read is listed as the file it
+   is. Reading a payload listed for its XAR encoding raises `UnsupportedFeatureError`.
+4. A payload that fails after its first CPIO member raises, since files are already
+   listed.
+5. An expanded payload's files are listed under a folder of the payload's name
+   (`app.pkg/Payload/Applications/...`); the CPIO's `.` is that folder.
+6. The payload's XAR checksum is checked over all its bytes; a mismatch raises
+   `CorruptionError` once the listing has read that payload.
+7. A payload file whose name leaves the payload's folder (`../Bom`,
+   `a/../../Scripts/x`), or a hard link whose target does, raises `CorruptionError`.
+8. A payload file under one of the payload's own symlinks that leads out of the folder
+   (`l -> ..`, then `l/Bom`) raises `CorruptionError`. A symlink that stays inside the
+   folder lists.
+9. A XAR member that is not a payload and would land in a payload's folder, compared as
+   extraction compares names (`extracted_segments`, folded with `collision_key`, so
+   `PAYLOAD/x` lands in `Payload/`), raises `CorruptionError`, whether the table of
+   contents lists it before the payload or after.
+10. Two payloads at one folder, or a payload inside another payload's folder, raise
+    `CorruptionError` before any member is listed.
+
+### Why the payload rules are what they are
+
+- **Where payloads are (1, 2).** These are the places `pkgbuild`, `productbuild` and
+  Xcode put them, as §4 Layout lists. Rule 2 keeps `open_nested(under=)` to a folder
+  that is one: a name like `../Payload` stays a file, which the listing's name checks
+  then refuse or rewrite.
+- **Listed as a file rather than refused (3).** A payload archivey cannot expand is
+  still a file of the package, and listing it keeps the rest of the package readable, as
+  `format=ArchiveFormat.XAR` would. A failure after the first member cannot fall back
+  (4): the files are already delivered.
+- **The checksum (6).** The CPIO stores none, so the payload's XAR checksum is the only
+  check on its files; the drain makes the digest cover bytes the CPIO left unread.
+- **The border (7 to 10).** A payload file that left its folder would replace another
+  member of the package. Archivey's extraction refuses a path through a symlink it
+  created, but a caller writing files from `stream_members()` would write through it, so
+  the listing holds the border, as a `.deb` does. Core checks a payload's own names,
+  hard links and symlinks (7, 8); pkg knows every payload folder from the table of
+  contents before it lists anything, so it refuses any other member that could land in
+  one (9). Another payload is such a member too, since each payload's symlinks are
+  checked against its own files only (10).
