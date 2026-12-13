@@ -15,10 +15,14 @@ import sys
 import warnings
 import zipfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from archivey import CorruptionError
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 RECIPES = Path(__file__).resolve().parents[1] / "docs" / "recipes.md"
 
@@ -40,7 +44,7 @@ class _Pipe(io.RawIOBase):
     def readable(self) -> bool:
         return True
 
-    def readinto(self, buffer: memoryview) -> int:  # type: ignore[override]
+    def readinto(self, buffer: WriteableBuffer, /) -> int:
         return self._data.readinto(buffer)
 
 
@@ -86,3 +90,21 @@ def test_a_cut_archive_raises_instead_of_printing_a_partial_list(
     with pytest.raises(CorruptionError):
         _run(monkeypatch, data[: data.rindex(b"PK\x01\x02")])
     assert capsys.readouterr().out == ""
+
+
+def test_a_file_the_pass_gave_as_a_directory_is_reported_not_hashed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The local header names a directory ``d/``; the central directory makes it a file.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(zipfile.ZipInfo("d/"), b"")
+        entry = zf.filelist[0]
+        entry.filename = "d"
+        entry.create_system = 3
+        entry.external_attr = 0o100644 << 16
+    _run(monkeypatch, buf.getvalue())
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == ["not hashed: d"]
