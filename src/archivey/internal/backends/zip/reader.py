@@ -486,6 +486,10 @@ class _ZipHashes(Mapping[HashAlgorithm, bytes]):
     A listing need not allocate a dictionary and convert each CRC to bytes.
     Snapshot the number, not the mutable locator: a descriptor read later
     replaces the member's mapping and must not change a caller's earlier one.
+
+    It is a ``Mapping``, not a ``dict``. Like ``_ReadOnlyDict``, a copy, a deep
+    copy or a pickle round trip gives a plain ``dict``, which names no internal
+    class and which the caller owns.
     """
 
     __slots__ = ("_crc",)
@@ -510,6 +514,18 @@ class _ZipHashes(Mapping[HashAlgorithm, bytes]):
     @override
     def __repr__(self) -> str:
         return repr(dict(self))
+
+    def __copy__(self) -> dict[HashAlgorithm, bytes]:
+        return dict(self)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> dict[HashAlgorithm, bytes]:
+        return dict(self)
+
+    @override
+    def __reduce__(
+        self,
+    ) -> tuple[type[dict[HashAlgorithm, bytes]], tuple[dict[HashAlgorithm, bytes]]]:
+        return dict, (dict(self),)
 
 
 @dataclass(slots=True)
@@ -754,12 +770,28 @@ def _member_typing(
     SpecialFileType | None,
     bool,
 ]:
-    """Interpret the attributes shared by a run of entries once.
+    """The host, permissions and type that an entry's attributes give.
 
-    Only a trailing separator and the presence of data affect the type. Keep
-    names and sizes out of the cache, and keep the member and all its reports
-    local to each entry. The result holds the host, permissions, type, fallback
-    for a reparse point, special file type and directory-by-attribute flag.
+    The cache is process-wide: every reader, archive and thread shares it. That
+    is correct only while the result is a pure function of the four arguments:
+    no config, no reader state, no reports, and an immutable return value. Of
+    the entry's name and size, the key holds only ``stored_as_directory`` (a
+    trailing separator) and ``empty`` (no data). Names, sizes and every
+    diagnostic stay with the caller, per entry.
+
+    Returns ``(create_system, mode, type, reparse_fallback, special,
+    directory_by_attribute)``:
+
+    - ``create_system``: the host byte as a ``CreateSystem``.
+    - ``mode``: the Unix permission bits, or ``None`` for a non-Unix host or a
+      zero high word.
+    - ``type``: the member type the attributes give, provisional for a reparse
+      point.
+    - ``reparse_fallback``: for a flagged reparse point, the type to use when its
+      data holds no link buffer; else ``None``.
+    - ``special``: the device, FIFO or socket type a Unix mode names, else ``None``.
+    - ``directory_by_attribute``: the DOS directory attribute alone made it a
+      directory.
     """
     create_system = _CREATE_SYSTEM_BY_VALUE.get(host, CreateSystem.UNKNOWN)
     full_mode = external_attr >> 16
