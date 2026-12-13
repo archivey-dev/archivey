@@ -3768,6 +3768,51 @@ def test_a_link_landing_under_another_form_keeps_its_file(
         assert last.path is not None and last.path.read_bytes() == b"data", streaming
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize(
+    "specs",
+    [
+        pytest.param([("file", "a", b"1"), ("sym", "A", "a")], id="owner"),
+        # Under TRUSTED ``B`` lands on ``b``'s entry and both stay EXTRACTED; the
+        # symlink takes ``B`` back, clears the entry and is refused.
+        pytest.param(
+            [("file", "b", b"1"), ("file", "B", b"2"), ("sym", "B", "b")],
+            id="tenant",
+        ),
+        # A directory this run wrote, removed by the variant as it was empty.
+        pytest.param([("dir", "a", None), ("sym", "A", "a")], id="directory"),
+        pytest.param(
+            [("dir", "a/x", None), ("file", "a", b"1"), ("sym", "A/X", "x")],
+            id="inner-directory",
+        ),
+    ],
+)
+def test_a_refused_link_that_cleared_a_case_variant_reports_it_overwritten(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool, specs: list[tuple]
+) -> None:
+    """On a case-insensitive filesystem: ``a``, then ``sym A -> a`` under REPLACE.
+    ``A`` clears ``a``'s entry, and its link then names itself: refused as a loop.
+    ``a``'s file is gone, so its result must not stay EXTRACTED. The same holds for
+    an earlier member that shared the entry with a copy the link takes back."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
+    archive = _tar_bytes(specs)
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=policy,
+            on_problem="continue",
+        ).results
+    assert results[-1].status is ExtractionStatus.BLOCKED
+    for result in results:
+        if result.status is ExtractionStatus.EXTRACTED:
+            assert result.path is not None and os.path.lexists(result.path), result
+
+
 @pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
 def test_a_later_copy_landing_under_another_spelling_keeps_its_file(
     tmp_path: Path, policy: ExtractionPolicy

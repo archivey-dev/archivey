@@ -41,13 +41,17 @@ class Claim:
     ``physical`` is where the claimed file was when it was claimed, with every parent
     resolved. The key is taken from it, and a collision is routed to it. ``path`` can
     run through a caller's symlink that a later member replaces, so it can stop naming
-    that file. ``key`` is the collision key it was claimed under.
+    that file. ``key`` is the collision key it was claimed under. ``tenants`` are the
+    results of earlier members whose file this one replaced under another key (a
+    case variant under TRUSTED): they keep their EXTRACTED result while the entry
+    holds this file, and lose it with the entry.
     """
 
     path: Path
     result_index: int
     physical: Path
     key: str
+    tenants: tuple[int, ...] = ()
 
 
 def _same_spelling(a: Path, b: Path) -> bool:
@@ -107,10 +111,17 @@ class Placements:
     def is_live(self, claim: Claim) -> bool:
         return self.by_key.get(claim.key) is claim
 
-    def claim(self, path: Path, key: str, physical: Path, index: int) -> Claim:
+    def claim(
+        self,
+        path: Path,
+        key: str,
+        physical: Path,
+        index: int,
+        tenants: tuple[int, ...] = (),
+    ) -> Claim:
         """Claim ``path`` under ``key`` for result ``index``. Claiming a key someone
         else holds transfers it: a third member colliding revises the second."""
-        claim = Claim(path, index, physical, key)
+        claim = Claim(path, index, physical, key, tenants)
         superseded = self.by_key.get(key)
         if superseded is not None:
             self._unindex(superseded)
@@ -118,6 +129,17 @@ class Placements:
         self._key_of[os.fspath(path)] = key
         self._unindexed.append(claim)
         return claim
+
+    def add_tenants(self, claim: Claim, tenants: tuple[int, ...]) -> Claim:
+        """``claim`` again, with ``tenants`` added to its own: results that share
+        its file's entry and lose it with that entry."""
+        return self.claim(
+            claim.path,
+            claim.key,
+            claim.physical,
+            claim.result_index,
+            claim.tenants + tenants,
+        )
 
     def land(
         self,
@@ -133,11 +155,16 @@ class Placements:
 
         The replaced claim is retired, even when it was made under another key (a
         case variant under TRUSTED, whose key does not fold it), so it can never
-        answer for the new file. A replaced claim under ``key`` itself is superseded
-        by the new claim."""
-        if replaced is not None and replaced.key != key:
-            self.retire(replaced)
-        return self.claim(path, key, physical, index)
+        answer for the new file; its result, which stays EXTRACTED, joins the new
+        claim's ``tenants``. A replaced claim under ``key`` itself is superseded by
+        the new claim, which keeps its tenants."""
+        tenants: tuple[int, ...] = ()
+        if replaced is not None:
+            tenants = replaced.tenants
+            if replaced.key != key:
+                self.retire(replaced)
+                tenants += (replaced.result_index,)
+        return self.claim(path, key, physical, index, tenants)
 
     def retire(self, claim: Claim) -> bool:
         """Drop ``claim`` once its file is gone (replaced, or removed by a write that
