@@ -61,7 +61,7 @@ cases.
 | `modified` is the Unix mtime, in UTC, when the header stores one, and the DOS time, naive, when it does not. A Windows timestamps record (`0x41`) adds `created` and `accessed` | A DOS time is local time with no zone, so it stays naive, as in every format that stores one (DR-5). A Unix time counts from a fixed instant in UTC, so it stays aware |
 | `mode`, `uid`, `gid`, `uname` and `gname` are set when the header stores them. `create_system` is the system the OS id names: `UNKNOWN` for an id archivey does not map, `None` when the header has no OS id | Callers restore or show ownership and permissions from the fields every format fills, not from LHA records (DR-5) |
 | `extra["lha.method"]` and `extra["lha.header_level"]` are set on every member, and `extra["lha.os_id"]` when the header has an OS id | The method says why a member cannot be read; the raw OS id keeps what `create_system` cannot name. The keys are documented in `MemberExtra` |
-| A comment record (`0x3F`), or an Amiga file note after a NUL in a level 0 or 1 name, is `member.comment`. The name ends at the NUL | Callers find the note where every format puts a member's comment (DR-5), and a name never carries a NUL or text that is not part of it |
+| A comment record (`0x3F`), or an Amiga file note after a NUL in a level 0 or 1 name, is `member.comment`. The name ends at the NUL | Callers find the note where every format puts a member's comment (DR-5), and a level 0 or 1 name does not carry the note as part of it |
 | A `-lhd-` member is a `DIRECTORY`, or a `SYMLINK` when its mode says symlink, with the target after the first `|` of its stored name. A symlink with no `|` is listed with no target and `SYMLINK_TARGET_UNAVAILABLE` | The type comes from the field the format uses for it (DR-25). A missing target is reported, never guessed (DR-1) |
 | Where writers disagree on what a header means, it is read as lhasa reads it. [Writer quirks](#writer-quirks) has the exact cases | lhasa (Debian's `lha`) is the reader this page takes as the reference for the format (§1). Following it where the writers split means an archive lhasa reads, archivey reads the same |
 
@@ -112,7 +112,8 @@ header notes in jca02266's LHa for UNIX:
 - **Level 2**: a 2-byte size of the whole header, a Unix mtime in place of the DOS time,
   the CRC-16, the OS id and the extended headers, all inside the header. OS-9/68k LHA
   writes two bytes more than its size counts. A writer pads a header whose size has a
-  zero low byte by one byte, so that it does not read as the end marker.
+  zero low byte by one zero byte, so that it does not read as the end marker, and counts
+  the pad in the size: the reader needs nothing special for it.
 - **Level 3** (LHA for OS/2): level 2 with a 4 in the size field, a 4-byte header size and
   4-byte extended header sizes.
 
@@ -165,9 +166,6 @@ lists them.
 4. OS-9/68k's mode field and OS-9's permissions (the `0xCC` record, or level 0's 22-byte
    area) become a Unix mode: the owner's `rwx` from OS-9's owner bits, group and others
    from its public bits, `0x80` a directory.
-5. A level-2 header one byte longer than its size field says, because its writer padded
-   a size whose low byte is zero so that it does not read as the end byte, is read, and
-   the padding byte skipped.
 
 Names: the parts join and split as the names row in Guarantees says. A symlink's
 `raw_name` keeps the stored bytes before the `|`. The invalid DOS time of a header is
