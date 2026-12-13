@@ -109,6 +109,11 @@ class SparseStream(DelegatingStream):
         # The inner's error at a cut, held back by a sized read that had bytes to
         # return first; the next read raises it.
         self._pending: Exception | None = None
+        # Bytes a read gathered and did not return, because a later part of it raised
+        # and holding the error behind them was not allowed (a read to the end, an
+        # interrupt, an error ``raise_now`` picks out): the next read returns them
+        # first. ``_pos`` is past them, the caller is not.
+        self._unread = b""
 
     def _raise_if_closed(self) -> None:
         if self.closed:
@@ -117,12 +122,26 @@ class SparseStream(DelegatingStream):
     @override
     def tell(self) -> int:
         self._raise_if_closed()
-        return self._pos
+        return self._pos - len(self._unread)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._raise_if_closed()
-        target = resolve_seek(offset, whence, pos=self._pos, end=lambda: self._size)
+        here = self._pos - len(self._unread)
+        target = resolve_seek(offset, whence, pos=here, end=lambda: self._size)
+        if self._unread:
+            if target == here:
+                return target
+            if not self._seekable and target < self._pos:
+                # The kept bytes are still to come: a forward-only stream serves a
+                # seek into them by dropping the ones before the target.
+                if target < here:
+                    raise io.UnsupportedOperation(
+                        "backward seek on a forward-only sparse stream"
+                    )
+                self._unread = self._unread[target - here :]
+                return target
+            self._unread = b""
         if not self._seekable and target < self._pos:
             raise io.UnsupportedOperation(
                 "backward seek on a forward-only sparse stream"
@@ -152,6 +171,8 @@ class SparseStream(DelegatingStream):
         if self._pending is not None:
             error, self._pending = self._pending, None
             raise error
+        if self._unread:
+            return self._read_unread(n)
         left = self._size - self._pos
         if left <= 0:
             return b""
@@ -161,22 +182,28 @@ class SparseStream(DelegatingStream):
         while want:
             try:
                 part, cut = self._read_some(want)
-            except Exception as exc:
+            except BaseException as exc:
                 # The inner raised, as at a cut on a chunk's first byte, where the
                 # inner read gets nothing. A sized read that already holds bytes,
                 # holes included, returns them first (ADR 0014) and raises this same
                 # error on the next read. The position is still at the failed chunk.
-                # Nothing is converted here, only delayed by one read. An error
-                # ``raise_now`` picks out (the owner passes the caller's stops and
-                # source failures) is not delayed: it raises from this read. The bytes gathered
-                # are dropped, and the position stays past them: safe for a stop,
-                # which every later read raises again; an error from the caller's
-                # source that does not repeat lets a retry skip them.
+                # Nothing is converted here, only delayed by one read. A read to the
+                # end (whose caller expects every byte from this one call:
+                # ``readall()`` drops the bytes of a read the next one raises after),
+                # an interrupt, and an error ``raise_now`` picks out (the owner passes
+                # the caller's stops and source failures) are not delayed: they raise
+                # from this read, and the bytes gathered are kept for the next read.
+                if not parts:
+                    raise
                 if (
                     whole
-                    or not parts
+                    or not isinstance(exc, Exception)
                     or (self._raise_now is not None and self._raise_now(exc))
                 ):
+                    # The frame's own list goes first: the raise's traceback keeps
+                    # the frame.
+                    self._unread = b"".join(parts)
+                    parts.clear()
                     raise
                 self._pending = exc
                 break
@@ -189,6 +216,21 @@ class SparseStream(DelegatingStream):
                 # plain member's does.
                 break
         return b"".join(parts)
+
+    def _read_unread(self, n: int) -> bytes:
+        """``read(n)`` that returns the bytes a failed read kept first (``_unread``),
+        and keeps them, with any it reads after, if that read raises."""
+        unread = self._unread
+        if 0 <= n <= len(unread):
+            self._unread = unread[n:]
+            return unread[:n]
+        self._unread = b""
+        try:
+            more = self.read(-1 if n < 0 else n - len(unread))
+        except BaseException:
+            self._unread = unread + self._unread
+            raise
+        return unread + more
 
     def _read_some(self, want: int) -> tuple[bytes, bool]:
         """Up to ``want`` bytes from one chunk or one hole, advancing the position,

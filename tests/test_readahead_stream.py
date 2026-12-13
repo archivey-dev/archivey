@@ -282,3 +282,53 @@ def test_a_seek_after_read_arrived_never_lands_in_an_older_fill() -> None:
             stream.seek(150)
     finally:
         stream.close()
+
+
+class _FailsOnceAt(io.BytesIO):
+    """Full-count bytes whose first read from ``at`` on fails once and takes nothing:
+    a transient error, gone on the next call."""
+
+    def __init__(self, data: bytes, at: int, error: BaseException) -> None:
+        super().__init__(data)
+        self._at = at
+        self._error: BaseException | None = error
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self._error is not None and n != 0 and self.tell() >= self._at:
+            error, self._error = self._error, None
+            raise error
+        return super().read(n)
+
+
+@pytest.mark.parametrize("rewind_oversize", [False, True])
+@pytest.mark.parametrize(
+    "error", [OSError("transient"), KeyboardInterrupt()], ids=["oserror", "interrupt"]
+)
+def test_a_read_to_the_end_that_raised_keeps_the_buffered_bytes(
+    rewind_oversize: bool, error: BaseException
+) -> None:
+    """A read to the end cannot hand back buffered bytes and raise on the next call
+    (``readall()`` would drop them): it keeps them buffered and raises at once, so the
+    retry returns every byte."""
+    data = Random(3).randbytes(1024)
+    stream = ReadAheadStream(
+        _FailsOnceAt(data, 504, error), 16, rewind_oversize=rewind_oversize
+    )
+    assert stream.read(500) == data[:500]
+    assert stream.read(4) == data[500:504]
+    with pytest.raises(type(error)):
+        stream.read()
+    assert stream.tell() == 504
+    assert stream.readall() == data[504:]
+
+
+def test_a_bounded_read_interrupted_keeps_the_buffered_bytes() -> None:
+    """Ctrl-C during a fill is not held behind the buffered bytes; they stay for the
+    retry."""
+    data = Random(4).randbytes(1024)
+    stream = ReadAheadStream(_FailsOnceAt(data, 504, KeyboardInterrupt()), 16)
+    assert stream.read(500) == data[:500]
+    assert stream.read(4) == data[500:504]
+    with pytest.raises(KeyboardInterrupt):
+        stream.read(100)
+    assert stream.read(100) == data[504:604]

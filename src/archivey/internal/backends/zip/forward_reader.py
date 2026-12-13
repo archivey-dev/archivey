@@ -1909,10 +1909,14 @@ class _Replay(ReadOnlyIOStream):
         if self._pos < len(self._kept):
             end = len(self._kept) if n < 0 else self._pos + n
             chunk = self._kept[self._pos : end]
-            self._pos += len(chunk)
             if n < 0 or len(chunk) < n:
-                # Run on into the source, so a short read still means the end.
-                return chunk + self._source.read(-1 if n < 0 else n - len(chunk))
+                # Run on into the source, so a short read still means the end. The
+                # kept bytes count as read only once it returns: a source read that
+                # raises leaves them for the retry.
+                rest = self._source.read(-1 if n < 0 else n - len(chunk))
+                self._pos += len(chunk)
+                return chunk + rest
+            self._pos += len(chunk)
             return chunk
         return self._source.read(n)
 
