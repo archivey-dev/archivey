@@ -13,7 +13,7 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
-## [0.6.1] - 2026-12-12
+## [0.6.1] - 2026-12-13
 
 A patch release: one security fix for reading a ZIP from a pipe, extraction fixes on
 case-insensitive disks, and Snappy files written by Firefox.
