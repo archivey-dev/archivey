@@ -501,28 +501,32 @@ def test_a_control_directory_at_a_control_symlinks_path_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    ("first", "culprit"),
+    ("first", "delivered"),
     [
-        pytest.param(("./s/", None), "DEBIAN/s", id="over-a-directory"),
+        pytest.param(("./s/", None), "DEBIAN/s/", id="over-a-directory"),
         pytest.param(("./s@symlink", b"x"), "DEBIAN/s", id="over-a-symlink"),
     ],
 )
 def test_a_control_symlink_sharing_its_path_is_refused(
-    first: tuple[str, bytes | None], culprit: str
+    first: tuple[str, bytes | None], delivered: str
 ) -> None:
     """The control tar's side of test_a_data_symlink_sharing_its_path_is_refused: which
     of two entries at one path extraction keeps depends on the overwrite policy."""
     control = [("./", None), ("./control", CONTROL), first, ("./s@symlink", b"y")]
     seen = []
     with (
-        pytest.raises(CorruptionError) as caught,
+        pytest.raises(
+            CorruptionError,
+            match="symlink at the path of a directory or of another symlink",
+        ) as caught,
         open_archive(io.BytesIO(_deb(control=control))) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
-    assert caught.value.member_name == culprit
+    assert caught.value.member_name == "DEBIAN/s"
     # The earlier entry is delivered; the symlink that shares its path is not.
-    assert seen.count("DEBIAN/s") == (1 if first[0].endswith("@symlink") else 0)
+    assert seen[-1] == delivered
+    assert seen.count("DEBIAN/s") <= 1
 
 
 def test_a_control_member_with_dotdot_inside_debian_is_listed() -> None:
