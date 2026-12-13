@@ -72,7 +72,7 @@ had. Sections are numbered so a brief can cite `zip.md` §2.3.
 | Section | Holds |
 | --- | --- |
 | **At a glance** | Support, costs, dependencies, refusals. Also **anything a reader would reasonably expect and will not find** — a capability the user docs imply, a guarantee the code does not actually enforce, an optimization the shape of the format suggests and nobody built. State it as behaviour, not as a spec delta: the specs are being phased out as a claim-bearing surface, so "the spec says X and we do Y" dates badly where "we do Y" does not |
-| **Guarantees** | Unnumbered, so §1-§9 keep their numbers. What callers may rely on, one row per rule, each with why it is worth keeping (a "Why" column). Everything else on the page is current behaviour. Required on a page that replaces a retired spec, or that takes over one topic from a spec that stays; [`ar.md`](ar.md) is the first of the one kind, [`zip.md`](zip.md) of the other. Rules for this section follow the table |
+| **Guarantees** | Unnumbered, so §1-§9 keep their numbers. What callers may rely on, one row per rule, each with why it is worth keeping (a "Why" column). Everything else on the page is current behaviour. Required on a page that replaces a retired spec, or that takes over one topic from a spec that stays; [`ar.md`](ar.md) is the first. Rules for this section follow the table |
 | **1. Shape** | The two to four structural properties that generate everything else, each with its consequences attached in the same breath. Not a spec reproduction; the altitude specs skip |
 | **2. The pipeline here** | Fixed subsections — identify · open and list · member data · extract · write. Each says *who does the work*, *what is format-specific rather than general*, and *what is refused*. "Nothing here is format-specific" is a legitimate and useful answer. Member-metadata mapping lives under *open and list*. A stage that hands work to a **separate process** answers a fourth question — *what crosses the boundary*, in both directions — because none of the first three reach it: [`rar.md`](rar.md) §2.3 is argv construction one way and an exit code plus a byte count the other, and that is the page |
 | **3. In the wild** | Variants, producers and what they get wrong, files that are secretly this format, corpus evidence with its provenance |
@@ -115,8 +115,8 @@ name) is a test. So:
 - **Keep the scope words.** A row that condenses a requirement keeps its qualifiers:
   which reads (a file, a streaming read of a file, a pipe), which member types, which
   inputs (complete or cut short). For each row, find its strongest reasonable reading
-  and the existing test most likely to contradict it, in both source modes, and narrow
-  the row until no test does.
+  and the existing test most likely to contradict it, from a file and from a pipe where
+  the format reads both, and narrow the row until no test does.
 - **One home, and every restatement follows it.** When a row changes, search for the
   rule's key words and their synonyms (other specs, the page's own §2 and §5,
   `dev-docs/invariants.md`, docstrings) and update or point each restatement in the
