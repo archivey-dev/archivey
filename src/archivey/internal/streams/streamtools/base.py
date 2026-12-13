@@ -94,10 +94,11 @@ class ReadOnlyIOStream(io.RawIOBase, BinaryIO):
         ``SparseStream``).
 
         Only a ``read(-1)`` that reaches the end keeps that guarantee. When a stream
-        of several runs (``_ForwardInput``, the RAR solid runs) fails on a later run,
-        this loop drops the runs before it, which the stream counted as delivered.
-        None of them is read whole by a caller that retries; one that is must
-        override this method with a loop that keeps what it gathered.
+        of several runs (``_ForwardInput``, the RAR solid runs, the salvage
+        ``SegmentedStream``) fails on a later run, this loop drops the runs before
+        it, which the stream counted as delivered. Such a stream that a caller reads
+        whole and retries must override this method with a loop that keeps what it
+        gathered.
         """
         data = self.read(-1)
         if not data:
