@@ -428,7 +428,8 @@ class _RatioCheck:
     move stops at the end (``MemberRatioCheck._seek_end_target``).
     """
 
-    # Whether the decoder's error after a whole step is held for the next call.
+    # Whether the decoder's error after a whole step is held for the next call, on a
+    # bounded read; a read to the end raises at once and keeps the steps (``_unread``).
     _holds_errors = True
     _inner: BinaryIO
 
@@ -441,8 +442,9 @@ class _RatioCheck:
         # (the hazard ReadAheadStream holds its error for).
         self._held: Exception | None = None
         # Bytes a read decoded and did not return, because a later step of it raised
-        # and holding the error behind them was not allowed (``_keep_unread``): the
-        # next read returns them first. ``_pos`` is past them, the caller is not.
+        # and holding the error behind them was not allowed (the ``except`` in
+        # ``read``): the next read returns them first. ``_pos`` is past them, the
+        # caller is not.
         self._unread = b""
         # The decoded length when known, so a read to the end inside the room stays
         # one read; a subclass sets it.
@@ -664,7 +666,8 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
         DelegatingStream.__init__(self, inner)
         self._start_checks(max_ratio=limits.max_ratio)
         # A container's decode holds the decoder's error after a whole step for the
-        # next call, so the members before the damage are not lost with the step. A
+        # next call on a bounded read, so the members before the damage are not lost
+        # with the step; a read to the end raises at once and keeps the steps. A
         # stream handed to the caller raises it from the call that meets it, as a
         # member stream does (MemberRatioCheck): a single ``read()`` must not return
         # damaged data without an error.

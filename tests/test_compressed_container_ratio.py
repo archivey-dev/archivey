@@ -257,3 +257,32 @@ def test_a_seek_counts_from_before_the_kept_steps() -> None:
     assert guard.seek(10, io.SEEK_CUR) == 15
     assert guard.tell() == 15
     assert guard.read(7) == data[15:22]
+
+
+def _guard_after_a_failed_read_to_the_end(data: bytes) -> DecodeRatioGuard:
+    guard = DecodeRatioGuard(
+        _FailsOnceAt(data, len(data) // 2, OSError("transient")),  # type: ignore[arg-type]
+        limits=DecoderLimits(max_ratio=1e9),
+        static_size=10,
+        consumed=None,
+    )
+    assert guard.read(5) == data[:5]
+    with pytest.raises(OSError, match="transient"):
+        guard.read()
+    return guard
+
+
+def test_a_bounded_read_serves_the_kept_steps_first() -> None:
+    data = bytes(range(256)) * (3 * 4096)
+    guard = _guard_after_a_failed_read_to_the_end(data)
+    assert guard.read(100) == data[5:105]
+    assert guard.tell() == 105
+    assert guard.read(len(data)) == data[105:]
+    assert guard.tell() == len(data)
+
+
+def test_read_ahead_serves_the_kept_steps_first() -> None:
+    data = bytes(range(256)) * (3 * 4096)
+    guard = _guard_after_a_failed_read_to_the_end(data)
+    assert guard.read_ahead(10, 50) == data[5:55]
+    assert guard.tell() == 55
