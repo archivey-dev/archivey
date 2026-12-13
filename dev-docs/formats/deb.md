@@ -128,145 +128,14 @@ members, and hands each tar to `open_nested` through `stream.take(size)`:
   tar alone gives). A `FILE` whose normalized name is in the map gets
   `hashes[HashAlgorithm.MD5]`, which the read path checks as it checks any listed digest.
   A hard link's target is normalized, so it names the member the listing has.
-- **The two tars stay apart.** A data member that extracts to `DEBIAN` or under it
-  raises `CorruptionError` naming the member (`member_name`), and so does a data hard
-  link whose target does (`member_name` and `link_target`). A control member whose
-  prefixed name extracts outside `DEBIAN/` (`../usr/x` lists as `DEBIAN/../usr/x`)
-  raises the same way, and so does a control hard link whose prefixed target does. The
-  listing and iteration raise when they reach the member, after the members before it;
-  open does not reach it. Without the refusal, a data `DEBIAN/control` or
-  `DEBIAN/postinst` would supersede the control tar's file of that name in the listing
-  and in extraction, a control member would land in the data tree under
-  `sanitize_names`, and a hard link would read the other tar's bytes.
-
-  `dpkg-deb -R` (checked against 1.22.6, `src/deb/extract.c`) unpacks the data tar into
-  the target directory first, then `mkdir`s `DEBIAN` for the control tar with
-  `DPKG_TAR_CREATE_DIR` and fails with "unexpected pre-existing pathname" if any path
-  exists there: a file, a directory, a symlink. GNU tar refuses a `..` name in either
-  tar, and finds no data `DEBIAN/control` for a data hard link to point at.
-
-  The tests share their path handling with extraction. `filters.extracted_top_segment`
-  gives the first segment of the path a name can extract to: the root is dropped (a
-  drive root too), `..` is resolved as `sanitize_names` resolves it, and both `/` and
-  `\` separate segments. The control side compares that segment with `DEBIAN` exactly.
-  The data side compares `filters.extracted_top_key`, the same segment folded as the
-  extraction collision key folds a name (NFC, case-folded, a trailing dot or space
-  trimmed), with the folded `DEBIAN`. The control side is not folded, because folding
-  would accept a control `../debian/x`, which is a data path on Linux. Only the first
-  segment counts: `usr/DEBIAN/x` and `debianx/x` are ordinary data names.
-
-  **Data symlinks are followed too** (maintainer's call, 2026-11-17, on a sweep finding
-  against #1531: "Refuse those symlinks too"). Extraction writes a member through a
-  symlink the archive made, so `foo -> DEBIAN` then `foo/control` overwrote
-  `DEBIAN/control` under `overwrite="replace"`, and a read of `x -> DEBIAN/control`
-  returned the control file. Core makes these checks for any reader that asks
-  (`ReaderContext.open_nested(under=, keep_out=)`, `internal/nested_borders.py`; the
-  deb port, plugin plan step 0). Its `LinkTree` keeps the data tar's symlinks in a
-  trie of folded names and resolves each path one segment at a time: `..` climbs, a
-  segment that names a symlink is replaced by its target (from the symlink's directory,
-  or from the root when the target is rooted), and at most 40 targets are followed, as
-  Linux does. A data symlink whose target lands in `DEBIAN` is refused
-  (`member_name` and `link_target`), and so is a member or a hard link target that lands
-  there through an earlier symlink (`d -> .`, then `d/DEBIAN/control`).
-
-  A later symlink can move an earlier one's target: `x -> y/DEBIAN/control` names a
-  data path until `y -> .` arrives. As extraction's `LinkWatch` does, the tree keeps a
-  dependency index (`internal/dependency_index.py`, shared with `LinkWatch`) of the
-  paths each target's resolution looked up, and a new symlink resolves again only the
-  targets that looked up its path. The new symlink, the one that completes the crossing,
-  is refused: re-checking at the end of the data tar would be too late, because
-  extraction has already written `x`. Each later symlink can move every earlier one, so
-  a crafted tar makes this links x links resolutions; the path steps count against
-  `ListingLimits.max_members` and the walk raises `ResourceLimitError` when they cross
-  it (maintainer's call on #1607: a re-check with a work cap, following `LinkWatch`,
-  which bounds its rechecks by `ExtractionLimits.max_entries`). The unit is a path step,
-  not a resolution as in `LinkWatch`: one resolution here can follow 40 symlinks, so
-  counting resolutions would allow 40 times the work. Since a symlink may not replace
-  another, the hostile shape is N symlinks through `a0/a1/.../aR`, then `a0 -> .`,
-  `a1 -> .` and so on. Measured on the tree alone at the default limit (2026-11-17):
-  600 x 600 stops in 0.98 s (21.9 s with no limit), 1,000 x 1,000 in 2.9 s. 20,000
-  ordinary `usr/lib` symlinks list in 0.26 s with no recheck. No real package comes
-  near the limit: a recheck happens only when a later symlink sits on an earlier
-  target's path.
-
-  Any resolution, not only a recheck, is charged for the steps it takes inside a target
-  it follows (review K5 on #1607). Each of 40 follows pushes the whole target it
-  follows, and every symlink routed through it walks it again, so N short symlinks
-  through 40 long ones cost N x 40 x K steps from a tar of N + 40 K segments, which xz
-  shrinks to almost nothing: an 11 KB package listed for 49 s. The walk over a path's
-  own segments stays free, so `libfoo.so -> libfoo.so.1` costs nothing and a symlink
-  that follows `lib -> usr/lib` costs 2. Measured (2026-11-17, `reader.members()`,
-  default limits): that 11 KB package is refused in 0.25 s; 100,000 symlinks that each
-  follow `lib -> usr/lib` list in 11.8 s, most of it tar parsing, using 200,000 of the
-  262,144 steps. The index still costs memory per recorded path step, which is linear in
-  the stored target text: 50,000 symlinks through a 40-symlink route take 4.9 s and 293
-  MiB before the cap stops the rechecks.
-
-  This is stricter than `dpkg-deb -R`, which unpacks the data tar first, so there such a
-  symlink points at nothing and `DEBIAN` is made after it only if nothing is there. The
-  other option, leaving symlinks alone and narrowing "the two tars stay apart" to names
-  and hard links, was rejected: the bypass writes a control file on disk. Reopen if a
-  real package ships a data symlink into `DEBIAN`.
-
-  **Every selection, not only the whole tar.** A caller can extract a subset of the
-  members, so the tree's verdict has to hold for each subset. Two review findings on
-  #1607 showed it did not:
-  - K2: `y -> a/b`, then `y/`, then `y/z -> ../DEBIAN`, then `y/z/control` was listed,
-    and `y/z/control` overwrote `DEBIAN/control` under `overwrite="replace"`. Which of
-    a directory and a symlink at one path extraction keeps depends on the policy:
-    `replace` keeps the second, and `skip` and `rename` keep the first (measured
-    2026-11-17, file and pipe sources).
-  - The same tar without the directory, extracted with `members=` leaving `y` out:
-    extraction makes `y` a directory for `y/z`, which then points at `DEBIAN`, and
-    `replace` wrote `y/z/control` into `DEBIAN/control`.
-
-  So the reader keeps every path's meaning independent of the selection and the
-  policy. It refuses a member under a symlink of the same tar (real packages have
-  none: `dpkg-deb` builds the tar from a tree, and tar records a symlinked directory
-  as the symlink), and it refuses a symlink at the path of a directory, a member's
-  parent or another symlink, and a directory at a symlink's path. A symlink left out
-  of a selection then leaves nothing at its path, and the kernel fails a path through
-  it rather than sending it elsewhere. A file or hard link at a symlink's path
-  replaces the symlink under every policy when both are extracted, but not when the
-  file is left out, so the tree keeps the symlink; a path through a file fails on disk
-  too. A symlink's target is checked twice: through the tree, as the filesystem
-  follows it, and lexically from the symlink's directory, as a read of the symlink
-  resolves it (`resolve_link_target_name`). `y -> a/b`, then `x -> y/../DEBIAN/control`
-  is refused on the second: the read returned the control file.
-
-  A hard link whose target is a symlink, through any number of hard links, extracts as
-  a symlink with the same target text, read from the hard link's own directory
-  (`extraction.py` `_as_written`, as GNU tar does). The tree records it as that
-  symlink, through the same `add_symlink` and recheck path (review K4 on #1607: `q/h`
-  linked to `a/b/x -> ../DEBIAN` left `q/h -> ../DEBIAN`, and `s -> .`, `h` linked to
-  `s`, then `h/DEBIAN/postinst` wrote a maintainer script under the default policy).
-
-  The other option was to track each view in its own tree and refuse when any lands
-  in `DEBIAN`. A caller's selection is any subset, so the views multiply, and nothing
-  real needs them. To see a symlink over a directory that only a member's parent made
-  (`y/f`, then `y -> a/b`), the tree keeps a node for every directory and member
-  parent, not only for symlinks: on 10,000 directories of 10 files each that costs 1.9
-  MiB and 0.49 s against 0.35 s for the walk alone (the tree only, 2026-11-17).
-
-  Some data names are refused that `dpkg-deb -R` unpacks, because GNU tar on Linux
-  writes them byte for byte, under a literal directory:
-  - `usr\..\DEBIAN/x`: `sanitize_names`, and Windows, read the backslashes as
-    separators and put it in `DEBIAN/`.
-  - `C:/DEBIAN/x`: extraction drops the drive root on every OS.
-  - `DEBIAN./x` and `DEBIAN /x`: `STRICT`, the default policy, trims the dot or space,
-    and so does Win32.
-  - `debian/x`, and any other case spelling: a case-insensitive filesystem (Windows,
-    and macOS by default) makes it one directory with `DEBIAN/`, and extraction's
-    collision key already treats it so. **A package whose data tar installs a
-    `debian/` directory is refused.**
-
-  Each factor in [`design-rules.md`](../design-rules.md) §"When consistency and the
-  official tool disagree" points to refusing these: listing them would break the
-  promise that the control files are the control tar's (DR-5: one archive extracts the
-  same way on every OS, or is refused everywhere), the lenient reading would weaken
-  this check, and only a crafted package holds such a name.
-- **After the data tar** the walk stops, as `dpkg-deb` does: trailing members and bytes
-  are not read.
+- **The two tars stay apart.** A member, a hard link or a symlink that would put
+  something from one tar into the other's tree stops the walk with `CorruptionError`.
+  [Separation rules](#separation-rules) below has the exact conditions, and [Why the
+  separation rules are what they are](#why-the-separation-rules-are-what-they-are) the
+  reasons. Open does not reach these members: it takes only the first walk step.
+- **After the data tar** the walk stops, as `dpkg-deb` does: ar members after it are not
+  parsed or listed. Their bytes may still be consumed from the source, since a pipe is
+  read through a buffer.
 
 Every inner span is yielded, in order, so the inner reader's member numbers match the
 outer listing (`open_nested`'s contract), and the outer listing checks every name once.
@@ -275,9 +144,9 @@ outer listing (`open_nested`'s contract), and the outer listing checks every nam
 
 **This subsection is part of the guarantee** "the control tree and the data tree stay
 separate" ([Guarantees](#guarantees)): each numbered rule is a promise, and a change to
-one needs the decision a Guarantees row needs. The bullet "The two tars stay apart"
-above gives the reasons, the rejected alternatives and the measurements, and is not part
-of it. The tests explore each rule's cases.
+one needs the decision a Guarantees row needs. This is the one place that lists the
+conditions. The subsection after it gives the reasons and is not part of the guarantee.
+The tests explore each rule's cases.
 
 How a path is read, for every rule below:
 
@@ -337,10 +206,113 @@ What stays readable:
     for what would join the trees (DR-17).
 
 Not part of the guarantee, and free to change: how many symlink targets one path
-resolution follows before it gives up (40 today, as Linux does), the structures that
-hold the symlinks and find which targets to resolve again, and the unit the work is
-counted in. The bound on that work is a guarantee of its own ([Guarantees](#guarantees),
+resolution follows before it gives up (40 today, as Linux does), and the structures that
+hold the symlinks and find which targets to resolve again. The bound on the work, and
+the unit it is counted in, is a guarantee of its own ([Guarantees](#guarantees),
 Limits).
+
+#### Why the separation rules are what they are
+
+Reasons, rejected alternatives and where each decision came from. This subsection
+explains the numbered rules above and does not restate their conditions: read a rule
+there, and its reason here. The timings and memory figures behind the limits are in
+[`investigations/deb-separation-measurements.md`](../investigations/deb-separation-measurements.md).
+
+**What goes wrong without them (rules 4 and 5).** A data `DEBIAN/control` or
+`DEBIAN/postinst` would supersede the control tar's file of that name in the listing and
+in extraction, a control member would land in the data tree under `sanitize_names`, and
+a hard link would read the other tar's bytes. `dpkg-deb -R` (checked against 1.22.6,
+`src/deb/extract.c`) refuses the same packages by another route: it unpacks the data tar
+first, then `mkdir`s `DEBIAN` for the control tar with `DPKG_TAR_CREATE_DIR` and fails
+with "unexpected pre-existing pathname" if any path is there. GNU tar refuses a `..`
+name in either tar, and finds no data `DEBIAN/control` for a data hard link to point at.
+
+**Paths are read as extraction writes them (rules 1 to 3).** The checks share their path
+handling with extraction (`filters.extracted_top_segment` and
+`filters.extracted_top_key`), so the reader and the extractor cannot disagree about
+where a name lands. That makes the data side stricter than `dpkg-deb -R`, because GNU
+tar on Linux writes these names byte for byte under a literal directory while another
+OS or an extraction option does not:
+- a backslash: `sanitize_names`, and Windows, read it as a separator;
+- a drive root: extraction drops it on every OS;
+- a trailing dot or space: `STRICT`, the default policy, trims it, and so does Win32;
+- another case spelling: a case-insensitive filesystem (Windows, and macOS by default)
+  makes it one directory with `DEBIAN/`, and extraction's collision key already treats
+  it so. **A package whose data tar installs a `debian/` directory is refused.**
+
+Each factor in [`design-rules.md`](../design-rules.md) §"When consistency and the
+official tool disagree" points to refusing these: listing them would break the promise
+that the control files are the control tar's (DR-5), the lenient reading would weaken
+the check, and only a crafted package holds such a name. The control side is exact for
+the reason rule 3 gives.
+
+**Symlinks are followed (rules 6 and 7).** The maintainer's call, 2026-11-17, on a sweep
+finding against #1531: refuse those symlinks too. Extraction writes a member through a
+symlink the archive made, so `foo -> DEBIAN` then `foo/control` overwrote
+`DEBIAN/control` under `overwrite="replace"`, and a read of `x -> DEBIAN/control`
+returned the control file. This is stricter than `dpkg-deb -R`, where such a symlink
+points at nothing when it is made. The rejected alternative was to leave symlinks alone
+and narrow the promise to names and hard links: the bypass writes a control file on
+disk. Reopen if a real package ships a data symlink into `DEBIAN`.
+
+The target is checked two ways (rule 6) because two things resolve it: the filesystem,
+which follows the tree, and a read of the symlink, which resolves it lexically
+(`resolve_link_target_name`). `y -> a/b`, then `x -> y/../DEBIAN/control` passes the
+first and fails the second, and the read returned the control file.
+
+Core makes the checks for any reader that asks
+(`ReaderContext.open_nested(under=, keep_out=)`, `internal/nested_borders.py`). Its
+`LinkTree` keeps the symlinks in a trie of folded names and resolves a path one segment
+at a time, following a bounded number of targets as Linux does.
+
+**The later symlink is the one refused (rule 8).** `x -> y/DEBIAN/control` names a data
+path until `y -> .` arrives. Checking again at the end of the data tar would be too
+late, because extraction has already written `x`. As extraction's `LinkWatch` does, the
+tree keeps a dependency index (`internal/dependency_index.py`, shared with `LinkWatch`)
+of the paths each target's resolution looked up, so a new symlink resolves again only
+the targets that looked up its path.
+
+**The work is capped, and counted in path steps (Guarantees, Limits).** Each later
+symlink can move every earlier one, so a crafted tar asks for links times links
+resolutions. The maintainer's call on #1607 was a re-check with a work cap, following
+`LinkWatch`, which bounds its rechecks by `ExtractionLimits.max_entries`. The unit here
+is a path step and not a resolution as in `LinkWatch`: one resolution can follow many
+symlinks, so counting resolutions would allow that many times the work. Any resolution,
+not only a recheck, is charged for the steps it takes inside a target it follows
+(review K5 on #1607): otherwise a few long targets that many short symlinks route
+through cost their length again for each of them, from a tar that compresses to almost
+nothing. The walk over a path's own segments is free, so `libfoo.so -> libfoo.so.1`
+costs nothing. No real package comes near the limit, because a recheck happens only when
+a later symlink sits on an earlier target's path.
+
+**Every selection, not only the whole tar (rules 10 to 12).** A caller can extract a
+subset of the members, so a verdict on the whole tar in order is not enough. Two review
+findings on #1607 showed it:
+- `y -> a/b`, then `y/`, then `y/z -> ../DEBIAN`, then `y/z/control` was listed, and
+  `y/z/control` overwrote `DEBIAN/control` under `overwrite="replace"`. Which of a
+  directory and a symlink at one path extraction keeps depends on the policy.
+- The same tar without the directory, extracted with `members=` leaving `y` out:
+  extraction makes `y` a directory for `y/z`, which then points at `DEBIAN`.
+
+So the rules keep every path's meaning independent of the selection and the policy. A
+symlink left out of a selection then leaves nothing at its path, and the kernel fails a
+path through it rather than sending it elsewhere. Real packages have none of the refused
+shapes: `dpkg-deb` builds the tar from a tree, and tar records a symlinked directory as
+the symlink. A file or hard link at a symlink's path is allowed (rule 11) because it
+replaces the symlink under every policy when both are extracted, but not when the file
+is left out, so the symlink has to stay in the checks; a path through a file fails on
+disk too.
+
+The rejected alternative was to track each possible selection in its own tree and
+refuse when any lands in `DEBIAN`. A selection is any subset, so the views multiply, and
+nothing real needs them. To see a symlink over a directory that only a member's parent
+made (`y/f`, then `y -> a/b`), the tree keeps a node for every directory and member
+parent, not only for symlinks.
+
+**A hard link to a symlink is a symlink (rule 9).** Extraction writes it as a symlink
+with the same target text, read from the hard link's own directory (`extraction.py`
+`_as_written`, as GNU tar does), so the tree records it as one (review K4 on #1607:
+`q/h` linked to `a/b/x -> ../DEBIAN` left `q/h -> ../DEBIAN` on disk).
 
 ### 2.3 Member data
 

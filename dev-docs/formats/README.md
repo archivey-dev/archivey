@@ -116,6 +116,13 @@ name) is a test. So:
   a link to a section for its reasoning does not make that section binding. Keep each
   rule in one place, explain consequential choices where the page records decisions,
   and put individual cases in tests. A simple guarantee needs no separate subsection.
+- **One authoritative description of each detailed rule.** The test: a change in
+  behaviour should need an edit to exactly one description of the rule it changes. A
+  rationale may summarize a rule to explain it, and should point at the rule by name or
+  number, but it never lists all of the rule's conditions and exceptions again. If a
+  change to one rule would need edits in two places on the page, merge them before
+  adding more. This is how to check that moving a spec to a page lowered the cost of
+  keeping it true.
 - **No copies of shared guarantees.** A format page inherits what every reader promises
   and lists only its own additions and departures.
 - **No scenario inventories.** Another fixture for the same rule is a test, not a row.
