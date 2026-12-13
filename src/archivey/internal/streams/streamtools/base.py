@@ -88,7 +88,9 @@ class ReadOnlyIOStream(io.RawIOBase, BinaryIO):
         each read was right to count its bytes as delivered. A ``read(-1)`` that
         returns before the end (a stream of several runs) is read again until it
         returns nothing. A subclass's ``read(-1)`` must therefore never call
-        ``readall()``.
+        ``readall()``, and must not return bytes and hold an error for the next call:
+        that call is this one's, whose raise drops them. It raises at once and keeps
+        the bytes for the retry instead (``ReadAheadStream``, the ratio checks).
         """
         data = self.read(-1)
         if not data:

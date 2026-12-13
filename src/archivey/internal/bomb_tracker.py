@@ -440,6 +440,10 @@ class _RatioCheck:
         # the next read (a seek drops it), so the prefix a damaged stream decodes is not lost
         # (the hazard ReadAheadStream holds its error for).
         self._held: Exception | None = None
+        # Bytes a read decoded and did not return, because a later step of it raised
+        # and holding the error behind them was not allowed (``_keep_unread``): the
+        # next read returns them first. ``_pos`` is past them, the caller is not.
+        self._unread = b""
         # The decoded length when known, so a read to the end inside the room stays
         # one read; a subclass sets it.
         self._size: int | None = None
@@ -489,6 +493,8 @@ class _RatioCheck:
 
     def read(self, n: int = -1, /) -> bytes:
         self._raise_held()
+        if self._unread:
+            return self._read_unread(n)
         # The bound is at least a step, so a read of at most a step needs no ``_room``.
         if n is not None and 0 <= n and (n <= _GUARD_STEP or n <= self._room()):
             data = read_blocking(self._inner, n)
@@ -501,17 +507,24 @@ class _RatioCheck:
             step = self._step(left)
             try:
                 data = read_blocking(self._inner, step)
-            except Exception as e:
+            except BaseException as e:
                 # A stop from ``on_source_read`` (or the caller's source failing)
                 # raises from this read: it is the caller's, not a decoder error that
                 # waits behind the bytes gathered before it. Those bytes are dropped,
                 # and the position stays past them. That is safe for a stop, which
                 # every later read raises again; an error from the caller's source
                 # that does not repeat lets a retry skip them.
-                if not parts or not self._holds_errors or from_callers_source(e):
+                if not parts or from_callers_source(e):
                     raise
-                self._held = e
-                break
+                if self._holds_errors and left >= 0 and isinstance(e, Exception):
+                    self._held = e
+                    break
+                # A read to the end, whose caller expects every byte from this one
+                # call (``readall()`` drops the bytes of a read the next one raises
+                # after); a stream that raises from the call that meets the error;
+                # an interrupt: raise now, and keep the bytes for the retry.
+                self._unread = b"".join(parts)
+                raise
             if not data:
                 break
             parts.append(data)
@@ -528,12 +541,44 @@ class _RatioCheck:
                 left -= len(data)
         return b"".join(parts)
 
+    def _read_unread(self, n: int) -> bytes:
+        """``read(n)`` that returns the bytes a failed read kept first (``_unread``),
+        and keeps them, with any it reads after, if that read raises."""
+        unread = self._unread
+        if n is not None and 0 <= n <= len(unread):
+            self._unread = unread[n:]
+            return unread[:n]
+        self._unread = b""
+        try:
+            more = self.read(-1 if n is None or n < 0 else n - len(unread))
+        except BaseException:
+            self._unread = unread + self._unread
+            raise
+        return unread + more
+
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         # A seek drops the held error, as ReadAheadStream's does: it describes the
         # position the caller is leaving, and a rewind re-decodes from a resume point.
         # Unlike there, a refused seek drops it too; a decoder that has raised
         # raises again on the next read.
         self._held = None
+        before, unread = self._pos, self._unread
+        if unread and whence == io.SEEK_CUR:
+            # The decoder is past the kept bytes, the caller is not.
+            offset, whence = before - len(unread) + offset, io.SEEK_SET
+        try:
+            position = self._seek_steps(offset, whence)
+        except BaseException:
+            # A seek that moved the decoder before it raised leaves the kept bytes
+            # behind it; one refused before moving leaves them for the next read.
+            if self._pos != before:
+                self._unread = b""
+            raise
+        self._unread = b""
+        return position
+
+    def _seek_steps(self, offset: int, whence: int) -> int:
+        """The seek, decoding a forward gap in steps so the checks judge it."""
         if whence == io.SEEK_END:
             # The decoder serves this by decoding to its end in one call: find the
             # end from its cheap size, or by reading to it a step at a time.
@@ -562,12 +607,15 @@ class _RatioCheck:
         return self._pos
 
     def tell(self, /) -> int:
-        return self._pos
+        return self._pos - len(self._unread)
 
     def read_ahead(self, need: int, n: int, /) -> bytes:
         """The decoder's ``read_ahead`` (:class:`ReadAheadStream` with
         ``fill_arrived``): at least ``need`` bytes, up to ``n``, of what has arrived."""
         self._raise_held()
+        if self._unread:
+            # The kept bytes first; ``read(need)`` waits for no more than ``need``.
+            return self._read_unread(min(max(need, len(self._unread)), n))
         data = cast("_ReadsAhead", self._inner).read_ahead(need, n)
         self._pos += len(data)
         self._check(self._pos)
@@ -793,12 +841,11 @@ class MemberRatioCheck(_RatioCheck):
         return max(_GUARD_STEP, safe - self._pos)
 
     @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+    def _seek_steps(self, offset: int, whence: int) -> int:
         # The decoder answers a ``SEEK_SET`` or ``SEEK_CUR`` itself, with its own
         # clamping and end rules; only a forward gap is decoded first, in steps, to the
         # target the seek names. A ``SEEK_END`` under a finite room is found first
         # (``_seek_end_target``).
-        self._held = None
         start = self._pos
         if whence == io.SEEK_SET:
             target: int | None = offset

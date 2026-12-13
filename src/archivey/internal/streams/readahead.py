@@ -67,6 +67,10 @@ class ReadAheadStream(DelegatingStream):
     past the tail before the tail is returned, so the next read raises the error
     and does not return the tail again. A restore that fails raises now and
     returns nothing.
+
+    A fill that raises behind buffered bytes returns them and holds the error for
+    the next read, except on a read to the end or an interrupt: those raise at once
+    and keep the bytes buffered for the retry (``_hold_behind``).
     """
 
     readinto_passthrough = False
@@ -140,12 +144,8 @@ class ReadAheadStream(DelegatingStream):
                     if from_callers_source(err):
                         self._stop = KeptError.of(err)
                         raise
-                    if (
-                        isinstance(err, Exception)
-                        and mark is not None
-                        and _seek_to(self._inner, mark + len(held))
-                    ):
-                        self._held = err
+                    if mark is not None and _seek_to(self._inner, mark + len(held)):
+                        self._hold_behind(held, err, n)
                         return held
                     raise
         want = -1 if n < 0 else max(n - buffered, self._buffer_size)
@@ -158,9 +158,9 @@ class ReadAheadStream(DelegatingStream):
             if from_callers_source(err):
                 self._stop = KeptError.of(err)
                 raise
-            if not held or not isinstance(err, Exception):
+            if not held:
                 raise
-            self._held = err
+            self._hold_behind(held, err, n)
             return held
         if n < 0 or len(data) <= n - buffered:
             return held + data
@@ -168,6 +168,22 @@ class ReadAheadStream(DelegatingStream):
         self._buffer = data
         self._offset = take
         return held + data[:take]
+
+    def _hold_behind(self, held: bytes, err: BaseException, n: int) -> None:
+        """Hold ``err`` for the next read behind the buffered bytes ``held``, which
+        this read returns, or raise it now with ``held`` still buffered.
+
+        It raises now for a read to the end (``n < 0``): its caller expects every
+        byte from that one call, and ``readall()`` drops the bytes of a read the
+        next one raises after. It raises now for an interrupt too, which is not an
+        error about the data. The bytes stay buffered, so the retry returns them
+        first; the inner is already just past them.
+        """
+        if n < 0 or not isinstance(err, Exception):
+            self._buffer = held
+            self._offset = 0
+            raise err
+        self._held = err
 
     def read_arrived(self, n: int, /) -> bytes:
         """Between 1 and ``n`` bytes, or ``b""`` only at the end: the buffered bytes
