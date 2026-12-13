@@ -343,3 +343,88 @@ def test_a_retry_after_an_over_read_skip_raises() -> None:
         stream.read(1)
     with pytest.raises(ValueError, match="past"):
         stream.read(1)
+
+
+class _FailsOnceAt(io.BytesIO):
+    """Stored bytes whose first read from ``at`` on fails once and takes nothing."""
+
+    def __init__(self, data: bytes, at: int, error: BaseException) -> None:
+        super().__init__(data)
+        self._at = at
+        self._error: BaseException | None = error
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self._error is not None and n != 0 and self.tell() >= self._at:
+            error, self._error = self._error, None
+            raise error
+        return super().read(n)
+
+
+def _two_chunks(error: BaseException) -> tuple[SparseStream, bytes]:
+    stored = bytes(range(1, 201))
+    expected = stored[:100] + bytes(200) + stored[100:]
+    stream = SparseStream(_FailsOnceAt(stored, 100, error), [0, 300], [100, 100], 400)
+    return stream, expected
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("transient"), KeyboardInterrupt()], ids=["oserror", "interrupt"]
+)
+def test_a_read_to_the_end_that_raised_keeps_the_chunks_before(
+    error: BaseException,
+) -> None:
+    """A read to the end that fails on a later chunk keeps the chunks and holes it
+    gathered for the retry, and ``tell()`` stays where the caller is."""
+    stream, expected = _two_chunks(error)
+    assert stream.read(10) == expected[:10]
+    with pytest.raises(type(error)):
+        stream.read()
+    assert stream.tell() == 10
+    assert stream.read(5) == expected[10:15]
+    assert stream.read() == expected[15:]
+
+
+def test_a_bounded_read_interrupted_keeps_the_chunks_before() -> None:
+    stream, expected = _two_chunks(KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        stream.read(350)
+    assert stream.read(350) == expected[:350]
+
+
+def test_a_seek_counts_from_before_the_kept_bytes() -> None:
+    stream, expected = _two_chunks(OSError("transient"))
+    assert stream.read(10) == expected[:10]
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.seek(5, io.SEEK_CUR) == 15
+    assert stream.read(10) == expected[15:25]
+    assert stream.seek(0) == 0
+    assert stream.read() == expected
+
+
+class _ForwardFailsOnceAt(_FailsOnceAt):
+    def seekable(self) -> bool:
+        return False
+
+
+def test_a_forward_only_seek_into_the_kept_bytes_drops_those_before() -> None:
+    stored = bytes(range(1, 201))
+    expected = stored[:100] + bytes(200) + stored[100:]
+    stream = SparseStream(
+        _ForwardFailsOnceAt(stored, 100, OSError("transient")),
+        [0, 300],
+        [100, 100],
+        400,
+    )
+    assert stream.read(10) == expected[:10]
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.seek(50) == 50
+    with pytest.raises(io.UnsupportedOperation):
+        stream.seek(20)
+    assert stream.tell() == 50
+    # The kept bytes come back; past them, the inner's position after its failed
+    # read is unknown, and a forward-only stream refuses.
+    assert stream.read(50) == expected[50:100]
+    with pytest.raises(ValueError, match="lost its position"):
+        stream.read()

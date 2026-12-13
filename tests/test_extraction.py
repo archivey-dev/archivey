@@ -11,6 +11,7 @@ import contextlib
 import errno
 import gzip
 import io
+import logging
 import os
 import re
 import shutil
@@ -3880,6 +3881,143 @@ def test_a_link_landing_through_a_folder_alias_keeps_its_file(
         ).results
     assert results[-1].status is ExtractionStatus.EXTRACTED
     assert (dest / "real" / "f").read_bytes() == b"two"
+
+
+def test_the_join_probe_tells_a_case_sensitive_folder_and_leaves_nothing(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "f"
+    folder.mkdir()
+    joined = not case_sensitive(folder)
+    assert extraction_module._folder_joins(folder, "b", "B") is joined
+    assert extraction_module._folder_joins(folder, "b", "b") is True
+    assert list(folder.iterdir()) == []
+
+
+def _folder_this_deep(root: Path, length: int) -> Path:
+    """A folder under ``root`` whose absolute path is ``length`` bytes long."""
+    here = root.resolve()
+    while len(os.fsencode(str(here))) < length:
+        left = length - len(os.fsencode(str(here))) - 1
+        # Never leave a remainder of 0, which a next step would overshoot by one.
+        here = here / ("d" * (left if left <= 200 else min(200, left - 2)))
+        here.mkdir()
+    assert len(os.fsencode(str(here))) == length, here
+    return here
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX PATH_MAX")
+@pytest.mark.parametrize(
+    ("name", "other"),
+    [
+        pytest.param("b", "B", id="case"),
+        pytest.param(
+            "q" * 50 + unicodedata.normalize("NFC", "\u00e9"),
+            "q" * 50 + unicodedata.normalize("NFD", "\u00e9"),
+            id="nfc-nfd",
+        ),
+        pytest.param("q" * 50, "q" * 50 + "\u200b", id="zero-width-space"),
+    ],
+)
+def test_the_join_probe_answers_for_the_disk_in_a_deep_folder(
+    tmp_path: Path, name: str, other: str
+) -> None:
+    """Near PATH_MAX the probe's own folder made ``probe/other`` too long to look up
+    (``other`` is longer in bytes than ``name``): the lookup error read as "kept
+    apart" on a disk that joins them, and the cleanup removed the member's file; on
+    a disk that keeps them apart, a probe too long to make said "joined"."""
+    shallow = tmp_path / "shallow"
+    shallow.mkdir()
+    (shallow / name).write_bytes(b"")
+    joined = os.path.lexists(shallow / other)
+    path_max = os.pathconf(tmp_path, "PC_PATH_MAX")
+    # The probe folder (``/.archivey-tmp-`` and 32 hex digits) and ``/other`` pass
+    # PATH_MAX by one byte.
+    length = (
+        path_max
+        - len("/" + extraction_module._TMP_PREFIX)
+        - 32
+        - 1
+        - len(os.fsencode(other))
+    )
+    (tmp_path / "deep").mkdir()
+    folder = _folder_this_deep(tmp_path / "deep", length)
+    assert extraction_module._folder_joins(folder, name, other) is joined
+    assert list(folder.iterdir()) == []
+
+
+def test_a_probe_whose_close_fails_answers_joined(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error the probe did not expect (a deferred ``close`` error on a network or
+    FUSE disk) must not leave ``_is_entry_at``: its caller runs in a ``finally``, where
+    it would replace the member's own result. The unanswered probe keeps the file."""
+    folder = tmp_path / "f"
+    folder.mkdir()
+    (folder / "b").write_bytes(b"")
+    try:
+        os.link(folder / "b", folder / "B")
+    except FileExistsError:  # One entry on a case-insensitive disk: link it elsewhere.
+        os.link(folder / "b", tmp_path / "x")
+    real_close = os.close
+    failed: list[int] = []
+
+    def close_then_fail(fd: int) -> None:
+        real_close(fd)
+        if not failed:
+            failed.append(fd)
+            raise OSError(errno.EIO, "deferred write error")
+
+    monkeypatch.setattr(extraction_module.os, "close", close_then_fail)
+    assert extraction_module._is_entry_at(folder / "b", folder / "B") is True
+    monkeypatch.undo()
+    assert failed
+
+
+def test_the_join_probe_says_joined_when_it_cannot_make_its_scratch(
+    tmp_path: Path,
+) -> None:
+    """The safe answer: a superseded file kept, never the member's own removed. A
+    file where the folder should be fails the probe's ``mkdir`` even as root."""
+    not_a_folder = tmp_path / "f"
+    not_a_folder.write_bytes(b"")
+    assert extraction_module._folder_joins(not_a_folder, "b", "B") is True
+
+
+def test_a_probe_folder_left_behind_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A probe folder the filesystem will not remove (an antivirus holding the file
+    inside on Windows) stays in the destination, so it is named in a warning."""
+
+    def refuse(path: object, **_: object) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    folder = tmp_path / "f"
+    folder.mkdir()
+    monkeypatch.setattr(extraction_module.os, "rmdir", refuse)
+    with caplog.at_level(logging.WARNING):
+        extraction_module._folder_joins(folder, "b", "B")
+    monkeypatch.undo()
+    assert any(
+        "Could not remove probe folder" in r.getMessage() for r in caplog.records
+    )
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions that bind (not root)",
+)
+def test_the_join_probe_says_joined_in_a_folder_it_cannot_write(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "f"
+    folder.mkdir()
+    folder.chmod(0o500)
+    try:
+        assert extraction_module._folder_joins(folder, "b", "B") is True
+    finally:
+        folder.chmod(0o700)
 
 
 def test_streaming_duplicate_name_removes_the_copy_a_filter_drops(
