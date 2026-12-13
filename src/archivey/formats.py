@@ -49,8 +49,10 @@ the one that worked.
 
 from __future__ import annotations
 
+import codecs
 import datetime
 import io
+import stat
 import struct
 import threading
 from abc import ABC, abstractmethod
@@ -215,7 +217,8 @@ class StoredMetadata:
     """The stored modification time: the member's ``modified``."""
 
     mode: int | None = None
-    """The stored permission bits: the member's ``mode``."""
+    """The stored permission bits (``stat.S_IMODE`` of a stored ``st_mode``): the
+    member's ``mode``."""
 
     size: int | None = None
     """The decoded size the header declares, when a read raises unless the data
@@ -227,6 +230,22 @@ class StoredMetadata:
     def __post_init__(self) -> None:
         if self.name is not None and self.name_key is None:
             raise ValueError("StoredMetadata with a name needs its name_key")
+        if self.name_key is not None and self.name_key in self.extra:
+            raise ValueError("StoredMetadata's extra repeats its name_key")
+        if self.name_encoding is not None:
+            try:
+                codecs.lookup(self.name_encoding)
+            except LookupError:
+                raise ValueError(
+                    f"StoredMetadata's name_encoding is not an encoding: "
+                    f"{self.name_encoding}"
+                ) from None
+        if self.size is not None and self.size < 0:
+            raise ValueError(f"StoredMetadata's size is negative: {self.size}")
+        if self.mode is not None and not 0 <= self.mode == stat.S_IMODE(self.mode):
+            raise ValueError(
+                f"StoredMetadata's mode holds more than permission bits: {self.mode:o}"
+            )
 
 
 class Hasher(Protocol):
@@ -2204,8 +2223,11 @@ class CodecHandler(ABC):
         """What the file stores about the file it compressed, from ``head``: its first
         :attr:`metadata_head` bytes, or all of them for a shorter file. archivey calls
         it when it lists a single file of the format. Return ``None`` when there is
-        nothing to add. An ``ArchiveyError`` (a damaged header) adds nothing and is
-        left to the read, which raises it."""
+        nothing to add. A damaged header adds nothing and is left to the read, which
+        raises for it: raise an ``ArchiveyError``, or an error
+        :meth:`translate_exception` maps. Any other error propagates, as a bug in the
+        hook. Each field of the record is checked when it is made, so a value a member
+        cannot hold fails here, in the handler, with ``ValueError``."""
         del head
         return None
 

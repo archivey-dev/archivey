@@ -144,14 +144,17 @@ def apply_stored_metadata(
     handler: CodecHandler, ctx: MetadataContext, member: ArchiveMember
 ) -> None:
     """Put what ``handler.stored_metadata`` reads from the file's first bytes on
-    ``member``. A damaged header (an ``ArchiveyError``) adds nothing: the read
-    raises for it."""
+    ``member``. A damaged header adds nothing, and the read raises for it: an
+    ``ArchiveyError``, or an error the handler's ``translate_exception`` maps. Any
+    other error is a bug in the hook and propagates, as from a decoder."""
     if handler.metadata_head <= 0:
         return
     try:
         record = handler.stored_metadata(ctx.peek_header(handler.metadata_head))
-    except ArchiveyError:
-        return
+    except Exception as exc:
+        if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
+            return
+        raise
     if record is None:
         return
     if record.name is not None and record.name_key is not None:
