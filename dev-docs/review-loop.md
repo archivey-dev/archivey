@@ -345,9 +345,9 @@ model's round". The implementer puts one on (`address-review-findings` §7):
   round approved after that review (after a conditional approval, once the head has
   moved past the commit Opus read, so the model reads the conditional's fixes). A
   recheck label a person takes off after that approval stays off; one the dashboard
-  took off itself after a later commit goes back on. The dashboard also takes a recheck label off unless the loop's
-  last round approved (conditional included) after the model's review and before the
-  label went on.
+  took off itself after a later commit goes back on. The dashboard also takes a recheck
+  label off unless the loop's last round approved (conditional included) after the
+  model's review and before the label went on.
 
 `batch_cold_review.py` (below) reviews only pull requests that carry the model's label,
 and takes the label off when it posts the review. The PR dashboard takes it off too
