@@ -120,9 +120,13 @@ def _chunks(
     and ``excluded`` libraries; release the second item's lease after use."""
     state = CallSpeedups(
         excluded,  # type: ignore[arg-type]  # module names, as a policy holds them
-        isolated=isolation == "NATIVE_DECODERS",
         isolation=isolation,
-        native=(SnappyHandler.native, "native_decoders", (), SnappyHandler.speedups),
+        native=native_codec.NativeTarget(
+            str(SnappyHandler.native),
+            "native_decoders",
+            frozenset(),
+            SnappyHandler.speedups,
+        ),
         usage=usage,
         label="snappy",
     )
