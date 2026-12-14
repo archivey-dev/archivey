@@ -278,10 +278,17 @@ def test_unicode_path_extra_field_that_does_not_vouch_is_ignored(field: bytes) -
     blob, _ = _unicode_path_zip(extra=field)
     with archivey.open_archive(io.BytesIO(blob)) as ar:
         (member,) = ar.members()
-        # The header bytes decode as before (not UTF-8, so cp437).
-        assert member.name == _UNICODE_PATH_STORED.decode("cp437")
+        # The name comes from the header bytes, not from the field: they are not
+        # UTF-8, and the guess from the archive's names reads them as cp866.
+        assert member.name == _UNICODE_PATH_REAL
+        assert member.name_encoding == "cp866"
         assert member.raw_name == _UNICODE_PATH_STORED
         assert "alternate_raw_name" not in member.extra
+    with archivey.open_archive(
+        io.BytesIO(blob), config=ArchiveyConfig(fallback_encoding="cp437")
+    ) as ar:
+        (member,) = ar.members()
+        assert member.name == _UNICODE_PATH_STORED.decode("cp437")
     with archivey.open_archive(
         io.BytesIO(blob), config=ArchiveyConfig(fallback_encoding="cp866")
     ) as ar:
@@ -587,7 +594,11 @@ def test_unicode_path_extra_field_is_read_from_the_central_directory() -> None:
     # The listing comes from the central directory, as in stdlib zipfile; a field in
     # the local header alone does not rename the member.
     blob, _ = _unicode_path_zip(extra=b"", local_extra=_unicode_path_field())
-    with archivey.open_archive(io.BytesIO(blob)) as ar:
+    # A fallback encoding, so that the name shows which bytes it came from: without
+    # one, the guess reads the header bytes as the same text the field holds.
+    with archivey.open_archive(
+        io.BytesIO(blob), config=ArchiveyConfig(fallback_encoding="cp437")
+    ) as ar:
         (member,) = ar.members()
         assert member.raw_name == _UNICODE_PATH_STORED
         assert member.name == _UNICODE_PATH_STORED.decode("cp437")

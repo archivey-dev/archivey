@@ -935,6 +935,11 @@ class ReaderContext:
         charge_key_derivation: Callable[[int], None] | None = None,
     ) -> None:
         self._encoding = encoding
+        # The guess for names that are not UTF-8, when the caller gave no fallback
+        # encoding. Imported here: the tables behind it load on first use only.
+        from archivey.internal.name_encoding import NameEncodingGuess
+
+        self._name_guess = NameEncodingGuess() if encoding is None else None
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -1439,28 +1444,41 @@ class ReaderContext:
         """Decode a stored name the way built-in formats do.
 
         Valid UTF-8 wins. Other bytes decode with the caller's fallback encoding
-        (:attr:`encoding`) when there is one, else as UTF-8 with ``surrogateescape``, so
-        no byte is lost. For a member's name, use :meth:`decode_name_and_encoding`,
-        which also returns the codec to set as the member's ``name_encoding``.
+        (:attr:`encoding`) when there is one. Without one, archivey guesses the code
+        page from the names decoded so far, and when it cannot tell, the bytes decode
+        as UTF-8 with ``surrogateescape``, so no byte is lost. Decode the names in the
+        order the archive stores them: the guess for a name depends on the names
+        before it. For a member's name, use :meth:`decode_name_and_encoding`, which
+        also returns the codec to set as the member's ``name_encoding``.
         """
         return self.decode_name_and_encoding(raw)[0]
 
     def decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]:
         """``raw`` decoded as :meth:`decode_name` decodes it, and the codec that decoded
         it: ``None`` for valid UTF-8, else the caller's fallback encoding when it
-        decodes ``raw``, else ``"surrogateescape"``. Set the codec of a member's name
-        as its :attr:`~archivey.ArchiveMember.name_encoding`, which archivey reports
+        decodes ``raw``, else a guessed codec, else ``"surrogateescape"``. Set the codec
+        of a member's name as its :attr:`~archivey.ArchiveMember.name_encoding`, which
+        archivey reports
         as ``MEMBER_NAME_FALLBACK_ENCODING`` when it is not ``None``."""
+        guess = self._name_guess
         try:
-            return raw.decode("utf-8"), None
+            text = raw.decode("utf-8")
         except UnicodeDecodeError:
             pass
+        else:
+            if guess is not None and len(text) != len(raw):
+                guess.note_utf8(raw, text)
+            return text, None
         encoding = self._encoding
         if encoding is not None:
             try:
                 return raw.decode(encoding, errors="surrogateescape"), encoding
             except UnicodeError:
                 pass
+        elif guess is not None:
+            guessed = guess.decode(raw)
+            if guessed is not None:
+                return guessed
         return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     def decompress(

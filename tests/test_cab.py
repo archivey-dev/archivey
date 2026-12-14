@@ -204,8 +204,10 @@ def test_a_code_page_name_decodes_with_encoding() -> None:
             "表だよ/一覧表.txt",
         ]
     with open_archive(path) as reader:
-        # Not UTF-8 and no encoding: the bytes survive as surrogates.
-        assert "\udc95" in reader.members()[0].name
+        # Not UTF-8 and no encoding: the code page is guessed from the names.
+        members = reader.members()
+        assert [m.name for m in members] == ["表だよ/漢字.txt", "表だよ/一覧表.txt"]
+        assert {m.name_encoding for m in members} == {"cp932"}
 
 
 def test_members_open_in_any_order_and_seek() -> None:
