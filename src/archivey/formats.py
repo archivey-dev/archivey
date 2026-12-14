@@ -83,6 +83,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     ResourceLimitError,
+    StreamChecksumError,
     TruncatedError,
 )
 from archivey.internal.arg_checks import check_bool
@@ -94,7 +95,6 @@ from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
-from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.streamtools import ensure_bufferedio
 from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
 from archivey.internal.unix_mode import special_file_type
