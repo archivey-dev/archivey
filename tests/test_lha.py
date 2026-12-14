@@ -18,6 +18,7 @@ import archivey
 from archivey import (
     ArchiveFormat,
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
     MemberType,
@@ -140,6 +141,28 @@ def test_a_large_member_reads_in_pieces() -> None:
         while chunk := stream.read(100_000):
             parts.append(chunk)
     assert b"".join(parts) == data
+
+
+def test_a_call_cut_short_by_another_exception_leaves_the_decoder_refusing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An exception other than a decode error (a KeyboardInterrupt, a signal
+    handler's) can stop a call with the decoder's state half written back; every
+    later call refuses instead of decoding from it."""
+    stored = compress(TEXT[:20000], "-lh5-")
+    decoder = LzhDecoder("-lh5-", 20000)
+    real = LzhDecoder._decode
+
+    def interrupted(self: LzhDecoder, want: int) -> None:
+        monkeypatch.setattr(LzhDecoder, "_decode", real)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(LzhDecoder, "_decode", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        decoder.decompress(stored)
+    for call in (lambda: decoder.decompress(b""), lambda: decoder.flush()):
+        with pytest.raises(ArchiveyUsageError, match="interrupted"):
+            call()
 
 
 @pytest.mark.parametrize("block_size", [1, 7, 1000])
