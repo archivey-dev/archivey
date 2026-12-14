@@ -124,15 +124,25 @@ def usable_speedups(
     )
 
 
+# What :func:`module_installed` found for a module not yet imported, kept for the
+# process as ``deps.LazyOptional`` keeps it: a search of ``sys.path`` on every stream
+# cost more than decoding a small one.
+_INSTALLED: dict[str, bool] = {}
+
+
 def module_installed(name: str) -> bool:
     """Whether ``name`` can be imported, found without importing it (its parent
     package is imported for a dotted name, as ``find_spec`` must)."""
     if name in sys.modules:
         return sys.modules[name] is not None
-    try:
-        return importlib.util.find_spec(name) is not None
-    except (ImportError, ValueError):
-        return False
+    found = _INSTALLED.get(name)
+    if found is None:
+        try:
+            found = importlib.util.find_spec(name) is not None
+        except (ImportError, ValueError):
+            found = False
+        _INSTALLED[name] = found
+    return found
 
 
 class _NativePanic(CorruptionError):

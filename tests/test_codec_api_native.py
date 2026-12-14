@@ -507,3 +507,16 @@ def test_bad_speedups_are_refused_at_registration(
     bad = type("BadSpeedups", (_SpeedupHandler,), attrs)
     with registration_scope(), pytest.raises(ArchiveyUsageError, match=match):
         register_codec(bad)
+
+
+def test_a_speedup_is_looked_up_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search of ``sys.path`` per stream cost more than decoding a small one."""
+    import importlib.util
+
+    assert not native_codec.module_installed("archivey_no_such_module_either")
+
+    def searched(name: str) -> None:
+        raise AssertionError(f"{name} looked up again")
+
+    monkeypatch.setattr(importlib.util, "find_spec", searched)
+    assert not native_codec.module_installed("archivey_no_such_module_either")
