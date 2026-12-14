@@ -123,10 +123,21 @@ asked to avoid spooling when seeking inside the member is cheap. The recommendat
   describes the archive and `access_cost` says only whether reading member N decodes
   earlier members.
 - Otherwise, every byte decoded from the member is also written, once, to a temporary
-  file. A seek to a position already decoded reads the file; a seek forward decodes on
-  and keeps writing. Nothing is decoded twice, and the disk used is only what was
-  decoded. An inner ZIP reads its central directory at the end first, so it still
-  ends up copied whole; any option without spooling decodes it at least twice.
+  file that keeps decoded ranges (not only a prefix). Seek points and the file divide
+  the work (davi asked 12-14 whether the rule defeats seek points):
+  - A forward seek uses a seek point the file itself carries (xz block index, BGZF,
+    multi-frame zstd, bzip2 block starts) to skip without decoding; nothing is written
+    for the skipped bytes.
+  - A backward seek into a decoded range reads the file and decodes nothing.
+  - A backward seek outside every kept range uses the nearest seek point, or decodes
+    from the start when there is none.
+  Points archivey records while decoding (deflate checkpoints, decoder snapshots) only
+  ever serve backward seeks, so on a member stream that keeps a file they go unused
+  while the file has room; they still serve when `SpoolLimits.max_bytes` is 0 or full,
+  and for `open_stream`, which keeps no file. Nothing is decoded twice while there is
+  room, and the disk used is only what was decoded. An inner ZIP reads its central
+  directory at the end first; over a member with file-carried seek points it skips the
+  middle, otherwise the whole member is decoded and kept.
 - **Budget (one per nest).** The temporary files of a whole nest draw from one
   allowance: the outermost reader's `SpoolLimits.max_bytes` (1 GiB default), kept
   apart from each reader's own source-copy budget, so a nested copy never changes what
