@@ -49,7 +49,6 @@ the one that worked.
 
 from __future__ import annotations
 
-import codecs
 import datetime
 import io
 import stat
@@ -205,8 +204,10 @@ class StoredMetadata:
     value of ``extra[name_key]``."""
 
     name_encoding: str | None = None
-    """The encoding the format declares for :attr:`name` (``"latin-1"``). ``None``:
-    UTF-8, with bytes that are not UTF-8 kept as surrogates (``surrogateescape``)."""
+    """The text encoding the format declares for :attr:`name` (``"latin-1"``).
+    ``None``: UTF-8. Bytes the encoding cannot decode are kept as surrogates
+    (``surrogateescape``); a name it still cannot decode (an odd-length UTF-16 name)
+    is a damaged header, and the record adds nothing."""
 
     name_key: str | None = None
     """The ``extra`` key the decoded name goes under (``"lzop.original_filename"``).
@@ -233,10 +234,11 @@ class StoredMetadata:
             raise ValueError("StoredMetadata's extra repeats its name_key")
         if self.name_encoding is not None:
             try:
-                codecs.lookup(self.name_encoding)
+                # A trial decode also refuses codecs that are not text (rot13, hex).
+                b"a".decode(self.name_encoding, "ignore")
             except LookupError:
                 raise ValueError(
-                    f"StoredMetadata's name_encoding is not an encoding: "
+                    f"StoredMetadata's name_encoding is not a text encoding: "
                     f"{self.name_encoding}"
                 ) from None
         if self.size is not None and self.size < 0:
