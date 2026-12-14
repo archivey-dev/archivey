@@ -1301,13 +1301,13 @@ A library that only speeds up a decoder you also have in Python goes in `speedup
 `speedups` is installed and allowed by the caller's library policy, or when the object
 must run in a decoder child and none can start, so the handler uses its Python decoder.
 Otherwise it builds the object with `libraries=`, the ones it may use, in the order the
-handler lists them. archivey finds them without importing them,
-so one may still fail to import (a broken build): the class imports each inside
-`try: ... except ImportError` and skips the ones that fail. Give it a
-`libraries_used()` method that returns the ones it imported and uses: archivey lists
-those in `backends_used`, and `call.native(optional=True)` returns `None` when it uses
-none (a library can import and still be unusable, such as a build without the
-algorithm). Without the method, every library passed is listed:
+handler lists them. archivey finds them without importing them, so one may still fail
+to import (a broken build): the class imports each inside `try: ... except ImportError`
+and skips the ones that fail. Give it a `libraries_used()` method that returns the ones
+it imported and uses: archivey lists those in `backends_used`, and
+`call.native(optional=True)` returns `None` when it uses none (a library can import and
+still be unusable, such as a build without the algorithm). Without the method, every
+library passed is listed:
 
 ```python
 class FastHandler(CodecHandler):
@@ -1359,7 +1359,7 @@ class MyHandler(CodecHandler):
             name=stored_name_bytes,
             name_key="myformat.original_filename",
             modified=stored_time,
-            mode=stat.S_IMODE(stored_mode),
+            mode=stored_mode & 0o7777,
         )
 ```
 
@@ -1371,7 +1371,8 @@ place the file elsewhere. The stored name goes to `raw_name` and, decoded with
 exactly that size. `extra` holds more values under the format's own keys.
 
 A damaged header adds nothing: raise an `ArchiveyError`, or an error your
-`translate_exception` maps, and the read raises for the damage. Any other exception
+`translate_exception` maps, and the read raises for the damage. A stored name that
+`name_encoding` cannot decode, even with surrogates, drops the whole record too. Any other exception
 propagates, as a bug in the hook. A record checks its own fields when you make it: an
 unknown encoding, a negative size, a mode with more than permission bits, or a
 `name_key` that is also in `extra` raises `ValueError`.

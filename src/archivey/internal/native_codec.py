@@ -205,7 +205,7 @@ def module_installed(name: str) -> bool:
     if found is None:
         try:
             found = importlib.util.find_spec(name) is not None
-        except Exception:  # noqa: BLE001  # a parent that fails to import, however
+        except Exception:  # noqa: BLE001  # find_spec imports the parent; any error = missing
             found = False
         _INSTALLED[name] = found
     return found
@@ -285,6 +285,7 @@ def _child_native(
     reason = decoder_child_unavailable_reason(path)
     if reason is not None:
         if optional:
+            _no_child(codec, reason)
             return None
         raise isolation_error(reason, setting, isolated_unless_none=unless_none)
     child_class = _FloorChild if unless_none else DecoderChild
@@ -299,11 +300,23 @@ def _child_native(
         )
     except DecoderChildStartError as exc:
         if optional:
+            _no_child(codec, exc)
             return None
         raise isolation_error(
             str(exc), setting, isolated_unless_none=unless_none
         ) from exc
     return ChildNative(child)
+
+
+def _no_child(codec: str, reason: object) -> None:
+    """Log why an optional speed-up falls back to Python, as core's kernels do."""
+    from archivey.internal import logs
+
+    logs.streams.debug(
+        "%s cannot run in a decoder process (%s), so the handler decodes in Python",
+        codec,
+        reason,
+    )
 
 
 class _FloorChild(DecoderChild):

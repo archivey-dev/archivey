@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import bz2
 import io
+import logging
 from collections.abc import Iterator
 from typing import Any, ClassVar
 
@@ -529,7 +530,7 @@ def test_an_optional_object_is_none_when_no_child_can_start(
 
 
 def test_an_optional_object_is_none_when_its_child_fails_to_start(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from archivey.internal import native_codec
     from archivey.internal.streams.codecs.decoder_child import DecoderChildStartError
@@ -538,7 +539,11 @@ def test_an_optional_object_is_none_when_its_child_fails_to_start(
         raise DecoderChildStartError("no interpreter")
 
     monkeypatch.setattr(native_codec.DecoderChild, "__init__", no_start)
-    assert _optional_call("NATIVE_DECODERS", ("zlib",)).native(optional=True) is None
+    with caplog.at_level(logging.DEBUG, logger="archivey.streams"):
+        assert (
+            _optional_call("NATIVE_DECODERS", ("zlib",)).native(optional=True) is None
+        )
+    assert "cannot run in a decoder process (no interpreter)" in caplog.text
 
 
 def test_a_speedup_whose_package_fails_to_import_counts_as_missing(
