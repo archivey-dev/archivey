@@ -88,8 +88,18 @@ def build_native(call: CodecCall, args: tuple[Any, ...], kwargs: dict[str, Any])
                 native.path, speedups.isolation, native.floor, errors, args, kwargs
             )
         )
-    target = _guarded(native.build(), errors, args, kwargs, None)
+    built = native._built
+    if built is None:
+        built = native.build()
+    try:
+        target = built(*args, **kwargs)
+    except BaseException as exc:
+        _reraise_guarded(exc, errors, None)
+        raise
     # Not on the lease: it holds no child, so there is nothing to give back.
+    decompress = getattr(target, "decompress", None)
+    if callable(decompress):
+        return _InProcessDecompressor(target, errors, decompress)
     return InProcessNative(target, errors)
 
 
@@ -101,30 +111,12 @@ class _NativePanic(CorruptionError):
         super().__init__(f"native decoder panicked: {message}")
 
 
-def _guarded(
-    function: Callable[..., Any],
-    errors: frozenset[str],
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-    on_panic: Callable[[CorruptionError], None] | None,
-) -> Any:
-    """``function(*args, **kwargs)`` with the rules of ``CodecCall.native``: an
-    exception of a type ``errors`` names raises as ``NativeError``, and a Rust panic
-    as ``CorruptionError``, which ``on_panic`` keeps so the object is not used
-    again. The constructor and every method go through it."""
-    try:
-        return function(*args, **kwargs)
-    except BaseException as exc:
-        _reraise_guarded(exc, errors, on_panic)
-        raise
-
-
 def _reraise_guarded(
     exc: BaseException,
     errors: frozenset[str],
     on_panic: Callable[[CorruptionError], None] | None,
 ) -> None:
-    """Raise what ``exc`` becomes by :func:`_guarded`'s rules: a listed type as
+    """Raise what ``exc`` becomes by ``CodecCall.native``'s rules: a listed type as
     ``NativeError``, a Rust panic as ``CorruptionError``; return for any other, which
     the caller re-raises as it is."""
     name = type(exc).__name__
@@ -259,15 +251,13 @@ class InProcessNative:
             if panic:
                 raise CorruptionError(str(panic[0]))
             try:
-                # Called here, not through ``_guarded``: a decoder's ``decompress``
-                # runs on every read, and the extra call costs on each.
                 return value(*args, **kwargs)
             except BaseException as exc:
                 _reraise_guarded(exc, errors, panic.append)
                 raise
 
-        # Kept, so the next lookup skips ``__getattr__``: a decoder's ``decompress``
-        # is looked up on every read.
+        # Kept, so the next lookup skips ``__getattr__``: a block decoder's method
+        # runs on every block.
         self.__dict__[name] = method
         return method
 
@@ -287,3 +277,25 @@ class InProcessNative:
 
     def close(self) -> None:
         """Nothing to give back: it runs in this process, so no lease tracks it."""
+
+
+class _InProcessDecompressor(InProcessNative):
+    """Fast path of :class:`InProcessNative` for objects with a ``decompress`` method:
+    avoids ``__getattr__`` and per-instance closure creation on the hot method."""
+
+    def __init__(
+        self, target: Any, errors: frozenset[str], decompress: Callable[..., Any]
+    ) -> None:
+        self._target = target
+        self._errors = errors
+        self._panic: list[CorruptionError] = []
+        self._decompress = decompress
+
+    def decompress(self, *args: Any, **kwargs: Any) -> Any:
+        if self._panic:
+            raise CorruptionError(str(self._panic[0]))
+        try:
+            return self._decompress(*args, **kwargs)
+        except BaseException as exc:
+            _reraise_guarded(exc, self._errors, self._panic.append)
+            raise

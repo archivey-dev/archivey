@@ -324,6 +324,23 @@ ProbeReadAt = Callable[[int, int], bytes | None]
 ProbeReadAvailable = Callable[[int, int], tuple[bytes, bool] | None]
 
 
+def check_restart_points(
+    decompressor: Decompressor, stream_name: str, restart_points: bool
+) -> None:
+    """Verify that ``decompressor`` exposes ``block_starts()`` iff ``restart_points``
+    is set; release it and raise ``ArchiveyUsageError`` if not."""
+    reports = callable(getattr(decompressor, "block_starts", None))
+    if reports != restart_points:
+        release_decoder(decompressor)
+        raise ArchiveyUsageError(
+            f"{stream_name}: a codec "
+            + ("with" if restart_points else "without")
+            + " restart_points returned a decompressor "
+            + ("without" if restart_points else "with")
+            + " block_starts()"
+        )
+
+
 @dataclass(frozen=True)
 class ProbeReadAccess:
     """Range reads with a separate observation of available bytes and source EOF.
@@ -527,7 +544,7 @@ class StreamCodec:
             )
         return FramedDecompressorStream(
             source,
-            lambda restart: self.restartable_decompressor(params, config, restart),
+            self._decompressor_factory(params, config),
             codec_name=self.stream_name,
             magic=self.stream_start(params),
             index=self.stream_index(params, config),
@@ -543,6 +560,17 @@ class StreamCodec:
             file_index=config.seekable,
             source_origin=config.source_origin,
         )
+
+    def _decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[BlockStart | None], Decompressor]:
+        """Per-stream decompressor builder for :meth:`open_framed`.
+
+        Subclasses whose per-stream setup does not vary across concatenated frames
+        (plugin and core-handler codecs) override this to prepare the shared call
+        state once per stream instead of once per frame.
+        """
+        return lambda restart: self.restartable_decompressor(params, config, restart)
 
     def frame_check(self) -> FrameCheck | None:
         """How to tell, from a frame's first bytes, whether it carries a check, for a
@@ -572,16 +600,7 @@ class StreamCodec:
             params = replace(params, restart=restart)
         decompressor = self.decompressor(params, config)
         if config.probe_read_bound is None and not config.bounded_unchecked_read:
-            reports = callable(getattr(decompressor, "block_starts", None))
-            if reports != self.restart_points:
-                release_decoder(decompressor)
-                raise ArchiveyUsageError(
-                    f"{self.stream_name}: a codec "
-                    + ("with" if self.restart_points else "without")
-                    + " restart_points returned a decompressor "
-                    + ("without" if self.restart_points else "with")
-                    + " block_starts()"
-                )
+            check_restart_points(decompressor, self.stream_name, self.restart_points)
         return decompressor
 
     def stream_start(self, params: CodecParams) -> StreamStart:

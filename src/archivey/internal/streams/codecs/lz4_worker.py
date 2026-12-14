@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from typing import Any
 
+_frame_decompressor: Any = None
+_block_decompress: Any = None
+
 
 def lz4_native(kind: str) -> Any:
     """One LZ4 frame's decompressor, ``lz4.frame``'s own (``kind="frame"``), or a
@@ -21,10 +24,13 @@ def lz4_native(kind: str) -> Any:
 
     A function, not a class: a frame's object is the library's, with no layer of
     ours around it, and a stream of many small frames builds one per frame."""
+    global _frame_decompressor
     if kind == "frame":
-        import lz4.frame
+        if _frame_decompressor is None:
+            import lz4.frame
 
-        return lz4.frame.LZ4FrameDecompressor()
+            _frame_decompressor = lz4.frame.LZ4FrameDecompressor
+        return _frame_decompressor()
     if kind == "block":
         return Lz4Blocks()
     raise ValueError(f"lz4_native kind is 'frame' or 'block', not {kind}")
@@ -34,9 +40,12 @@ class Lz4Blocks:
     """The blocks of a legacy stream, decoded by ``lz4.block``."""
 
     def __init__(self) -> None:
-        import lz4.block
+        global _block_decompress
+        if _block_decompress is None:
+            import lz4.block
 
-        self._block = lz4.block.decompress
+            _block_decompress = lz4.block.decompress
+        self._block = _block_decompress
 
     def decompress_block(self, block: bytes, uncompressed_size: int) -> bytes:
         """One legacy block decoded into a buffer of ``uncompressed_size`` bytes;

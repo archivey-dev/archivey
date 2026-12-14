@@ -1989,6 +1989,9 @@ class RestartableDecompressor(Decompressor, Protocol):
         ...
 
 
+_build_native: Callable[[CodecCall, tuple[Any, ...], dict[str, Any]], Any] | None = None
+
+
 @dataclass(frozen=True)
 class CodecCall:
     """What archivey knows about the data one :meth:`CodecHandler.decompressor` call
@@ -2084,9 +2087,12 @@ class CodecCall:
         ``decompressor()`` raises. Raises ``ResourceUnavailableError`` when the object
         must run in a child and none can start, and ``ArchiveyUsageError`` when the
         handler declares no :attr:`CodecHandler.native`."""
-        from archivey.internal.native_codec import build_native
+        global _build_native
+        if _build_native is None:
+            from archivey.internal.native_codec import build_native
 
-        return build_native(self, args, kwargs)
+            _build_native = build_native
+        return _build_native(self, args, kwargs)
 
     def check_decoder_memory(
         self, declared: int, *, what: str, counted_from: str | None = None

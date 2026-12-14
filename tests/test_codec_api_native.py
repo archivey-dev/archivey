@@ -293,6 +293,8 @@ def test_a_panic_is_corruption_and_the_object_is_not_used_again(
             decoder.decompress(b"P")
         with pytest.raises(CorruptionError, match="panicked"):
             decoder.decompress(b"fine")
+        with pytest.raises(CorruptionError, match="panicked"):
+            decoder.reset()
     finally:
         from archivey.internal.kernels import speedups_of
 
@@ -328,3 +330,33 @@ def test_a_method_that_returns_none_returns_none(isolation: str) -> None:
         assert call.native().reset() is None
     finally:
         speedups_of(call).lease.release()
+
+
+@pytest.mark.parametrize(
+    "isolation",
+    [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS],
+    ids=["in-process", "child"],
+)
+def test_concatenated_streams_release_each_frames_child(
+    isolation: ProcessIsolation,
+) -> None:
+    # Concatenated bzip2 streams: each frame gets its own native decoder, and every
+    # frame's child is returned to the pool when that frame ends.
+    class _ConcatStream(PluginStream):
+        NBZC = "nbzc"
+
+    class _ConcatBz2Handler(_Bz2Handler):
+        stream_format = _ConcatStream.NBZC
+        further_stream_magic = (b"BZh",)
+
+    data = bz2.compress(b"first ") + bz2.compress(b"second ") + bz2.compress(b"third")
+    with registration_scope():
+        register_codec(_ConcatBz2Handler)
+        config = ArchiveyConfig(process_isolation=isolation)
+        fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, _ConcatStream.NBZC)
+        with open_stream(io.BytesIO(data), format=fmt, config=config) as out:
+            assert out.read() == b"first second third"
+    assert len(_Bz2Handler.made) == 3
+    if isolation is ProcessIsolation.NATIVE_DECODERS:
+        for decoder in _Bz2Handler.made:
+            assert decoder._child._lease.process is None

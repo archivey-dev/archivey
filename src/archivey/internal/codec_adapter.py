@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import weakref
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.config import DecoderLimits, ProcessIsolation
@@ -41,6 +42,7 @@ from archivey.internal.streams.codecs.base import (
     CodecParams,
     MetadataContext,
     StreamCodec,
+    check_restart_points,
 )
 from archivey.internal.streams.codecs.framed_decoder import (
     BLOCKS_ONLY,
@@ -154,6 +156,18 @@ class PluginCodec(StreamCodec):
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
         return handler_decompressor(self.handler, params, config)
+
+    @override
+    def _decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[BlockStart | None], Decompressor]:
+        return handler_decompressor_factory(
+            self.handler,
+            params,
+            config,
+            stream_name=self.stream_name,
+            restart_points=self.restart_points,
+        )
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
@@ -532,6 +546,59 @@ def handler_decompressor(
     return LeasedDecompressor(decompressor, speedups.lease)
 
 
+def handler_decompressor_factory(
+    handler: CodecHandler,
+    params: CodecParams,
+    config: StreamConfig,
+    *,
+    stream_name: str,
+    restart_points: bool,
+) -> Callable[[BlockStart | None], Decompressor]:
+    """Per-stream decompressor builder for :meth:`StreamCodec.open_framed`.
+
+    Every further frame in a concatenated stream shares ``params`` and ``config``
+    (with ``restart=None``), and :class:`FramedDecoder` releases the previous
+    frame's decompressor (and its lease) before building the next. Building the
+    handler's ``NativeTarget``, ``CallSpeedups`` and ``CodecCall`` once per stream
+    avoids repeating that setup on every frame.
+    """
+    speedups = CallSpeedups(
+        config.excluded_libraries,
+        usage=config.usage,
+        isolation=config.process_isolation.name,
+        native=_native_target(type(handler)),
+    )
+    call = codec_call(params, config, speedups)
+    check_restart = (
+        config.probe_read_bound is None and not config.bounded_unchecked_read
+    )
+    make_decompressor = handler.decompressor
+    lease = speedups.lease
+
+    def make(restart: BlockStart | None) -> Decompressor:
+        if restart is not None:
+            decompressor = handler_decompressor(
+                handler, replace(params, restart=restart), config
+            )
+            if check_restart:
+                check_restart_points(decompressor, stream_name, restart_points)
+            return decompressor
+        try:
+            decompressor = make_decompressor(call)
+        except BaseException:
+            lease.release()
+            raise
+        if check_restart:
+            try:
+                check_restart_points(decompressor, stream_name, restart_points)
+            except BaseException:
+                lease.release()
+                raise
+        return LeasedDecompressor(decompressor, lease)
+
+    return make
+
+
 def codec_call(
     params: CodecParams, config: StreamConfig, speedups: CallSpeedups | None = None
 ) -> CodecCall:
@@ -746,6 +813,7 @@ def register_plugin_codec(handler: type[CodecHandler]) -> None:
 __all__ = [
     "PluginCodec",
     "handler_decompressor",
+    "handler_decompressor_factory",
     "plugin_codec_class",
     "register_plugin_codec",
 ]

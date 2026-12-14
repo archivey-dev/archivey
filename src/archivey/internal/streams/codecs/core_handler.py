@@ -61,6 +61,14 @@ LZ4_REQUIREMENT = MissingComponent(
 )
 
 
+_handler_decompressor: (
+    Callable[[CodecHandler, CodecParams, StreamConfig], Decompressor] | None
+) = None
+_handler_decompressor_factory: Callable[..., Callable[[Any], Decompressor]] | None = (
+    None
+)
+
+
 class CoreHandlerCodec(StreamCodec):
     """A codec of core's whose decoder is a :class:`~archivey.formats.CodecHandler`,
     named by ``handler_path`` (``"module:Class"``) and loaded on first use.
@@ -81,9 +89,29 @@ class CoreHandlerCodec(StreamCodec):
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        from archivey.internal.codec_adapter import handler_decompressor
+        global _handler_decompressor
+        if _handler_decompressor is None:
+            from archivey.internal.codec_adapter import handler_decompressor
 
-        return handler_decompressor(self.handler, params, config)
+            _handler_decompressor = handler_decompressor
+        return _handler_decompressor(self.handler, params, config)
+
+    @override
+    def _decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[Any], Decompressor]:
+        global _handler_decompressor_factory
+        if _handler_decompressor_factory is None:
+            from archivey.internal.codec_adapter import handler_decompressor_factory
+
+            _handler_decompressor_factory = handler_decompressor_factory
+        return _handler_decompressor_factory(
+            self.handler,
+            params,
+            config,
+            stream_name=self.stream_name,
+            restart_points=self.restart_points,
+        )
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
