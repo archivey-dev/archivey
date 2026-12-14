@@ -2619,6 +2619,9 @@ class DecompressorStream(ReadOnlyIOStream):
         """
         if not self._file_index or self._index_built or self._index_build_attempted:
             return
+        # Marked before the scan: a scan that raises is not run again (one try per
+        # stream).
+        self._index_build_attempted = True
         initial = self._initial_index
         if initial is None:
             new_points, new_size = self._scan_index()
@@ -2634,7 +2637,6 @@ class DecompressorStream(ReadOnlyIOStream):
                     context=report.context,
                     logger=logger,
                 )
-        self._index_build_attempted = True
         if new_points or new_size is not None:
             self._index_built = True
         if new_points:
