@@ -109,6 +109,26 @@ def test_a_declared_encoding_decodes_the_name(tmp_path: Path) -> None:
     assert _member(tmp_path).extra["toym.original_filename"] == "café"
 
 
+@pytest.mark.parametrize(
+    "name", [b"abc", b"\x00\xd8"], ids=["odd-length", "lone-surrogate"]
+)
+def test_a_name_its_encoding_cannot_decode_adds_nothing(
+    tmp_path: Path, name: bytes
+) -> None:
+    """A stored name its declared encoding cannot decode is a damaged header: the
+    record adds nothing, as when the hook raises, and the open goes on."""
+    _MetaHandler.record = StoredMetadata(
+        name=name,
+        name_encoding="utf-16-le",
+        name_key="toym.original_filename",
+        size=7,
+    )
+    member = _member(tmp_path)
+    assert member.raw_name is None
+    assert "toym.original_filename" not in member.extra
+    assert member.size != 7
+
+
 def test_no_record_leaves_the_member_as_it_was(tmp_path: Path) -> None:
     member = _member(tmp_path)
     assert member.raw_name is None
@@ -143,12 +163,20 @@ def test_a_name_needs_its_key() -> None:
     ("fields", "match"),
     [
         ({"name": b"x", "name_key": "k", "name_encoding": "nope"}, "encoding"),
+        ({"name": b"x", "name_key": "k", "name_encoding": "rot13"}, "encoding"),
         ({"size": -1}, "size"),
         ({"mode": 0o100644}, "mode"),
         ({"mode": -1}, "mode"),
         ({"name": b"x", "name_key": "k", "extra": {"k": 1}}, "name_key"),
     ],
-    ids=["encoding", "size", "file-type-bits", "negative-mode", "key-in-extra"],
+    ids=[
+        "encoding",
+        "not-a-text-encoding",
+        "size",
+        "file-type-bits",
+        "negative-mode",
+        "key-in-extra",
+    ],
 )
 def test_a_record_refuses_values_a_member_cannot_hold(
     fields: dict[str, object], match: str
