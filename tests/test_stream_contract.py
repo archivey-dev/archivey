@@ -78,6 +78,8 @@ from tests.test_stream_bases import (
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+    from archivey.internal.nesting import NestDraws
+
 DATA = bytes(range(256)) * 4
 
 # A factory builds the stream over ``inner``; the classes that ignore it are in
@@ -831,8 +833,98 @@ class _ShortFailsOnceMidway(_FailsOnceMidway):
 _RETRY_CASES = [(0, 1), (0, 100), (0, len(DATA) // 2), (0, 900), (5, 0), (100, 0)]
 
 
+class _Unseekable(io.RawIOBase):
+    """``inner`` that says it cannot seek, so a source over it replays a peek."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        super().__init__()
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        return self._inner.read(n)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        return self._inner.readinto(b)
+
+    def seekable(self) -> bool:
+        return False
+
+
+def _blocks_over(inner: BinaryIO) -> io.IOBase:
+    def read_block(index: int) -> bytes:
+        inner.seek(index * 64)
+        block = b""
+        while len(block) < 64 and (part := inner.read(64 - len(block))):
+            block += part
+        return block
+
+    return BlockStream(len(DATA), 64, read_block)
+
+
+def _replaying_source(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.source import ArchiveSource
+
+    source = ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
+    # Detection's peek, which the next reads replay. Not a read of the test's.
+    armed = getattr(inner, "armed", False)
+    if armed:
+        cast("_FailsOnceMidway", inner).armed = False
+    source.peek(10)
+    if armed:
+        cast("_FailsOnceMidway", inner).armed = True
+    return source
+
+
+def _draining_source(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.source import ArchiveSource
+
+    return ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
+
+
+class _RoomyBudget:
+    """A nest budget with room left, so a read to the end goes in drawn steps."""
+
+    def _check_bytes_left(self) -> None:
+        pass
+
+    def _bytes_room(self) -> int:
+        return 1 << 20
+
+    def _draw_bytes(self, n: int) -> None:
+        pass
+
+    def _read_cap(self, n: int) -> int:
+        return n
+
+
+def _budget_draws(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    return BudgetDrawStream(inner, cast("NestDraws", _RoomyBudget()))
+
+
+# Builds the readall rows add to the matrix's: each reaches a read-to-the-end loop
+# that the matrix's own build of the class does not.
+_RETRY_ONLY: dict[str, Factory] = {
+    "BlockStream-over-inner": _blocks_over,
+    "ArchiveSource-replay": _replaying_source,
+    "ArchiveSource-drain": _draining_source,
+    "BudgetDrawStream": _budget_draws,
+}
+
+
+def _retry_params() -> list[ParameterSet]:
+    return _params(skip=_NO_INNER) + [
+        pytest.param(None, factory, id=name)
+        for name, factory in sorted(_RETRY_ONLY.items())
+    ]
+
+
 @pytest.mark.parametrize(("prefix", "at"), _RETRY_CASES)
-@pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
+@pytest.mark.parametrize(("cls", "factory"), _retry_params())
 def test_a_readall_that_raised_loses_no_bytes(
     cls: type, factory: Factory, prefix: int, at: int
 ) -> None:
@@ -844,7 +936,7 @@ def test_a_readall_that_raised_loses_no_bytes(
 
 
 @pytest.mark.parametrize(("prefix", "at"), _RETRY_CASES)
-@pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
+@pytest.mark.parametrize(("cls", "factory"), _retry_params())
 def test_a_readall_over_short_reads_that_raised_loses_no_bytes(
     cls: type, factory: Factory, prefix: int, at: int
 ) -> None:
@@ -910,3 +1002,62 @@ def test_replay_keeps_its_head_when_the_source_read_raises() -> None:
     with pytest.raises(OSError, match="transient"):
         stream.readall()
     assert stream.readall() == b"HEAD" + DATA
+
+
+class _FailsOnceAtEnd(io.BytesIO):
+    """An inner whose first read at its end fails once, taking nothing."""
+
+    failed = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n != 0 and not self.failed and self.tell() == len(self.getbuffer()):
+            self.failed = True
+            raise OSError("transient")
+        return super().read(n)
+
+
+def test_a_sized_respawn_readall_whose_end_probe_raised_loses_no_bytes() -> None:
+    """The one-byte probe past a known size is part of the read to the end, so its
+    failure keeps the bytes before it for the retry."""
+    stream = RespawnStream(
+        lambda: io.BytesIO(DATA), _FailsOnceAtEnd(DATA), size=len(DATA), what="member"
+    )
+    with pytest.raises(OSError, match="transient"):
+        stream.readall()
+    assert stream.tell() == 0
+    assert stream.readall() == DATA
+
+
+def test_a_program_stream_raises_its_exit_status_again_on_a_retry() -> None:
+    """A read at the end that raised the program's exit status raises it again: a
+    retry must not take the end for a clean one after the bytes were dropped."""
+    import subprocess
+    import sys
+
+    from archivey.internal.external import cli
+
+    class _Stream(cli.ProcessOutputStream):
+        def _raise_for_returncode(self, rc: int) -> None:
+            if rc:
+                raise OSError(f"exit {rc}")
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(bytes(range(256)) * 4); sys.exit(3)",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    assert proc.stdout is not None
+    stream = _Stream(cast("BinaryIO", proc.stdout), proc)
+    try:
+        with pytest.raises(OSError, match="exit 3"):
+            stream.readall()
+        with pytest.raises(OSError, match="exit 3"):
+            stream.readall()
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
