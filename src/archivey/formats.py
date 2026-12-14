@@ -2055,8 +2055,12 @@ class CodecCall:
 
         An exception the object raises of a type in
         :attr:`CodecHandler.native_errors` becomes a :class:`NativeError`, in both
-        places. A child's stand-in rebuilds an unlisted builtin exception as itself,
-        and anything else as an error that propagates as a bug. A Rust panic in the
+        places. An unlisted one propagates as a bug. A child's stand-in rebuilds it
+        as itself when it is one of ``ValueError``, ``EOFError``, ``MemoryError``,
+        ``OverflowError``, ``OSError``, ``RuntimeError``, ``TypeError``,
+        ``SystemError``, ``IndexError``, ``KeyError`` or ``NotImplementedError``, and
+        any other type as an error of its own, so only a listed type gives the same
+        result in both places. A Rust panic in the
         constructor or a method raises ``CorruptionError``, and the object is not used
         again. Attribute reads (``eof`` and the like) are not guarded: keep them plain
         field reads.

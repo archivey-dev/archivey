@@ -156,6 +156,7 @@ class ChildNative:
         methods = child.result
         self._methods = frozenset(methods) if isinstance(methods, list) else frozenset()
         self._panicked: CorruptionError | None = None
+        self._closed = False
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
@@ -193,8 +194,16 @@ class ChildNative:
         self._child.spoil()
 
     def close(self) -> None:
-        """Give the child back."""
-        self._child.close()
+        """Run the object's own ``close``, if it has one and has not panicked, then
+        give the child back. Only the first call does anything."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if "close" in self._methods and self._panicked is None:
+                self._child.call("close", None)
+        finally:
+            self._child.close()
 
 
 class InProcessNative:
@@ -206,6 +215,7 @@ class InProcessNative:
         self._target = target
         self._errors = errors
         self._panicked: CorruptionError | None = None
+        self._closed = False
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
@@ -225,4 +235,12 @@ class InProcessNative:
         self._panicked = panic
 
     def close(self) -> None:
-        """Nothing to give back; the lease calls it on every object it tracked."""
+        """Run the object's own ``close``, if it has one and has not panicked; the
+        lease calls this on every object it tracked. Only the first call does
+        anything."""
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._target, "close", None)
+        if callable(close) and self._panicked is None:
+            _guarded(close, self._errors, (), {}, self._keep_panic)
