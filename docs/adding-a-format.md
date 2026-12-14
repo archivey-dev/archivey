@@ -1298,9 +1298,10 @@ class in a module of your package that imports only that library.
 A library that only speeds up a decoder you also have in Python goes in `speedups`, not
 `requires`: without it the format stays readable and `format_availability` lists it in
 `faster_with`. `call.native(optional=True)` then returns `None` when none of the
-`speedups` is installed and allowed by the caller's library policy, so the handler uses
-its Python decoder. Otherwise it builds the object with `libraries=`, the ones it may
-use, in the order the handler lists them. archivey finds them without importing them,
+`speedups` is installed and allowed by the caller's library policy, or when the object
+must run in a decoder child and none can start, so the handler uses its Python decoder.
+Otherwise it builds the object with `libraries=`, the ones it may use, in the order the
+handler lists them. archivey finds them without importing them,
 so one may still fail to import (a broken build): the class imports each inside
 `try: ... except ImportError` and skips the ones that fail. Give it a
 `libraries_used()` method that returns the ones it imported and uses: archivey lists
@@ -1438,7 +1439,8 @@ gets there:
 - `seek_index(source)`: for a format whose headers say where each block is, such as bzip3's
   block headers, a generator that reads the compressed data without decoding it, yields a
   `BlockStart` for each block as it reads the header, and returns the decoded size when the
-  headers prove it, else `None`. The offsets count from the start of the data. archivey calls it
+  headers prove it, else `None`. `source` is at the start of the data, and the offsets count
+  from there. archivey calls it
   once, only when the caller asked for seeking, so that a seek forward starts at the block it
   lands in. It takes the blocks one at a time and keeps a spaced subset when there are very many,
   so yield each block rather than build a list: a crafted file of millions of tiny blocks then

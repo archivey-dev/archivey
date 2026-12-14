@@ -2088,7 +2088,8 @@ class CodecCall:
         With ``optional=True``, for a native object that only speeds up a Python
         decoder the handler has: ``None`` when none of the handler's
         :attr:`CodecHandler.speedups` is installed and allowed by the caller's library
-        policy, so the handler decodes in Python. Otherwise the object is built with
+        policy, or when the object must run in a decoder child and none can start, so
+        the handler decodes in Python. Otherwise the object is built with
         ``libraries=``, the tuple of those it may use, in the handler's order, and
         imports only those. archivey finds them without importing them, so the
         object imports each inside ``try``/``except ImportError`` and skips one that
@@ -2271,9 +2272,10 @@ class CodecHandler(ABC):
     native_errors: ClassVar[tuple[str, ...]] = ()
     """The names of the exception types :attr:`native` raises on bad data
     (``"LZ4BlockError"``, ``"error"``), matched by name alone because the module that
-    raises one can differ by build. Each reaches :meth:`translate_exception` as a
-    :class:`NativeError`, whether the object ran in this process or in a child. A
-    builtin type may be listed (``"OSError"``)."""
+    raises one can differ by build. The name is the class's own ``__name__``: a class
+    nested in another (``Decoder.Error``) is listed as ``"Error"``. Each reaches
+    :meth:`translate_exception` as a :class:`NativeError`, whether the object ran in
+    this process or in a child. A builtin type may be listed (``"OSError"``)."""
 
     speedups: ClassVar[tuple[str, ...]] = ()
     """Modules that only speed the codec up, by import name, preferred first
@@ -2340,7 +2342,9 @@ class CodecHandler(ABC):
         offset or state for a block of the index raises ``CorruptionError``, as for
         a block a decode reported before.
 
-        ``source`` can seek; read only headers from it, and stop at the first header
+        ``source`` is at offset 0 of the compressed data, wherever a decode has
+        reached, and archivey puts it back afterwards. It can seek; read only headers
+        from it, and stop at the first header
         that looks wrong: the blocks before it stand, and the decode raises when it
         gets there. An ``ArchiveyError`` or an error :meth:`translate_exception` maps,
         raised from the walk, drops the whole index and reports
