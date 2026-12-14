@@ -145,7 +145,8 @@ def apply_stored_metadata(
 ) -> None:
     """Put what ``handler.stored_metadata`` reads from the file's first bytes on
     ``member``. A damaged header adds nothing, and the read raises for it: an
-    ``ArchiveyError``, or an error the handler's ``translate_exception`` maps. Any
+    ``ArchiveyError``, or an error the handler's ``translate_exception`` maps, or a
+    stored name its encoding cannot decode. Any
     other error is a bug in the hook and propagates, as from a decoder."""
     if handler.metadata_head <= 0:
         return
@@ -158,10 +159,16 @@ def apply_stored_metadata(
     if record is None:
         return
     if record.name is not None and record.name_key is not None:
+        try:
+            # surrogateescape keeps stray bytes; a multi-byte encoding can still
+            # fail (odd length, lone surrogate): a damaged header, so nothing.
+            name = record.name.decode(
+                record.name_encoding or "utf-8", "surrogateescape"
+            )
+        except UnicodeDecodeError:
+            return
         member.raw_name = record.name
-        member.extra[record.name_key] = record.name.decode(
-            record.name_encoding or "utf-8", "surrogateescape"
-        )
+        member.extra[record.name_key] = name
     for key, value in record.extra.items():
         member.extra[key] = value
     if record.modified is not None:
