@@ -629,6 +629,9 @@ class _PluginAdapter(BaseArchiveReader):
 
         ``one_stream`` keeps the member decoder config's ``refuse_input_after_end``
         for a stream format too, and bzip2 and LZMA Alone end at their first stream."""
+        # Full-count here, where a plugin's stream enters the codec layer: STORED hands
+        # it straight through, and no codec below would refuse an over-read for it.
+        data = _full_count(data)
         whole_file = not one_stream
         self._refuse_codec_off_by_policy(method)
         is_stream = isinstance(method, (StreamFormat, PluginStream))

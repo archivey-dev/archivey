@@ -3398,3 +3398,43 @@ def test_a_callers_source_that_over_reads_is_not_reported_as_corruption() -> Non
         source.broken = True
         with pytest.raises(OverReadError):
             archive.read("a.txt")
+
+
+class _OverReadsOncePipe(io.RawIOBase):
+    """A caller's pipe that over-reads once, by one real byte, past ``after`` bytes."""
+
+    def __init__(self, data: bytes, after: int) -> None:
+        self._inner = io.BytesIO(data)
+        self._after = after
+        self._done = False
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        if n > 0 and not self._done and self._inner.tell() >= self._after:
+            self._done = True
+            return self._inner.read(n + 1)
+        return self._inner.read(n)
+
+
+def test_a_pipe_that_over_read_once_serves_no_shifted_bytes() -> None:
+    """After a caller's pipe over-reads, the member stream raises the over-read on
+    every later read rather than serve bytes shifted by the lost one."""
+    from archivey.internal.streams.streamtools import OverReadError
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("a.bin", os.urandom(1_000_000))
+        zf.writestr("b.bin", b"b")
+    source = _OverReadsOncePipe(buffer.getvalue(), after=200_000)
+    with open_archive(source, pipe=True) as archive:
+        for _, stream in archive.stream_members():
+            assert stream is not None
+            with pytest.raises(OverReadError):
+                while stream.read(200_000):
+                    pass
+            for _ in range(2):
+                with pytest.raises(OverReadError):
+                    stream.read(200_000)
+            break

@@ -1197,6 +1197,57 @@ def test_a_bad_open_member_is_not_reported_as_corruption_on_any_path(
     assert not isinstance(exc_info.value, CorruptionError)
 
 
+class _OverReadsOnce(io.RawIOBase):
+    """A plugin stream that over-reads once, by one real byte, then reads honestly:
+    every byte after the bad read is one byte ahead of where the caller stands."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        self._inner = inner
+        self._done = False
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        if n > 0 and not self._done:
+            self._done = True
+            return self._inner.read(n + 1)
+        return self._inner.read(n)
+
+
+class _OverReadingOnce(_BroadTranslator):
+    def open_member(
+        self, member: ArchiveMember, locator: tuple[int, int]
+    ) -> MemberData:
+        data = super().open_member(member, locator)
+        return data._replace(stream=_OverReadsOnce(data.stream))
+
+
+@pytest.mark.parametrize("seekable", [False, True], ids=["forward", "seekable"])
+def test_a_stream_that_over_read_once_serves_no_shifted_bytes(
+    clean_registry: None, seekable: bool
+) -> None:
+    """The excess has left the plugin's stream, so every later byte from it is shifted:
+    after the over-read, each read raises it again, as a damage verdict would, a seek
+    back included."""
+    plugin = _plugin_with("overonce", reader=_OverReadingOnce)
+    payload = bytes(range(256)) * 4
+    data = build_toya([("m.bin", MemberType.FILE, payload)])
+    with (
+        open_archive(
+            io.BytesIO(data), format=plugin.format, seekable_members=seekable
+        ) as archive,
+        archive.open("m.bin") as stream,
+    ):
+        for _ in range(3):
+            with pytest.raises(OverReadError):
+                stream.read(100)
+        if seekable:
+            stream.seek(0)
+            with pytest.raises(OverReadError):
+                stream.read(100)
+
+
 def test_a_none_yielded_part_way_is_not_the_end_of_the_listing(
     clean_registry: None,
 ) -> None:
@@ -1432,6 +1483,7 @@ def test_decompress_refuses_xz_when_the_policy_excludes_lzma2(
 @pytest.mark.parametrize(
     "method",
     [
+        CompressionAlgorithm.STORED,
         CompressionAlgorithm.DEFLATE,
         CompressionAlgorithm.BZIP2,
         pytest.param(CompressionAlgorithm.DEFLATE64, marks=requires("inflate64")),
