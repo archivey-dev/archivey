@@ -18,7 +18,7 @@ decoded by archivey's own decoders, in Python. The format handbook is
 | `format-plugins` | The handler and reader API the backend is written against; `FormatPolicy(replace=)` accepts `ContainerFormat.ARJ` |
 | `archive-data-model` | `CompressionAlgorithm.LZH` and `ARJ_FAST` |
 | `diagnostics` | `ARCHIVE_EOF_MARKER_MISSING` with `expected_marker="end_of_archive_header"` |
-| `format-lha` | Shares the LZH decoder: ARJ methods 1 to 3 are its `"arj"` method |
+| (LHA, `dev-docs/formats/lha.md`) | Shares the LZH decoder: ARJ methods 1 to 3 are its `"arj"` method |
 
 ## Requirements
 

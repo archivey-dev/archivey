@@ -1979,6 +1979,51 @@ _DECODED_ENTRIES: list[tuple[str, MemberType, bytes]] = [
 _DECODED_DATA = {n: d for n, k, d in _DECODED_ENTRIES if k is MemberType.FILE}
 
 
+class _OverReading(io.RawIOBase):
+    """A plugin stream that breaks the read contract: one byte more than asked."""
+
+    def __init__(self, inner: io.RawIOBase) -> None:
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        data = self._inner.read(n) or b""
+        return data if n < 0 else data.ljust(n + 1, b"!")
+
+
+@pytest.mark.parametrize("name", ["link", "b.bin"], ids=["symlink", "file"])
+def test_a_plugin_stream_that_reads_too_much_is_a_plugin_bug(
+    tmp_path: Path, name: str
+) -> None:
+    """A member stream that returns more than ``read(n)`` asked for is the plugin's
+    bug: it is not offered to the plugin's translator, which would report it as
+    damage in the archive."""
+
+    class OverReading(_DecodedReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                if span.member.name == name and span.data is not None:
+                    span = span._replace(data=_OverReading(span.data))
+                yield span
+
+        def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+            if isinstance(exc, ValueError):
+                return CorruptionError(f"translated: {exc}")
+            return None
+
+    path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
+    with registration_scope():
+        fmt = _variant(OverReading, ToysContainer.DECODED)
+        with (
+            pytest.raises(ValueError, match="bytes for read") as caught,
+            open_archive(path, format=fmt) as reader,
+        ):
+            reader.read(name)
+    assert not isinstance(caught.value, ArchiveyError)
+
+
 def test_decoded_random_access(decoded: _DecodedFixture, tmp_path: Path) -> None:
     fmt, reader_type = decoded
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))

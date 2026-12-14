@@ -249,38 +249,96 @@ class _Replay:
     cursor: int = 0
 
 
+class CollectorThreadState(threading.local):
+    """Everything a :class:`DiagnosticCollector` keeps for one thread.
+
+    A ``threading.local``: each thread that touches it gets its own fields, set by
+    ``__init__`` on that thread's first access. Only the owning thread reads or writes
+    them, so none of them needs the collector's lock.
+    """
+
+    def __init__(self) -> None:
+        # The scopes entered on this thread, outermost first (``scope_stack``). A
+        # member stream enters its scope on every read.
+        self.stack: list[DiagnosticScope] = []
+        # The sum of the open ``member_ids_from`` offsets, and how many are open.
+        self.member_id_offset = 0
+        self.nesting_depth = 0
+        # How many ``muted()`` blocks are open.
+        self.muted = 0
+        # The innermost ``replaying()`` block's log and cursor; an inner block saves
+        # the outer one and gives it back on exit.
+        self.replay: _Replay | None = None
+        # The raises the outermost ``deferring_raises()`` block holds back, or
+        # ``None`` outside one.
+        self.deferred: list[BaseException] | None = None
+        # Inside an emit's delivery (log, callback, checkpoint): another emit here is
+        # a callback driving the reader, which ``emit`` refuses.
+        self.emitting = False
+
+    def shifted(self, context: DiagnosticContext) -> DiagnosticContext:
+        """``context`` with every member id it carries (``member_id``,
+        ``earlier_member_id``) shifted by this thread's :meth:`member_ids_from`
+        offset, so each names the member the caller sees."""
+        offset = self.member_id_offset
+        if not offset:
+            return context
+        shifted = {
+            field: value + offset
+            for field in _MEMBER_ID_FIELDS
+            if (value := getattr(context, field, None)) is not None
+        }
+        if not shifted:
+            return context
+        # Every context with a member id field is a dataclass.
+        return replace(cast(Any, context), **shifted)
+
+    def raise_or_hold(self, exc: BaseException | None) -> None:
+        """Raise ``exc``, or hold it for this thread's ``deferring_raises`` block.
+
+        The one escalation step of every emit path. Does nothing for ``None``.
+        """
+        if exc is not None and not self.hold(exc):
+            raise exc
+
+    def hold(self, exc: BaseException) -> bool:
+        """Hold ``exc`` for this thread's ``deferring_raises`` block, if one is open.
+
+        A ``BaseException`` that is neither an ``Exception`` nor a ``CallerStop``
+        (``KeyboardInterrupt``) is never held."""
+        held = self.deferred
+        if held is None or not isinstance(exc, (Exception, CallerStop)):
+            return False
+        held.append(exc)
+        return True
+
+
 class _ReplayingBlock:
-    """The context manager :meth:`DiagnosticCollector.replaying` returns."""
+    """The context manager :meth:`DiagnosticCollector.replaying` returns.
 
-    __slots__ = ("_collector", "_log", "_outer", "_thread_id")
+    It holds the thread-local, whose fields resolve to the thread that reads them, so
+    the block must be exited on the thread that entered it, and must not span a
+    ``yield`` that another thread could resume. Every caller opens and closes it in
+    one plain function.
+    """
 
-    def __init__(self, collector: DiagnosticCollector, log: EmitLog) -> None:
-        self._collector = collector
+    __slots__ = ("_log", "_outer", "_state")
+
+    def __init__(self, state: CollectorThreadState, log: EmitLog) -> None:
+        self._state = state
         self._log = log
-        self._thread_id = 0
         self._outer: _Replay | None = None
 
     def __enter__(self) -> None:
-        replays = self._collector._replays
-        self._thread_id = thread_id = threading.get_ident()
-        # No lock: see ``DiagnosticCollector._replays``.
-        self._outer = replays.get(thread_id)
-        replays[thread_id] = _Replay(self._log)
+        state = self._state
+        self._outer = state.replay
+        state.replay = _Replay(self._log)
 
     def __exit__(self, *exc_info: object) -> None:
-        _restore_replay(self._collector._replays, self._thread_id, self._outer)
-
-
-def _restore_replay(
-    replays: dict[int, _Replay], thread_id: int, outer: _Replay | None
-) -> None:
-    """End a replay block: give the thread back the block it was nested in, if any
-    (a nested reader's walk inside an outer reader's step), so the outer step's
-    later emits are still recorded."""
-    if outer is None:
-        replays.pop(thread_id, None)
-    else:
-        replays[thread_id] = outer
+        # Give the thread back the block this one was nested in, if any (a nested
+        # reader's walk inside an outer reader's step), so the outer step's later
+        # emits are still recorded.
+        self._state.replay = self._outer
 
 
 def nothing_held() -> BaseException | None:
@@ -289,24 +347,26 @@ def nothing_held() -> BaseException | None:
 
 
 class _DeferringBlock:
-    """The context manager :meth:`DiagnosticCollector.deferring_raises` returns."""
+    """The context manager :meth:`DiagnosticCollector.deferring_raises` returns.
 
-    __slots__ = ("_collector", "_held", "_nested", "_thread_id")
+    Exited on the thread that entered it, as :class:`_ReplayingBlock` is.
+    """
 
-    def __init__(self, collector: DiagnosticCollector) -> None:
-        self._collector = collector
-        self._held: list[BaseException] = []
-        self._nested = True
-        self._thread_id = 0
+    __slots__ = ("_held", "_state")
+
+    def __init__(self, state: CollectorThreadState) -> None:
+        self._state = state
+        # This block's list when it is the outermost one; ``None`` when nested.
+        self._held: list[BaseException] | None = None
 
     def __enter__(self) -> Callable[[], BaseException | None]:
-        collector = self._collector
-        self._thread_id = thread_id = threading.get_ident()
-        with collector._lock:
-            self._nested = nested = thread_id in collector._deferred
-            self._held = collector._deferred.setdefault(thread_id, [])
-        if nested:
+        state = self._state
+        if state.deferred is not None:
+            # Nested this time, whatever an earlier entry of this object was: its
+            # exit must leave the outer block's list in place.
+            self._held = None
             return nothing_held
+        self._held = state.deferred = []
         return self._first_held
 
     def _first_held(self) -> BaseException | None:
@@ -314,13 +374,11 @@ class _DeferringBlock:
         return held[0] if held else None
 
     def __exit__(self, *exc_info: object) -> None:
-        if not self._nested:
-            collector = self._collector
-            with collector._lock:
-                collector._deferred.pop(self._thread_id, None)
+        if self._held is not None:
+            self._state.deferred = None
 
 
-# The context fields that name a member by its id (``_shift_member_id``).
+# The context fields that name a member by its id (``CollectorThreadState.shifted``).
 _MEMBER_ID_FIELDS = ("member_id", "earlier_member_id")
 
 
@@ -347,23 +405,10 @@ class DiagnosticCollector:
         self._counts: Counter[DiagnosticCode] = Counter()
         self._retained: list[_RetainedEntry] = []
         self._slots_used = 0
-        # Thread ids currently inside a delivery (log/callback) step. Keyed per thread so
-        # legitimate concurrent emits on separate threads do not read as reentrancy, while
-        # a callback re-entering emit on its own thread still trips the guard.
-        self._emitting_threads: set[int] = set()
-        # Per thread, the log a ``replaying()`` block records into or replays from. Per
-        # thread, so another thread's stream on the same reader is never replayed.
-        # Used without ``_lock``: each thread sets, gets and pops only its own entry,
-        # and a dict's single set, get or pop is atomic (free-threaded builds too). Any
-        # other operation on it (iterating, ``len``, ``clear``) would need a lock that
-        # every one of those accesses takes.
-        self._replays: dict[int, _Replay] = {}
-        # Per thread, the raises a ``deferring_raises()`` block is holding back.
-        self._deferred: dict[int, list[BaseException]] = {}
-        # Per thread, the scopes entered on it, outermost first (``scope_stack``). A
-        # ``threading.local`` and not a locked dict: a member stream enters its scope on
-        # every read, and each thread touches only its own list.
-        self._local = threading.local()
+        # Per thread: scopes, member-id offset, muted, replay, deferred raises, and
+        # whether an emit is delivering. Per thread, so another thread's emits never
+        # replay, mute, shift or count as reentrancy; each thread touches only its own.
+        self._local = CollectorThreadState()
 
     @contextmanager
     def member_ids_from(self, first: int) -> Generator[None]:
@@ -378,8 +423,8 @@ class DiagnosticCollector:
         open, so a reader made inside one knows how deep it reads.
         """
         local = self._local
-        before = getattr(local, "member_id_offset", 0)
-        depth = getattr(local, "nesting_depth", 0)
+        before = local.member_id_offset
+        depth = local.nesting_depth
         local.member_id_offset = before + first
         local.nesting_depth = depth + 1
         try:
@@ -401,7 +446,7 @@ class DiagnosticCollector:
         where it would raise outside it. Blocks nest.
         """
         local = self._local
-        before = getattr(local, "muted", 0)
+        before = local.muted
         local.muted = before + 1
         try:
             yield
@@ -412,7 +457,7 @@ class DiagnosticCollector:
     def nesting_depth(self) -> int:
         """How many :meth:`member_ids_from` blocks are open on this thread: how deep
         inside other archives a reader made now reads."""
-        return getattr(self._local, "nesting_depth", 0)
+        return self._local.nesting_depth
 
     def scope_stack(self) -> list[DiagnosticScope]:
         """This thread's entered scopes, for a caller that enters one on a hot path.
@@ -420,16 +465,12 @@ class DiagnosticCollector:
         Append the scope before the work and :func:`leave_scope` after it; that is
         what :meth:`inside` does, without the context manager object.
         """
-        try:
-            return self._local.stack
-        except AttributeError:
-            stack: list[DiagnosticScope] = []
-            self._local.stack = stack
-            return stack
+        return self._local.stack
 
-    def scope_local(self) -> threading.local:
-        """The thread-local that holds each thread's scope stack (``stack``), for a
-        reader that looks for its own scopes there without holding the collector."""
+    def thread_state(self) -> CollectorThreadState:
+        """The thread-local that holds each thread's state, scope stack (``stack``)
+        included, for a reader that looks for its own scopes there without holding
+        the collector."""
         return self._local
 
     def new_scope(self) -> DiagnosticScope:
@@ -473,7 +514,7 @@ class DiagnosticCollector:
         random-access member walk enters one per member, so on a large listing the
         generator machinery was a measurable share of the per-member cost.
         """
-        return _ReplayingBlock(self, log)
+        return _ReplayingBlock(self._local, log)
 
     def call_replaying(self, log: EmitLog, work: Callable[[], T]) -> T:
         """Run ``work()`` inside :meth:`replaying` with ``log``, and return its result.
@@ -481,15 +522,13 @@ class DiagnosticCollector:
         The same block without a context manager object, for a caller that enters
         one per member of a large listing.
         """
-        thread_id = threading.get_ident()
-        replays = self._replays
-        # No lock: see ``_replays``.
-        outer = replays.get(thread_id)
-        replays[thread_id] = _Replay(log)
+        state = self._local
+        outer = state.replay
+        state.replay = _Replay(log)
         try:
             return work()
         finally:
-            _restore_replay(replays, thread_id, outer)
+            state.replay = outer
 
     def deferring_raises(self) -> _DeferringBlock:
         """Hold back this thread's emit raises until the caller can take them.
@@ -515,18 +554,7 @@ class DiagnosticCollector:
         A small class rather than a ``@contextmanager`` generator, for the same reason
         as :meth:`replaying`: a decompressor stream enters one on every ``read``.
         """
-        return _DeferringBlock(self)
-
-    def _hold(self, thread_id: int, exc: BaseException) -> bool:
-        """Hold ``exc`` for this thread's ``deferring_raises`` block, if one is open."""
-        if not isinstance(exc, (Exception, CallerStop)):
-            return False
-        with self._lock:
-            held = self._deferred.get(thread_id)
-            if held is None:
-                return False
-            held.append(exc)
-            return True
+        return _DeferringBlock(self._local)
 
     @property
     def policy(self) -> DiagnosticPolicy:
@@ -633,14 +661,11 @@ class DiagnosticCollector:
         exception is not held: it propagates at once, while this emit's own raise
         would be held.
         """
-        validate_code_context(code, context)
-        context = self._shift_member_id(context)
-        ignored = code in self._policy.ignore
+        state, context = self._prepare(code, context)
         raising = code in self._policy.raise_on
-        log = logger if logger is not None else self._logger
-        thread_id = threading.get_ident()
-        if getattr(self._local, "muted", 0):
+        if state.muted:
             return self._muted_emit(
+                state,
                 code,
                 message,
                 context,
@@ -650,21 +675,24 @@ class DiagnosticCollector:
                 escalate_kwargs,
                 checkpoint,
             )
+        ignored = code in self._policy.ignore
+        log = logger if logger is not None else self._logger
 
         with self._lock:
-            replay = self._replays.get(thread_id)
+            replay = state.replay
             if replay is not None:
                 replayed = self._repeat_recorded_emit(
-                    replay, thread_id, code, message, context, member
+                    replay, state, code, message, context, member
                 )
                 if replayed is not None:
                     return replayed
-            if thread_id in self._emitting_threads:
+            if state.emitting:
                 raise ArchiveyUsageError(
                     "Diagnostic callback/reentrancy: cannot drive another operation on "
                     "the same reader/stream while a diagnostic is being emitted."
                 )
             diagnostic, attached = self._count_and_retain(
+                state,
                 code,
                 message,
                 context,
@@ -682,9 +710,6 @@ class DiagnosticCollector:
                     emit_log.details.append(_EmitDetail(diagnostic, attached))
                 replay.cursor = logged_at + 1
 
-            if not ignored:
-                self._emitting_threads.add(thread_id)
-
         # Only the raise this emit makes is part of what a replay repeats; one out of
         # the logger or the callback, a KeyboardInterrupt included, is not. It is
         # recorded however delivery ends, so a retried walk still stops here.
@@ -692,10 +717,12 @@ class DiagnosticCollector:
             diagnostic, message, raising, escalate_as, escalate_message, escalate_kwargs
         )
 
+        if not ignored:
+            state.emitting = True
         try:
             if not ignored:
                 try:
-                    held = self._deliver(diagnostic, log, thread_id)
+                    held = self._deliver(diagnostic, log, state)
                 except BaseException:
                     _record_raise(replay, logged_at, raised)
                     raise
@@ -708,16 +735,25 @@ class DiagnosticCollector:
                 checkpoint()
             if raised is not None:
                 _record_raise(replay, logged_at, raised)
-                if not self._hold(thread_id, raised):
-                    raise raised
+                state.raise_or_hold(raised)
         finally:
-            with self._lock:
-                self._emitting_threads.discard(thread_id)
+            state.emitting = False
 
         return diagnostic
 
+    def _prepare(
+        self, code: DiagnosticCode, context: DiagnosticContext
+    ) -> tuple[CollectorThreadState, DiagnosticContext]:
+        """The first step of every emit path: check ``context`` fits ``code``, and
+        shift its member ids by this thread's :meth:`member_ids_from` offset, so each
+        names the member the caller sees. Returns this thread's state too."""
+        validate_code_context(code, context)
+        state = self._local
+        return state, state.shifted(context)
+
     def _muted_emit(
         self,
+        state: CollectorThreadState,
         code: DiagnosticCode,
         message: str,
         context: DiagnosticContext,
@@ -730,42 +766,25 @@ class DiagnosticCollector:
         """An emit inside a :meth:`muted` block: nothing counted, retained, logged,
         called back or recorded for a replay. It raises as an emit outside the block
         would: a raise is control flow, not a record."""
-        diagnostic = Diagnostic(
-            occurrence_id=new_occurrence_id(),
-            code=code,
-            message=message,
-            context=context,
-        )
+        diagnostic = _new_diagnostic(code, message, context)
         if checkpoint is not None:
             checkpoint()
-        raised = _escalation(
-            diagnostic, message, raising, escalate_as, escalate_message, escalate_kwargs
+        state.raise_or_hold(
+            _escalation(
+                diagnostic,
+                message,
+                raising,
+                escalate_as,
+                escalate_message,
+                escalate_kwargs,
+            )
         )
-        if raised is not None and not self._hold(threading.get_ident(), raised):
-            raise raised
         return diagnostic
-
-    def _shift_member_id(self, context: DiagnosticContext) -> DiagnosticContext:
-        """``context`` with every member id it carries (``member_id``,
-        ``earlier_member_id``) shifted by this thread's :meth:`member_ids_from`
-        offset, so each names the member the caller sees."""
-        offset = getattr(self._local, "member_id_offset", 0)
-        if not offset:
-            return context
-        shifted = {
-            field: value + offset
-            for field in _MEMBER_ID_FIELDS
-            if (value := getattr(context, field, None)) is not None
-        }
-        if not shifted:
-            return context
-        # Every context with a member id field is a dataclass.
-        return replace(cast(Any, context), **shifted)
 
     def _repeat_recorded_emit(
         self,
         replay: _Replay,
-        thread_id: int,
+        state: CollectorThreadState,
         code: DiagnosticCode,
         message: str,
         context: DiagnosticContext,
@@ -799,12 +818,7 @@ class DiagnosticCollector:
                 _attach_diagnostic(member, replayed)
         else:
             # A settled log kept no diagnostic; this one is recorded nowhere.
-            replayed = Diagnostic(
-                occurrence_id=new_occurrence_id(),
-                code=code,
-                message=message,
-                context=context,
-            )
+            replayed = _new_diagnostic(code, message, context)
         if emit_log.raised is not None and at in emit_log.raised:
             again = emit_log.raised[at]
             # Raising an object adds the frames it passes to its traceback; clear it,
@@ -815,12 +829,12 @@ class DiagnosticCollector:
             # by the first raise instead, because it short-circuits without reaching
             # the damage again.)
             again.__traceback__ = None
-            if not self._hold(thread_id, again):
-                raise again
+            state.raise_or_hold(again)
         return replayed
 
     def _count_and_retain(
         self,
+        state: CollectorThreadState,
         code: DiagnosticCode,
         message: str,
         context: DiagnosticContext,
@@ -838,15 +852,10 @@ class DiagnosticCollector:
         """
         self._sequence += 1
         sequence = self._sequence
-        diagnostic = Diagnostic(
-            occurrence_id=new_occurrence_id(),
-            code=code,
-            message=message,
-            context=context,
-        )
+        diagnostic = _new_diagnostic(code, message, context)
         self._total_count += 1
         self._counts[code] += 1
-        open_scopes = getattr(self._local, "stack", None)
+        open_scopes = state.stack
         scopes: tuple[DiagnosticScope, ...] = ()
         if open_scopes:
             scopes = tuple(open_scopes)
@@ -875,7 +884,7 @@ class DiagnosticCollector:
         return diagnostic, True
 
     def _deliver(
-        self, diagnostic: Diagnostic, log: logging.Logger, thread_id: int
+        self, diagnostic: Diagnostic, log: logging.Logger, state: CollectorThreadState
     ) -> bool:
         """Log ``diagnostic`` and pass it to ``on_diagnostic``. True when an error
         was held.
@@ -913,8 +922,7 @@ class DiagnosticCollector:
             stop = CallerStop(exc)
         else:
             return False
-        if not self._hold(thread_id, stop):
-            raise stop
+        state.raise_or_hold(stop)
         return True
 
     def escalate_only(
@@ -942,27 +950,27 @@ class DiagnosticCollector:
         ``reader.diagnostics`` sees exactly the one record the first occurrence left. The
         raised error still carries a full :class:`Diagnostic` value describing *this*
         occurrence — the caller being stopped should see the seek that stopped them, not
-        the first one.
+        the first one. As in ``emit``, inside ``member_ids_from`` it names the member as
+        the outer listing numbers it.
         """
-        validate_code_context(code, context)
+        state, context = self._prepare(code, context)
         if code not in self._policy.raise_on:
             return
-        # As in ``emit``: inside ``member_ids_from`` the raise names the member as the
-        # outer listing numbers it.
-        context = self._shift_member_id(context)
-        raised = _escalation(
-            Diagnostic(
-                occurrence_id=new_occurrence_id(),
-                code=code,
-                message=message,
-                context=context,
-            ),
-            message,
-            raising=True,
+        state.raise_or_hold(
+            _escalation(_new_diagnostic(code, message, context), message, raising=True)
         )
-        assert raised is not None
-        if not self._hold(threading.get_ident(), raised):
-            raise raised
+
+
+def _new_diagnostic(
+    code: DiagnosticCode, message: str, context: DiagnosticContext
+) -> Diagnostic:
+    """A new occurrence of ``code``, with its own occurrence id."""
+    return Diagnostic(
+        occurrence_id=new_occurrence_id(),
+        code=code,
+        message=message,
+        context=context,
+    )
 
 
 def _escalation(
