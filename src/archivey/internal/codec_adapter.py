@@ -151,8 +151,11 @@ def apply_stored_metadata(
     decoder."""
     if handler.metadata_head <= 0:
         return
+    # Read outside the ``try``: an error reading the source is the source's, not a
+    # damaged header the hook found.
+    head = ctx.peek_header(handler.metadata_head)
     try:
-        record = handler.stored_metadata(ctx.peek_header(handler.metadata_head))
+        record = handler.stored_metadata(head)
     except Exception as exc:
         if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
             return
