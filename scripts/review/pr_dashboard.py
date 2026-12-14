@@ -422,10 +422,19 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
         label = f"ok:{model}"
         if window_full and oldest > at:
             continue
+        # The labels list is current; the timeline may lag behind it. A label off
+        # whose last visible event still puts it on was just taken off, and a label on
+        # with no visible event was just put on: neither is undone.
         if verdict == "approve":
-            if label not in labels and at > off.get(label, ""):
+            if (
+                label not in labels
+                and at > off.get(label, "")
+                and on.get(label, "") <= off.get(label, "")
+            ):
                 changes.append(("add", label))
-        elif label in labels and at > on.get(label, ""):
+        elif label in labels and at > (
+            on.get(label) or ("" if window_full else NOW_SENTINEL)
+        ):
             changes.append(("remove", label))
     return changes + ready_label_removals(pr) + recheck_label_additions(pr)
 
@@ -614,6 +623,9 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
             and min(ev.get("createdAt") or "" for ev in events) > approved
         )
         or off.get(label, "") > approved
+        # Taken off, but the timeline does not show the removal yet.
+        or _label_times(pr, "LabeledEvent").get(label, "")
+        > _label_times(pr, "UnlabeledEvent").get(label, "")
     ):
         return []
     return [("add", label)]

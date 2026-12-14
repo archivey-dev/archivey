@@ -584,6 +584,27 @@ def test_a_ready_label_whose_event_is_not_visible_yet_stays() -> None:
     assert dash.label_changes(node(**ready, labeled=churn)) == [("remove", CODEX_READY)]
 
 
+def test_a_removal_not_visible_yet_is_not_undone() -> None:
+    """K1 on #2112: the mirror case, a label just taken off whose `UnlabeledEvent` the
+    timeline does not show yet. Neither the approval's `ok:` label nor an owed recheck
+    label goes back on."""
+    ok = node(
+        reviews=[review("Codex", "✅ Approve", SHAS[4], "2026-11-29T00:00:00Z")],
+        labeled=[("ok:codex", "2026-11-29T00:01:00Z")],
+    )
+    assert dash.label_changes(ok) == []
+    owed = _owed(labeled=[(CODEX_READY, "2026-11-27T01:00:00Z")])
+    assert dash.label_changes(owed) == []
+    # An `ok:` label just put on, its event not visible yet, stays on.
+    fresh = node(
+        labels=("ok:codex",),
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-29T00:00:00Z")
+        ],
+    )
+    assert dash.label_changes(fresh) == []
+
+
 def test_the_model_s_review_after_the_ready_label_takes_it_off() -> None:
     """Backstop for a review posted without `gh`, where the script cannot take it off."""
     reviews = [review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")]
