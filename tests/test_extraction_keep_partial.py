@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import logging
 import os
 import struct
 import tarfile
@@ -26,6 +27,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
+from archivey.internal import extraction as extraction_module
 from archivey.terminal import display_path
 from archivey.types import ExtractionStatus, OverwritePolicy
 from tests.conftest import case_sensitive
@@ -616,3 +618,26 @@ def test_trusted_first_spelling_again_after_two_kept_partials(
         assert second.path is None
     else:
         assert second.path == dest / "a.bin"
+
+
+def test_a_partial_file_that_cannot_land_is_logged_without_the_extended_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The landing goes through the long-path form (``\\\\?\\`` on Windows); when
+    it fails, the error it only logs names the path as the caller would write it."""
+    src = _zip_with_damaged_data(tmp_path / "a.zip")
+    dest = tmp_path / "out"
+
+    def refuse(self: object, tmp: Path, *args: object, **kwargs: object) -> Path:
+        raise OSError(13, "Permission denied", "\\\\?\\" + str(tmp))
+
+    monkeypatch.setattr(
+        extraction_module.ExtractionCoordinator, "_swap_into_place", refuse
+    )
+    with caplog.at_level(logging.DEBUG, logger=extraction_module.logger.name):
+        open_and_extract(src, dest, on_problem="keep_partial")
+    messages = [
+        r.getMessage() for r in caplog.records if "partial file" in r.getMessage()
+    ]
+    assert messages
+    assert not any("\\\\?\\" in m for m in messages), messages
