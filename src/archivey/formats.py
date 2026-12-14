@@ -260,8 +260,8 @@ class FrameCheck:
     optional per frame (LZ4, whose frame header has a content-checksum flag), from
     :attr:`CodecHandler.frame_check`.
 
-    ``judge`` gets each frame's first ``head`` bytes; a frame shorter than that is not
-    judged, and its decode fails as truncated:
+    ``judge`` gets each frame's first ``head`` bytes; a frame that ends before that
+    is not judged, and counts as one without a check when it has content:
     ``True`` when the frame carries a check its decoder verifies, ``False`` when it
     carries none, ``None`` for a frame that holds no content (an LZ4 skippable
     frame).
@@ -2216,7 +2216,9 @@ class CodecHandler(ABC):
     magics ``50 2a 4d 18`` to ``5f 2a 4d 18``): every magic that starts a further
     stream. A further stream whose magic is one byte off any of them raises
     ``CorruptionError``, as for the built-in codecs. ``None``: the offset-0 magics
-    of :attr:`magic`. Registration refuses it without :attr:`concatenated`."""
+    of :attr:`magic`. Registration refuses it without :attr:`concatenated`, and
+    refuses a magic that starts a further stream with a zero byte: zeros after a
+    stream are padding."""
 
     checks_content: ClassVar[bool] = False
     """Whether the decoder checks every byte it decodes against a checksum the format

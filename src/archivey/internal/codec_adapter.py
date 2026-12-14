@@ -838,6 +838,19 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
         raise ArchiveyUsageError(
             f"{name}.further_stream_magic needs concatenated = True"
         )
+    if handler.concatenated:
+        # Zeros after a stream are padding (``FramedDecoder._next_stream`` strips
+        # them), so a further stream whose magic starts with one would never be read.
+        starts = (
+            further
+            if further is not None
+            else tuple(m.data for m in handler.magic if m.offset == 0)
+        )
+        if any(m.startswith(b"\x00") for m in starts):
+            raise ArchiveyUsageError(
+                f"{name}: a magic that starts a further stream cannot start with a "
+                "zero byte: zeros after a stream are read as padding"
+            )
     check = handler.frame_check
     if check is not None and not (
         isinstance(check, PublicFrameCheck)
