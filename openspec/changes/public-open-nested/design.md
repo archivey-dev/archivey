@@ -160,9 +160,10 @@ stream never decodes ahead to the next point before leaving a region: that is wo
 the reader may never need, and where points are sparse it can reach the end of the
 member.
 
-**Budget.** A new field, `SpoolLimits.max_seek_bytes` (1 GiB default; `0` keeps
-nothing, so every seek works as today), apart from `max_bytes`, so turning one off
-does not refuse the other (a RAR source copy stays allowed). One allowance covers a
+**Budget.** A new field, `SpoolLimits.max_seek_bytes` (1 GiB default; `0` keeps nothing:
+seeks use parked decoders and seek points, and decode again from the start when neither
+covers the position, as today; nothing raises), apart from `max_bytes`, so turning one
+off does not refuse the other (a RAR source copy stays allowed). One allowance covers a
 whole nest: readers opened with `open_nested` or `parent=` draw from the outermost
 reader's. Writes reserve before they write (`SpoolBudget.try_reserve` of at most the
 room left), stop at the reservation without recording a refusal, and give the

@@ -62,6 +62,11 @@
   the rulings
 - [ ] 4.2 `docs/recipes.md` nested recipe, `docs/security.md` and `docs/gotchas.md`
   `parent=` paragraphs, `open_archive` docstring pointer
+- [ ] 4.2a User docs (`open_archive` docstring opt-ins list, `docs/reading.md` seeking
+  section, `SpoolLimits` docstrings): `seekable_members=True` means the code will seek,
+  and a backward seek in a member that needs decoding may keep decoded bytes in
+  temporary storage (memory first, then disk, up to `max_seek_bytes`, removed on
+  close); `max_seek_bytes=0` never keeps and seeks decode again as before (davi 12-14)
 - [ ] 4.3 CHANGELOG lines: `### Added` (`open_nested`, `max_seek_bytes`) and the
   `seekable_members` behaviour change; `needs-minor` label
 - [ ] 4.4 Agent-API harness: `find_deep` reference with `open_nested`; rerun the nested
