@@ -808,6 +808,13 @@ def test_an_empty_archive_reports_data_after_its_end_byte() -> None:
     assert DiagnosticCode.ARCHIVE_TRAILING_DATA in codes
 
 
+def test_a_first_header_that_reads_as_the_end_byte_is_refused() -> None:
+    # A level-2 header of 256 bytes that its writer did not pad: byte 0 is zero, but
+    # bytes 2 to 6 are a method, so it is a header, not an empty archive.
+    with pytest.raises(CorruptionError, match="zero low byte"):
+        _open(b"\x00\x01-lh0-" + b"A" * 300)
+
+
 def test_an_empty_file_is_truncated() -> None:
     with pytest.raises(TruncatedError):
         _open(b"")

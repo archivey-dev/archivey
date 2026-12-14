@@ -80,7 +80,7 @@ cases.
 | Guarantee | Why |
 | --- | --- |
 | An archive with no end byte after its last member lists every member and reports `ARCHIVE_EOF_MARKER_MISSING` with `expected_marker="end_of_archive_byte"` | The member data is whole, so the missing marker is damage outside it: a diagnostic, refused only under strict (DR-3) |
-| An archive that is only the end byte, with or without padding after it, is a valid empty archive: it lists no members and reports `EMPTY_ARCHIVE`, whether forced `format=` or the `.lzh` or `.lha` extension chose LHA. A file with no bytes raises `TruncatedError` | No writer seen keeps one (LHa for UNIX deletes an archive it would leave this way), but lhasa and LHa for UNIX both list it as empty, with no error (DR-6), and an empty archive is legitimate in every format. A file with no bytes has not even the end byte, and an empty ZIP, TAR or 7z file raises `TruncatedError` too (DR-5) |
+| An archive that is only the end byte, with or without padding after it, is a valid empty archive: it lists no members and reports `EMPTY_ARCHIVE`, whether forced `format=` or the `.lzh` or `.lha` extension chose LHA. A file with no bytes raises `TruncatedError`. A file whose first byte is zero but whose bytes 2 to 6 are a method (a level-2 header whose size has a zero low byte, left unpadded) raises `CorruptionError` | No writer seen keeps one (LHa for UNIX deletes an archive it would leave this way), but lhasa and LHa for UNIX both list it as empty, with no error (DR-6), and an empty archive is legitimate in every format. A file with no bytes has not even the end byte, and an empty ZIP, TAR or 7z file raises `TruncatedError` too (DR-5). Bytes that name a method are a header, so reading them as no members would hide one (DR-1) |
 | `0x00` and `0x1A` bytes after the end byte are padding and report nothing | Zero padding is silent (DR-3), and `0x1A`, the CP/M and DOS end-of-file byte, is what tools of that time padded a file to a record with (DR-6) |
 
 **MacLHA members**
@@ -143,9 +143,10 @@ are found by the magic.
 ### 2.2 Open and list
 
 `LhaReader.__init__` reads the first header, so a file that is not LHA fails at open; a
-file that starts with the end byte opens with no first header, and a file with no bytes
-is `TruncatedError`. Then `iter_members` reads each header, yields the member and reads
-the next header after the member's data, until a zero byte or the end of the file.
+file that starts with the end byte opens with no first header, unless bytes 2 to 6 name
+a method (the row on empty archives in [Guarantees](#guarantees)). Then `iter_members`
+reads each header, yields the member and reads the next header after the member's data,
+until a zero byte or the end of the file.
 
 Each header is checked as it is read, with the checks [Guarantees](#guarantees) lists
 under Checksums and damage. The common record's CRC-16 is computed over the whole

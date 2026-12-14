@@ -645,8 +645,15 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         # An archive that starts with the end byte is empty, as lhasa and LHa for
         # UNIX read it; a file with no bytes has not even that.
         self._first = self._read_header(0)
-        if self._first is None and not source.read_at(0, 1):
-            raise TruncatedError("the LHA archive is empty: the file has no bytes")
+        if self._first is None:
+            if not source.read_at(0, 1):
+                raise TruncatedError("the LHA archive is empty: the file has no bytes")
+            if source.read_at(2, 5) in _METHOD_BYTES:
+                # A header, not an end byte: only bytes that cannot be one are empty.
+                raise CorruptionError(
+                    "the first LHA header's size has a zero low byte and no pad, "
+                    "so it reads as the end byte"
+                )
 
     # ── Listing ──────────────────────────────────────────────────────────────────────
 
