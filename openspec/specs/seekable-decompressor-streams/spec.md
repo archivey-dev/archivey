@@ -554,9 +554,9 @@ it the table SHALL be thinned, not dropped: points kept at least a spacing apart
 decompressed bytes, chosen so the table falls to half the cap, with later points
 kept at that spacing. A backward scan SHALL thin as it walks, never holding more
 than the cap (nor a whole stream's blocks), and SHALL keep the last unit so the
-size it reports stays exact. Thinning SHALL emit `SEEK_INDEX_DEGRADED` (failure
-type `SeekTableThinned`). The cap is structural rather than a config field
-because passing it costs seek speed, never a readable file.
+size it reports stays exact. Thinning SHALL emit `SEEK_TABLE_THINNED`, which
+`DiagnosticPolicy.STRICT` does not raise: the index is intact. The cap is structural
+rather than a config field because passing it costs seek speed, never a readable file.
 
 A point an index scan gave (the xz index, lzip trailers, the zstd seek table, the
 BGZF walk), and a point recorded by a decode that resumed at such a point, SHALL be
@@ -593,11 +593,11 @@ decoded point is kept (an empty lzip member makes such a pair in an honest file)
 | One stream's table thinned more than once | Recorded once; `RAISE` raises in every read, seek or size query that thins it, once per call |
 | Corruption prevents correct sequential decoding | `CorruptionError` / `TruncatedError`, not diagnostic fallback |
 | XZ index scan fails after a forward read recorded block points | A later seek from those points reads the right bytes to the end |
-| Backward scan finds more units than the cap (lzip members, xz streams or blocks) | Kept units thinned by spacing, last one kept; `SEEK_INDEX_DEGRADED`; seeks read the right bytes |
+| Backward scan finds more units than the cap (lzip members, xz streams or blocks) | Kept units thinned by spacing, last one kept; `SEEK_TABLE_THINNED`; seeks read the right bytes |
 | A thinned xz index leaves out streams after block points a forward read recorded | A seek from those points reads every stream after them |
-| A forward read's per-stream xz scan finds more blocks than the cap | That stream's blocks thinned by spacing; `SEEK_INDEX_DEGRADED`; seeks read the right bytes |
-| A forward xz block walk (restart points, no seek demand) finds more blocks than the cap | That stream's blocks thinned by spacing; `SEEK_INDEX_DEGRADED` (scan `forward_walk`); seeks read the right bytes |
-| Forward read records more points than the cap | Table thinned by spacing; `SEEK_INDEX_DEGRADED`; later seeks read the right bytes |
+| A forward read's per-stream xz scan finds more blocks than the cap | That stream's blocks thinned by spacing; `SEEK_TABLE_THINNED`; seeks read the right bytes |
+| A forward xz block walk (restart points, no seek demand) finds more blocks than the cap | That stream's blocks thinned by spacing; `SEEK_TABLE_THINNED` (scan `forward_walk`); seeks read the right bytes |
+| Forward read records more points than the cap | Table thinned by spacing; `SEEK_TABLE_THINNED`; later seeks read the right bytes |
 | XZ blocks after a resume point decode to a size other than the stream index declares | `CorruptionError` |
 | A forward read finds a frame or member start at another output offset than the zstd seek table or BGZF walk gave it | `SEEK_INDEX_DEGRADED` (scan `decode_check`, `SeekIndexContradicted`); index points and size dropped; later seeks and the size match a read from the start |
 | The same, found by a decode that resumed at an index point | That read, seek or size query restarts from a decoded point and returns the right bytes |
@@ -736,7 +736,7 @@ the file, or a read to the end, the size query SHALL return the size.
 | Gzip file that is not BGZF | One read buffer's worth read; no points, no size |
 | Seek into block N | Decoding resumes at block N's start |
 | BGZF blocks, then a plain member | Points for the blocks; size from decoding to the end |
-| Walk over the seek-table cap | `SEEK_INDEX_DEGRADED` (scan `bgzf_blocks`, `SeekTableThinned`); exact total kept |
+| Walk over the seek-table cap | `SEEK_TABLE_THINNED` (scan `bgzf_blocks`); exact total kept |
 | A member's `BSIZE` covers the next member too; size query, then a read from the start | Size first the walk's; the read is right; `SEEK_INDEX_DEGRADED` (scan `decode_check`); then size and seeks are the decode's |
 | The member hidden that way is the last data member | As above: the size query, then the read to the end, which reports once. A read to the end first: the decoded size, no walk, no report |
 
@@ -761,7 +761,7 @@ decode contradicts them. A walk over the seek-table cap SHALL report scan `mgzip
 | mgzip members, then a plain member | Points for the mgzip members; no size from the walk |
 | The last member cut | Points for the whole members; no size |
 | A header whose `FNAME` runs past 64 KiB | No points |
-| Walk over the seek-table cap | `SEEK_INDEX_DEGRADED` (scan `mgzip_blocks`, `SeekTableThinned`) |
+| Walk over the seek-table cap | `SEEK_TABLE_THINNED` (scan `mgzip_blocks`) |
 | A member's ISIZE claims one byte more; walk, then a read from the start | The read raises `CorruptionError` at that member's trailer |
 
 ### Requirement: bzip3 blocks are seek points, walked without decoding
@@ -791,7 +791,7 @@ seek-table cap SHALL report scan `bzip3_blocks`.
 | The last block cut | Points for the whole blocks; no size; a read into the cut block raises `TruncatedError` |
 | Bytes after the last block | Points for the blocks; no size; reading past the last block raises `CorruptionError` |
 | A header whose sizes the decoder refuses (out of range, under 8 bytes, or an empty literal that declares output) | Points for the blocks before it; no size |
-| Walk over the seek-table cap | `SEEK_INDEX_DEGRADED` (scan `bzip3_blocks`, `SeekTableThinned`); exact total kept |
+| Walk over the seek-table cap | `SEEK_TABLE_THINNED` (scan `bzip3_blocks`); exact total kept |
 | Stream opened with neither seek demand nor restart points | No walk, no points |
 
 ### Requirement: bzip2 blocks are seek points, found while decoding

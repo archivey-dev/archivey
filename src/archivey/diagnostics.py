@@ -309,8 +309,12 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     confirmed the password, and nothing stronger had confirmed it, so the bytes read
     may come from a wrong password."""
     SEEK_INDEX_DEGRADED = "seek_index_degraded"
-    """Building a stream's seek index failed, was skipped or was thinned, so a seek
-    may decompress more than usual."""
+    """A compressed stream's seek index is damaged: it could not be read, or a decode
+    proved it wrong. archivey stops using it and decodes from points it finds itself,
+    with every check as before, so a seek may decompress more than usual."""
+    SEEK_TABLE_THINNED = "seek_table_thinned"
+    """A compressed stream's seek index had more entries than archivey keeps, so it
+    kept a spaced subset and a seek may decompress further. The index is intact."""
     STREAM_REWIND_REDECOMPRESSES = "stream_rewind_redecompresses"
     """A backward seek decompressed at least 1 MiB again from an earlier point."""
     SOLID_OPEN_REDECOMPRESSES = "solid_open_redecompresses"
@@ -504,6 +508,8 @@ DiagnosticCodeStr = Literal[
     "encrypted-member-unverified",
     "seek_index_degraded",
     "seek-index-degraded",
+    "seek_table_thinned",
+    "seek-table-thinned",
     "stream_rewind_redecompresses",
     "stream-rewind-redecompresses",
     "solid_open_redecompresses",
@@ -1212,13 +1218,12 @@ class EncryptedVerificationContext(_JsonSafeContext):
 
 @dataclass(frozen=True)
 class SeekIndexContext(_JsonSafeContext):
-    """Seek index build failed, was skipped, was thinned, or was dropped.
+    """A seek index could not be read, or a decode proved it wrong.
 
-    A failed or skipped build means the stream may redecompress on rewind. A thinned
-    table (more entries than the seek-table cap) still works, with points further
-    apart, so a seek may decode further than it would otherwise. An index that a decode
-    proved wrong is dropped: seeks resume only from points found by decoding, and the
-    size is the decoded one (a size query decodes to the end until a decode has).
+    An index that could not be read is not used, so the stream may decompress again
+    on a rewind. An index that a decode proved wrong is dropped: seeks resume only from
+    points found by decoding, and the size is the decoded one (a size query decodes to
+    the end until a decode has).
     """
 
     kind: Literal["seek_index"] = "seek_index"
@@ -1227,9 +1232,24 @@ class SeekIndexContext(_JsonSafeContext):
     member_id: int | None = None
     codec: str = ""
     scan: str = ""
-    # The failing exception's class name, "SeekTableThinned" for a thinned table, or
-    # "SeekIndexContradicted" (scan "decode_check") for an index a decode proved wrong.
+    # The failing exception's class name, or "SeekIndexContradicted" (scan
+    # "decode_check") for an index a decode proved wrong.
     error_type: str = ""
+
+
+@dataclass(frozen=True)
+class SeekTableThinnedContext(_JsonSafeContext):
+    """A seek table had more entries than the cap and kept a spaced subset: it still
+    works, with points further apart, so a seek may decode further than it would
+    otherwise."""
+
+    kind: Literal["seek_table_thinned"] = "seek_table_thinned"
+    archive_name: str | None = None
+    member_name: str | None = None
+    member_id: int | None = None
+    codec: str = ""
+    # Which index was thinned, such as "seek_table" or "bgzf_blocks".
+    scan: str = ""
 
 
 @dataclass(frozen=True)
@@ -1743,6 +1763,7 @@ DiagnosticContext = (
     | HeaderAmbiguityContext
     | EncryptedVerificationContext
     | SeekIndexContext
+    | SeekTableThinnedContext
     | StreamRewindContext
     | SolidReopenContext
     | SelectorUnmatchedContext
@@ -1794,6 +1815,7 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.MEMBER_HEADER_AMBIGUOUS: "header_ambiguity",
         DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED: "encrypted_verification",
         DiagnosticCode.SEEK_INDEX_DEGRADED: "seek_index",
+        DiagnosticCode.SEEK_TABLE_THINNED: "seek_table_thinned",
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES: "stream_rewind",
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: "solid_reopen",
         DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: "selector_unmatched",
@@ -1837,6 +1859,7 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.DIGEST_UNVERIFIABLE: DiagnosticGroup.DAMAGE,
         DiagnosticCode.SCAN_ENTRY_VANISHED: DiagnosticGroup.DAMAGE,
         DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.SEEK_INDEX_DEGRADED: DiagnosticGroup.DAMAGE,
         DiagnosticCode.MEMBER_NAME_NORMALIZED: DiagnosticGroup.NAMES,
         DiagnosticCode.MEMBER_NAME_BIDI_CONTROL: DiagnosticGroup.NAMES,
         DiagnosticCode.MEMBER_NAME_ZERO_WIDTH_CHARACTER: DiagnosticGroup.NAMES,
@@ -1856,7 +1879,7 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.MEMBER_PATH_REFUSED: DiagnosticGroup.CALLER,
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES: DiagnosticGroup.CALLER,
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: DiagnosticGroup.CALLER,
-        DiagnosticCode.SEEK_INDEX_DEGRADED: DiagnosticGroup.CALLER,
+        DiagnosticCode.SEEK_TABLE_THINNED: DiagnosticGroup.CALLER,
         DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED: DiagnosticGroup.CALLER,
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE: DiagnosticGroup.CALLER,
         DiagnosticCode.PROBE_FORMAT_UNCONFIRMED: DiagnosticGroup.DETECTION,
@@ -1898,7 +1921,7 @@ ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
 )
 """Codes reporting the archive's own bytes or metadata as anomalous.
 
-The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-five codes are deliberately
+The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-six codes are deliberately
 **out**, and the reasons are part of the contract rather than an oversight:
 
 - ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and ``diagnostics`` forbids
@@ -1911,6 +1934,10 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-five codes are delib
 - ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` — report the
   caller's access pattern rather than the archive, and are most useful as deliberately
   targeted tripwires.
+- ``SEEK_TABLE_THINNED`` — the index is intact and only a seek costs more: a long
+  ``.xz`` or ``.zst`` with many blocks has more entries than archivey keeps. Its
+  sibling ``SEEK_INDEX_DEGRADED`` is **in** the set: there the index could not be
+  read, or a decode proved it wrong.
 - ``ENCRYPTED_MEMBER_UNVERIFIED`` — fires only when the caller abandons a member stream
   before EOF (extraction reads every member to EOF and never fires it). In ``STRICT`` it
   would turn a peek at a ZipCrypto or RAR3/4 encrypted member into
@@ -1996,6 +2023,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
     {
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES,
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES,
+        DiagnosticCode.SEEK_TABLE_THINNED,
         DiagnosticCode.MEMBER_NAME_DUPLICATE,
         DiagnosticCode.MEMBER_READERS_DISAGREE,
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE,
@@ -2006,7 +2034,8 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
 
 ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` report the caller's
 access pattern, not the archive: the reason they are out of
-:data:`ARCHIVE_INTEGRITY_CODES` too (maintainer, 2026-10-23). ``MEMBER_NAME_DUPLICATE``
+:data:`ARCHIVE_INTEGRITY_CODES` too (maintainer, 2026-10-23). ``SEEK_TABLE_THINNED``
+reports only a seek's cost, on an intact index. ``MEMBER_NAME_DUPLICATE``
 and ``MEMBER_READERS_DISAGREE`` report shapes
 of ordinary archives that only matter to a caller comparing readers, who asks for them
 through the policy. ``SOURCE_CHANGE_UNDETECTABLE`` is recorded at every open of a
@@ -2693,6 +2722,7 @@ __all__ = [
     "SalvageUnavailableContext",
     "ScanRaceContext",
     "SeekIndexContext",
+    "SeekTableThinnedContext",
     "SelectorUnmatchedContext",
     "SizeWrapContext",
     "SolidReopenContext",

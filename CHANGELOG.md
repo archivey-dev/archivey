@@ -21,6 +21,13 @@ line. How to write the entry: see
   which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
   leaves out names that only display oddly.
 
+### Changed
+
+- A compressed file's seek index thinned to the size archivey keeps is reported as the
+  new `SEEK_TABLE_THINNED`, logged at INFO, and `DiagnosticPolicy.STRICT` no longer
+  refuses it: the index is intact. `SEEK_INDEX_DEGRADED` now means only an index that
+  could not be read or that a decode proved wrong, and `STRICT` still refuses it.
+
 ## [0.6.1] - 2026-12-13
 
 A patch release: one security fix for reading a ZIP from a pipe, extraction fixes on

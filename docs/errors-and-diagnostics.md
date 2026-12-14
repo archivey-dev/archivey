@@ -427,12 +427,14 @@ as it's recorded, the same record the summaries keep. An exception it raises sto
 and reaches your code. An archive opened from a member with `parent=` reports to the same
 function unless you pass it one of its own.
 
-Six codes are logged at INFO rather than as a warning, because they don't report a problem with
+Seven codes are logged at INFO rather than as a warning, because they don't report a problem with
 the archive:
 
 - `STREAM_REWIND_REDECOMPRESSES` and `SOLID_OPEN_REDECOMPRESSES` report how your code reads the
   archive: seeking back in a compressed stream, or opening members of a solid 7z or RAR archive out
   of order, so the same data is decompressed again.
+- `SEEK_TABLE_THINNED` says a compressed file's seek index had more entries than archivey keeps,
+  so a seek may decompress further. The index is intact.
 - `MEMBER_NAME_DUPLICATE` and `MEMBER_READERS_DISAGREE` report shapes that ordinary archives have
   and that other tools read differently, such as two members with one name. They matter when you
   compare archivey with another reader.
