@@ -110,16 +110,22 @@ def test_a_declared_encoding_decodes_the_name(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", [b"abc", b"\x00\xd8"], ids=["odd-length", "lone-surrogate"]
+    ("name", "encoding"),
+    [
+        (b"abc", "utf-16-le"),
+        (b"\x00\xd8", "utf-16-le"),
+        (b" \x82<\xfd\xe6", "punycode"),
+    ],
+    ids=["odd-length", "lone-surrogate", "punycode"],
 )
 def test_a_name_its_encoding_cannot_decode_adds_nothing(
-    tmp_path: Path, name: bytes
+    tmp_path: Path, name: bytes, encoding: str
 ) -> None:
     """A stored name its declared encoding cannot decode is a damaged header: the
     record adds nothing, as when the hook raises, and the open goes on."""
     _MetaHandler.record = StoredMetadata(
         name=name,
-        name_encoding="utf-16-le",
+        name_encoding=encoding,
         name_key="toym.original_filename",
         size=7,
     )
@@ -167,6 +173,7 @@ def test_a_name_needs_its_key() -> None:
         ({"size": -1}, "size"),
         ({"mode": 0o100644}, "mode"),
         ({"mode": -1}, "mode"),
+        ({"mode": 2**32}, "mode"),
         ({"name": b"x", "name_key": "k", "extra": {"k": 1}}, "name_key"),
     ],
     ids=[
@@ -175,6 +182,7 @@ def test_a_name_needs_its_key() -> None:
         "size",
         "file-type-bits",
         "negative-mode",
+        "huge-mode",
         "key-in-extra",
     ],
 )
