@@ -144,10 +144,11 @@ def apply_stored_metadata(
     handler: CodecHandler, ctx: MetadataContext, member: ArchiveMember
 ) -> None:
     """Put what ``handler.stored_metadata`` reads from the file's first bytes on
-    ``member``. A damaged header adds nothing, and the read raises for it: an
-    ``ArchiveyError``, or an error the handler's ``translate_exception`` maps, or a
-    stored name its encoding cannot decode. Any
-    other error is a bug in the hook and propagates, as from a decoder."""
+    ``member``. A damaged header adds nothing: an ``ArchiveyError`` from the hook, or
+    an error the handler's ``translate_exception`` maps, which the read then raises
+    for; or a stored name its encoding cannot decode, which drops the whole record.
+    Any other error from the hook is a bug in it and propagates, as from a
+    decoder."""
     if handler.metadata_head <= 0:
         return
     try:
@@ -165,7 +166,7 @@ def apply_stored_metadata(
             name = record.name.decode(
                 record.name_encoding or "utf-8", "surrogateescape"
             )
-        except UnicodeDecodeError:
+        except UnicodeError:  # also punycode's, which is no UnicodeDecodeError
             return
         member.raw_name = record.name
         member.extra[record.name_key] = name
