@@ -1310,6 +1310,31 @@ def test_adc_sizes_parity(sizes: dict[str, int]) -> None:
     assert python == rust
 
 
+@pytest.mark.parametrize("kernel", ["adc", "lzfse", "lzvn", "lzo1x"])
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        {"max_size": -1},
+        {"max_size": 1 << 64},
+        {"out_size": -1},
+        {"out_size": -1, "max_size": 1},
+        {"out_size": 1.5},
+        {"max_size": 1.5, "out_size": 1 << 64},
+    ],
+)
+def test_one_shot_size_arguments_parity(kernel: str, sizes: dict[str, int]) -> None:
+    """A size outside 0 to 2**64 - 1, or not an int, is refused alike on both sides,
+    before the input is read."""
+
+    def run(module: object) -> tuple[str, str]:
+        try:
+            return ("ok", repr(module.decompress(b"", **sizes)))  # type: ignore[attr-defined]
+        except (TypeError, ValueError) as exc:
+            return (type(exc).__name__, str(exc))
+
+    assert run(getattr(PYTHON, kernel)) == run(getattr(archivey_speedups, kernel))
+
+
 # ── LZH ──────────────────────────────────────────────────────────────────────────────
 
 # The LZH methods, and the test writer's method whose streams each one reads: -lhx-
@@ -1358,9 +1383,7 @@ def lzh_run(
 
 
 def lzh_data(trace: list[object]) -> bytes:
-    return b"".join(
-        r[1] for r in trace if isinstance(r, tuple) and r and r[0] == "ok"
-    )
+    return b"".join(r[1] for r in trace if isinstance(r, tuple) and r and r[0] == "ok")
 
 
 def test_lzh_parity_clean_cut_and_damaged() -> None:
