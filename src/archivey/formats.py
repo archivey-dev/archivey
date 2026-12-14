@@ -2268,7 +2268,9 @@ class CodecHandler(ABC):
         offset or state for a block of the index raises ``CorruptionError``, as for
         a block a decode reported before.
 
-        ``source`` can seek; read only headers from it, and stop at the first header
+        ``source`` is at offset 0 of the compressed data, wherever a decode has
+        reached, and archivey puts it back afterwards. It can seek; read only headers
+        from it, and stop at the first header
         that looks wrong: the blocks before it stand, and the decode raises when it
         gets there. An ``ArchiveyError`` or an error :meth:`translate_exception` maps,
         raised from the walk, drops the whole index and reports

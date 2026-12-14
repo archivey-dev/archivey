@@ -34,6 +34,7 @@ from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.overrides import override
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
+from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.codecs.base import (
     CodecParams,
     MetadataContext,
@@ -211,7 +212,11 @@ def handler_seek_points(
     The blocks are taken one at a time as the handler yields them, so memory stays at
     the cap whatever the block count. Of several blocks at one output offset (an
     empty block), the last is kept: a decode reports the block that holds the bytes
-    there, and two index points at one output offset could not both match it."""
+    there, and two index points at one output offset could not both match it.
+
+    ``inner`` is handed to the hook at offset 0, wherever the decode has reached; the
+    caller (``DecompressorStream._scan_index``) puts it back afterwards."""
+    inner.seek(0)
     blocks = _call_index_hook(handler, inner, collector, codec_name, None)
     if blocks is None:
         return [], None
@@ -220,7 +225,11 @@ def handler_seek_points(
             f"{codec_name}: seek_index() must be a generator of BlockStart, not "
             + type(blocks).__name__
         )
-    kept: SpacedCollector[SeekPoint] = SpacedCollector(lambda p: p.decompressed_offset)
+    kept: SpacedCollector[SeekPoint] = SpacedCollector(
+        lambda p: p.decompressed_offset,
+        _block_charge,
+        decompressor_stream.MAX_BLOCK_STATE_BYTES,
+    )
     last: tuple[int, int] | None = None
     held: SeekPoint | None = None
     while True:
@@ -270,6 +279,12 @@ def handler_seek_points(
         if point.decompressed_offset > last_known.decompressed_offset
     ]
     return points, size
+
+
+def _block_charge(point: SeekPoint) -> int:
+    """What an index point's plugin block state is charged (each is a BlockState)."""
+    state = point.state
+    return state.charge if isinstance(state, BlockState) else 0
 
 
 class _IndexEnd:

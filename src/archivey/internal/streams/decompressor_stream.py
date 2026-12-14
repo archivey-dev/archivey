@@ -926,11 +926,21 @@ class SpacedCollector(Generic[_T]):
     lzip trailer names only the member before it, and xz streams are found one at a
     time. Keys are decompressed distances, so thinning keeps seek cost bounded.
     Memory stays at most :data:`MAX_SEEK_POINTS` items. The first item is always kept.
+    With ``charge``, the items' charges also stay within ``charge_cap``, as the seek
+    table keeps plugin block states within :data:`MAX_BLOCK_STATE_BYTES`.
     """
 
-    def __init__(self, key: Callable[[_T], int]) -> None:
+    def __init__(
+        self,
+        key: Callable[[_T], int],
+        charge: Callable[[_T], int] | None = None,
+        charge_cap: int = 0,
+    ) -> None:
         self._key = key
         self._limit = MAX_SEEK_POINTS
+        self._charge = charge
+        self._charge_cap = charge_cap
+        self._charged = 0
         self.items: list[_T] = []
         self.spacing = 0
         self.thinned = False
@@ -941,11 +951,24 @@ class SpacedCollector(Generic[_T]):
             return
         self.items.append(item)
         if len(self.items) > self._limit:
-            self.thinned = True
-            self.spacing = max(
-                self.spacing * 2, thinning_spacing(k - self._key(self.items[0]))
+            self._thin(
+                max(self.spacing * 2, thinning_spacing(k - self._key(self.items[0])))
             )
-            self.items = spaced_subset(self.items, self._key, self.spacing)
+        if self._charge is None:
+            return
+        self._charged += self._charge(item)
+        while self._charged > self._charge_cap and len(self.items) > 1:
+            # Down to half the cap, as the table's _thin_charged does.
+            self._thin(max(self.spacing * 2, 1))
+            if self._charged <= self._charge_cap // 2:
+                break
+
+    def _thin(self, spacing: int) -> None:
+        self.thinned = True
+        self.spacing = spacing
+        self.items = spaced_subset(self.items, self._key, self.spacing)
+        if self._charge is not None:
+            self._charged = sum(map(self._charge, self.items))
 
 
 class _IndexBlock(Protocol):
@@ -1581,14 +1604,14 @@ class DecompressorStream(ReadOnlyIOStream):
             # A snapshot (SnapshotState) at an offset the table already has a point
             # for: the point held resumes there, whatever it is.
             return
-        if (
-            isinstance(existing.state, BlockState)
-            and isinstance(point.state, BlockState)
-            and not (existing.from_index or point.from_index)
+        if isinstance(existing.state, BlockState) and isinstance(
+            point.state, BlockState
         ):
-            # Two decodes' reports of the block at one output offset: the same block,
-            # same input offset and state, or the data disagree. No refinement, as a
-            # pass offers only the later of two blocks there (``_block_points``).
+            # Two reports of the block at one output offset, from decodes or from an
+            # index (a decode started at an index point reports its points as index
+            # points too): the same block, same input offset and state, or the data
+            # disagree. No refinement, as a pass offers only the later of two blocks
+            # there (``_block_points``), and so does an index.
             if existing.compressed_offset == point.compressed_offset and (
                 existing.state == point.state
             ):
@@ -2631,15 +2654,18 @@ class DecompressorStream(ReadOnlyIOStream):
 
     def _scan_index(self) -> tuple[Sequence[SeekPoint], int | None]:
         inner_pos = self._inner.tell()
-        # Always scan from the absolute origin. Using a mid-stream last_known (from
-        # progressive enrichment) as the baseline renumbers later streams' decompressed
-        # offsets incorrectly. A full from-origin scan is cheap (index/trailer only).
-        found = self._decoder.build_index(self._inner, SeekPoint(0, 0))
-        # build_index may have seeked _inner (e.g. lzip's backward trailer scan);
-        # restore it so the decompressor's expected read position is still valid.
-        if self._inner.tell() != inner_pos:
-            self._inner.seek(inner_pos)
-        return found
+        try:
+            # Always scan from the absolute origin. Using a mid-stream last_known (from
+            # progressive enrichment) as the baseline renumbers later streams'
+            # decompressed offsets incorrectly. A full from-origin scan is cheap
+            # (index/trailer only).
+            return self._decoder.build_index(self._inner, SeekPoint(0, 0))
+        finally:
+            # build_index may have seeked _inner (e.g. lzip's backward trailer scan),
+            # and may raise part-way: restore it either way, so the decompressor's
+            # expected read position is still valid.
+            if self._inner.tell() != inner_pos:
+                self._inner.seek(inner_pos)
 
     def scan_index(self) -> tuple[Sequence[SeekPoint], int | None] | None:
         """Run the decoder's whole-source index scan and return it, keeping nothing.

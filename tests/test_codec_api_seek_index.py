@@ -309,3 +309,80 @@ def test_a_large_index_costs_memory_up_to_the_cap(
     small = traced_peak(lambda: _points(10_000, monkeypatch, DiagnosticCollector()))
     large = traced_peak(lambda: _points(100_000, monkeypatch, DiagnosticCollector()))
     assert large < small * 1.5 + 50_000
+
+
+# --- proof pass: where the walk starts, a raise mid-walk, a lying offset --------------
+
+_MANY = [bytes([65 + i % 26]) * 200 for i in range(2000)]
+_MANY_DATA = b"".join(_MANY)
+
+
+def test_a_seek_after_a_read_walks_the_index_from_the_start(indexed: None) -> None:
+    """The hook's source starts at offset 0 of the data, wherever the decode has
+    reached. It was handed at the decode's position: the walk's offsets came out
+    shifted, and an honest file was called corrupt."""
+    with open_stream(io.BytesIO(blk_compress(*_MANY)), seekable=True) as stream:
+        assert stream.read(10) == _MANY_DATA[:10]
+        target = len(_MANY_DATA) // 2
+        stream.seek(target)
+        assert stream.read(64) == _MANY_DATA[target : target + 64]
+
+
+def test_a_hook_that_raises_mid_walk_leaves_the_stream_reading_right(
+    indexed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The walk moves the source; a raise from it must not leave the decode reading
+    from where the walk stopped (65,190 wrong bytes, with no error)."""
+
+    def bad_walk(self: object, source: BinaryIO) -> Generator[BlockStart, None, None]:
+        source.read()
+        raise LookupError("a bug in the hook")
+        yield  # pragma: no cover  # a generator
+
+    monkeypatch.setattr(_IndexedHandler, "seek_index", bad_walk)
+    with open_stream(io.BytesIO(blk_compress(*_MANY)), seekable=True) as stream:
+        assert stream.read(10) == _MANY_DATA[:10]
+        with pytest.raises(LookupError, match="a bug"):
+            stream.seek(len(_MANY_DATA) - 5)
+            stream.read()
+        stream.seek(10)
+        assert stream.read(100_000) == _MANY_DATA[10:100_010]
+
+
+@pytest.mark.parametrize("shift", [1, -1])
+def test_an_index_block_at_another_input_offset_is_corruption(
+    indexed: None, shift: int
+) -> None:
+    """Same state, other input offset: the index lies about where the block starts."""
+    lying = list(_walk(io.BytesIO(blk_compress(*_BLOCKS))))
+    lying[5] = BlockStart(_IN[5] + shift, _OUT[5], 5)
+    _IndexedHandler.index = _index(lying, len(_DATA))
+    with (
+        pytest.raises(CorruptionError, match="seek index and the data do not agree"),
+        open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream,
+    ):
+        stream.seek(_OUT[2])
+        stream.read()
+
+
+def test_the_walk_keeps_block_states_within_their_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thinned on count only, the walk held about 4.5 times the 16 MiB the table
+    keeps of plugin block states."""
+    monkeypatch.setattr(decompressor_stream, "MAX_BLOCK_STATE_BYTES", 64 << 10)
+
+    def blocks() -> Generator[BlockStart, None, int]:
+        for number in range(5000):
+            yield BlockStart(1 + 2 * number, number, bytes(200) + number.to_bytes(4))
+        return 5000
+
+    monkeypatch.setattr(_IndexedHandler, "seek_index", lambda self, source: blocks())
+    collector = DiagnosticCollector()
+    points, _size = handler_seek_points(
+        _IndexedHandler(), io.BytesIO(), SeekPoint(0, 0), collector, "blk"
+    )
+    charged = sum(p.state.charge for p in points)  # type: ignore[union-attr]  # BlockState
+    assert 0 < charged <= 64 << 10
+    assert points[-1].decompressed_offset > 4000
+    assert collector.snapshot().counts[DiagnosticCode.SEEK_INDEX_DEGRADED] == 1
