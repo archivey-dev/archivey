@@ -25,10 +25,13 @@ class KeptBytes:
     them.
     """
 
-    __slots__ = ("data",)
+    __slots__ = ("data", "error")
 
     def __init__(self) -> None:
         self.data = b""
+        # The error a sized read met after the kept bytes, which it returned
+        # instead: the next read raises it.
+        self.error: Exception | None = None
 
 
 def read_keeping(
@@ -40,8 +43,15 @@ def read_keeping(
     calls until one returns nothing. A bounded ``n`` that ``kept`` cannot fill alone
     asks ``read`` for the rest in one call, so a short result still means the end. When
     a call raises, every byte this call holds (``kept`` included) is kept for the next
-    one, and the error propagates.
+    one, and the error propagates. The exception is a bounded read that held kept
+    bytes: an ``Exception`` from below returns them, and the next read raises it, as a
+    sized read before an error returns the bytes before it (full count). So a reader
+    in sized steps reaches every byte before the error.
     """
+    error = kept.error
+    if error is not None:
+        kept.error = None
+        raise error
     held = kept.data
     if held:
         if 0 <= n <= len(held):
@@ -55,7 +65,14 @@ def read_keeping(
         want = n
     try:
         if want >= 0:
-            parts.append(read(want))
+            try:
+                parts.append(read(want))
+            except Exception as exc:
+                if not held:
+                    raise
+                kept.error = exc
+                parts.clear()
+                return held
         else:
             while part := read(step):
                 parts.append(part)
