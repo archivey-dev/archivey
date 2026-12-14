@@ -584,6 +584,43 @@ def test_a_ready_label_whose_event_is_not_visible_yet_stays() -> None:
     assert dash.label_changes(node(**ready, labeled=churn)) == [("remove", CODEX_READY)]
 
 
+def test_the_dashboard_queues_a_ready_first_read_for_codex() -> None:
+    """2026-12-14: nine pull requests sat at `next: cold-review` and neither model's
+    queue showed them, since nobody put a first-read label on."""
+    ready = {
+        "labels": ("risk: deep", "ok:opus"),
+        "comments": [OPUS_OK, proof_marker(SHAS[4])],
+    }
+    assert dash.label_changes(node(**ready)) == [("add", CODEX_READY)]
+    # Not ready: no proof pass, or a round queued, or not deep.
+    assert dash.label_changes(node(labels=ready["labels"], comments=[OPUS_OK])) == []
+    queued = {**ready, "labels": ("risk: deep", "ok:opus", "review")}
+    assert dash.label_changes(node(**queued)) == []
+    standard = {**ready, "labels": ("risk: standard", "ok:opus")}
+    assert dash.label_changes(node(**standard)) == []
+    # The implementer chose Antigravity: left alone.
+    ag = {**ready, "labels": ("risk: deep", "ok:opus", AG_READY)}
+    assert dash.label_changes(node(**ag)) == []
+    # A person took a ready label off: their choice stands.
+    taken = node(**ready, unlabeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
+    assert dash.label_changes(taken) == []
+    # The dashboard's own removal does not count as a choice.
+    own = node(
+        **ready,
+        labeled=[(CODEX_READY, "2026-11-25T01:00:00Z")],
+        unlabeled=[(CODEX_READY, "2026-11-25T02:00:00Z", "github-actions")],
+    )
+    assert dash.label_changes(own) == [("add", CODEX_READY)]
+    # Already read by a second model: the recheck rule decides, not this one.
+    read = node(
+        **ready,
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
+        ],
+    )
+    assert ("add", CODEX_READY) not in dash.label_changes(read)
+
+
 def test_a_removal_not_visible_yet_is_not_undone() -> None:
     """K1 on #2112: the mirror case, a label just taken off whose `UnlabeledEvent` the
     timeline does not show yet. Neither the approval's `ok:` label nor an owed recheck

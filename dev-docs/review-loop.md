@@ -335,8 +335,11 @@ model's round". The implementer puts one on (`address-review-findings` §7):
 
 - **for the first read (step 3)**, once Opus has approved and the proof pass's findings
   are fixed and approved, on a deep pull request that gets its own read (not
-  `second-model: sweep`). `cold-review: codex`, or `cold-review: antigravity` when the
-  risk is mostly hostile input;
+  `second-model: sweep`). The PR dashboard puts `cold-review: codex` on by itself
+  (`first_read_label_additions`) once the head is ready and no ready label is on. When
+  the risk is mostly hostile input, the implementer puts `cold-review: antigravity` on
+  first, or swaps the label. A ready label a person took off stops the dashboard from
+  adding one again;
 - **for a recheck (step 6)**, once that model's findings are fixed and Opus has approved
   the fixes: the same model's label again, never before that approval. The PR
   dashboard puts it on by itself (`recheck_label_additions`): on a deep pull request
@@ -379,7 +382,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
 | `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
-| `next: cold-review` | the first cold read: the implementer puts `cold-review: codex` or `cold-review: antigravity` on |
+| `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed; until they are, `next: fixes`) |
 | `next: ci` | CI, pending or red, on an approved head |
 | `next: merge` | an agent enables auto-merge, or the merge queue merges it |
