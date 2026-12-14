@@ -434,9 +434,9 @@ class CallSpeedups:
     ``decompressor(call)``: the caller's excluded libraries and isolation (whether
     ``NATIVE_DECODERS`` isolates every native decoder, and the setting itself, which
     ``native`` weighs against the handler's floor), the handler's native object
-    (``native``: its path, floor and error names, or ``None``), the usage record
-    core's decoders note what they declare to, and the lease of what it hands out.
-    archivey passes it to the call it builds as the init-only argument
+    (``native``: its path, floor, error names and speed-up modules, or ``None``), the
+    usage record core's decoders note what they declare to, and the lease of what it
+    hands out. archivey passes it to the call it builds as the init-only argument
     ``CodecCall._speedups``, which ``__post_init__`` keeps on the instance, so a
     ``dataclasses.replace`` copy keeps the caller's policy and lease;
     :meth:`__reduce__` keeps the record picklable."""
@@ -450,7 +450,7 @@ class CallSpeedups:
         isolated: bool,
         usage: ResourceUsageRecorder | None = None,
         isolation: str = "KNOWN_CRASHES",
-        native: tuple[str, str, tuple[str, ...]] | None = None,
+        native: tuple[str, str, tuple[str, ...], tuple[str, ...]] | None = None,
     ) -> None:
         self.excluded = excluded
         self.isolated = isolated
@@ -475,7 +475,7 @@ def _call_speedups(
     excluded: frozenset[OptionalLibrary],
     isolated: bool,
     isolation: str = "KNOWN_CRASHES",
-    native: tuple[str, str, tuple[str, ...]] | None = None,
+    native: tuple[str, str, tuple[str, ...], tuple[str, ...]] | None = None,
 ) -> CallSpeedups:
     return CallSpeedups(excluded, isolated=isolated, isolation=isolation, native=native)
 

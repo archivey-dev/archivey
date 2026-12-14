@@ -2083,9 +2083,18 @@ class CodecCall:
             name, state.excluded, isolated=state.isolated, lease=state.lease
         )
 
-    def native(self, *args: Any, **kwargs: Any) -> Any:
+    def native(self, *args: Any, optional: bool = False, **kwargs: Any) -> Any:
         """The handler's :attr:`CodecHandler.native` object, built with ``args`` and
-        ``kwargs``: the object itself, or, where the caller's
+        ``kwargs``.
+
+        With ``optional=True``, for a native object that only speeds up a Python
+        decoder the handler has: ``None`` when none of the handler's
+        :attr:`CodecHandler.speedups` is installed and allowed by the caller's library
+        policy, so the handler decodes in Python. Otherwise the object is built with
+        ``libraries=``, the tuple of those it may use, in the handler's order: it
+        imports only those, and says which it uses.
+
+        Without ``optional``, it is the object itself, or, where the caller's
         ``ArchiveyConfig.process_isolation`` and :attr:`CodecHandler.native_isolation`
         put it in a decoder child, a stand-in with the same methods and the ``eof``,
         ``needs_input``, ``unused_data`` and ``unconsumed_tail`` attributes. The
@@ -2106,7 +2115,7 @@ class CodecCall:
         handler declares no :attr:`CodecHandler.native`."""
         from archivey.internal.native_codec import build_native
 
-        return build_native(self, args, kwargs)
+        return build_native(self, args, kwargs, optional=optional)
 
     def check_decoder_memory(
         self, declared: int, *, what: str, counted_from: str | None = None
@@ -2263,6 +2272,15 @@ class CodecHandler(ABC):
     raises one can differ by build. Each reaches :meth:`translate_exception` as a
     :class:`NativeError`, whether the object ran in this process or in a child. A
     builtin type may be listed (``"OSError"``)."""
+
+    speedups: ClassVar[tuple[str, ...]] = ()
+    """Modules that only speed the codec up, by import name, preferred first
+    (``("compress_utils", "cramjam")``): without them the handler decodes in Python.
+    A missing one keeps the format readable and is listed in
+    ``FormatAvailability.faster_with``. Each goes through the library policy as
+    :attr:`requires` does. A :attr:`native` object built with
+    ``call.native(optional=True)`` gets those it may use. Do not list a module of
+    :attr:`requires` here."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before

@@ -602,6 +602,30 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
 | the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
 
+### Requirement: A codec's optional native speed-ups
+
+A `CodecHandler` MAY list modules that only speed it up in `speedups`, a tuple of
+non-empty import names sharing none with `requires`; registration SHALL refuse any
+other value with `ArchiveyUsageError`. A missing `speedups` module SHALL leave the
+format's support unchanged and SHALL be listed in `FormatAvailability.faster_with`, and
+one the library policy turns off SHALL be listed with the policy as its reason.
+`CodecCall.native(optional=True)` SHALL return `None` when none of `speedups` is
+installed and allowed, SHALL otherwise build the `native` object with `libraries=`
+those that are, in the handler's order, here or in a decoder child alike, and SHALL
+raise `ArchiveyUsageError` for a handler with no `speedups` or a caller that passes
+`libraries=`.
+
+#### Scenario: optional speed-ups
+
+| Case | Expected |
+| --- | --- |
+| `speedups` = installed, missing, installed, installed | the object gets the three installed, in order |
+| one turned off by the policy | the object gets the others |
+| none installed, or all turned off | `None` |
+| a missing speed-up | `FULL`, listed in `faster_with` |
+| a speed-up the policy turns off | listed in `faster_with` with a reason |
+| a list, an empty name, or a module also in `requires` | `ArchiveyUsageError` at registration |
+
 ### Requirement: A codec declares further-stream magics and per-frame checks
 
 A `concatenated` `CodecHandler` MAY set `further_stream_magic`, a non-empty tuple of

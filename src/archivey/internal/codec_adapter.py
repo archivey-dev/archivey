@@ -13,7 +13,7 @@ import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal.config import StreamConfig
@@ -100,7 +100,15 @@ class PluginCodec(StreamCodec):
         if name != "archivey":
             uses.append(("codec", name))
         uses.extend(("library", module) for module in self.handler.requires)
+        uses.extend(("library", module) for module in self.handler.speedups)
         return tuple(uses)
+
+    @override
+    def missing_speedups(
+        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+    ) -> tuple[MissingComponent, ...]:
+        del config
+        return handler_missing_speedups(self.handler, excluded)
 
     def detection_error_level(self) -> int:
         """The level to log the decoder's exception at when detection takes it as no
@@ -172,6 +180,26 @@ class PluginCodec(StreamCodec):
     @override
     def stream_start(self, params: CodecParams) -> StreamStart:
         return handler_stream_start(self.handler, params)
+
+
+def handler_missing_speedups(
+    handler: CodecHandler, excluded: frozenset[OptionalLibrary]
+) -> tuple[MissingComponent, ...]:
+    """Each module of the handler's ``speedups`` that is not installed, or that
+    ``excluded`` turns off (reported with the policy as its reason)."""
+    from archivey.internal.native_codec import module_installed
+
+    hint = handler.install_hint
+    missing: list[MissingComponent] = []
+    for name in handler.speedups:
+        component = MissingComponent(
+            name, hint or f"install {name}", (str(handler.stream_format),)
+        )
+        if is_excluded_module(name, excluded):
+            missing.append(as_excluded(component))
+        elif not module_installed(name):
+            missing.append(component)
+    return tuple(missing)
 
 
 def handler_frame_check(handler: CodecHandler) -> FrameCheck | None:
@@ -437,7 +465,12 @@ def handler_decompressor(
         native=(
             None
             if native is None
-            else (native, handler.native_isolation, tuple(handler.native_errors))
+            else (
+                native,
+                handler.native_isolation,
+                tuple(handler.native_errors),
+                tuple(handler.speedups),
+            )
         ),
     )
     call = codec_call(params, config, speedups)
@@ -603,6 +636,19 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
                 f"{name}: magic {magic!r} needs a non-negative offset and at least "
                 "one byte"
             )
+    speedups = handler.speedups
+    if not (
+        isinstance(speedups, tuple) and all(isinstance(m, str) and m for m in speedups)
+    ):
+        raise ArchiveyUsageError(
+            f"{name}.speedups must be a tuple of module names, as requires is"
+        )
+    both = set(speedups) & set(handler.requires)
+    if both:
+        raise ArchiveyUsageError(
+            f"{name}: {', '.join(sorted(both))} is in both requires and speedups; a "
+            "module is needed or only speeds the codec up, not both"
+        )
     for flag in ("restart_points", "holds_back_errors"):
         if not isinstance(getattr(handler, flag), bool):
             raise ArchiveyUsageError(f"{name}.{flag} must be True or False")

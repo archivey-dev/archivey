@@ -12,10 +12,13 @@ public ``NativeError``, so a codec writes and tests one branch.
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
+from archivey.internal.excluded_libraries import is_excluded_module
 from archivey.internal.kernels import speedups_of
 from archivey.internal.streams.codecs.decoder_child import (
     DecoderChild,
@@ -27,6 +30,7 @@ from archivey.internal.streams.codecs.decoder_worker import NATIVE_PREFIX, _load
 
 if TYPE_CHECKING:
     from archivey.formats import CodecCall
+    from archivey.types import OptionalLibrary
 
 # The attributes a child's stand-in answers from the state of the last reply, with
 # no round trip; every other name is a method the child runs.
@@ -41,9 +45,17 @@ def isolates(isolation: str, floor: str) -> bool:
     return isolation == "KNOWN_CRASHES" and floor == "known_crashes"
 
 
-def build_native(call: CodecCall, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+def build_native(
+    call: CodecCall,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    optional: bool = False,
+) -> Any:
     """``CodecCall.native(*args, **kwargs)``: the handler's native object, or its
-    child stand-in, tracked by the call's lease so the stream gives the child back."""
+    child stand-in, tracked by the call's lease so the stream gives the child back.
+    With ``optional``, ``None`` when none of the handler's speed-ups can be used, else
+    the object built with ``libraries=`` those that can."""
     speedups = speedups_of(call)
     native = speedups.native
     if native is None:
@@ -51,7 +63,21 @@ def build_native(call: CodecCall, args: tuple[Any, ...], kwargs: dict[str, Any])
             "CodecCall.native() is for a codec whose handler declares "
             "CodecHandler.native"
         )
-    path, floor, errors = native
+    path, floor, errors, optional_libraries = native
+    if optional:
+        if not optional_libraries:
+            raise ArchiveyUsageError(
+                "CodecCall.native(optional=True) is for a codec whose handler lists "
+                "CodecHandler.speedups"
+            )
+        if "libraries" in kwargs:
+            raise ArchiveyUsageError(
+                "CodecCall.native(optional=True) passes libraries= itself"
+            )
+        allowed = usable_speedups(optional_libraries, speedups.excluded)
+        if not allowed:
+            return None
+        kwargs = {**kwargs, "libraries": allowed}
     if isolates(speedups.isolation, floor):
         return speedups.lease.add(
             _child_native(
@@ -63,6 +89,29 @@ def build_native(call: CodecCall, args: tuple[Any, ...], kwargs: dict[str, Any])
     target = _guarded(_load_native(path), listed, args, kwargs, None)
     # Not on the lease: it holds no child, so there is nothing to give back.
     return InProcessNative(target, listed)
+
+
+def usable_speedups(
+    names: tuple[str, ...], excluded: frozenset[OptionalLibrary]
+) -> tuple[str, ...]:
+    """Those of ``names`` that are installed and that ``excluded`` leaves on, found
+    without importing them: a library a decoder child runs need not load here."""
+    return tuple(
+        name
+        for name in names
+        if not is_excluded_module(name, excluded) and module_installed(name)
+    )
+
+
+def module_installed(name: str) -> bool:
+    """Whether ``name`` can be imported, found without importing it (its parent
+    package is imported for a dotted name, as ``find_spec`` must)."""
+    if name in sys.modules:
+        return sys.modules[name] is not None
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 class _NativePanic(CorruptionError):

@@ -469,7 +469,9 @@ def test_a_decoder_that_cannot_allocate_raises_memory_error(
             raise MemoryError
 
     # The handler's ``call.native()``.
-    monkeypatch.setattr(native_codec, "build_native", lambda *args: _NoMemory())
+    monkeypatch.setattr(
+        native_codec, "build_native", lambda *args, **kwargs: _NoMemory()
+    )
     raw = (FIXTURES / "tiny.txt.bz3").read_bytes()
     # Not translated: running out of memory is never a damaged archive.
     with pytest.raises(MemoryError):
@@ -487,7 +489,7 @@ def test_a_decoder_that_returns_the_wrong_size_is_refused(
             return b"h" if data[:5] != b"BZ3v1" else b""
 
     # The handler's ``call.native()``.
-    monkeypatch.setattr(native_codec, "build_native", lambda *args: _Short())
+    monkeypatch.setattr(native_codec, "build_native", lambda *args, **kwargs: _Short())
     raw = (FIXTURES / "tiny.txt.bz3").read_bytes()
     with pytest.raises(CorruptionError, match="decoded to 1 bytes, not the 3"):
         _read(io.BytesIO(raw))

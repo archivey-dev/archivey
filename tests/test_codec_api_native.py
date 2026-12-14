@@ -244,6 +244,17 @@ class Obj:
 
     def reset(self):
         return None
+
+
+class Opt:
+    """A speed-up object: it keeps the libraries it was allowed."""
+
+    def __init__(self, tag="", libraries=()):
+        self.tag = tag
+        self.libraries = tuple(libraries)
+
+    def libs(self):
+        return [self.tag, *self.libraries]
 '''
 
 
@@ -270,7 +281,7 @@ def _call(isolation: str) -> CodecCall:
         frozenset(),
         isolated=False,
         isolation=isolation,
-        native=(f"{_FAKE}:Obj", "native_decoders", ("LibError",)),
+        native=(f"{_FAKE}:Obj", "native_decoders", ("LibError",), ()),
     )
     return CodecCall(_speedups=speedups)
 
@@ -328,3 +339,109 @@ def test_a_method_that_returns_none_returns_none(isolation: str) -> None:
         assert call.native().reset() is None
     finally:
         speedups_of(call).lease.release()
+
+
+def _optional_call(
+    isolation: str, speedups: tuple[str, ...], excluded: frozenset[str] = frozenset()
+) -> CodecCall:
+    from archivey.internal.kernels import CallSpeedups
+
+    state = CallSpeedups(
+        excluded,  # type: ignore[arg-type]  # plugin module names, as a policy holds them
+        isolated=False,
+        isolation=isolation,
+        native=(f"{_FAKE}:Opt", "native_decoders", (), speedups),
+    )
+    return CodecCall(_speedups=state)
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_an_optional_object_gets_the_libraries_it_may_use(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _optional_call(isolation, ("zlib", "archivey_no_such_module", "bz2", "lzma"))
+    try:
+        speedup = call.native("t", optional=True)
+        assert speedup.libs() == ["t", "zlib", "bz2", "lzma"]
+        excluded = _optional_call(
+            isolation, ("zlib", "bz2", "lzma"), frozenset({"bz2"})
+        )
+        assert excluded.native(optional=True).libs() == ["", "zlib", "lzma"]
+        speedups_of(excluded).lease.release()
+    finally:
+        speedups_of(call).lease.release()
+
+
+@pytest.mark.parametrize(
+    ("speedups", "excluded"),
+    [
+        (("archivey_no_such_module",), frozenset()),
+        (("zlib", "bz2"), frozenset({"zlib", "bz2"})),
+        (("lzma.missing_part",), frozenset()),
+    ],
+    ids=["missing", "excluded", "missing-submodule"],
+)
+def test_an_optional_object_is_none_when_nothing_can_run(
+    speedups: tuple[str, ...], excluded: frozenset[str]
+) -> None:
+    assert _optional_call("NONE", speedups, excluded).native(optional=True) is None
+
+
+@pytest.mark.usefixtures("fake_native")
+def test_optional_needs_speedups_and_owns_libraries() -> None:
+    with pytest.raises(ArchiveyUsageError, match="speedups"):
+        _optional_call("NONE", ()).native(optional=True)
+    with pytest.raises(ArchiveyUsageError, match="libraries= itself"):
+        _optional_call("NONE", ("zlib",)).native(optional=True, libraries=("x",))
+
+
+class _SpeedupStream(PluginStream):
+    FAST = "fastz"
+
+
+class _SpeedupHandler(CodecHandler):
+    stream_format = _SpeedupStream.FAST
+    # lz4 stands in for an installed package a policy can turn off.
+    speedups = ("lz4", "archivey_no_such_module")
+
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        return bz2.BZ2Decompressor()
+
+
+def test_a_missing_speedup_is_listed_in_faster_with() -> None:
+    from archivey import format_availability
+    from archivey.config import FormatPolicy
+    from archivey.types import FormatSupport
+
+    pytest.importorskip("lz4")
+    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, _SpeedupStream.FAST)
+    with registration_scope():
+        register_codec(_SpeedupHandler)
+        found = format_availability(fmt)
+        assert found.support is FormatSupport.FULL
+        assert [c.name for c in found.faster_with] == ["archivey_no_such_module"]
+        policy = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"lz4"}))
+        excluded = format_availability(fmt, config=policy)
+        assert [c.name for c in excluded.faster_with] == [
+            "lz4",
+            "archivey_no_such_module",
+        ]
+        assert excluded.faster_with[0].reason
+
+
+@pytest.mark.parametrize(
+    ("attrs", "match"),
+    [
+        ({"speedups": ["lz4"]}, "tuple of module names"),
+        ({"speedups": ("",)}, "tuple of module names"),
+        ({"speedups": ("lz4",), "requires": ("lz4",)}, "requires and speedups"),
+    ],
+    ids=["list", "empty-name", "both"],
+)
+def test_bad_speedups_are_refused_at_registration(
+    attrs: dict[str, object], match: str
+) -> None:
+    bad = type("BadSpeedups", (_SpeedupHandler,), attrs)
+    with registration_scope(), pytest.raises(ArchiveyUsageError, match=match):
+        register_codec(bad)
