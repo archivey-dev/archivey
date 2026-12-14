@@ -326,16 +326,14 @@ def fake_native(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[None
     sys.modules.pop(_FAKE, None)
 
 
-def _call(isolation: str) -> CodecCall:
+def _call(isolation: str, errors: tuple[str, ...] = ("LibError", "Error")) -> CodecCall:
     from archivey.internal.kernels import CallSpeedups
     from archivey.internal.native_codec import NativeTarget
 
     speedups = CallSpeedups(
         frozenset(),
         isolation=isolation,
-        native=NativeTarget(
-            f"{_FAKE}:Obj", "native_decoders", frozenset({"LibError", "Error"}), ()
-        ),
+        native=NativeTarget(f"{_FAKE}:Obj", "native_decoders", frozenset(errors), ()),
     )
     return CodecCall(_speedups=speedups)
 
@@ -415,6 +413,30 @@ def test_a_unicode_error_over_bytes_is_the_same_runtime_error_in_both_places(
             call.native().decompress(b"U")
         assert type(raised.value) is not UnicodeDecodeError
         assert str(raised.value) == "\ufffdbad"
+    finally:
+        speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_unicode_error_over_bytes_is_listed_as_runtime_error(isolation: str) -> None:
+    """Listed as ``"RuntimeError"``, as the docstring says, it is a ``NativeError``;
+    listed as ``"UnicodeDecodeError"``, it stays a plain ``RuntimeError``."""
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation, ("RuntimeError",))
+    try:
+        with pytest.raises(NativeError) as raised:
+            call.native().decompress(b"U")
+        assert raised.value.type_name == "RuntimeError"
+        assert raised.value.message == "\ufffdbad"
+    finally:
+        speedups_of(call).lease.release()
+    call = _call(isolation, ("UnicodeDecodeError",))
+    try:
+        with pytest.raises(RuntimeError) as plain:
+            call.native().decompress(b"U")
+        assert type(plain.value) is RuntimeError
     finally:
         speedups_of(call).lease.release()
 
