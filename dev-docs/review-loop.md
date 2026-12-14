@@ -342,8 +342,10 @@ model's round". The implementer puts one on (`address-review-findings` §7):
   dashboard puts it on by itself (`recheck_label_additions`): on a deep pull request
   with `ok:opus`, no queued round and no sweep, waiver or second model's `ok:`, when
   the model that reviewed last asked for changes, has rounds left, and the loop's last
-  round approved after that review. A recheck label someone takes off after that
-  approval stays off. The dashboard also takes a recheck label off unless the loop's
+  round approved after that review (after a conditional approval, once the head has
+  moved past the commit Opus read, so the model reads the conditional's fixes). A
+  recheck label a person takes off after that approval stays off; one the dashboard
+  took off itself after a later commit goes back on. The dashboard also takes a recheck label off unless the loop's
   last round approved (conditional included) after the model's review and before the
   label went on.
 

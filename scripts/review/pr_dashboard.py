@@ -362,12 +362,17 @@ def _records(pr: dict) -> dict[str, tuple[str, str]]:
     return records
 
 
-def _label_times(pr: dict, kind: str) -> dict[str, str]:
+def _label_times(
+    pr: dict, kind: str, skip_actors: frozenset[str] = frozenset()
+) -> dict[str, str]:
     """Label name -> when it last went on (``LabeledEvent``) or came off
-    (``UnlabeledEvent``)."""
+    (``UnlabeledEvent``), leaving out events by `skip_actors` (read on removals
+    only)."""
     times: dict[str, str] = {}
     for ev in _nodes(pr, "timelineItems"):
         if ev.get("__typename") != kind:
+            continue
+        if skip_actors and ((ev.get("actor") or {}).get("login") or "") in skip_actors:
             continue
         name = (ev.get("label") or {}).get("name", "")
         times[name] = max(times.get(name, ""), ev.get("createdAt") or "")
@@ -553,9 +558,15 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     It goes on when the pull request is deep, carries `ok:opus` and no `review` label
     (a queued round), and has no sweep, waiver or second model's `ok:` label; the model
     that reviewed last did not approve, has rounds left, and the loop's last round
-    approved after that review. A label taken off after that approval stays off: that
-    was someone's decision. The first read is not added here, since which model reads
-    first is the implementer's choice."""
+    approved after that review. After a conditional approval it waits until the head
+    has moved past the commit Opus read, so the model reads the conditional's fixes.
+
+    A label a person took off after that approval stays off: that was their decision.
+    The dashboard's own removals (a commit made after its label) do not count, so the
+    label goes back on for the new head. When the label events fill `LABEL_WINDOW` and
+    the oldest is newer than the approval, a person's removal may be out of sight, and
+    nothing goes on. The first read is not added here, since which model reads first is
+    the implementer's choice."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     if (
         "risk: deep" not in labels
@@ -572,13 +583,25 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     label = ready_label(model)
     own = _cold_rounds(pr).get(model, [])
     approved = _opus_approved_at(pr)
+    last = _last_round(pr)
+    events = _nodes(pr, "timelineItems")
+    off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
     if (
         label in labels
         or not own
         or own[-1][1] == "approve"
         or len(own) >= COLD_REVIEW_ROUNDS
         or not approved > at
-        or _label_times(pr, "UnlabeledEvent").get(label, "") > approved
+        or (
+            last is not None
+            and last[1].get("verdict", "").rstrip("->") == "conditional"
+            and _is_head(pr, last[1].get("sha", "").rstrip("->"))
+        )
+        or (
+            len(events) >= LABEL_WINDOW
+            and min(ev.get("createdAt") or "" for ev in events) > approved
+        )
+        or off.get(label, "") > approved
     ):
         return []
     return [("add", label)]
@@ -1090,7 +1113,7 @@ query($owner: String!, $name: String!, $after: String) {
           nodes {
             __typename
             ... on LabeledEvent { createdAt label { name } }
-            ... on UnlabeledEvent { createdAt label { name } }
+            ... on UnlabeledEvent { createdAt label { name } actor { login } }
           }
         }
       }
