@@ -925,6 +925,23 @@ def _budget_draws(inner: BinaryIO) -> io.IOBase:
     return BudgetDrawStream(inner, cast("NestDraws", _RoomyBudget()))
 
 
+def _decoded_window(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.format_adapter import _Decoded, _DecodedWindow
+
+    return _DecodedWindow(_Decoded(inner, False, 0, None, "member"))
+
+
+def _span_window(inner: BinaryIO) -> io.IOBase:
+    from types import SimpleNamespace
+
+    from archivey.formats import ForwardStream
+    from archivey.internal.format_adapter import _Span, _SpanWindow
+
+    forward = ForwardStream(inner.read, lambda _at, _n: None)
+    span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
+    return _SpanWindow(forward, span, "archive")
+
+
 # Builds the readall rows add to the matrix's: each reaches a read-to-the-end loop
 # that the matrix's own build of the class does not.
 _RETRY_ONLY: dict[str, Factory] = {
@@ -933,6 +950,8 @@ _RETRY_ONLY: dict[str, Factory] = {
     "ArchiveSource-drain": _draining_source,
     "ArchiveSource-seekable-drain": _draining_seekable_source,
     "BudgetDrawStream": _budget_draws,
+    "_DecodedWindow": _decoded_window,
+    "_SpanWindow": _span_window,
 }
 
 
@@ -1181,3 +1200,16 @@ def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
     assert source.read() == data
     assert seen
     assert seen[-1] == len(data)
+
+
+def test_a_forward_rar_source_read_to_the_end_that_raised_loses_no_bytes() -> None:
+    """A read to the end longer than a step: when a later step raises, the steps
+    before it stay held and the position stays put, so the retry returns them."""
+    data = bytes(range(256)) * (12 << 10)  # 3 MiB: three steps
+    inner = _FailsOnceFrom(data, at=len(data) - 1000)
+    source = ForwardSource(cast("BinaryIO", inner))
+    with pytest.raises(OSError, match="transient"):
+        source.read()
+    assert inner.failed
+    assert source.tell() == 0
+    assert source.read() == data
