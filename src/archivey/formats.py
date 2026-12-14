@@ -232,6 +232,26 @@ class StoredMetadata:
     """More values for the member's ``extra``, under the format's own keys."""
 
     def __post_init__(self) -> None:
+        for label, value, kind in (
+            ("name", self.name, bytes),
+            ("name_encoding", self.name_encoding, str),
+            ("name_key", self.name_key, str),
+            ("modified", self.modified, datetime.datetime),
+            ("mode", self.mode, int),
+            ("size", self.size, int),
+        ):
+            if value is not None and (
+                not isinstance(value, kind) or isinstance(value, bool)
+            ):
+                raise ValueError(
+                    f"StoredMetadata's {label} must be {kind.__name__}, not "
+                    f"{type(value).__name__}"
+                )
+        if not isinstance(self.extra, Mapping):
+            raise ValueError(  # noqa: TRY004  # the record refuses with ValueError
+                f"StoredMetadata's extra must be a mapping, not "
+                f"{type(self.extra).__name__}"
+            )
         if self.name is not None and self.name_key is None:
             raise ValueError("StoredMetadata with a name needs its name_key")
         if self.name_key is not None and self.name_key in self.extra:
