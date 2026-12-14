@@ -51,6 +51,16 @@ class ReadableStream(Protocol):
     def read(self, n: int = ..., /) -> bytes: ...
 
 
+class OverReadError(ValueError):
+    """A stream returned more bytes than a read asked for.
+
+    The excess has already left the stream and cannot be given back, so the read
+    is refused. The stream that answered broke the read contract: this is a fault in
+    that code, never damage in the data it reads, and a caller that maps
+    ``ValueError`` to damage leaves this one alone.
+    """
+
+
 _BLOCKING_READ_MESSAGE = (
     "underlying stream returned no data without reaching EOF (non-blocking "
     "stream?); archivey requires a blocking stream"
@@ -304,7 +314,9 @@ def read_arrived(
     else:
         data = read_blocking(stream, n)
     if len(data) > n:
-        raise ValueError(f"inner returned {len(data)} bytes for read({n}): {stream!r}")
+        raise OverReadError(
+            f"inner returned {len(data)} bytes for read({n}): {stream!r}"
+        )
     return data
 
 
@@ -327,7 +339,7 @@ def readinto_via_read(src: ReadableStream, b: WriteableBuffer) -> int:
     with memoryview(b) as outer, outer.cast("B") as mv:
         data = read_blocking(src, len(mv))
         if len(data) > len(mv):
-            raise ValueError(
+            raise OverReadError(
                 f"read({len(mv)}) returned {len(data)} bytes; the excess is already "
                 "consumed and cannot be delivered without losing it"
             )
@@ -429,7 +441,9 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
         # The excess is already consumed and cannot be given back, so this refuses
         # rather than clamps. Off the single-read fast path above, so it costs that
         # path nothing.
-        raise ValueError(f"inner returned {gathered} bytes for read({n}): {stream!r}")
+        raise OverReadError(
+            f"inner returned {gathered} bytes for read({n}): {stream!r}"
+        )
     return b"".join(chunks)
 
 

@@ -153,6 +153,7 @@ from archivey.internal.streams.streamtools import (
     HandleLock,
     LockedStream,
     OneReadEachStream,
+    OverReadError,
     ReadOnlyIOStream,
     SharedSource,
     SlicingStream,
@@ -1357,8 +1358,13 @@ class _PluginAdapter(BaseArchiveReader):
         # A plugin that broke the interface is a plugin bug, not a fault in the
         # archive: not offered to the plugin's translator, which may map every
         # ValueError to corruption. Every interface check raises through
-        # ``_plugin_bug()``, wherever it runs.
-        if isinstance(exc, ArchiveyUsageError) or getattr(exc, _PLUGIN_BUG, False):
+        # ``_plugin_bug()``, wherever it runs. An over-read is one too: a member
+        # stream that returned more than ``read(n)`` asked for is caught by the
+        # stream layer that reads it (``FullCountStream``, a skip), which cannot
+        # mark it, so its own type says so.
+        if isinstance(exc, (ArchiveyUsageError, OverReadError)) or getattr(
+            exc, _PLUGIN_BUG, False
+        ):
             return None
         translated = (
             self._reader.translate_exception(exc) if self._reader_open else None

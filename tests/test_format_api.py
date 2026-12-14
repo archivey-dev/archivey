@@ -1125,15 +1125,40 @@ class _UnhashedDigest(_BroadTranslator):
         return data._replace(digests=(MemberDigest("weird", b"\0"),))
 
 
+class _OverReadingStream(io.RawIOBase):
+    """A plugin stream that breaks the read contract: one byte more than asked."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        data = self._inner.read(n)
+        return data if n < 0 else data.ljust(n + 1, b"!")
+
+
+class _OverReading(_BroadTranslator):
+    def open_member(
+        self, member: ArchiveMember, locator: tuple[int, int]
+    ) -> MemberData:
+        data = super().open_member(member, locator)
+        return data._replace(stream=_OverReadingStream(data.stream))
+
+
 @pytest.mark.parametrize(
     ("reader", "error", "match"),
     [
         (_BareView, TypeError, "not MemberData"),
         (_UnhashedDigest, ValueError, "named 'weird'"),
+        (_OverReading, ValueError, "bytes for read"),
     ],
-    ids=["not-member-data", "digest-without-hasher"],
+    ids=["not-member-data", "digest-without-hasher", "over-read"],
 )
-@pytest.mark.parametrize("access", ["read", "stream_members", "extract_all"])
+@pytest.mark.parametrize(
+    "access", ["read", "seek_then_read", "stream_members", "extract_all"]
+)
 def test_a_bad_open_member_is_not_reported_as_corruption_on_any_path(
     clean_registry: None,
     tmp_path: Path,
@@ -1148,11 +1173,20 @@ def test_a_bad_open_member_is_not_reported_as_corruption_on_any_path(
     plugin = _plugin_with("broken", reader=reader)
     data = build_toya(_ENTRIES)
     with (
-        open_archive(io.BytesIO(data), format=plugin.format) as archive,
+        open_archive(
+            io.BytesIO(data),
+            format=plugin.format,
+            seekable_members=access == "seek_then_read",
+        ) as archive,
         pytest.raises(error, match=match) as exc_info,
     ):
         if access == "read":
             archive.read("docs/a.txt")
+        elif access == "seek_then_read":
+            # A forward-only stream seeks by skipping, also on a respawn.
+            with archive.open("docs/a.txt") as stream:
+                stream.seek(2)
+                stream.read()
         elif access == "stream_members":
             for _, stream in archive.stream_members():
                 if stream is not None:
