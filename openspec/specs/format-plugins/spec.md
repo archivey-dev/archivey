@@ -614,8 +614,10 @@ A `restart_points` codec MAY override `CodecHandler.seek_index(source)` with a
 generator that yields a `BlockStart` for each block in the compressed data's headers
 and returns the decoded size, or `None`. archivey SHALL call it at most once per
 stream, only when the stream keeps seek points and a seek needs the index, and SHALL
-NOT call it otherwise. archivey SHALL take the blocks one at a time, so the walk's
-memory stays at the seek-table cap whatever the block count. The blocks SHALL become
+NOT call it otherwise. archivey SHALL hand the hook `source` at offset 0 of the
+compressed data and SHALL restore the source's position afterwards, also when the walk
+raises. archivey SHALL take the blocks one at a time, so the walk's memory stays at the
+seek-table caps (points and block-state bytes) whatever the block count. The blocks SHALL become
 seek points as decoder reports do, under the same checks, thinning and
 `SEEK_INDEX_DEGRADED` report; of blocks at one output offset, archivey SHALL keep the
 last. A returned size SHALL give the stream's size. A result that is not an iterator,
@@ -639,6 +641,10 @@ index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
 | an empty block between blocks 2 and 3, seek to 40 or to 5 | the bytes match; no `CorruptionError` |
 | more blocks than the seek-table cap | a spaced subset, `SEEK_INDEX_DEGRADED`; memory stays at the cap |
 | the index gives block 5 another state than the decode reports, read through it | `CorruptionError` |
+| the index gives block 5 an input offset one byte off, same state, read through it | `CorruptionError` |
+| `read(10)`, then a seek to the middle of 2,000 blocks | the bytes match; no `CorruptionError` |
+| `read(10)`, a seek whose walk reads the source and raises an unmapped error, then `seek(10)` and read | the error propagates; the later read's bytes match |
+| block states past the 16 MiB state cap | a spaced subset within half the cap; `SEEK_INDEX_DEGRADED` names the state bytes |
 | two concatenated streams, `further_stream_restarts` true, read to the end, seek into the second | the decompressor is built at the second stream's start with no `restart` |
 
 ### Requirement: A codec that wraps xz decodes it with archivey's xz decoder

@@ -272,7 +272,13 @@ def handler_seek_points(
     if held is not None:
         kept.add(held)
     if kept.thinned:
-        emit_index_thinned(collector, codec_name, "plugin_seek_index", units="blocks")
+        emit_index_thinned(
+            collector,
+            codec_name,
+            "plugin_seek_index",
+            units="blocks",
+            over_state_bytes=kept.charge_thinned,
+        )
     points = [
         point
         for point in kept.items

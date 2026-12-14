@@ -29,7 +29,7 @@ from archivey.internal.codec_adapter import handler_seek_points
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams import decompressor_stream
-from archivey.internal.streams.decompressor_stream import SeekPoint
+from archivey.internal.streams.decompressor_stream import BlockState, SeekPoint
 from tests.memory_util import traced_peak
 from tests.test_codec_api_restart import (
     _MAGIC,
@@ -382,7 +382,11 @@ def test_the_walk_keeps_block_states_within_their_cap(
     points, _size = handler_seek_points(
         _IndexedHandler(), io.BytesIO(), SeekPoint(0, 0), collector, "blk"
     )
-    charged = sum(p.state.charge for p in points)  # type: ignore[union-attr]  # BlockState
-    assert 0 < charged <= 64 << 10
+    states = [p.state for p in points]
+    assert all(isinstance(s, BlockState) for s in states)
+    charged = sum(s.charge for s in states if isinstance(s, BlockState))
+    assert 0 < charged <= 32 << 10  # thinned to half the cap, as the table does
     assert points[-1].decompressed_offset > 4000
-    assert collector.snapshot().counts[DiagnosticCode.SEEK_INDEX_DEGRADED] == 1
+    (report,) = collector.snapshot().retained
+    assert report.code == DiagnosticCode.SEEK_INDEX_DEGRADED
+    assert "bytes of block states" in report.message
