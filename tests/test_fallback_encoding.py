@@ -766,3 +766,62 @@ def test_strict_refuses_a_rar5_name_that_is_not_utf8() -> None:
     with pytest.raises(DiagnosticRaisedError) as excinfo:
         _rar5_member(_RAW, pipe=False, config=strict)
     assert excinfo.value.diagnostic.code is _MISMATCH
+
+
+@requires_unrar_cli()
+@pytest.mark.parametrize(
+    ("raw", "codes"),
+    [
+        pytest.param(_RAW, [_MISMATCH], id="not-utf-8"),
+        pytest.param(b"a\xed\xa0\x80.txt", [], id="encoded-lone-surrogate"),
+    ],
+)
+def test_a_rar5_name_inside_a_plugin_archive_is_reported_once(
+    raw: bytes, codes: list[archivey.DiagnosticCode]
+) -> None:
+    """A plugin that lists a RAR through ``open_nested`` adds no fallback report of
+    its own: the RAR reader already settled what to report about the name."""
+    from collections.abc import Iterator
+
+    from archivey import ArchiveFormat, StreamFormat
+    from archivey.formats import (
+        ForwardStream,
+        Magic,
+        MemberSpan,
+        ReaderContext,
+        SequentialFormatHandler,
+        SequentialReader,
+        register_format,
+    )
+    from archivey.internal.format_adapter import registration_scope
+    from archivey.types import PluginContainer
+
+    class Box(PluginContainer):
+        RARBOX = "rarbox"
+
+    class BoxReader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            stream.read_exact(6)
+            yield from self._context.open_nested(stream, ArchiveFormat.RAR)
+
+    class BoxHandler(SequentialFormatHandler):
+        format = ArchiveFormat(Box.RARBOX, StreamFormat.UNCOMPRESSED)
+        magic = (Magic(0, b"RARBOX"),)
+
+        def open_sequential(self, context: ReaderContext) -> BoxReader:
+            return BoxReader(context)
+
+    data = b"RARBOX" + _rar5_with_name(raw)
+    with registration_scope():
+        register_format(BoxHandler)
+        with archivey.open_archive(io.BytesIO(data)) as reader:
+            report = reader.members_report()
+            if report.error is not None:
+                raise report.error
+            (member,) = report.members
+    assert member.name_encoding == "surrogateescape"
+    names = (_MISMATCH, _FALLBACK)
+    assert [d.code for d in member.diagnostics if d.code in names] == codes

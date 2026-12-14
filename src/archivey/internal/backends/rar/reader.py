@@ -3186,8 +3186,11 @@ class RarReader(BaseArchiveReader):
         ):
             # The name holds surrogate escapes (``rar5._parse_rar5_file_block``),
             # whether or not it is reported. Set before the report, which can raise
-            # under ``STRICT``.
+            # under ``STRICT``. ``_name_fallback_reported`` says this reader settled
+            # what to report about the name, so a plugin that lists the RAR through
+            # ``open_nested`` adds no fallback report (``_report_listed``).
             member.name_encoding = "surrogateescape"
+            member._name_fallback_reported = True
             if not _rar5_name_is_utf8(info.orig_filename):
                 # RAR5 declares every name UTF-8 and no RARLAB writer stores other
                 # bytes (dev-docs/investigations/name-encoding-mismatch-writers.md),
