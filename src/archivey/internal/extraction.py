@@ -4878,10 +4878,11 @@ class ExtractionCoordinator:
         return self._state.placements.retire(owner)
 
     def _settle_orphans(self) -> None:
-        """Settle the claims that died during the unit just handled
-        (``Placements.orphans``): a claim's own result, which stays EXTRACTED under
-        TRUSTED when a directory lands over its file, and its tenants, case variants
-        that shared its entry.
+        """First settle the directory results a take-back removed during the unit
+        (``_settle_taken_back_dirs``). Then settle the claims that died during the
+        unit just handled (``Placements.orphans``): a claim's own result, which stays
+        EXTRACTED under TRUSTED when a directory lands over its file, and its tenants,
+        case variants that shared its entry.
 
         All of them share one entry, so one look at it settles the group, whatever
         its size. Gone: each still EXTRACTED is revised to OVERWRITTEN, a REPLACE took
@@ -4918,7 +4919,10 @@ class ExtractionCoordinator:
     def _settle_taken_back_dirs(self) -> None:
         """Settle the directory results whose directory a take-back removed
         (``taken_back_dirs``): one whose path is gone is revised to OVERWRITTEN, and one
-        whose path is a directory again is recorded under its new identity."""
+        whose path is a directory again is recorded under its new identity. A path
+        that holds something other than a directory is left as it is: a take-back is
+        made only for a later directory of the same name, which makes the directory
+        again."""
         state = self._state
         pending, state.taken_back_dirs = state.taken_back_dirs, []
         for index in pending:
