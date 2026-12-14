@@ -1602,6 +1602,17 @@ def test_zip_legacy_arguments(codecs: object) -> None:
     for bad in ((1.0, 1, 0), (1, 1.0, 0), (6, 1, 2.0)):
         with pytest.raises(TypeError):
             make(*bad)
+    # Two bad arguments: every type before any value, then method, size, flags.
+    for args, error, match in (
+        ((99, "x"), TypeError, "integer"),
+        ((1, "x", 0x10000), TypeError, "integer"),
+        ((1.0, 1, "x"), TypeError, "str"),
+        ((99, -1, 0x10000), ValueError, "method has that number"),
+        ((1, -1, 0x10000), ValueError, "size below 0"),
+        ((2, None, 0x10000), ValueError, "flags are 16 bits"),
+    ):
+        with pytest.raises(error, match=match):
+            make(*args)
     empty = make(10, None)
     assert empty.needs_input
     assert not empty.eof

@@ -1144,11 +1144,17 @@ fn small_int(value: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
 }
 
 fn member_size(size: &Bound<'_, PyAny>) -> PyResult<u64> {
+    size_arg(size)?.ok_or_else(|| PyValueError::new_err("a member size below 0"))
+}
+
+/// A member size as [`member_size`] reads it, with `None` for one below 0: the
+/// extraction's error (a `TypeError`) when it is not an int.
+fn size_arg(size: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
     match size.extract::<u64>() {
-        Ok(size) => Ok(size),
+        Ok(size) => Ok(Some(size)),
         Err(err) if !size.is_instance_of::<PyInt>() => Err(err),
-        Err(_) if size.lt(0)? => Err(PyValueError::new_err("a member size below 0")),
-        Err(_) => Ok(u64::MAX),
+        Err(_) if size.lt(0)? => Ok(None),
+        Err(_) => Ok(Some(u64::MAX)),
     }
 }
 
@@ -1260,14 +1266,22 @@ impl ZipLegacyDecompressor {
         size: Option<&Bound<'_, PyAny>>,
         flags: ZipFlags,
     ) -> PyResult<Self> {
-        let method = small_int(method)?
+        // Every argument's type first (flags while the arguments are parsed), then each
+        // value, in the twin's order.
+        let method = small_int(method)?;
+        let size = size.map(size_arg).transpose()?;
+        let method = method
             .and_then(|m| u32::try_from(m).ok())
             .filter(|&m| zip_legacy::is_method(m))
             .ok_or_else(|| PyValueError::new_err("no legacy ZIP method has that number"))?;
+        let size = match size {
+            Some(None) => return Err(PyValueError::new_err("a member size below 0")),
+            Some(Some(size)) => Some(size),
+            None => None,
+        };
         let flags = flags
             .0
             .ok_or_else(|| PyValueError::new_err("ZIP's general-purpose flags are 16 bits"))?;
-        let size = size.map(member_size).transpose()?;
         if size.is_none() && (2..=6).contains(&method) {
             return Err(PyValueError::new_err(
                 "Reduce and Implode need the member's size",

@@ -833,8 +833,10 @@ def decompressor(
     module does not decode, a size below 0, flags past 16 bits, or a missing size
     raises ``ValueError``, and an argument that is not an int ``TypeError``.
     """
-    method = operator.index(method)
+    # The order of the checks is the Rust class's: every argument's type (flags,
+    # method, size), then each value (method, size, flags, a missing size).
     flags = operator.index(flags)
+    method = operator.index(method)
     if size is not None:
         size = operator.index(size)
     if method not in (1, 2, 3, 4, 5, 6, 10):
