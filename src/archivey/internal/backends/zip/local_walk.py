@@ -216,9 +216,11 @@ class ForwardSource:
             return b""
         if self._pending:
             out = bytes(self._pending[:n])
-            del self._pending[:n]
             if len(out) < n:
                 out += read_exact(self._stream, n - len(out))
+            # Only once the stream's read returned: one that raises leaves the
+            # put-back bytes, and ``offset``, where they were.
+            del self._pending[:n]
         else:
             out = read_exact(self._stream, n)
         self.offset += len(out)
@@ -540,7 +542,8 @@ class MemberData(ReadOnlyIOStream):
         self._walk = walk
         self._source = walk.source
         self.entry = entry
-        #: Bytes handed out so far. For a codec member that is past its data: what
+        #: Bytes taken from the walk's stream so far: handed out, or kept in
+        #: ``_unread`` for the next read. For a codec member that is past its data: what
         #: its compressed size is, the descriptor ``settle`` returns says.
         self.consumed = 0
         #: The data's bytes after the last one handed out, which :meth:`settle` read

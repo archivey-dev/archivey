@@ -436,8 +436,10 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
         return super().tell()
 
     @override
-    def read(self, n: int = -1, /) -> bytes:
+    def read(self, n: int | None = -1, /) -> bytes:
         self._checkClosed()
+        if n is None:
+            n = -1
         unread = self._unread
         if not unread:
             return self._read(n)
