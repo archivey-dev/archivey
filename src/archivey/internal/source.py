@@ -105,7 +105,6 @@ from archivey.internal.streams.streamtools import (
     SlicingStream,
     ensure_bufferedio,
     is_seekable,
-    read_exact,
     read_within_reach,
     source_byte_size,
     source_name,
@@ -177,8 +176,8 @@ class _GatheringReader:
     nothing ready on a non-blocking stream, which is not EOF — raises
     ``BlockingIOError``, including when it follows a short chunk. The first refusal
     has taken nothing, so the caller can read again. A refusal after a short chunk
-    has already taken those bytes out of the source; they are not returned and
-    cannot be read again.
+    has already taken those bytes out of the source; they go to ``give_back``, which
+    puts them in front of the next read (:meth:`ArchiveSource._give_back`).
 
     There is no ``read(-1)``: an inner may have no ``readall``
     (``io.BufferedRWPair``, ``GzipFile`` over a pipe), and a non-blocking buffered
@@ -190,7 +189,7 @@ class _GatheringReader:
     it fills each request itself.
     """
 
-    __slots__ = ("_inner", "drain_chunk")
+    __slots__ = ("_inner", "drain_chunk", "give_back")
 
     def __init__(
         self, inner: BinaryIO, *, drain_chunk: int = io.DEFAULT_BUFFER_SIZE
@@ -198,6 +197,9 @@ class _GatheringReader:
         self._inner = inner
         #: The size of each read a drain makes.
         self.drain_chunk = drain_chunk
+        #: Takes the bytes a read gathered before a re-ask raised, so the next read
+        #: returns them (:meth:`ArchiveSource._give_back`); ``None`` drops them.
+        self.give_back: Callable[[bytes], None] | None = None
 
     def read(self, n: int = -1, /) -> bytes:
         if n <= 0:
@@ -214,9 +216,27 @@ class _GatheringReader:
             )
         if got == 0:
             return b""
-        # ``read_exact`` refuses an over-read in the follow-up, as the check above
-        # does for the first read.
-        return data + read_exact(self._inner, n - got)
+        # Re-ask for the rest. A re-ask that raises (``None``, an error, Ctrl-C) has
+        # these bytes already out of the source: they go to ``give_back``.
+        parts = [data]
+        try:
+            while got < n:
+                more = read_blocking(self._inner, n - got)
+                if not more:
+                    break
+                if len(more) > n - got:
+                    raise ValueError(
+                        f"inner returned {len(more)} bytes for read({n - got}): "
+                        f"{self._inner!r}"
+                    )
+                parts.append(more)
+                got += len(more)
+        except BaseException:
+            if self.give_back is not None:
+                self.give_back(b"".join(parts))
+            parts.clear()
+            raise
+        return b"".join(parts)
 
 
 # See _readinto_or_stall: PyPy's BufferedRandom.readinto over-reports at the end. The
@@ -481,6 +501,8 @@ class ArchiveSource(ReadOnlyIOStream):
         # ``_reader`` is then the caller's object. Only ``read_arrived`` and
         # ``peek_arrived`` read it directly, because a gatherer waits for a full count.
         self._gatherer = gatherer
+        if gatherer is not None:
+            gatherer.give_back = self._give_back
         # The full-count reader every read off the fact-length fast path shares: the
         # gatherer itself for a non-seekable raw source, else built over ``_stream()`` on
         # first use, since a path source's handle opens lazily (:meth:`_full_count_reader`).
@@ -1114,6 +1136,8 @@ class ArchiveSource(ReadOnlyIOStream):
             reader = self._full_count = _GatheringReader(
                 self._stream(), drain_chunk=self._UNKNOWN_LENGTH_READ_STEP
             )
+            if self._replay is not None:
+                reader.give_back = self._give_back
         return reader
 
     def _read_source(self, n: int) -> bytes:
@@ -1124,6 +1148,7 @@ class ArchiveSource(ReadOnlyIOStream):
             n,
             remaining=remaining,
             step=self._UNKNOWN_LENGTH_READ_STEP,
+            give_back=None if self._replay is None else self._give_back_before,
         )
         self._pos += len(data)
         if self._progress is not None:
@@ -1171,13 +1196,48 @@ class ArchiveSource(ReadOnlyIOStream):
             while part := reader.read(step):
                 parts.append(part)
         except BaseException:
-            replay = self._replay
-            if replay is not None:
-                replay[:0] = b"".join(parts)
+            if self._replay is not None:
+                self._give_back_before(b"".join(parts))
             # The frame's own list goes first: the raise's traceback keeps it.
             parts.clear()
             raise
         return b"".join(parts)
+
+    def _give_back(self, taken: bytes) -> None:
+        """Keep ``taken``, bytes a read that raised took from a source that cannot
+        seek, at the end of the replay prefix: the next read returns them where they
+        were. They count toward ``on_source_read`` now, as a peek's do, since the
+        replay that serves them later reports nothing.
+
+        The gathering reader gives back here, the first to raise; the readers above
+        it, whose earlier bytes come before those, give back with
+        :meth:`_give_back_before`.
+        """
+        replay = self._replay
+        assert replay is not None
+        if not taken:
+            return
+        replay.extend(taken)
+        self._report_given_back(len(taken))
+
+    def _give_back_before(self, taken: bytes) -> None:
+        """:meth:`_give_back` for bytes taken before the ones given back already:
+        they go in front of the prefix's bytes from the source, which are all from
+        the failed read (it started with the prefix empty, or put its part back)."""
+        replay = self._replay
+        assert replay is not None
+        if not taken:
+            return
+        replay[:0] = taken
+        self._report_given_back(len(taken))
+
+    def _report_given_back(self, n: int) -> None:
+        if self._progress is not None:
+            # A stop the report raises holds for the next read; the read's own error
+            # is the one that propagates.
+            with contextlib.suppress(Exception):
+                assert self._replay is not None
+                self._progress.read(self._pos + len(self._replay), n)
 
     def _resync(self, exc: BaseException) -> None:
         """After a read that raised ``exc``, put a seekable source back at ``_pos``.

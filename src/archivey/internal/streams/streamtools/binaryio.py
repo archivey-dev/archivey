@@ -690,7 +690,12 @@ DEFAULT_UNKNOWN_LENGTH_READ_STEP = 16 * 2**20
 
 
 def read_within_reach(
-    inner: ReadableStream, size: int, *, remaining: int | None, step: int
+    inner: ReadableStream,
+    size: int,
+    *,
+    remaining: int | None,
+    step: int,
+    give_back: Callable[[bytes], None] | None = None,
 ) -> bytes:
     """``inner.read(size)`` without committing to an allocation ``size`` alone asked for.
 
@@ -721,6 +726,10 @@ def read_within_reach(
     ``size`` attribute a source carries (the fsspec convention, duck-typed and
     unverified), so a caller-supplied stream is the one population with no floor under
     it. Stepping an unknown length costs a join copy; guessing one costs correctness.
+
+    When a later step raises, the steps before it have left ``inner``: they go to
+    ``give_back``, if given, before the error propagates, so a caller over a stream
+    that cannot seek can return them first on its next read.
     """
     if size <= 0:
         # Negative is read-to-EOF, which allocates as the data arrives; zero must not
@@ -735,15 +744,23 @@ def read_within_reach(
         return data
     parts = [data]
     taken = len(data)
-    while taken < size:
-        want = min(size - taken, step)
-        part = inner.read(want)
-        parts.append(part)
-        taken += len(part)
-        if len(part) < want:
-            # A short read is the end (ADR 0014). Asking again would pull a decoder's
-            # deferred error into this call and drop the bytes already joined.
-            break
+    try:
+        while taken < size:
+            want = min(size - taken, step)
+            part = inner.read(want)
+            parts.append(part)
+            taken += len(part)
+            if len(part) < want:
+                # A short read is the end (ADR 0014). Asking again would pull a
+                # decoder's deferred error into this call and drop the bytes already
+                # joined.
+                break
+    except BaseException:
+        if give_back is not None:
+            give_back(b"".join(parts))
+        # The frame's own list goes first: the raise's traceback keeps the frame.
+        parts.clear()
+        raise
     return b"".join(parts)
 
 

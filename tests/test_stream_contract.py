@@ -936,22 +936,9 @@ _RETRY_ONLY: dict[str, Factory] = {
 }
 
 
-# Left out of the row over short reads, and why: what each still drops there.
-_SHORT_RETRY_SKIP: dict[str, str] = dict.fromkeys(
-    ("ArchiveSource-replay", "ArchiveSource-drain"),
-    "the source's full-count read re-asks after a short chunk and drops that chunk "
-    "when the re-ask raises (_GatheringReader's docstring)",
-)
-
-
-def _retry_params(skip: Mapping[str, str] = {}) -> list[ParameterSet]:
+def _retry_params() -> list[ParameterSet]:
     return _params(skip=_NO_INNER) + [
-        pytest.param(
-            None,
-            factory,
-            id=name,
-            marks=[pytest.mark.skip(reason=skip[name])] if name in skip else [],
-        )
+        pytest.param(None, factory, id=name)
         for name, factory in sorted(_RETRY_ONLY.items())
     ]
 
@@ -969,7 +956,7 @@ def test_a_readall_that_raised_loses_no_bytes(
 
 
 @pytest.mark.parametrize(("prefix", "at"), _RETRY_CASES)
-@pytest.mark.parametrize(("cls", "factory"), _retry_params(_SHORT_RETRY_SKIP))
+@pytest.mark.parametrize(("cls", "factory"), _retry_params())
 def test_a_readall_over_short_reads_that_raised_loses_no_bytes(
     cls: type, factory: Factory, prefix: int, at: int
 ) -> None:

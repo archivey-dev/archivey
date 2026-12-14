@@ -469,7 +469,9 @@ class ProcessOutputStream(DelegatingStream):
         self._bytes_read = 0
         self._exit_checked = False
         # The error the exit status mapped to, raised again by every later read at
-        # end of file: a retry after it must not see a clean end.
+        # end of file: a retry after it must not see a clean end. Its traceback holds
+        # this stream's frames, so close() drops it: the cycle would keep an unclosed
+        # stream's pipe open until the cyclic GC runs.
         self._exit_error: BaseException | None = None
         try:
             super().__init__(stdout)
@@ -518,6 +520,7 @@ class ProcessOutputStream(DelegatingStream):
     def close(self) -> None:
         if self.closed:
             return
+        self._exit_error = None
         close_error: BaseException | None = None
         try:
             try:
