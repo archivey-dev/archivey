@@ -23,6 +23,8 @@
 - [ ] 2.8 Test: reverse-order reads of an inner ZIP in a bzip2 outer member decode the
   outer member once (count decoder output, not wall time); a stored member writes no
   temporary file
+- [ ] 2.9 Test: typing (`assert_type`) for both overloads; pyright and pyrefly accept
+  the agent `find_deep` rewrite
 - [ ] 2.10 Test: a member whose declared size is smaller than its data fills the nest
   allowance; the inner reader still reads it (decoding again past the kept part), and
   a later outer read that needs its own spool (a RAR from a stream) still works
@@ -30,9 +32,6 @@
   for a ZIP-in-ZIP, and an inner TAR in a pass is decoded once
 - [ ] 2.12 Test: two sibling inner readers (outer with `concurrent_operations=True`)
   share one nest allowance
-- [ ] 2.9 Test: typing (`assert_type`) for both overloads; pyright and pyrefly accept
-  the agent `find_deep` rewrite
-
 - [ ] 2.13 Test: an `open()` stream read forward only writes nothing; the first backward
   seek that would decode again starts keeping; a second visit reads the file
 - [ ] 2.14 Test: davi's worked case (points every 1 MB; read 1.5-1.6, seek away, seek
