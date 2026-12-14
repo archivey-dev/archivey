@@ -39,8 +39,9 @@
   name hint; `open_archive` and `open_nested` both call it
 - [ ] 3.2 `ArchiveReader.open_nested` in `reader.py` with the docstring (signature,
   ownership, errors, cost); implementation in `base_reader.py`
-- [ ] 3.3 Per-member "bytes are the archive's bytes" flag (stored, unencrypted); copy-as-you-go member stream;
-  one spool allowance per nest (reserve, stop without recording a refusal, release)
+- [ ] 3.3 Per-member "bytes are the archive's bytes" flag (stored, unencrypted);
+  copy-as-you-go member stream; one spool allowance per nest (reserve, stop without
+  recording a refusal, release)
 - [ ] 3.4 Detection through the same source, so detected bytes are kept
 - [ ] 3.5 `scripts/api_surface.py` output updated
 
