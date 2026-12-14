@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal.excluded_libraries import is_excluded_module
 from archivey.internal.kernels import speedups_of
+from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.decoder_child import (
     DecoderChild,
     DecoderChildStartError,
@@ -45,6 +46,46 @@ def isolates(isolation: str, floor: str) -> bool:
     return isolation == "KNOWN_CRASHES" and floor == "known_crashes"
 
 
+class NativeTarget:
+    """A handler's :attr:`~archivey.formats.CodecHandler.native` settings, read once
+    per handler class: the path, the isolation floor, the error names, the speed-up
+    modules (:attr:`~archivey.formats.CodecHandler.speedups`), and what the path
+    names, imported at the first build in this process. A stream of many small
+    frames builds one object per frame, and each would otherwise read and import them
+    again."""
+
+    __slots__ = ("_built", "errors", "floor", "path", "speedups")
+
+    def __init__(
+        self,
+        path: str,
+        floor: str,
+        errors: frozenset[str],
+        speedups: tuple[str, ...] = (),
+    ) -> None:
+        self.path = path
+        self.floor = floor
+        self.errors = errors
+        self.speedups = speedups
+        self._built: Callable[..., Any] | None = None
+
+    def build(self) -> Callable[..., Any]:
+        """What :attr:`path` names, imported on first use."""
+        built = self._built
+        if built is None:
+            # Resolved by the code the child runs, so the two cannot disagree on a
+            # path.
+            built = self._built = _load_native(self.path)
+        return built
+
+    @override
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (
+            NativeTarget,
+            (self.path, self.floor, self.errors, self.speedups),
+        )
+
+
 def build_native(
     call: CodecCall,
     args: tuple[Any, ...],
@@ -63,9 +104,9 @@ def build_native(
             "CodecCall.native() is for a codec whose handler declares "
             "CodecHandler.native"
         )
-    path, floor, errors, optional_libraries = native
+    errors = native.errors
     if optional:
-        if not optional_libraries:
+        if not native.speedups:
             raise ArchiveyUsageError(
                 "CodecCall.native(optional=True) is for a codec whose handler lists "
                 "CodecHandler.speedups"
@@ -74,19 +115,17 @@ def build_native(
             raise ArchiveyUsageError(
                 "CodecCall.native(optional=True) passes libraries= itself"
             )
-        allowed = usable_speedups(optional_libraries, speedups.excluded)
+        allowed = usable_speedups(native.speedups, speedups.excluded)
         if not allowed:
             return None
         kwargs = {**kwargs, "libraries": allowed}
-    if isolates(speedups.isolation, floor):
+    if isolates(speedups.isolation, native.floor):
         built: Any = _child_native(
-            path, speedups.isolation, floor, frozenset(errors), args, kwargs
+            native.path, speedups.isolation, native.floor, errors, args, kwargs
         )
     else:
-        listed = frozenset(errors)
-        # Resolved by the code the child runs, so the two cannot disagree on a path.
-        target = _guarded(_load_native(path), listed, args, kwargs, None)
-        built = InProcessNative(target, listed)
+        target = _guarded(native.build(), errors, args, kwargs, None)
+        built = InProcessNative(target, errors)
     if optional:
         try:
             used = _note_libraries_used(call, built, kwargs["libraries"])
