@@ -1144,19 +1144,31 @@ class _ShortPipe(io.RawIOBase):
             return self._inner.readinto(flat[: self._chunk])
 
 
-@pytest.mark.parametrize("size", [1 << 20, -1], ids=["sized", "drain"])
-def test_a_pipe_source_read_retried_after_a_stall_has_no_hole(size: int) -> None:
-    """Review K1: a full-count read over short pipe reads that stalls after taking
-    some chunks gives them back, so reads retried after it return every byte."""
+@pytest.mark.parametrize(
+    ("size", "buffered"),
+    [(1 << 20, False), (-1, False), (1 << 20, True)],
+    ids=["sized", "drain", "buffered-readinto"],
+)
+def test_a_pipe_source_read_retried_after_a_stall_has_no_hole(
+    size: int, buffered: bool
+) -> None:
+    """Review K1, K4: a full-count read over short pipe reads that stalls after
+    taking some chunks gives them back, so reads retried after it return every byte.
+    A buffered pipe is read by ``readinto``, which re-asks in its own loop."""
     from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * (12 << 10)  # 3 MiB
     pipe = _ShortPipe(data, chunk=5_000, at=(5 << 19) + 7)  # 2.5 MiB + 7
-    source = ArchiveSource.for_stream(cast("BinaryIO", pipe))
+    inner: io.IOBase = io.BufferedReader(pipe, 1 << 16) if buffered else pipe
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
     got = b""
     while True:
         try:
-            part = source.read(size)
+            if buffered:
+                buf = bytearray(size)
+                part = bytes(buf[: source.readinto(buf)])
+            else:
+                part = source.read(size)
         except BlockingIOError:
             continue
         if not part:
