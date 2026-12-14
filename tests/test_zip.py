@@ -3357,3 +3357,44 @@ def test_the_payload_closer_forwards_the_codec_stream_probes() -> None:
     assert decode_to(closer, 4) == 4
     assert source_byte_size(closer) == 10
     assert asked == ["decode_to", "try_get_size"]
+
+
+class _OverReadingSource(io.RawIOBase):
+    """A caller's file object that, once ``broken`` is set, returns one byte more
+    than each read asks for: a bug in the caller's code, not damage in the archive."""
+
+    def __init__(self, data: bytes) -> None:
+        self._inner = io.BytesIO(data)
+        self.broken = False
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._inner.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._inner.tell()
+
+    def read(self, n: int = -1, /) -> bytes:
+        data = self._inner.read(n)
+        return data.ljust(n + 1, b"!") if self.broken and n >= 0 else data
+
+
+def test_a_callers_source_that_over_reads_is_not_reported_as_corruption() -> None:
+    """ZIP maps a ``ValueError`` from its data to corruption; a source that breaks
+    the read contract raises ``OverReadError`` as itself instead."""
+    from archivey.internal.streams.streamtools import OverReadError
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("a.txt", os.urandom(20_000))
+    source = _OverReadingSource(buffer.getvalue())
+    with open_archive(source) as archive:
+        archive.members()
+        source.broken = True
+        with pytest.raises(OverReadError):
+            archive.read("a.txt")

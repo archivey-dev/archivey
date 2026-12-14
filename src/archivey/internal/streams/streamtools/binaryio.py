@@ -56,8 +56,10 @@ class OverReadError(ValueError):
 
     The excess has already left the stream and cannot be given back, so the read
     is refused. The stream that answered broke the read contract: this is a fault in
-    that code, never damage in the data it reads, and a caller that maps
-    ``ValueError`` to damage leaves this one alone.
+    that code (a plugin's stream, the caller's source), never damage in the data it
+    reads. The error boundaries raise it as itself before any translator sees it
+    (``archive_stream._translation``, ``BaseArchiveReader._raise_translated``), so a
+    translator that maps ``ValueError`` to damage never claims it.
     """
 
 

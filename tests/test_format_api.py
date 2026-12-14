@@ -66,6 +66,7 @@ from archivey.internal import format_args
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.registry import get_registry
+from archivey.internal.streams.streamtools import OverReadError
 from archivey.types import (
     CompressionAlgorithm,
     FormatSupport,
@@ -1237,18 +1238,23 @@ def _compressed_plugin(
     translated: list[Exception] | None = None,
     *,
     one_stream: bool = False,
+    over_read: bool = False,
 ) -> type[IndexedFormatHandler]:
     """A TOYA plugin whose one member is stored compressed with ``method``; the
-    member's data runs to the end of the file."""
+    member's data runs to the end of the file. ``over_read`` hands the codec an input
+    that returns one byte more than each read asks for (a plugin bug)."""
 
     class CompressedReader(ToyReader):
         def open_member(
             self, member: ArchiveMember, locator: tuple[int, int]
         ) -> MemberData:
             offset, _ = locator
+            view: BinaryIO = self._source.view(offset)
+            if over_read:
+                view = _OverReadingStream(view)  # type: ignore[assignment]
             return MemberData(
                 self._context.decompress(
-                    self._source.view(offset),
+                    view,
                     method,
                     size=member.size,
                     properties=properties,
@@ -1419,6 +1425,31 @@ def test_decompress_refuses_xz_when_the_policy_excludes_lzma2(
                 r"CompressionAlgorithm\.LZMA2, which it decodes with"
             ),
         ),
+    ):
+        reader.read("m.bin")
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        CompressionAlgorithm.DEFLATE,
+        CompressionAlgorithm.BZIP2,
+        pytest.param(CompressionAlgorithm.DEFLATE64, marks=requires("inflate64")),
+    ],
+    ids=lambda m: m.name.lower(),
+)
+def test_an_over_reading_input_to_decompress_is_a_plugin_bug(
+    clean_registry: None, tmp_path: Path, method: CompressionAlgorithm
+) -> None:
+    """A plugin input that returns more than a read asked for is the plugin's bug on
+    the codec path too: the codec's own translator (bzip2's truncation, deflate64's
+    corruption) does not report it as damage."""
+    register_format(_compressed_plugin(method, over_read=True))
+    with (
+        open_archive(
+            _compressed_archive(tmp_path, _compress(method, _PLAIN))
+        ) as reader,
+        pytest.raises(OverReadError),
     ):
         reader.read("m.bin")
 

@@ -255,6 +255,7 @@ from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
+    OverReadError,
     ReadableStream,
     is_seekable,
     read_exact,
@@ -1503,6 +1504,10 @@ class BaseArchiveReader(ArchiveReader):
             raise exc
         if isinstance(exc, ArchiveyError):
             self._stamp_error_context(exc, member_name)
+            raise exc
+        if isinstance(exc, OverReadError):
+            # A stream broke the read contract (``archive_stream._translation``):
+            # raised as itself, never offered to the translator.
             raise exc
         closed = as_closed_source_error(exc, member_name)
         if closed is not None:

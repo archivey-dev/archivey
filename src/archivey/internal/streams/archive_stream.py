@@ -64,7 +64,7 @@ from archivey.internal.streams.streamtools import (
     is_seekable,
     readinto_via_read,
 )
-from archivey.internal.streams.streamtools.binaryio import ask_cheap_size
+from archivey.internal.streams.streamtools.binaryio import OverReadError, ask_cheap_size
 from archivey.internal.streams.streamtools.locked import (
     CLOSE_DEFERRED,
     CLOSE_DONE,
@@ -2525,6 +2525,12 @@ def _translation(
         return None
     if isinstance(e, ArchiveyError):
         stamp(e)
+        return None
+    if isinstance(e, OverReadError):
+        # A stream broke the read contract: a bug in the code behind it (a plugin's
+        # stream, the caller's source), never damage in the data. Raised as itself,
+        # before the per-library translator, whose ValueError mapping would call it
+        # corruption or truncation.
         return None
     translated_closed = as_closed_source_error(e, member_name)
     if translated_closed is not None:
