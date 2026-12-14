@@ -330,6 +330,21 @@ def test_a_bytes_subclass_is_read_as_its_buffer(codecs: object) -> None:
 
 
 @BOTH
+def test_zip_legacy_reads_any_buffer_as_its_bytes(codecs: object) -> None:
+    """A ``bytes`` subclass is read as its buffer, and a strided view as its
+    bytes, before the stream's end and after it, in ``unused_data``."""
+    data = b"hello, hello, DCL " * 50
+    (stored,) = [s for m, _, s in zip_legacy_streams(random.Random(5), data) if m == 10]
+    padded = bytes(b for c in stored + b"tail" for b in (c, 0))
+    for given in (_OtherBytes(stored + b"tail"), memoryview(padded)[::2]):
+        d = codecs.zip_legacy.Decompressor(10, None)  # type: ignore[attr-defined]
+        assert d.decompress(given) == data
+        assert d.eof
+        assert d.decompress(given) == b""
+        assert d.unused_data == b"tail" + stored + b"tail"
+
+
+@BOTH
 def test_lzh_reads_any_buffer_as_its_bytes(codecs: object) -> None:
     """A ``bytes`` subclass is read as its buffer, and a strided view as its
     bytes, not its ``__bytes__`` or its items."""
@@ -1547,7 +1562,10 @@ def zip_legacy_data(trace: list[object]) -> bytes:
     return b"".join(
         r[1]
         for r in trace
-        if isinstance(r, tuple) and len(r) == 2 and r[0] == "ok" and isinstance(r[1], bytes)
+        if isinstance(r, tuple)
+        and len(r) == 2
+        and r[0] == "ok"
+        and isinstance(r[1], bytes)
     )
 
 
@@ -1565,7 +1583,9 @@ def zip_legacy_streams(rng: random.Random, data: bytes) -> list[tuple[int, int, 
         (
             10,
             0,
-            dcl_implode(data, coded=rng.random() < 0.5, window_bits=rng.randint(4, 6))[0],
+            dcl_implode(data, coded=rng.random() < 0.5, window_bits=rng.randint(4, 6))[
+                0
+            ],
         ),
     ]
 
@@ -1585,9 +1605,12 @@ def test_zip_legacy_parity_clean_cut_and_damaged() -> None:
                 python = zip_legacy_run(PYTHON, method, size, flags, stored, case)
                 rust = zip_legacy_run(RUST, method, size, flags, stored, case)
                 assert python == rust, (case, method, size)
-            assert zip_legacy_data(
-                zip_legacy_run(PYTHON, method, len(data), flags, stored, case)
-            ) == data, (case, method)
+            assert (
+                zip_legacy_data(
+                    zip_legacy_run(PYTHON, method, len(data), flags, stored, case)
+                )
+                == data
+            ), (case, method)
             for bad in (damage(rng, stored), stored[: rng.randrange(len(stored) + 1)]):
                 assert zip_legacy_run(
                     PYTHON, method, len(data), flags, bad, case

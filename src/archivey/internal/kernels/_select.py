@@ -14,11 +14,11 @@ A kernel is used when all of these hold:
   one may differ from this archivey's Python twin, so it is skipped, logged once at
   DEBUG);
 - under ``ProcessIsolation.NATIVE_DECODERS``, which promises that no native decoder
-  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, LZH, ADC,
-  LZFSE, LZVN) runs in the decoder child (:mod:`archivey.internal.kernels.child`), and
-  the Python twin decodes when no child can run it. BCJ2 is not run there yet, so its
-  Python twin decodes it. CRC-16/ARC and ZipCrypto run in this process under every
-  setting, as checksums and AES do.
+  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, LZH, ZIP
+  legacy, ADC, LZFSE, LZVN) runs in the decoder child
+  (:mod:`archivey.internal.kernels.child`), and the Python twin decodes when no child
+  can run it. BCJ2 is not run there yet, so its Python twin decodes it. CRC-16/ARC and
+  ZipCrypto run in this process under every setting, as checksums and AES do.
 
 A missed check in a kernel panics, and PyO3 raises ``pyo3_runtime.PanicException``, a
 ``BaseException`` that passes ``except Exception``. :func:`panic_to_corruption` turns it

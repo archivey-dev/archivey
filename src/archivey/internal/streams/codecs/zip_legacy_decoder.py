@@ -170,6 +170,9 @@ class _BitDecompressor:
                 return self._hand_out(max_length)
             # The error again, from every call after it, with only this call's frames.
             raise self._raise_after.with_traceback(None)
+        # The buffer's bytes, as the kernel reads them: never ``__bytes__`` or a
+        # view's items.
+        data = data if type(data) is bytes else memoryview(data).tobytes()
         if data:
             if self._done:
                 self._unused += data
