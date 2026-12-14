@@ -48,7 +48,7 @@ here. The tests in the file §3 names explore each row's cases.
 | Stored, MSZIP and LZX folders (LZX windows 2^15 to 2^21 bytes) read with no optional dependency | These are the methods `makecab` and `gcab` write. Windows updates and installer payloads are read by tools that should not need an extra install |
 | A cabinet that is part of a set (header flag `PREV` or `NEXT`) raises `UnsupportedFeatureError` at the open. A Quantum member, or one of a method archivey does not know, is listed, and reading it raises `UnsupportedFeatureError` | A valid feature archivey cannot decode is not damage (DR-4). Listing the Quantum member lets a caller see what the cabinet holds and read the members of its other folders |
 | `ArchiveInfo.is_solid` is true and the access cost is `SOLID` when any folder is compressed; otherwise the access cost is `DIRECT`. The listing comes from the file table | Reaching a member of a compressed folder decodes the folder from its start, so a caller who reads many members should read them in listed order. Callers choose between a pass and lookups by these values |
-| `modified` is the record's DOS date and time, naive. `windows_attrs` is the record's attribute word without the cabinet-only bits `0x40` (`_A_EXEC`) and `0x80` (`_A_NAME_IS_UTF`) | A cabinet stores local time with no zone, so a naive value claims nothing it does not know. In a Windows attribute mask those two bits mean `FILE_ATTRIBUTE_DEVICE` and `FILE_ATTRIBUTE_NORMAL`, so passing them on would give a wrong value (DR-1) |
+| `windows_attrs` is the record's attribute word without the cabinet-only bits `0x40` (`_A_EXEC`) and `0x80` (`_A_NAME_IS_UTF`) | In a Windows attribute mask those two bits mean `FILE_ATTRIBUTE_DEVICE` and `FILE_ATTRIBUTE_NORMAL`, so passing them on would give a wrong value (DR-1) |
 | `ArchiveInfo.format_version` is `"major.minor"` from the header (`"1.3"` for every cabinet the known writers make) | It is the format's own version field, so a caller can report it |
 
 **Member order and repeated names**
@@ -87,8 +87,8 @@ From the Microsoft Cabinet Format specification (MS-CAB) and libmspack's `cabd.c
 - **`CFFILE`** per file, at `coffFiles`: size, offset in its folder's output, folder index
   (`0xFFFD`-`0xFFFF` continue a file across cabinets), DOS date and time, attributes, then
   a NUL-terminated name with `\` separators. Two attribute bits are the cabinet's own
-  (`_A_EXEC`, `_A_NAME_IS_UTF`); the **Reading a cabinet** rows of Guarantees say what that
-  means for the member.
+  (`_A_EXEC`, `_A_NAME_IS_UTF`); the **Reading a cabinet** rows of Guarantees say what
+  that means for the member.
 - **`CFDATA`** blocks per folder: checksum, stored size, decoded size (at most 32 KiB),
   the data reserve, then the stored bytes. A decoded size of 0 marks a block split across
   cabinets; libmspack fails it when there is no next cabinet. archivey refuses cabinet
@@ -121,7 +121,8 @@ time: each record, then a name that must end within 256 bytes and not be empty, 
 `cabd.c`'s `cabd_read_string` requires. A folder index past the folders, or one of the
 "continued" values in a cabinet that is not in a set, is `CorruptionError`. The name's
 `\` become `/` after decoding, so a code page whose second byte can be `0x5C` (cp932)
-stays whole. An invalid DOS date gives `None` with `MEMBER_TIMESTAMP_INVALID`.
+stays whole. `modified` is the DOS date and time, naive, as in every format that stores
+DOS times; an invalid one gives `None` with `MEMBER_TIMESTAMP_INVALID`.
 `compression` is `STORED`, `DEFLATE` (MSZIP), `LZX` or `QUANTUM`. The other fields
 follow the **Reading a cabinet** rows of [Guarantees](#guarantees).
 
