@@ -152,6 +152,21 @@ def test_a_read_reaches_what_its_frames_check(
         assert (stream.verified, stream.verifiable) == (expected, expected)
 
 
+def test_a_last_frame_shorter_than_the_head_counts_as_unchecked() -> None:
+    """A frame that ends before ``head`` bytes was never judged; counted as checked,
+    the read claimed ``CHECKSUM`` for bytes nothing checked."""
+
+    class LongHead(FramesHandler):
+        frame_check = FrameCheck(head=8, judge=_judge)
+
+    data = frame(b"abc") + frame(b"d", checked=False)
+    with registration_scope():
+        register_codec(LongHead)
+        with open_stream(io.BytesIO(data)) as stream:
+            assert stream.read() == b"abcd"
+            assert stream.verified == Verification.LENGTH
+
+
 @pytest.mark.parametrize(
     ("attrs", "match"),
     [
@@ -163,6 +178,11 @@ def test_a_read_reaches_what_its_frames_check(
         ({"further_stream_magic": [_FRAME]}, "tuple"),
         ({"further_stream_magic": ()}, "non-empty tuple"),
         ({"concatenated": False}, "needs concatenated"),
+        ({"further_stream_magic": (_FRAME, b"\x00SK")}, "zero byte"),
+        (
+            {"magic": (Magic(0, b"\x00FR"),), "further_stream_magic": None},
+            "zero byte",
+        ),
     ],
     ids=[
         "not-record",
@@ -173,6 +193,8 @@ def test_a_read_reaches_what_its_frames_check(
         "list",
         "empty",
         "not-concatenated",
+        "further-magic-starts-with-zero",
+        "concatenated-magic-starts-with-zero",
     ],
 )
 def test_bad_frame_declarations_are_refused_at_registration(
