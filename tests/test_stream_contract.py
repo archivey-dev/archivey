@@ -1132,3 +1132,65 @@ def test_a_source_drain_that_raised_gives_its_chunks_back(
         source.read()
     assert inner.failed
     assert source.read() == data
+
+
+class _ShortPipe(io.RawIOBase):
+    """A pipe whose reads return at most ``chunk`` bytes, and whose first read from
+    ``at`` on raises ``BlockingIOError`` once: a stall, after which the caller reads
+    again."""
+
+    def __init__(self, data: bytes, *, chunk: int, at: int) -> None:
+        super().__init__()
+        self._inner = io.BytesIO(data)
+        self._chunk = chunk
+        self._at = at
+        self.failed = False
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        if not self.failed and self._inner.tell() >= self._at:
+            self.failed = True
+            raise BlockingIOError("stalled")
+        with memoryview(b) as view, view.cast("B") as flat:
+            return self._inner.readinto(flat[: self._chunk])
+
+
+@pytest.mark.parametrize("size", [1 << 20, -1], ids=["sized", "drain"])
+def test_a_pipe_source_read_retried_after_a_stall_has_no_hole(size: int) -> None:
+    """Review K1: a full-count read over short pipe reads that stalls after taking
+    some chunks gives them back, so reads retried after it return every byte."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * (12 << 10)  # 3 MiB
+    pipe = _ShortPipe(data, chunk=5_000, at=(5 << 19) + 7)  # 2.5 MiB + 7
+    source = ArchiveSource.for_stream(cast("BinaryIO", pipe))
+    got = b""
+    while True:
+        try:
+            part = source.read(size)
+        except BlockingIOError:
+            continue
+        if not part:
+            break
+        got += part
+    assert pipe.failed
+    assert got == data
+
+
+def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
+    """Review K2: bytes a failed read took from a pipe and put back for the retry
+    count toward ``on_source_read`` once, as a peek's do."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * 4096  # 1 MiB
+    pipe = _ShortPipe(data, chunk=1 << 16, at=len(data) - 1000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", pipe))
+    seen: list[int] = []
+    source.report_reads(lambda p: seen.append(p.bytes_read))
+    with pytest.raises(BlockingIOError):
+        source.read()
+    assert source.read() == data
+    assert seen
+    assert seen[-1] == len(data)
