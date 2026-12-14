@@ -672,7 +672,8 @@ bzip3, Snappy and `.Z` each subclass the internal `StreamCodec`
   full decoder (Brotli, `.Z`, raw LZO1X). Ruling R15: the small hooks become
   optional members of `CodecHandler`, and `open` stays private. Their public names
   (ruling R28 and Open Question 11): `stream_index` became `restart_points`,
-  `frame_check` keeps its name, `stream_start` becomes `further_stream`,
+  `frame_check` keeps its name, `stream_start` becomes `further_stream_magic` (a tuple
+  of magics, 12-14: a callable lost core's check for a damaged magic),
   `extract_metadata` becomes `stored_metadata` (a record, core fills the member), and
   `missing_speedups` becomes the `speedups` list, the same list as a codec entry's
   `speedups` in the manifest (§6), read as a `CodecHandler` class attribute until the
@@ -1331,7 +1332,7 @@ which close Open Questions 2, 6, 8 and 9 and spell the hooks of R15:
   their encoding, mtime, mode, size and `extra`; core decodes the name by its one rule
   and fills the member. The stored name stays report-only (`raw_name`, `extra`), as on
   main. Rejected: a public twin of `extract_metadata` that writes the member. The
-  other three hooks take the names `frame_check`, `further_stream` and `speedups`
+  other three hooks take the names `frame_check`, `further_stream_magic` and `speedups`
   (with `call.native(optional=True)`). A later option to ignore stored names or times
   would be one core `SingleFileOptions`, since core fills the member.
 - **R29. No crypto facade** (§5, Open Question 6). `ReaderContext.require_library(
