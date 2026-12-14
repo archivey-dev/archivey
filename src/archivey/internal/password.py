@@ -159,8 +159,10 @@ class _PasswordCandidates:
     """Per-archive password state: known-good list, remaining candidates, optional provider.
 
     Under ``MemberStreams.CONCURRENT`` the known-good snapshot/promotion and provider
-    callback are synchronized: the provider is invoked with **no** Archivey lock held,
-    one call at a time per reader; a second thread waits for the first call to
+    callback are synchronized: the provider is invoked with none of this class's locks
+    held, one call at a time per reader (a reader's listing finalization may still hold
+    its walk lock, which ``ProviderAwareRLock`` guards against the provider's own
+    waits); a second thread waits for the first call to
     return. Reentry from inside the provider raises ``ArchiveyUsageError`` when it
     comes from the provider's own thread or from a thread carrying its context; a
     helper thread with neither cannot be told apart from an independent worker, so it
@@ -332,7 +334,8 @@ class _PasswordCandidates:
             self._provider_owner = (me, token)
         context_token = _PROVIDER_CALL.set(token)
         try:
-            # Provider runs with no Archivey lock held, as the caller's code.
+            # Provider runs with none of this class's locks held, as the caller's code
+            # (a reader's walk lock may be held: see the class docstring).
             with user_callback():
                 raw = self._provider(PasswordRequest(member=member, attempt=attempt))
         finally:

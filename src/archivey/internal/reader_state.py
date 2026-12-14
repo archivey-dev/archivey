@@ -293,7 +293,8 @@ class ReaderState:
         self.concurrent = MemberStreams.CONCURRENT in member_streams
         self.seekable = MemberStreams.SEEKABLE in member_streams
         self.open_site = open_site
-        # Set by a reader whose plugin asks the caller's password provider: whether
+        # Set by a reader given a password provider (``_watch_provider_reentry``):
+        # whether
         # this context is inside that provider call running on a given thread
         # (``_PasswordCandidates.in_provider_call_on``). A wait for an operation that
         # thread owns would then wait for the provider that waits for it.
