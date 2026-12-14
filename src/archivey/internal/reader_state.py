@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from archivey.diagnostics import MemberListReport
+    from archivey.internal.diagnostics_collector import CollectorThreadState
     from archivey.internal.open_site import OpenSite
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 
@@ -317,11 +318,11 @@ class ReaderState:
         # waits for them, but no worker token, so they are admitted wherever ``info``
         # is (a pass's loop body, another thread beside a pass).
         self._info_calls: set[OperationToken] = set()
-        # The thread-local of the reader's diagnostics collector, set by the reader:
-        # its scope stack on a thread tells whether that thread is inside a
+        # The per-thread state of the reader's diagnostics collector, set by the
+        # reader: its scope stack on a thread tells whether that thread is inside a
         # member-stream call of this reader (:meth:`in_member_stream_call`). Not the
         # collector, which holds the caller's callbacks, which may hold the reader.
-        self.scopes: threading.local | None = None
+        self.scopes: CollectorThreadState | None = None
         # Run, outside the lock, by a stream close or a stream call's way out that
         # dropped the last lease: the reader's ``_maybe_teardown``, by a weak
         # reference, like ``teardown_hook``. Raises what teardown raises.
@@ -751,7 +752,7 @@ class ReaderState:
         answer is a walk of the thread's scope stack, usually zero to three entries.
         Asked on a close, a resume or an ``info``, never per read.
         """
-        stack = getattr(self.scopes, "stack", None)
+        stack = self.scopes.stack if self.scopes is not None else None
         if not stack:
             return False
         return any(scope.owner is self for scope in stack)
