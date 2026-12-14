@@ -50,16 +50,16 @@ row's cases.
 | A package lists as the files it installs: the data tar's members under their own names and the control tar's under `DEBIAN/`. `debian-binary` is not listed | This is the tree `dpkg-deb -R` unpacks, so a caller sees what the package installs and the scripts it runs in one listing, without opening a tar inside an ar by hand |
 | A package can be read forward-only: from a file, a seekable stream or a pipe (`pipe=True`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The control tar comes before the data tar (§1), so nothing later in the file is needed to list an earlier member |
 | `format=ArchiveFormat.AR` reads the ar layer instead: every ar member as stored, which is `debian-binary`, the two tars, and any `_` or trailing member | A caller who wants a tar whole, to hand to another tool, can have it. An explicit `format=` is the caller's override of detection |
-| For the tar names in §1, a tar compressed with xz, gzip, bzip2 or LZMA needs no optional dependency. A Zstandard tar needs what a `.zst` file needs | Packaging and build tools read packages and should not need an extra install for the compressions `dpkg-deb` wrote for years |
+| Reading a package needs what its tars' compression needs, and nothing more. For the tar names in §1 that is no optional dependency for xz, gzip, bzip2 and LZMA, and what a `.zst` file needs for Zstandard | The deb reader has no decoder of its own. It reads the ar layer, which ships in the same package as this reader, and opens each tar with the decoders archivey uses for the same tar as a file. So a package cannot need an install that a `.tar.xz` or `.tar.zst` beside it would not |
 | `ArchiveInfo.format_version` is the version in `debian-binary` (`"2.0"` for every package `dpkg-deb` writes today) | It is the format's own version field, so a caller can report it without reading the member that the listing hides |
-| Once the listing or an iteration has read the control tar, `ArchiveInfo.extra` has `deb.package`, `deb.version` and `deb.architecture`, each for the field of that name when the control file's first paragraph has it, on any source. Before that the keys may be absent | A caller can name the package without parsing `control`. Reading it at the open would decompress the control tar there, and an open does no expensive work (DR-15b) |
+| After a complete listing (`members()`) or a complete pass over the members, `ArchiveInfo.extra` has `deb.package`, `deb.version` and `deb.architecture`, each for the field of that name when the control file's first paragraph has it, on any source. The keys appear as soon as the listing or pass has read the control tar. Before that, at the open for example, they may be absent | A caller can name the package without parsing `control`. Reading it at the open would decompress the control tar there, and an open does no expensive work (DR-15b) |
 
 **Checksums**
 
 | Guarantee | Why |
 | --- | --- |
 | Each data-tar `FILE` that `DEBIAN/md5sums` lists has that MD5 in `member.hashes[HashAlgorithm.MD5]`. A full read checks the data against it. A mismatch raises `CorruptionError`, at the point the shared rules for a failed check give (`recover_partial_data` decides whether the bytes are delivered first). A match sets `verified` to `Verification.CHECKSUM` | `md5sums` is the package's own record of its files, the one `dpkg --verify` checks. Bytes that differ from it must not pass as the file (DR-1) |
-| An `md5sums` line that is not 32 hex digits and a name is ignored: it gives no digest and does not stop the file it names from being listed. A valid line for the same file still counts | `dpkg --verify` skips such a line too. A line that cannot be read says nothing about the file, so the file is neither refused nor reported as checked (DR-6) |
+| An `md5sums` line that is not 32 hex digits and a name is ignored: it gives no digest and does not stop the file it names from being listed. A valid line for the same file still counts | `dpkg` does not read `md5sums` to unpack a package, so the package installs and its files are real. Only `dpkg --verify` reads the file later. A line that cannot be read says nothing about the file, so the file is neither refused nor reported as checked. Packages with such lines have been published, for example with SHA digests in place of MD5 |
 
 **Which packages and members are read**
 
@@ -74,13 +74,13 @@ row's cases.
 | Guarantee | Why |
 | --- | --- |
 | The control tree and the data tree stay separate, through symlinks and hard links too, for every selection of members a caller extracts and every overwrite policy. A package that would join them is refused. [Separation rules](#separation-rules) has the exact conditions | A caller who reads or extracts `DEBIAN/postinst` gets the control tar's file, and installed files stay installed files, also when only part of a package is extracted |
-| A package that breaks a separation rule raises `CorruptionError` when the listing or iteration reaches the offending member: after the members before it are delivered, and before that member is listed. The error has the member's name in `member_name`, and the link's target in `link_target` when a link's target is the cause | A caller keeps the earlier members and can say what stopped the walk (DR-2). Raising before the member is listed means extraction has not written it |
+| A package that breaks a separation rule raises `CorruptionError` when the listing or iteration reaches the offending member: after the members before it are delivered, and before that member is listed. The members after it are not listed. The error has the member's name in `member_name`, and the link's target in `link_target` when a link's target is the cause | A caller keeps the earlier members and can say what stopped the walk (DR-2). Raising before the member is listed means extraction has not written it |
 
 **Limits**
 
 | Guarantee | Why |
 | --- | --- |
-| The path steps the symlink checks take inside a target they follow, and every step of resolving earlier targets again, count against `ListingLimits.max_members`. Crossing it raises `ResourceLimitError` naming `max_members` | Each later symlink can move every earlier one, so a small crafted tar asks for links times links resolutions. The cost needs a public limit a caller can set (DR-9, §2.2) |
+| The work the separation checks do for a package counts against `ListingLimits.max_members`, so a package cannot make them do more work than the limit the caller set allows. Crossing the limit raises `ResourceLimitError` naming `max_members`. What one unit of work is belongs to how the checks are built, and may change with them (§2.2 says what is counted today) | The checks can cost far more than the member count shows: each later symlink can move every earlier one, so a small crafted tar asks for links times links resolutions. That cost needs a public limit a caller can set (DR-9) |
 | `debian-binary`, the control file and `md5sums` are held whole, and together count against `ListingLimits.max_metadata_bytes`. Each is checked by its declared size before it is read | Their sizes come from the package. A declared size must not decide how much memory a read takes before the limit applies (DR-9) |
 
 ## 1. Shape
@@ -207,9 +207,10 @@ What stays readable:
 
 Not part of the guarantee, and free to change: how many symlink targets one path
 resolution follows before it gives up (40 today, as Linux does), and the structures that
-hold the symlinks and find which targets to resolve again. The bound on the work, and
-the unit it is counted in, is a guarantee of its own ([Guarantees](#guarantees),
-Limits).
+hold the symlinks and find which targets to resolve again. That the work is bounded by
+`ListingLimits.max_members` is a guarantee of its own ([Guarantees](#guarantees),
+Limits). The unit the work is counted in is not: it follows how the checks are built
+("Why the separation rules are what they are" says what it is today).
 
 #### Why the separation rules are what they are
 
@@ -272,7 +273,7 @@ tree keeps a dependency index (`internal/dependency_index.py`, shared with `Link
 of the paths each target's resolution looked up, so a new symlink resolves again only
 the targets that looked up its path.
 
-**The work is capped, and counted in path steps (Guarantees, Limits).** Each later
+**The work is capped (Guarantees, Limits), and counted today in path steps.** Each later
 symlink can move every earlier one, so a crafted tar asks for links times links
 resolutions. The maintainer's call on #1607 was a re-check with a work cap, following
 `LinkWatch`, which bounds its rechecks by `ExtractionLimits.max_entries`. The unit here
@@ -325,8 +326,8 @@ Nothing deb-specific: `open_nested` hands each inner member's decoded stream thr
 - A cut package raises `TruncatedError` from the ar layer, or what the TAR reader or
   the decompressor raises inside a tar.
 - A wrong MD5 raises `CorruptionError` when a read reaches the member's end.
-- A malformed `md5sums` line (not 32 hex digits, a space and a name) is skipped:
-  `dpkg --verify` skips it too, and the file it would cover is then listed with no digest.
+- A malformed `md5sums` line is skipped, with no diagnostic (Guarantees, Checksums).
+  `dpkg --verify` is stricter: it stops on such a file.
 - With `ArchiveyConfig(salvage=SalvageLimits())`, a damaged ar header after
   `debian-binary` starts the ar search (`dev-docs/formats/ar.md` §2.2): a found
   `control.tar*` or `data.tar*` is read, and each of its members is listed with
