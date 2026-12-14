@@ -5,8 +5,10 @@ from __future__ import annotations
 import array
 import ast
 import contextlib
+import contextvars
 import re
 import subprocess
+import threading
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -988,3 +990,74 @@ def test_a_weak_saved_winner_competes_only_on_a_fresh_open(fresh: bool) -> None:
         assert outcome == (b"confirmed-elsewhere", _V.CONFIRMED)
     else:
         assert outcome == (b"weak", _V.INCONCLUSIVE)
+
+
+def _encrypted_symlink_archive(tmp_path: Path, kind: str) -> Path:
+    """An archive whose one member is a symlink to ``target.txt``, encrypted with the
+    password ``right``."""
+    if kind == "zip":
+        from tests.zipcrypto import build_zipcrypto_zip
+
+        path = tmp_path / "link.zip"
+        path.write_bytes(
+            build_zipcrypto_zip(b"right", b"link", b"target.txt", unix_mode=0o120777)
+        )
+        return path
+    path = tmp_path / "link.7z"
+    (tmp_path / "link").symlink_to("target.txt")
+    subprocess.run(
+        ["7z", "a", "-snl", "-pright", str(path), "link"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    "kind", ["zip", pytest.param("7z", marks=requires_binary("7z"))]
+)
+def test_a_provider_asked_below_listing_finalization_keeps_the_listing_reserved(
+    tmp_path: Path, kind: str
+) -> None:
+    """Listing finalization reads an encrypted symlink's target while it holds the
+    walk lock, and the password comes from the provider. A listing call from the
+    provider's own context (a helper thread it hands work to, as
+    ``asyncio.to_thread`` does) is refused at once instead of waiting for the
+    provider that waits for it; one from any other thread waits for the listing and
+    gets it whole."""
+    path = _encrypted_symlink_archive(tmp_path, kind)
+    box: list[Any] = []
+    seen: dict[str, object] = {}
+
+    def provider(request: PasswordRequest) -> bytes | None:
+        reader = box[0]
+        context = contextvars.copy_context()
+
+        def own() -> None:
+            try:
+                seen["own"] = context.run(reader.members)
+            except ArchiveyUsageError as exc:
+                seen["own"] = exc
+
+        helper = threading.Thread(target=own, daemon=True)
+        helper.start()
+        helper.join(10)
+        assert not helper.is_alive(), "the provider's own context waited for it"
+        other = threading.Thread(
+            target=lambda: seen.__setitem__("other", reader.members()), daemon=True
+        )
+        other.start()
+        other.join(0.2)
+        seen["other_waited"] = other.is_alive()
+        box.append(other)
+        return b"right"
+
+    with open_archive(path, password=provider, concurrent_operations=True) as reader:
+        box.append(reader)
+        members = reader.members()
+        box[1].join(10)
+        assert [m.link_target for m in members] == ["target.txt"]
+        assert isinstance(seen["own"], ArchiveyUsageError)
+        assert seen["other_waited"] is True
+        assert seen["other"] == members

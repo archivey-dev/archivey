@@ -1739,6 +1739,7 @@ class RarReader(BaseArchiveReader):
         self._passwords = RarPasswords(
             passwords or _PasswordCandidates(), kdf_budget, self._archive_name
         )
+        self._watch_provider_of(passwords)
         # The members a mask on the original selects alone (_plain_unrar_masks).
         self._plain_masks: dict[int, str] | None = None
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
