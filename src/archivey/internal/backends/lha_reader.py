@@ -642,9 +642,11 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         self._payload = source
         self._context = context
         # The first header is read at open, so a file that is not LHA fails there.
+        # An archive that starts with the end byte is empty, as lhasa and LHa for
+        # UNIX read it; a file with no bytes has not even that.
         self._first = self._read_header(0)
-        if self._first is None:
-            raise CorruptionError("the LHA archive has no members")
+        if self._first is None and not source.read_at(0, 1):
+            raise TruncatedError("the LHA archive is empty: the file has no bytes")
 
     # ── Listing ──────────────────────────────────────────────────────────────────────
 
@@ -1181,7 +1183,7 @@ def _payload(source: ReaderSource) -> ReaderSource:
     scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
     if scan.hit is None:
         if head[:1] == b"\0":
-            return source  # an empty archive; listing says it has no members
+            return source  # an empty archive, which lists no members
         raise scan_miss_error("LHA", scan)
     return rebased_source(source, scan.hit.candidate_origin)
 

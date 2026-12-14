@@ -791,6 +791,39 @@ def test_the_end_byte_and_padding(end: bytes) -> None:
         assert not reader.diagnostics.retained
 
 
+@pytest.mark.parametrize("raw", [b"\0", b"\0\0\x1a", b"\0" * 100])
+def test_an_archive_of_only_the_end_byte_is_empty(raw: bytes) -> None:
+    # lhasa and LHa for UNIX list nothing for it, and report no error.
+    with _open(raw) as reader:
+        assert reader.members() == []
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert DiagnosticCode.EMPTY_ARCHIVE in codes
+    assert DiagnosticCode.ARCHIVE_TRAILING_DATA not in codes
+
+
+def test_an_empty_archive_reports_data_after_its_end_byte() -> None:
+    with _open(b"\0\0junk") as reader:
+        assert reader.members() == []
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert DiagnosticCode.ARCHIVE_TRAILING_DATA in codes
+
+
+def test_an_empty_file_is_truncated() -> None:
+    with pytest.raises(TruncatedError):
+        _open(b"")
+
+
+def test_an_lzh_file_of_only_the_end_byte_opens_by_its_extension(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "empty.lzh"
+    path.write_bytes(b"\0")
+    with open_archive(path) as reader:
+        assert reader.members() == []
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert DiagnosticCode.EMPTY_ARCHIVE in codes
+
+
 def test_a_missing_end_byte_is_reported() -> None:
     with _open(archive(_members("-lh0-", 1), end=b"")) as reader:
         assert len(reader.members()) == len(FILES)
@@ -966,8 +999,9 @@ def test_the_fuzz_cut_with_an_unknown_size() -> None:
 
 
 def test_a_file_that_is_not_lha() -> None:
+    # Zeros are an empty archive (the end byte, then padding); text is not LHA.
     with pytest.raises(ArchiveyError):
-        _open(b"\0" * 64)
+        _open(b"x" * 64)
 
 
 @pytest.mark.parametrize("seed", range(40))
