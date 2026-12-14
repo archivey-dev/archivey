@@ -19,6 +19,7 @@ import pytest
 import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError
 from archivey.exceptions import DiagnosticRaisedError
+from tests.conftest import requires_unrar_cli
 
 
 def _zip_with_name(raw: bytes) -> bytes:
@@ -709,7 +710,14 @@ def _rar5_member(raw: bytes, *, pipe: bool, **kwargs: object) -> archivey.Archiv
     return member
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize(
+    "pipe",
+    [
+        pytest.param(False, id="file"),
+        # A RAR from a pipe is read through RARLAB unrar 7.00 or later.
+        pytest.param(True, id="pipe", marks=requires_unrar_cli()),
+    ],
+)
 def test_a_rar5_name_that_is_not_utf8_breaks_its_declared_encoding(pipe: bool) -> None:
     """RAR5 declares every name UTF-8, and no RARLAB writer stores other bytes (RAR
     for Unix maps them to U+E080..U+E0FF first), so such a name is reported as a
