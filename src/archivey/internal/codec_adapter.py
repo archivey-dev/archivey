@@ -724,6 +724,11 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
             f"{name}.further_stream_magic must be None or a non-empty tuple of "
             "non-empty bytes"
         )
+    if further is not None and not handler.concatenated:
+        # Read only for further streams: without ``concatenated`` it does nothing.
+        raise ArchiveyUsageError(
+            f"{name}.further_stream_magic needs concatenated = True"
+        )
     check = handler.frame_check
     if check is not None and not (
         isinstance(check, PublicFrameCheck)

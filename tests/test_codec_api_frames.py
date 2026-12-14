@@ -162,8 +162,18 @@ def test_a_read_reaches_what_its_frames_check(
         ({"further_stream_magic": (b"",)}, "non-empty bytes"),
         ({"further_stream_magic": [_FRAME]}, "tuple"),
         ({"further_stream_magic": ()}, "non-empty tuple"),
+        ({"concatenated": False}, "needs concatenated"),
     ],
-    ids=["not-record", "zero-head", "judge", "both", "empty-magic", "list", "empty"],
+    ids=[
+        "not-record",
+        "zero-head",
+        "judge",
+        "both",
+        "empty-magic",
+        "list",
+        "empty",
+        "not-concatenated",
+    ],
 )
 def test_bad_frame_declarations_are_refused_at_registration(
     attrs: dict[str, object], match: str
