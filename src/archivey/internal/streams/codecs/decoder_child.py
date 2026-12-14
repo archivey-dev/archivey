@@ -307,10 +307,13 @@ def rebuild_error(
     too), else the type ``known`` or the builtins table names, built from the
     message, else ``unknown`` naming the type."""
     module, name, _errno, message = parse_error_payload(payload)
-    if name in native:
+    # The payload holds the qualified name (``Obj.Error``); a native error is named
+    # by its class's own name, as in process (``native_codec._guarded``).
+    own_name = name.rpartition(".")[2]
+    if own_name in native:
         from archivey.formats import NativeError
 
-        return NativeError(name, message)
+        return NativeError(own_name, message)
     cls = (
         known.get((module, name))
         or known.get(("*", name))
