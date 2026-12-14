@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import logging
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
+from archivey.diagnostics import DiagnosticCode, SeekIndexContext
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.internal import logs
 from archivey.internal.config import StreamConfig
+from archivey.internal.diagnostics_collector import resolve_collector
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     as_excluded,
@@ -260,32 +263,31 @@ def handler_seek_points(
     codec_name: str,
 ) -> tuple[list[SeekPoint], int | None]:
     """The seek points of ``handler.seek_index(inner)`` after ``last_known``, and the
-    size, checked as decode-time blocks are and thinned past the seek-table cap."""
-    from archivey.formats import SeekIndex
+    size, checked as decode-time blocks are and thinned past the seek-table cap.
 
-    try:
-        index = handler.seek_index(inner)
-    except Exception as exc:
-        if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
-            return [], None
-        raise
-    if index is None:
+    The blocks are taken one at a time as the handler yields them, so memory stays at
+    the cap whatever the block count. Of several blocks at one output offset (an
+    empty block), the last is kept: a decode reports the block that holds the bytes
+    there, and two index points at one output offset could not both match it."""
+    blocks = _call_index_hook(handler, inner, collector, codec_name, None)
+    if blocks is None:
         return [], None
-    if not isinstance(index, SeekIndex):
+    if not isinstance(blocks, Iterator):
         raise ArchiveyUsageError(
-            f"{codec_name}: seek_index() must return a SeekIndex or None, not "
-            + type(index).__name__
-        )
-    size = index.size
-    if size is not None and (
-        isinstance(size, bool) or not isinstance(size, int) or size < 0
-    ):
-        raise ArchiveyUsageError(
-            f"{codec_name}: seek_index() gave a bad size: {size!r}"
+            f"{codec_name}: seek_index() must be a generator of BlockStart, not "
+            + type(blocks).__name__
         )
     kept: SpacedCollector[SeekPoint] = SpacedCollector(lambda p: p.decompressed_offset)
     last: tuple[int, int] | None = None
-    for block in index.blocks:
+    held: SeekPoint | None = None
+    while True:
+        step = _call_index_hook(handler, inner, collector, codec_name, blocks)
+        if step is None:
+            return [], None
+        if isinstance(step, _IndexEnd):
+            size = step.size
+            break
+        block = step
         problem = _index_block_problem(block, last)
         charge = 0
         if problem is None:
@@ -299,15 +301,24 @@ def handler_seek_points(
                 f"{codec_name}: seek_index() gave a bad block: {problem}"
             )
         last = (block.input_offset, block.output_offset)
-        if size is not None and block.output_offset > size:
-            raise ArchiveyUsageError(
-                f"{codec_name}: seek_index() gave a block past its size"
-            )
-        kept.add(
-            SeekPoint(
-                block.output_offset, block.input_offset, BlockState(block.state, charge)
-            )
+        point = SeekPoint(
+            block.output_offset, block.input_offset, BlockState(block.state, charge)
         )
+        if held is not None and held.decompressed_offset != point.decompressed_offset:
+            kept.add(held)
+        held = point
+    if size is not None and (
+        isinstance(size, bool) or not isinstance(size, int) or size < 0
+    ):
+        raise ArchiveyUsageError(
+            f"{codec_name}: seek_index() returned a bad size: {size!r}"
+        )
+    if size is not None and last is not None and last[1] > size:
+        raise ArchiveyUsageError(
+            f"{codec_name}: seek_index() gave a block past its size"
+        )
+    if held is not None:
+        kept.add(held)
     if kept.thinned:
         emit_index_thinned(collector, codec_name, "plugin_seek_index", units="blocks")
     points = [
@@ -316,6 +327,55 @@ def handler_seek_points(
         if point.decompressed_offset > last_known.decompressed_offset
     ]
     return points, size
+
+
+class _IndexEnd:
+    """The end of a ``seek_index`` walk: the size its generator returned."""
+
+    __slots__ = ("size",)
+
+    def __init__(self, size: object) -> None:
+        self.size = size
+
+
+def _call_index_hook(
+    handler: CodecHandler,
+    inner: BinaryIO,
+    collector: DiagnosticCollector | None,
+    codec_name: str,
+    blocks: Iterator[Any] | None,
+) -> Any:
+    """``handler.seek_index(inner)`` when ``blocks`` is ``None``, else its next block
+    or an :class:`_IndexEnd`. ``None`` when the hook raised an ``ArchiveyError`` or an
+    error its handler maps, reported as ``SEEK_INDEX_DEGRADED``: the index is dropped.
+    Any other error propagates, as a bug in the hook."""
+    try:
+        if blocks is None:
+            return handler.seek_index(inner)
+        try:
+            return next(blocks)
+        except StopIteration as stop:
+            return _IndexEnd(stop.value)
+    except Exception as exc:
+        error = (
+            exc if isinstance(exc, ArchiveyError) else handler.translate_exception(exc)
+        )
+        if error is None:
+            raise
+        resolve_collector(collector).emit(
+            code=DiagnosticCode.SEEK_INDEX_DEGRADED,
+            message=(
+                f"{codec_name} index could not be read, so seeks decode from an "
+                f"earlier point: {error}"
+            ),
+            context=SeekIndexContext(
+                codec=codec_name,
+                scan="plugin_seek_index",
+                error_type=type(error).__name__,
+            ),
+            logger=logs.streams,
+        )
+        return None
 
 
 def _index_block_problem(block: object, last: tuple[int, int] | None) -> str | None:
