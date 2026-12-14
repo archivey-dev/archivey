@@ -22,6 +22,12 @@ line. How to write the entry: see
   ARJ members of methods 1 to 3 and old DMG images' ADC runs decode in Rust; a plugin
   asks for them as `speedup("lzh")` and `speedup("adc")`.
 
+### Changed
+
+- A cut LHA (`-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`) or ARJ (methods 1 to 3) member
+  raises `TruncatedError` at the first command past its data, where it often raised
+  `CorruptionError` from the CRC. Valid members read the same.
+
 ## [0.6.1] - 2026-12-13
 
 A patch release: one security fix for reading a ZIP from a pipe, extraction fixes on

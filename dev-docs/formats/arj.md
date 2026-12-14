@@ -15,7 +15,7 @@ written against `archivey.formats` and registered as a built-in, as LHA and CAB 
 | Source | A file or a stream that can seek, from its start or behind a self-extracting stub (§4). Not a pipe, for now: the listing seeks past each member's data to the next header |
 | Listing cost | Header by header, one read per header and a seek past the data |
 | Access cost | `DIRECT`: each member is its own stream |
-| Core dependencies | None. Methods 1 to 3 through `lzh_decoder.py` (LHA's decoder), method 4 through `arj_fast_decoder.py`, both archivey's own, in Python |
+| Core dependencies | None. Methods 1 to 3 through `lzh_decoder.py` (LHA's decoder), method 4 through `arj_fast_decoder.py`, both archivey's own, in Python; methods 1 to 3 by archivey-speedups' `lzh` kernel when that package is installed (same bytes and errors) |
 | Encryption | "Garbling" (`-g`): listed with `is_encrypted`, read with `password=` (§5). ARJ's later GOST cipher (encryption version 2 and later) is refused when read |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding` (DOS archives are usually cp437 or cp866), then escaped, as in every format |
 | Checksums | A CRC-32 of each basic header and each extended header, checked when it is read; a CRC-32 of each member's data, checked by the read |
@@ -78,7 +78,7 @@ Both decoders stop at the member's size and ignore input after it, as UNARJ does
 from before the first byte of output reads ARJ's uninitialised buffer; method 4 refuses it
 as `CorruptionError`, and methods 1 to 3 copy the spaces LHA's window starts with. No ARJ
 writer makes one, and the CRC-32 then fails. Speed: about 10 to 30 MB/s for methods 1 to 3
-and 8 to 11 MB/s for method 4, on text.
+(about 260 MB/s through the kernel) and 8 to 11 MB/s for method 4, on text.
 
 ## 3. Ends
 
