@@ -112,6 +112,7 @@ from archivey.internal.streams.streamtools import (
     underlying_stream,
 )
 from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
     ask_resume_offset,
     read_arrived,
     read_blocking,
@@ -211,7 +212,7 @@ class _GatheringReader:
         if got == n:
             return data  # common case: no copy
         if got > n:
-            raise ValueError(
+            raise OverReadError(
                 f"inner returned {got} bytes for read({n}): {self._inner!r}"
             )
         if got == 0:
@@ -225,7 +226,7 @@ class _GatheringReader:
                 if not more:
                     break
                 if len(more) > n - got:
-                    raise ValueError(
+                    raise OverReadError(
                         f"inner returned {len(more)} bytes for read({n - got}): "
                         f"{self._inner!r}"
                     )
@@ -1079,7 +1080,7 @@ class ArchiveSource(ReadOnlyIOStream):
                     # refuses rather than clamps, as the gathering reader does. Measured
                     # in this method on a ``BytesIO``: 3-10 ns a read (1-2% at 64 B and
                     # 4 KiB), inside run-to-run noise.
-                    raise ValueError(
+                    raise OverReadError(
                         f"inner returned {len(data)} bytes for read({avail}): {reader!r}"
                     )
                 self._pos += len(data)
@@ -1323,7 +1324,7 @@ class ArchiveSource(ReadOnlyIOStream):
         # that count moves ``_pos``: a count past the buffer is refused, not
         # clamped, as ``read`` refuses an over-read.
         if got > len(view):
-            raise ValueError(
+            raise OverReadError(
                 f"inner returned {got} bytes for readinto({len(view)}): {reader!r}"
             )
         total = got
@@ -1334,7 +1335,7 @@ class ArchiveSource(ReadOnlyIOStream):
                     got = _readinto_or_stall(reader, rest)
                 assert got is not None, f"readinto refused after serving: {reader!r}"
                 if got > want:
-                    raise ValueError(
+                    raise OverReadError(
                         f"inner returned {got} bytes for readinto({want}): {reader!r}"
                     )
                 total += got

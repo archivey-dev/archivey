@@ -53,6 +53,7 @@ from archivey.internal.streams.codecs.rapidgzip_child import (
     RapidgzipChildStream,
 )
 from archivey.internal.streams.codecs.rapidgzip_worker import ERR, READ, SEEK
+from archivey.internal.streams.streamtools import OverReadError
 from tests.conftest import requires
 from tests.corruption_util import is_corruption_not_truncation
 
@@ -551,7 +552,7 @@ def test_a_fault_archivey_raises_about_the_source_is_not_marked_as_the_sources()
     source = _OverReadingSource(zlib.compress(_payload()))
     with (
         open_codec_stream(Codec.ZLIB, source, config=_ON) as stream,
-        pytest.raises(ValueError, match="the excess is already consumed") as info,
+        pytest.raises(OverReadError, match="the excess is already consumed") as info,
     ):
         while stream.read(1 << 16):
             pass
