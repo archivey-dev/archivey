@@ -1320,6 +1320,7 @@ attribute archivey.formats.CodecHandler.checks_content = False
 attribute archivey.formats.CodecHandler.concatenated = True
 method archivey.formats.CodecHandler.decompressor(self, call: CodecCall) -> Decompressor
 attribute archivey.formats.CodecHandler.extension_aliases = ()
+method archivey.formats.CodecHandler.further_stream_restarts(self, head: bytes) -> bool
 attribute archivey.formats.CodecHandler.holds_back_errors = False
 attribute archivey.formats.CodecHandler.install_hint = None
 attribute archivey.formats.CodecHandler.magic = ()
@@ -1330,6 +1331,7 @@ attribute archivey.formats.CodecHandler.native_isolation = 'native_decoders'
 attribute archivey.formats.CodecHandler.probe = None
 attribute archivey.formats.CodecHandler.requires = ()
 attribute archivey.formats.CodecHandler.restart_points = False
+method archivey.formats.CodecHandler.seek_index(self, source: BinaryIO) -> SeekIndex | None
 method archivey.formats.CodecHandler.stored_metadata(self, head: bytes) -> StoredMetadata | None
 method archivey.formats.CodecHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.Decompressor(Protocol)
@@ -1468,6 +1470,10 @@ method archivey.formats.RestartableDecompressor.decompress(self, data: bytes, ma
 property archivey.formats.RestartableDecompressor.eof: bool
 property archivey.formats.RestartableDecompressor.needs_input: bool
 property archivey.formats.RestartableDecompressor.unused_data: bytes
+class archivey.formats.SeekIndex()
+init archivey.formats.SeekIndex(blocks: tuple[BlockStart, ...] = (), size: int | None = None) -> None
+field archivey.formats.SeekIndex.blocks: tuple[BlockStart, ...] = ()
+field archivey.formats.SeekIndex.size: int | None = None
 class archivey.formats.SequentialFormatHandler(FormatHandler)
 attribute archivey.formats.SequentialFormatHandler.extensions = ()
 attribute archivey.formats.SequentialFormatHandler.install_hint = None

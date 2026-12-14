@@ -1360,6 +1360,34 @@ handler with `restart_points` or the other way round, raises `ArchiveyUsageError
 detection probes the data (`call.probe_bound` is set), `decompressor()` may return a plain
 decoder: detection never seeks.
 
+A decoder reports only the blocks it passes. Two hooks give seek points before a decode
+gets there:
+
+- `further_stream_restarts(head)`: for a `concatenated` codec, whether a decode can start
+  at a further stream, given its first bytes (at least the magic). archivey then keeps
+  that stream's start as a seek point, and a seek there builds a decoder with no
+  `restart`. Answer `False` for a stream that has no output, such as an LZ4 skippable
+  frame, and for one whose first block the decoder reports itself.
+- `seek_index(source)`: for a format whose headers say where each block is, such as bzip3's block
+  headers, the blocks read from the compressed data without decoding them, as a
+  `SeekIndex(blocks, size)`. The offsets count from the start of the data, and `size` is the decoded
+  size when the headers prove it, else `None`. archivey calls it once, only when the caller asked
+  for seeking, so that a seek forward starts at the block it lands in. Read only headers, and stop
+  at the first one that looks wrong: the blocks before it stand, and the decode raises when it gets
+  there. archivey checks the blocks as it checks those a decoder reports and refuses a bad one with
+  `ArchiveyUsageError`. A decode that then reports another input offset or state for an indexed
+  block raises `CorruptionError`. An `ArchiveyError`, or an error `translate_exception` maps, gives
+  no index; any other error propagates.
+
+```python
+    def seek_index(self, source):
+        blocks, out = [], 0
+        for at, size in walk_block_headers(source):  # your header walk
+            blocks.append(BlockStart(at, out, None))
+            out += size
+        return SeekIndex(tuple(blocks), size=out)
+```
+
 ## Registration and trust
 
 `register_format()` and `register_codec()` are the only ways to add a format: nothing is

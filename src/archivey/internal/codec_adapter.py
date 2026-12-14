@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
@@ -36,14 +36,27 @@ from archivey.internal.streams.codecs.base import (
     MetadataContext,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.framed_decoder import (
+    BLOCKS_ONLY,
+    StreamIndex,
+    no_file_index,
+    weigh_plugin_block_state,
+)
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.internal.streams.codecs.registry import add_stream_codec, stream_codecs
 from archivey.internal.streams.codecs.xz_decoder import XzStreamDecompressor
-from archivey.internal.streams.decompressor_stream import release_decoder
+from archivey.internal.streams.decompressor_stream import (
+    BlockState,
+    SeekPoint,
+    SpacedCollector,
+    emit_index_thinned,
+    release_decoder,
+)
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     BackendKindStr,
+    BlockStart,
     ContainerFormat,
     MagicSignature,
     MissingComponent,
@@ -54,6 +67,7 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.formats import CodecCall, CodecHandler, Decompressor
+    from archivey.internal.diagnostics_collector import DiagnosticCollector
 
 
 class PluginCodec(StreamCodec):
@@ -138,6 +152,128 @@ class PluginCodec(StreamCodec):
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
         apply_stored_metadata(self.handler, ctx, member)
+
+    @override
+    def stream_index(
+        self, params: CodecParams, config: StreamConfig
+    ) -> StreamIndex | None:
+        del params
+        return handler_stream_index(self.handler, config, self.stream_name)
+
+
+def handler_stream_index(
+    handler: CodecHandler, config: StreamConfig, codec_name: str
+) -> StreamIndex | None:
+    """The :class:`StreamIndex` of a handler's codec: its further-stream starts
+    (``further_stream_restarts``) and its header index (``seek_index``), for a codec
+    with ``restart_points``, once the stream keeps seek points. Without either hook,
+    the blocks a decode reports (``BLOCKS_ONLY``)."""
+    from archivey.formats import CodecHandler
+
+    if not handler.restart_points or not config.records_restart_points:
+        return None
+    kind = type(handler)
+    restarts = kind.further_stream_restarts is not CodecHandler.further_stream_restarts
+    indexed = kind.seek_index is not CodecHandler.seek_index
+    if not restarts and not indexed:
+        return BLOCKS_ONLY
+    collector = config.collector
+
+    def build(
+        inner: BinaryIO, last_known: SeekPoint
+    ) -> tuple[list[SeekPoint], int | None]:
+        return handler_seek_points(handler, inner, last_known, collector, codec_name)
+
+    return StreamIndex(
+        resumes_at=handler.further_stream_restarts if restarts else _never,
+        build=build if indexed else no_file_index,
+    )
+
+
+def _never(head: bytes) -> bool:
+    del head
+    return False
+
+
+def handler_seek_points(
+    handler: CodecHandler,
+    inner: BinaryIO,
+    last_known: SeekPoint,
+    collector: DiagnosticCollector | None,
+    codec_name: str,
+) -> tuple[list[SeekPoint], int | None]:
+    """The seek points of ``handler.seek_index(inner)`` after ``last_known``, and the
+    size, checked as decode-time blocks are and thinned past the seek-table cap."""
+    from archivey.formats import SeekIndex
+
+    try:
+        index = handler.seek_index(inner)
+    except Exception as exc:
+        if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
+            return [], None
+        raise
+    if index is None:
+        return [], None
+    if not isinstance(index, SeekIndex):
+        raise ArchiveyUsageError(
+            f"{codec_name}: seek_index() must return a SeekIndex or None, not "
+            + type(index).__name__
+        )
+    size = index.size
+    if size is not None and (
+        isinstance(size, bool) or not isinstance(size, int) or size < 0
+    ):
+        raise ArchiveyUsageError(
+            f"{codec_name}: seek_index() gave a bad size: {size!r}"
+        )
+    kept: SpacedCollector[SeekPoint] = SpacedCollector(lambda p: p.decompressed_offset)
+    last: tuple[int, int] | None = None
+    for block in index.blocks:
+        problem = _index_block_problem(block, last)
+        charge = 0
+        if problem is None:
+            weight = weigh_plugin_block_state(block.state)
+            if isinstance(weight, str):
+                problem = weight
+            else:
+                charge = weight
+        if problem is not None:
+            raise ArchiveyUsageError(
+                f"{codec_name}: seek_index() gave a bad block: {problem}"
+            )
+        last = (block.input_offset, block.output_offset)
+        if size is not None and block.output_offset > size:
+            raise ArchiveyUsageError(
+                f"{codec_name}: seek_index() gave a block past its size"
+            )
+        kept.add(
+            SeekPoint(
+                block.output_offset, block.input_offset, BlockState(block.state, charge)
+            )
+        )
+    if kept.thinned:
+        emit_index_thinned(collector, codec_name, "plugin_seek_index", units="blocks")
+    points = [
+        point
+        for point in kept.items
+        if point.decompressed_offset > last_known.decompressed_offset
+    ]
+    return points, size
+
+
+def _index_block_problem(block: object, last: tuple[int, int] | None) -> str | None:
+    """Why ``block`` cannot follow the block at ``last`` in a seek index, or ``None``."""
+    if not isinstance(block, BlockStart):
+        return f"a {type(block).__name__}, not a BlockStart"
+    offsets = (block.input_offset, block.output_offset)
+    if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in offsets):
+        return "offsets must be ints of 0 or more"
+    if last is not None and (offsets[0] <= last[0] or offsets[1] < last[1]):
+        return (
+            "blocks must come in order: each input_offset past the last block's, "
+            "and each output_offset at or past it"
+        )
+    return None
 
 
 def apply_stored_metadata(

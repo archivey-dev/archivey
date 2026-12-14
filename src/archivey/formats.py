@@ -143,6 +143,7 @@ __all__ = [
     "ReaderContext",
     "ReaderSource",
     "RestartableDecompressor",
+    "SeekIndex",
     "SequentialFormatHandler",
     "SequentialReader",
     "StoredMetadata",
@@ -246,6 +247,26 @@ class StoredMetadata:
             raise ValueError(
                 f"StoredMetadata's mode holds more than permission bits: {self.mode:o}"
             )
+
+
+@dataclass(frozen=True)
+class SeekIndex:
+    """The blocks a decode can start at, as a file's own headers give them without
+    decoding (bzip3's block headers), from :meth:`CodecHandler.seek_index`.
+
+    Each :class:`BlockStart` holds its offsets in the whole data and the state a
+    decompressor built at it needs, as :attr:`CodecCall.restart` will pass it back.
+    The blocks come in order: each ``input_offset`` past the one before, each
+    ``output_offset`` at or past it. ``size`` is the data's decoded size when the
+    headers prove it (the last block ends exactly at the end of the data), else
+    ``None``. archivey checks each block's state as it checks the blocks a decode
+    reports and keeps a spaced subset when there are very many. A decode that
+    reports another input offset or state for a block of the index raises
+    ``CorruptionError``, as for a block a decode reported before.
+    """
+
+    blocks: tuple[BlockStart, ...] = ()
+    size: int | None = None
 
 
 class Hasher(Protocol):
@@ -2231,6 +2252,32 @@ class CodecHandler(ABC):
         hook. Each field of the record is checked when it is made, so a value a member
         cannot hold fails here, in the handler, with ``ValueError``."""
         del head
+        return None
+
+    def further_stream_restarts(self, head: bytes) -> bool:
+        """For a :attr:`restart_points` codec whose data may hold several streams
+        (:attr:`concatenated`): whether a decode can start at the stream that begins
+        with ``head``, its first bytes (at least its magic). archivey then keeps that
+        stream's start as a seek point, and a seek there builds a fresh decompressor
+        (:attr:`CodecCall.restart` ``None``). Answer ``False`` for a stream that holds
+        no output (an LZ4 skippable frame), and for one whose first block the
+        decompressor reports itself. Default: ``False``."""
+        del head
+        return False
+
+    def seek_index(self, source: BinaryIO) -> SeekIndex | None:
+        """For a :attr:`restart_points` codec whose headers say where its blocks are:
+        the blocks read from ``source``, the compressed data, without decoding them.
+        archivey calls it once, when the caller declared seek demand
+        (``seekable=True``), and seeks from those blocks before any decode has
+        reached them. ``source`` can seek; read only headers from it, and stop at
+        the first header that looks wrong: the blocks before it stand, and the decode
+        raises when it gets there. Return ``None`` for no index. Errors follow
+        :meth:`stored_metadata`'s rule: an ``ArchiveyError`` or an error
+        :meth:`translate_exception` maps gives no index, any other error propagates.
+        A block out of order or a state :class:`BlockStart` refuses raises
+        ``ArchiveyUsageError``. Default: ``None``."""
+        del source
         return None
 
     @abstractmethod

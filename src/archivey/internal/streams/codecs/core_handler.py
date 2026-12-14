@@ -42,6 +42,7 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.formats import CodecHandler, Decompressor
+    from archivey.internal.streams.codecs.framed_decoder import StreamIndex
 
 
 class CoreHandlerCodec(StreamCodec):
@@ -71,6 +72,15 @@ class CoreHandlerCodec(StreamCodec):
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
         return self.handler.translate_exception(exc)
+
+    @override
+    def stream_index(
+        self, params: CodecParams, config: StreamConfig
+    ) -> StreamIndex | None:
+        from archivey.internal.codec_adapter import handler_stream_index
+
+        del params
+        return handler_stream_index(self.handler, config, self.stream_name)
 
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:

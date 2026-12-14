@@ -602,6 +602,39 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
 | the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
 
+### Requirement: A codec gives seek points a decode has not reached
+
+A `restart_points` codec MAY override `CodecHandler.further_stream_restarts(head)`. For
+each further stream of a `concatenated` codec, archivey SHALL call it with the stream's
+first bytes (at least its magic) when the stream keeps seek points, and SHALL keep the
+stream's start as a seek point where it returns `True`; a seek there SHALL build a
+decompressor with no `restart`.
+
+A `restart_points` codec MAY override `CodecHandler.seek_index(source)`, returning a
+`SeekIndex(blocks, size)` read from the compressed data's headers. archivey SHALL call
+it at most once per stream, only when the stream keeps seek points and a seek needs the
+index, and SHALL NOT call it otherwise. The blocks SHALL become seek points as decoder
+reports do, under the same checks, thinning and `SEEK_INDEX_DEGRADED` report, and a
+`size` SHALL give the stream's size. A result that is not a `SeekIndex`, a block whose
+offsets are not non-negative `int`s or out of order, a state that breaks the
+`BlockStart` rule, or a block past `size` SHALL raise `ArchiveyUsageError`. A decode
+that reports another input offset or state for an indexed block SHALL raise
+`CorruptionError`. An `ArchiveyError` or an error `translate_exception` maps SHALL give
+no index; any other error SHALL propagate.
+
+#### Scenario: seek points before the decode
+
+| Case | Expected |
+| --- | --- |
+| `seek_index` walks the headers, `seekable=True`, seek forward into block 5 | the hook runs once; after the decompressor opened at the start, the next one is built with `restart` at block 5 |
+| the same, `seek(0, SEEK_END)` | the index's size |
+| `seekable=False`, read to the end | the hook is not called |
+| the hook raises `CorruptionError` or a mapped error | no index; the seek decodes from the start and the bytes match |
+| the hook raises an unmapped error | the error propagates |
+| blocks out of order, a negative offset, a bad state, a block past `size`, or a list | `ArchiveyUsageError` |
+| the index gives block 5 another state than the decode reports, read through it | `CorruptionError` |
+| two concatenated streams, `further_stream_restarts` true, read to the end, seek into the second | the decompressor is built at the second stream's start with no `restart` |
+
 ### Requirement: A codec that wraps xz decodes it with archivey's xz decoder
 
 `CodecCall.core_decompressor(StreamFormat.XZ)` SHALL return a decompressor for one xz
