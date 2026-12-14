@@ -328,6 +328,20 @@ def test_a_bytes_subclass_is_read_as_its_buffer(codecs: object) -> None:
 
 
 @BOTH
+def test_lzh_reads_any_buffer_as_its_bytes(codecs: object) -> None:
+    """A ``bytes`` subclass is read as its buffer, and a strided view as its
+    bytes, not its ``__bytes__`` or its items."""
+    from tests.lha_util import compress
+
+    data = b"hello, hello, LZH " * 50
+    stored = compress(data, "-lh5-")
+    padded = bytes(b for c in stored for b in (c, 0))
+    for given in (_OtherBytes(stored), memoryview(padded)[::2]):
+        d = codecs.lzh.Decompressor("-lh5-", len(data))  # type: ignore[attr-defined]
+        assert d.decompress(given) + d.flush() == data
+
+
+@BOTH
 @pytest.mark.parametrize("value", [3, "abc", [0]])
 def test_bcj2_refuses_a_read_that_returns_no_buffer(
     codecs: object, value: object

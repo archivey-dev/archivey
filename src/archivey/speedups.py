@@ -114,7 +114,8 @@ class LzhDecompressor(Protocol):
         """Give back the decoder child this object runs in, if any; in this process it
         does nothing. Close it when the member it decodes is done: archivey closes what
         is still open when the reader or the stream closes. Closing twice is
-        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
+        raise ``ArchiveyUsageError``; its properties keep their values from before."""
         ...
 
     @property
@@ -156,7 +157,8 @@ class LzwDecompressor(Protocol):
         """Give back the decoder child this object runs in, if any; in this process it
         does nothing. Close it when the member it decodes is done: archivey closes what
         is still open when the reader or the stream closes. Closing twice is
-        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
+        raise ``ArchiveyUsageError``; its properties keep their values from before."""
         ...
 
     @property
@@ -232,7 +234,8 @@ class LzxDecompressor(Protocol):
         """Give back the decoder child this object runs in, if any; in this process it
         does nothing. Close it when the member it decodes is done: archivey closes what
         is still open when the reader or the stream closes. Closing twice is
-        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
+        raise ``ArchiveyUsageError``; its properties keep their values from before."""
         ...
 
     @property
