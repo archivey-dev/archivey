@@ -185,8 +185,9 @@ lists them.
    past the file list, a name longer than 4096 bytes (the longest rpm reads,
    `lib/cpio.c`), and an entry size other than the one rpm reads for the file raise
    `CorruptionError` for the read that finds them. rpm reads the header's size for a
-   symlink and for the regular file that carries a set's data, and 0 for everything
-   else: the earlier files of a hard-link set, a directory, a device, a FIFO, a socket
+   symlink, for a regular file outside any hard-link set and for the last file of a
+   set, which carries its data; and 0 for everything else: the earlier files of a
+   hard-link set, a directory, a device, a FIFO, a socket
    and an unknown type (`iterReadArchiveNext`). So payload bytes given for one of those
    are damage.
 
