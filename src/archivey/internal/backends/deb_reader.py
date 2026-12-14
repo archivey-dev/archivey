@@ -542,8 +542,9 @@ class DebReader(SequentialReader):
     def _count(self, size: int, what: str) -> None:
         """Charge ``size`` more held bytes to the listing, refusing before they are
         read. ``debian-binary``, ``control`` and ``md5sums`` are held whole, and
-        their sizes come from the package. Each entry of the digest map is charged
-        too, as it is added, at an estimate of what it holds. A walk started over to
+        their sizes come from the package. Each entry of the digest map, and each
+        name kept from a line with no MD5, is charged too, as it is added, at an
+        estimate of what it holds. A walk started over to
         reach member data charges nothing: the listing walk did."""
         self._context.charge_metadata(size, what=f"the Debian package {what}")
 
@@ -563,7 +564,11 @@ class DebReader(SequentialReader):
         The lines are read one at a time, not split into a list, and each entry the
         map keeps is charged to ``max_metadata_bytes`` before it is added: the file's
         own bytes were charged when it was held, and the map holds about three times
-        as much again for short ASCII names, more for names stored wider."""
+        as much again for short ASCII names, more for names stored wider.
+
+        A line whose digest is not 32 hex digits keeps only its name, in
+        ``_md5_unreadable``, to report the file as unchecked. That entry is charged
+        too, once per name."""
         context = self._context
         md5 = self._md5
         unreadable = self._md5_unreadable
