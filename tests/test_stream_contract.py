@@ -1252,3 +1252,65 @@ def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
     with pytest.raises(OSError, match="transient"):
         stream.read(10)
     assert stream.read(10) == b"HEAD" + DATA[:6]
+
+
+def test_a_forward_rar_source_read_to_the_end_copies_the_rest_once() -> None:
+    """The read to the end returns the held rest in one copy: its peak is the held
+    bytes and the result, not a slice of them as well."""
+    import tracemalloc
+
+    data = bytes(8 << 20)
+    source = ForwardSource(cast("BinaryIO", io.BytesIO(data)))
+    source.read(10)
+    tracemalloc.start()
+    try:
+        rest = source.read()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(rest) == len(data) - 10
+    assert peak < 2.5 * len(rest)
+
+
+class _ChunkyFailsOnceFrom(_FailsOnceFrom):
+    """:class:`_FailsOnceFrom` returning at most 100 bytes a read."""
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n is None or n < 0 or n > 100:
+            n = 100
+        return super().read(n)
+
+
+@pytest.mark.parametrize("window", ["span", "decoded"])
+def test_a_window_serves_no_kept_bytes_once_its_walk_moved_on(window: str) -> None:
+    """A failed read to the end keeps its bytes for the retry, but only while the
+    walk is at the member: once it moves on, a read raises, kept bytes or not."""
+    from types import SimpleNamespace
+
+    from archivey.exceptions import ArchiveyUsageError
+    from archivey.formats import ForwardStream
+    from archivey.internal.format_adapter import (
+        _Decoded,
+        _DecodedWindow,
+        _Span,
+        _SpanWindow,
+    )
+
+    inner = _ChunkyFailsOnceFrom(DATA + b"next", at=300)
+    stream: io.IOBase
+    if window == "span":
+        forward = ForwardStream(inner.read, lambda _at, _n: None)
+        span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
+        stream = _SpanWindow(forward, span, "archive")
+    else:
+        decoded = _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+        stream = _DecodedWindow(decoded)
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert inner.failed
+    if window == "span":
+        forward.read(len(DATA) - 300 + 4)
+    else:
+        decoded.finish()
+    with pytest.raises(ArchiveyUsageError, match="moved on"):
+        stream.read(10)

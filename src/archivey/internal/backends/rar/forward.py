@@ -86,7 +86,9 @@ class ForwardSource(ReadOnlyIOStream):
             # position where it was, so the retry returns them.
             while self._pull(_SKIP_CHUNK):
                 pass
-            data = bytes(self._held[self._pos - self._held_at :])
+            # One copy of the rest: a slice of the bytearray would be a second.
+            with memoryview(self._held) as view:
+                data = bytes(view[self._pos - self._held_at :])
             self._pos = self._frontier
             self._trim()
             return data

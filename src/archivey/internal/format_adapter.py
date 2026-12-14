@@ -2491,6 +2491,11 @@ class _DecodedWindow(ReadOnlyIOStream):
         if self.closed:
             raise ValueError("read from a closed member stream")
         n = check_read_size(n)
+        # Checked here too: a read the kept bytes fill alone does not reach the data.
+        if self._decoded.done:
+            raise ArchiveyUsageError(
+                "member data is no longer readable: the pass has moved on"
+            )
         if n >= 0 and not self._kept.data:
             data = self._decoded.read(n)
         else:
