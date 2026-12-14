@@ -942,7 +942,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
                 DiagnosticCode.MEMBER_HEADER_DAMAGED,
                 f"LHA member {quoted(member.name)} is listed from a header that "
                 f"failed its own check (at offset {locator.damaged_header}); the "
-                "header its size points at confirmed the size, and the data is "
+                "header or end byte its size points at confirmed the size, and the data is "
                 "still checked against the CRC-16 the header stores, but its name, "
                 "type, mode, owner and times are checked by nothing and may be wrong.",
                 MemberHeaderDamageContext(

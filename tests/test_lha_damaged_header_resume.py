@@ -159,3 +159,38 @@ def test_a_damaged_last_header_needs_only_padding_after_the_end_byte() -> None:
     # Data after the end byte does not confirm the size: the walk stops at the header.
     assert [m.name for m in report.members] == _NAMES[:2]
     assert isinstance(report.error, CorruptionError)
+
+
+def test_a_damaged_header_whose_size_runs_past_the_file_is_damage_not_a_cut() -> None:
+    """The size is the damaged header's own field, so a size past the end says the
+    damage, not a cut file: fetching the file again would not help (DR-4)."""
+    data, offsets = _build(1)
+    raw = bytearray(data)
+    stored = struct.unpack_from("<I", raw, offsets[2] + 7)[0]
+    struct.pack_into("<I", raw, offsets[2] + 7, stored + 100_000)  # the sum fails too
+    with _open(bytes(raw)) as reader:
+        report = reader.members_report()
+    assert [m.name for m in report.members] == _NAMES[:2]
+    assert type(report.error) is CorruptionError
+    assert "fails its checksum" in str(report.error)
+
+
+def test_padding_past_the_tail_scan_does_not_confirm_a_damaged_last_header() -> None:
+    data, offsets = _build(2)
+    damaged = _flip(data, offsets[2] + _TIME_BYTE)
+    with _open(damaged + b"\0" * 70_000) as reader:
+        report = reader.members_report()
+    assert [m.name for m in report.members] == _NAMES[:2]
+    assert "went on" not in str(report.error)
+
+
+def test_a_damaged_header_after_a_damaged_header_does_not_confirm_it() -> None:
+    """Only a header that passes its own check confirms a size: two damaged headers in
+    a row stop the walk at the first."""
+    data, offsets = _build(2)
+    damaged = _flip(_flip(data, offsets[0] + _TIME_BYTE), offsets[1] + _TIME_BYTE)
+    with _open(damaged) as reader:
+        report = reader.members_report()
+    assert list(report.members) == []
+    assert f"offset {offsets[0]}" in str(report.error)
+    assert "went on" not in str(report.error)
