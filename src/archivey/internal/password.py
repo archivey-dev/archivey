@@ -162,13 +162,12 @@ class _PasswordCandidates:
     callback are synchronized: the provider is invoked with none of this class's locks
     held, one call at a time per reader (a reader's listing finalization may still hold
     its walk lock, which ``ProviderAwareRLock`` guards against the provider's own
-    waits); a second thread waits for the first call to
-    return. Reentry from inside the provider raises ``ArchiveyUsageError`` when it
-    comes from the provider's own thread or from a thread carrying its context; a
-    helper thread with neither cannot be told apart from an independent worker, so it
-    waits, and a provider that blocks on such a thread deadlocks. Concurrent
-    first-touch may call the provider / attempt a candidate more than once —
-    promotion still converges.
+    waits); a second thread waits for the first call to return. Reentry from inside
+    the provider raises ``ArchiveyUsageError`` when it comes from the provider's own
+    thread or from a thread carrying its context; a helper thread with neither cannot
+    be told apart from an independent worker, so it waits, and a provider that blocks
+    on such a thread deadlocks. Concurrent first-touch may call the provider /
+    attempt a candidate more than once — promotion still converges.
     """
 
     __slots__ = (

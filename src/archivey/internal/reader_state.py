@@ -294,10 +294,10 @@ class ReaderState:
         self.seekable = MemberStreams.SEEKABLE in member_streams
         self.open_site = open_site
         # Set by a reader given a password provider (``_watch_provider_reentry``):
-        # whether
-        # this context is inside that provider call running on a given thread
-        # (``_PasswordCandidates.in_provider_call_on``). A wait for an operation that
-        # thread owns would then wait for the provider that waits for it.
+        # whether this context is inside that provider call running on a given
+        # thread (``_PasswordCandidates.in_provider_call_on``). A wait for an
+        # operation that thread owns would then wait for the provider that waits
+        # for it.
         self.provider_reentry: Callable[[int | None], bool] | None = None
         self._lock = threading.RLock()
         self._materialization_cv = threading.Condition(self._lock)
