@@ -265,12 +265,12 @@ def fake_native(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[None
 
 def _call(isolation: str) -> CodecCall:
     from archivey.internal.kernels import CallSpeedups
+    from archivey.internal.native_codec import NativeTarget
 
     speedups = CallSpeedups(
         frozenset(),
-        isolated=False,
         isolation=isolation,
-        native=(f"{_FAKE}:Obj", "native_decoders", ("LibError",)),
+        native=NativeTarget(f"{_FAKE}:Obj", "native_decoders", frozenset({"LibError"})),
     )
     return CodecCall(_speedups=speedups)
 

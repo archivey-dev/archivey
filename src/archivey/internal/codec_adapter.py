@@ -17,6 +17,7 @@ from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SeekIndexContext
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.formats import CodecCall
 from archivey.internal import logs
 from archivey.internal.config import StreamConfig
 from archivey.internal.diagnostics_collector import resolve_collector
@@ -32,6 +33,7 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
+from archivey.internal.native_codec import NativeTarget
 from archivey.internal.overrides import override
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
@@ -74,7 +76,7 @@ from archivey.types import (
 )
 
 if TYPE_CHECKING:
-    from archivey.formats import CodecCall, CodecHandler, Decompressor
+    from archivey.formats import CodecHandler, Decompressor
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
 
@@ -482,23 +484,43 @@ class LeasedDecompressor:
             self._lease.release()
 
 
+# Per handler class: ``native`` and its settings are class attributes.
+_NATIVE_TARGETS: weakref.WeakKeyDictionary[type, NativeTarget | None] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _native_target(handler_class: type[CodecHandler]) -> NativeTarget | None:
+    """The :class:`NativeTarget` of ``handler_class``, made at its first call."""
+    try:
+        return _NATIVE_TARGETS[handler_class]
+    except KeyError:
+        pass
+    path = handler_class.native
+    target = (
+        None
+        if path is None
+        else NativeTarget(
+            path,
+            handler_class.native_isolation,
+            frozenset(handler_class.native_errors),
+        )
+    )
+    _NATIVE_TARGETS[handler_class] = target
+    return target
+
+
 def handler_decompressor(
     handler: CodecHandler, params: CodecParams, config: StreamConfig
 ) -> Decompressor:
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
     the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
     own table (``codecs/core_handler.py``)."""
-    native = handler.native
     speedups = CallSpeedups(
         config.excluded_libraries,
-        isolated=config.natives.isolated,
         usage=config.usage,
         isolation=config.process_isolation.name,
-        native=(
-            None
-            if native is None
-            else (native, handler.native_isolation, tuple(handler.native_errors))
-        ),
+        native=_native_target(type(handler)),
     )
     call = codec_call(params, config, speedups)
     try:
@@ -517,9 +539,6 @@ def codec_call(
 ) -> CodecCall:
     """The :class:`CodecCall` a handler's decoder is given for ``params`` and
     ``config``."""
-    # Imported here: archivey.formats imports this module's neighbours.
-    from archivey.formats import CodecCall
-
     return CodecCall(
         size=params.unpack_size,
         properties=params.properties,
