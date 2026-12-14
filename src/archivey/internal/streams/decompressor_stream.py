@@ -93,8 +93,10 @@ from archivey.internal.streams.verification import (
 class StreamChecksumError(CorruptionError):
     """A whole-stream checksum failed after the stream's bytes were delivered.
 
-    Not exported: callers catch :class:`CorruptionError`. The name has no leading
-    underscore because it is the type name a user sees in a traceback. A reader that
+    Not in the root package: callers catch :class:`CorruptionError`. A codec handler
+    raises it from ``archivey.formats`` (:meth:`CodecHandler.translate_exception`)
+    for a checksum over its whole stream. The name has no leading underscore because
+    it is the type name a user sees in a traceback. A reader that
     tolerates a decode failure past the end of its own data (the TAR end-of-archive
     scan) re-raises this one, because the checksum covers bytes it has already handed
     out. Raised for a checksum over the whole decoded stream (or a member of it): gzip

@@ -94,6 +94,7 @@ from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
+from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.streamtools import ensure_bufferedio
 from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
 from archivey.internal.unix_mode import special_file_type
@@ -126,6 +127,7 @@ __all__ = [
     "FormatHandler",
     "FormatReader",
     "ForwardStream",
+    "FrameCheck",
     "Hasher",
     "IndexedFormatHandler",
     "IndexedReader",
@@ -147,6 +149,7 @@ __all__ = [
     "SequentialFormatHandler",
     "SequentialReader",
     "StoredMetadata",
+    "StreamChecksumError",
     "block_stream",
     "buffered_stream",
     "collision_key",
@@ -247,6 +250,22 @@ class StoredMetadata:
             raise ValueError(
                 f"StoredMetadata's mode holds more than permission bits: {self.mode:o}"
             )
+
+
+@dataclass(frozen=True)
+class FrameCheck:
+    """How to tell whether a frame carries a check, for a codec whose check is
+    optional per frame (LZ4, whose frame header has a content-checksum flag), from
+    :attr:`CodecHandler.frame_check`.
+
+    ``judge`` gets each frame's first ``head`` bytes (fewer for a frame cut short):
+    ``True`` when the frame carries a check its decoder verifies, ``False`` when it
+    carries none, ``None`` for a frame that holds no content (an LZ4 skippable
+    frame).
+    """
+
+    head: int
+    judge: Callable[[bytes], bool | None]
 
 
 @dataclass(frozen=True)
@@ -2184,10 +2203,25 @@ class CodecHandler(ABC):
     ``cat a.gz b.gz`` makes for gzip. archivey tells a further stream by the magic at
     offset 0, so a codec with no such magic reads one stream only."""
 
+    further_stream_magic: ClassVar[tuple[bytes, ...] | None] = None
+    """For a :attr:`concatenated` codec whose further streams start with more kinds of
+    magic than the file does (LZ4: a legacy stream, or one of the 16 skippable-frame
+    magics ``50 2a 4d 18`` to ``5f 2a 4d 18``): every magic that starts a further
+    stream. A further stream whose magic is one byte off any of them raises
+    ``CorruptionError``, as for the built-in codecs. ``None``: the offset-0 magics
+    of :attr:`magic`."""
+
     checks_content: ClassVar[bool] = False
     """Whether the decoder checks every byte it decodes against a checksum the format
     requires, and raises on a mismatch before :attr:`Decompressor.eof` is true. A
     stream's verification level reads it."""
+
+    frame_check: ClassVar[FrameCheck | None] = None
+    """For a format whose check is optional per frame (LZ4): how to tell from a
+    frame's first bytes whether it carries one. A single file of the format is then
+    listed as checkable, and a read reports a frame without a check as it does for
+    xz and zstd. Leave :attr:`checks_content` ``False``: it says every byte is
+    checked. ``None``: no per-frame check."""
 
     requires: ClassVar[tuple[str, ...]] = ()
     """Modules the decoder imports. The codec's formats report

@@ -358,6 +358,11 @@ class FramedDecoder(BaseDecoder):
                 start.compressed_offset, start.decompressed_offset, start.state.state
             )
         self._decomp = new_decompressor(restart)
+        # Looked up once per decompressor, not on every call (a plugin's decompressor
+        # sits behind a wrapper whose lookups cost more): its blocks and whether it
+        # checks every byte it returns (``checks_output``, a class constant).
+        self._report = getattr(self._decomp, "block_starts", None)
+        self._checks_output = bool(getattr(self._decomp, "checks_output", False))
         self._fed = False
         # Past a stream's end, looking for the next one.
         self._between = False
@@ -452,6 +457,8 @@ class FramedDecoder(BaseDecoder):
         if state:
             release_decoder(self._decomp)
             self._decomp = self._new(None)
+            self._report = getattr(self._decomp, "block_starts", None)
+            self._checks_output = bool(getattr(self._decomp, "checks_output", False))
             self._between = False
             if self._frame_check is not None:
                 self._head = b""
@@ -605,7 +612,7 @@ class FramedDecoder(BaseDecoder):
         """
         # A detection probe's decompressor may report none
         # (``restartable_decompressor``).
-        report = getattr(self._decomp, "block_starts", None)
+        report = self._report
         if not self._restart_points or report is None:
             return []
         # Drained even without an index, so a read that keeps no points holds none.
@@ -768,7 +775,7 @@ class FramedDecoder(BaseDecoder):
     def checks_every_byte(self) -> bool:
         """Whether every byte this decoder hands out has passed a block check: its
         decompressor says so (``checks_output``: bzip2 one block at a time, bzip3)."""
-        return bool(getattr(self._decomp, "checks_output", False))
+        return self._checks_output
 
     @property
     @override

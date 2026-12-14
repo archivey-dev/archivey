@@ -9,6 +9,7 @@ same rules for padding, further streams and trailing data as those codecs have.
 from __future__ import annotations
 
 import logging
+import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -38,8 +39,12 @@ from archivey.internal.streams.codecs.base import (
 )
 from archivey.internal.streams.codecs.framed_decoder import (
     BLOCKS_ONLY,
+    FrameCheck,
     StreamIndex,
+    StreamStart,
+    never_starts,
     no_file_index,
+    offset0_start,
     weigh_plugin_block_state,
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
@@ -159,6 +164,58 @@ class PluginCodec(StreamCodec):
     ) -> StreamIndex | None:
         del params
         return handler_stream_index(self.handler, config, self.stream_name)
+
+    @override
+    def frame_check(self) -> FrameCheck | None:
+        return handler_frame_check(self.handler)
+
+    @override
+    def stream_start(self, params: CodecParams) -> StreamStart:
+        return handler_stream_start(self.handler, params)
+
+
+def handler_frame_check(handler: CodecHandler) -> FrameCheck | None:
+    """The handler's public ``frame_check`` as the framed decoder's own record, made
+    once per handler: each stream that opens asks for it."""
+    made = _FRAME_CHECKS.get(handler)
+    if made is None:
+        check = handler.frame_check
+        made = (
+            (None,)
+            if check is None
+            else (FrameCheck(head=check.head, judge=check.judge),)
+        )
+        _FRAME_CHECKS[handler] = made
+    return made[0]
+
+
+def handler_stream_start(handler: CodecHandler, params: CodecParams) -> StreamStart:
+    """How a further stream starts for a handler's codec: never for a coder that is one
+    stream or a codec that is not ``concatenated``; else one of the handler's
+    ``further_stream_magic``, or of its offset-0 magics when it gives none. Made once
+    per handler: each stream that opens asks for it."""
+    if params.single_stream or not handler.concatenated:
+        return never_starts
+    start = _STREAM_STARTS.get(handler)
+    if start is None:
+        further = handler.further_stream_magic
+        if further is None:
+            start = offset0_start(((m.offset, m.data) for m in handler.magic), True)
+        else:
+            start = offset0_start(((0, magic) for magic in further), True)
+        _STREAM_STARTS[handler] = start
+    return start
+
+
+# Per handler instance, which archivey makes once: a registered codec's at
+# registration, a core table entry's on its first decode. Weak, so a handler a
+# registration scope drops goes with it.
+_FRAME_CHECKS: weakref.WeakKeyDictionary[CodecHandler, tuple[FrameCheck | None]] = (
+    weakref.WeakKeyDictionary()
+)
+_STREAM_STARTS: weakref.WeakKeyDictionary[CodecHandler, StreamStart] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def handler_stream_index(
@@ -328,6 +385,20 @@ class LeasedDecompressor:
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         return self._plugin.decompress(data, max_length)
 
+    # The flags the stream reads after every call, as properties: a miss that falls
+    # through to ``__getattr__`` costs several times more.
+    @property
+    def eof(self) -> bool:
+        return self._plugin.eof
+
+    @property
+    def needs_input(self) -> bool:
+        return self._plugin.needs_input
+
+    @property
+    def unused_data(self) -> bytes:
+        return self._plugin.unused_data
+
     def __getattr__(self, name: str) -> Any:
         # Only names this object lacks come here. Its own unset slots (a copy being
         # made) must not look themselves up again, and a special name is this
@@ -455,6 +526,7 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
         "concatenated": bool(handler.concatenated),
         "restart_points": bool(handler.restart_points),
         "holds_back_errors": bool(handler.holds_back_errors),
+        "checks_frames": handler.frame_check is not None,
     }
     if handler.probe is not None:
         attrs["content_probe"] = _content_probe(handler.probe)
@@ -470,7 +542,7 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
     changes what an existing spelling or extension means.
     """
     # Imported here: archivey.formats imports this module's neighbours.
-    from archivey.formats import CodecHandler
+    from archivey.formats import CodecHandler, FrameCheck as PublicFrameCheck
 
     if not (isinstance(handler, type) and issubclass(handler, CodecHandler)):
         raise ArchiveyUsageError(
@@ -532,6 +604,32 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
     for flag in ("restart_points", "holds_back_errors"):
         if not isinstance(getattr(handler, flag), bool):
             raise ArchiveyUsageError(f"{name}.{flag} must be True or False")
+    further = handler.further_stream_magic
+    if further is not None and not (
+        isinstance(further, tuple)
+        and further
+        and all(isinstance(m, bytes) and m for m in further)
+    ):
+        raise ArchiveyUsageError(
+            f"{name}.further_stream_magic must be None or a non-empty tuple of "
+            "non-empty bytes"
+        )
+    check = handler.frame_check
+    if check is not None and not (
+        isinstance(check, PublicFrameCheck)
+        and type(check.head) is int
+        and check.head > 0
+        and callable(check.judge)
+    ):
+        raise ArchiveyUsageError(
+            f"{name}.frame_check must be None or a FrameCheck with a positive int "
+            "head and a callable judge"
+        )
+    if check is not None and handler.checks_content:
+        raise ArchiveyUsageError(
+            f"{name}: checks_content says every byte is checked, frame_check that "
+            "the check is optional per frame; set one of them"
+        )
     if handler.probe is not None and not callable(handler.probe):
         raise ArchiveyUsageError(f"{name}.probe must be callable or None")
     check_requires(name, handler.requires)

@@ -53,13 +53,16 @@ def build_native(call: CodecCall, args: tuple[Any, ...], kwargs: dict[str, Any])
         )
     path, floor, errors = native
     if isolates(speedups.isolation, floor):
-        return speedups.lease.track(_child_native)(
-            path, speedups.isolation, floor, frozenset(errors), args, kwargs
+        return speedups.lease.add(
+            _child_native(
+                path, speedups.isolation, floor, frozenset(errors), args, kwargs
+            )
         )
     listed = frozenset(errors)
     # Resolved by the code the child runs, so the two cannot disagree on a path.
     target = _guarded(_load_native(path), listed, args, kwargs, None)
-    return speedups.lease.track(InProcessNative)(target, listed)
+    # Not on the lease: it holds no child, so there is nothing to give back.
+    return InProcessNative(target, listed)
 
 
 class _NativePanic(CorruptionError):
@@ -83,19 +86,32 @@ def _guarded(
     again. The constructor and every method go through it."""
     try:
         return function(*args, **kwargs)
-    except Exception as exc:
-        if type(exc).__name__ in errors:
+    except BaseException as exc:
+        _reraise_guarded(exc, errors, on_panic)
+        raise
+
+
+def _reraise_guarded(
+    exc: BaseException,
+    errors: frozenset[str],
+    on_panic: Callable[[CorruptionError], None] | None,
+) -> None:
+    """Raise what ``exc`` becomes by :func:`_guarded`'s rules: a listed type as
+    ``NativeError``, a Rust panic as ``CorruptionError``; return for any other, which
+    the caller re-raises as it is."""
+    name = type(exc).__name__
+    if isinstance(exc, Exception):
+        if name in errors:
             from archivey.formats import NativeError
 
-            raise NativeError(type(exc).__name__, str(exc)) from exc
-        raise
-    except BaseException as exc:
-        if type(exc).__name__ != "PanicException":
-            raise
-        panic = _NativePanic(str(exc))
-        if on_panic is not None:
-            on_panic(panic)
-        raise panic from None
+            raise NativeError(name, str(exc)) from exc
+        return
+    if name != "PanicException":
+        return
+    panic = _NativePanic(str(exc))
+    if on_panic is not None:
+        on_panic(panic)
+    raise panic from None
 
 
 def _child_native(
@@ -198,7 +214,10 @@ class InProcessNative:
     def __init__(self, target: Any, errors: frozenset[str]) -> None:
         self._target = target
         self._errors = errors
-        self._panicked: CorruptionError | None = None
+        # The panic that ended the object, in a list its methods share, so a method
+        # kept on the instance holds no reference back to it: no cycle for the
+        # collector per stream.
+        self._panic: list[CorruptionError] = []
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
@@ -206,16 +225,37 @@ class InProcessNative:
         value = getattr(self._target, name)
         if not callable(value):
             return value
+        errors, panic = self._errors, self._panic
 
         def method(*args: Any, **kwargs: Any) -> Any:
-            if self._panicked is not None:
-                raise CorruptionError(str(self._panicked))
-            return _guarded(value, self._errors, args, kwargs, self._keep_panic)
+            if panic:
+                raise CorruptionError(str(panic[0]))
+            try:
+                # Called here, not through ``_guarded``: a decoder's ``decompress``
+                # runs on every read, and the extra call costs on each.
+                return value(*args, **kwargs)
+            except BaseException as exc:
+                _reraise_guarded(exc, errors, panic.append)
+                raise
 
+        # Kept, so the next lookup skips ``__getattr__``: a decoder's ``decompress``
+        # is looked up on every read.
+        self.__dict__[name] = method
         return method
 
-    def _keep_panic(self, panic: CorruptionError) -> None:
-        self._panicked = panic
+    # The flags a stream reads after every call, as properties: a miss that falls
+    # through to ``__getattr__`` costs several times more.
+    @property
+    def eof(self) -> Any:
+        return self._target.eof
+
+    @property
+    def needs_input(self) -> Any:
+        return self._target.needs_input
+
+    @property
+    def unused_data(self) -> Any:
+        return self._target.unused_data
 
     def close(self) -> None:
-        """Nothing to give back; the lease calls it on every object it tracked."""
+        """Nothing to give back: it runs in this process, so no lease tracks it."""

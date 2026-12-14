@@ -403,17 +403,20 @@ class KernelLease:
 
         @functools.wraps(factory)
         def make(*args: Any, **kwargs: Any) -> Any:
-            made = factory(*args, **kwargs)
-            tracked = self._made
-            if tracked is None:
-                with _FIRST_OBJECT_LOCK:
-                    if self._made is None:
-                        self._made = weakref.WeakSet()
-                    tracked = self._made
-            tracked.add(made)
-            return made
+            return self.add(factory(*args, **kwargs))
 
         return make
+
+    def add(self, made: Any) -> Any:
+        """Note ``made``, and return it."""
+        tracked = self._made
+        if tracked is None:
+            with _FIRST_OBJECT_LOCK:
+                if self._made is None:
+                    self._made = weakref.WeakSet()
+                tracked = self._made
+        tracked.add(made)
+        return made
 
     def release(self) -> None:
         """Close every object still alive, giving back its decoder child."""
