@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import codecs
 import datetime
+import functools
 import io
 import stat
 import struct
@@ -1989,6 +1990,16 @@ class RestartableDecompressor(Decompressor, Protocol):
         ...
 
 
+@functools.cache
+def _build_native() -> Callable[..., Any]:
+    """``native_codec.build_native``, imported at its first use (its module imports
+    this one) and once: an import statement in :meth:`CodecCall.native` would cost
+    more than the rest of the call on Python 3.11, for every frame of a stream."""
+    from archivey.internal.native_codec import build_native
+
+    return build_native
+
+
 @dataclass(frozen=True)
 class CodecCall:
     """What archivey knows about the data one :meth:`CodecHandler.decompressor` call
@@ -2084,9 +2095,7 @@ class CodecCall:
         ``decompressor()`` raises. Raises ``ResourceUnavailableError`` when the object
         must run in a child and none can start, and ``ArchiveyUsageError`` when the
         handler declares no :attr:`CodecHandler.native`."""
-        from archivey.internal.native_codec import build_native
-
-        return build_native(self, args, kwargs)
+        return _build_native()(self, args, kwargs)
 
     def check_decoder_memory(
         self, declared: int, *, what: str, counted_from: str | None = None
