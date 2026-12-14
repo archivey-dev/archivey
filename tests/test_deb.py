@@ -25,6 +25,7 @@ from archivey import (
     detect_format,
     open_archive,
 )
+from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.types import HashAlgorithm, Verification
 from tests.conftest import requires_zstd
 from tests.memory_util import traced_peak
@@ -252,6 +253,58 @@ def test_a_wrong_md5_fails_the_read() -> None:
         assert reader.read("usr/b") == FILES["usr/b"]
         with pytest.raises(CorruptionError):
             reader.read("usr/a")
+
+
+def _md5sums_package(*lines: bytes) -> bytes:
+    return _deb(control=[("./control", CONTROL), ("./md5sums", b"\n".join(lines))])
+
+
+def test_a_file_whose_md5sums_line_has_no_md5_reports_its_data_as_unchecked() -> None:
+    """A vendor build wrote SHA-256 digests in ``md5sums``: the file lists with no
+    digest, and says so, where a file ``md5sums`` never names says nothing."""
+    sha = hashlib.sha256(FILES["usr/b"]).hexdigest().encode()
+    raw = _md5sums_package(
+        hashlib.md5(FILES["usr/a"]).hexdigest().encode() + b"  usr/a",
+        sha + b"  usr/b",
+    )
+    with open_archive(io.BytesIO(raw)) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert reader.read("usr/b") == FILES["usr/b"]
+        assert reader.diagnostics.counts == {DiagnosticCode.DIGEST_UNVERIFIABLE: 1}
+    (diagnostic,) = members["usr/b"].diagnostics
+    assert diagnostic.code is DiagnosticCode.DIGEST_UNVERIFIABLE
+    context = diagnostic.context
+    assert isinstance(context, DigestContext)
+    assert (context.member_name, context.algorithm, context.reason) == (
+        "usr/b",
+        "md5",
+        "stored_digest_malformed",
+    )
+    assert not members["usr/b"].hashes
+    assert not members["usr/a"].diagnostics
+    assert not members["DEBIAN/control"].diagnostics
+
+
+@pytest.mark.parametrize("valid_first", [True, False])
+def test_a_valid_md5sums_line_beside_an_unreadable_one_reports_nothing(
+    valid_first: bool,
+) -> None:
+    good = hashlib.md5(FILES["usr/b"]).hexdigest().encode() + b"  usr/b"
+    lines = [good, b"z" * 32 + b"  usr/b"]
+    raw = _md5sums_package(*(lines if valid_first else lines[::-1]))
+    with open_archive(io.BytesIO(raw)) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert not reader.diagnostics.counts
+    assert members["usr/b"].hashes == {
+        HashAlgorithm.MD5: hashlib.md5(FILES["usr/b"]).digest()
+    }
+
+
+def test_an_unreadable_md5sums_line_for_no_listed_file_reports_nothing() -> None:
+    raw = _md5sums_package(b"not-a-digest  usr/missing", b"no-name-here", b"")
+    with open_archive(io.BytesIO(raw)) as reader:
+        reader.members()
+        assert not reader.diagnostics.counts
 
 
 def test_md5sums_lines_that_name_nothing_are_skipped() -> None:

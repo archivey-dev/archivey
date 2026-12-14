@@ -43,6 +43,7 @@ import typing
 from collections.abc import Generator, Iterator
 from typing import TYPE_CHECKING, BinaryIO
 
+from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
@@ -59,9 +60,11 @@ from archivey.formats import (
 )
 from archivey.internal.backends.ar_reader import AR_HEADER_SEARCH, ar_confirmed
 from archivey.internal.salvage import WalkSalvage, walk_salvage
+from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
+    ArchiveMember,
     ContainerFormat,
     HashAlgorithm,
     MemberType,
@@ -148,6 +151,11 @@ class DebReader(SequentialReader):
         self._version: str | None = None
         self._fields: dict[bytes, str] = {}
         self._md5: dict[str, bytes] = {}
+        # The names ``md5sums`` has on a line whose digest is not an MD5.
+        self._md5_unreadable: set[str] = set()
+        # Those of them reported already: a walk started over to reach member data
+        # meets the same file again, and says nothing new about it.
+        self._md5_reported: set[str] = set()
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
@@ -494,7 +502,29 @@ class DebReader(SequentialReader):
                 digest = self._md5.get(member.name)
                 if digest is not None:
                     member.hashes = {**member.hashes, HashAlgorithm.MD5: digest}
+                elif (
+                    member.name in self._md5_unreadable
+                    and member.name not in self._md5_reported
+                ):
+                    self._md5_reported.add(member.name)
+                    self._report_unreadable(member)
             yield span
+
+    def _report_unreadable(self, member: ArchiveMember) -> None:
+        """``md5sums`` names the file on a line whose digest is not an MD5, so its data
+        reads unchecked: said here, so that it does not look like a file ``md5sums``
+        never names."""
+        self._context.report(
+            DiagnosticCode.DIGEST_UNVERIFIABLE,
+            f"Debian package file {quoted(member.name)} is named in md5sums on a line "
+            "whose digest is not 32 hex digits; its data is read without that check",
+            DigestContext(
+                member_name=member.name,
+                algorithm="md5",
+                reason="stored_digest_malformed",
+            ),
+            member=member,
+        )
 
     def _hold(self, span: MemberSpan, name: str) -> tuple[bytes, MemberSpan]:
         """A control file's bytes, read whole, against ``max_metadata_bytes``, and its
@@ -530,13 +560,21 @@ class DebReader(SequentialReader):
         as much again for short ASCII names, more for names stored wider."""
         context = self._context
         md5 = self._md5
+        unreadable = self._md5_unreadable
         for line in io.BytesIO(data):
             digest, _space, name = line.removesuffix(b"\n").partition(b" ")
             # md5sum writes two spaces, the second a " " (text) or "*" (binary) mark.
             name = name[1:] if name[:1] in (b" ", b"*") else name
-            if len(digest) != 32 or not set(digest) <= _HEX or not name:
+            if not name:
                 continue
             path = context.normalize_name(context.decode_name(name), MemberType.FILE)
+            if len(digest) != 32 or not set(digest) <= _HEX:
+                # Kept only to report the file as unchecked, which a valid line for
+                # it, before or after, prevents. Charged as an entry, as a digest is.
+                if path not in unreadable:
+                    self._count(_str_bytes(path) + _MD5_ENTRY, "md5sums entries")
+                    unreadable.add(path)
+                continue
             if path not in md5:
                 self._count(_str_bytes(path) + _MD5_ENTRY, "md5sums entries")
             md5[path] = bytes.fromhex(digest.decode("ascii"))
