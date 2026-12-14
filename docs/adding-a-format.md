@@ -1300,11 +1300,13 @@ A library that only speeds up a decoder you also have in Python goes in `speedup
 `faster_with`. `call.native(optional=True)` then returns `None` when none of the
 `speedups` is installed and allowed by the caller's library policy, so the handler uses
 its Python decoder. Otherwise it builds the object with `libraries=`, the ones it may
-use, in the order the handler lists them. Give the class a `libraries_used()` method
-that returns the ones it imported and uses: archivey lists those in `backends_used`,
-and `call.native(optional=True)` returns `None` when it uses none (a library can import
-and still be unusable, such as a build without the algorithm). Without the method,
-every library passed is listed:
+use, in the order the handler lists them. archivey finds them without importing them,
+so one may still fail to import (a broken build): the class imports each inside
+`try: ... except ImportError` and skips the ones that fail. Give it a
+`libraries_used()` method that returns the ones it imported and uses: archivey lists
+those in `backends_used`, and `call.native(optional=True)` returns `None` when it uses
+none (a library can import and still be unusable, such as a build without the
+algorithm). Without the method, every library passed is listed:
 
 ```python
 class FastHandler(CodecHandler):
@@ -1314,6 +1316,24 @@ class FastHandler(CodecHandler):
     def decompressor(self, call):
         fast = call.native(optional=True)  # FastBlocks(libraries=...) or None
         return MyDecoder(fast.decode_block if fast else decode_block_python)
+
+
+# mypackage/fast_worker.py
+class FastBlocks:
+    def __init__(self, libraries):
+        self.decode_block = None
+        self.used = []
+        for name in libraries:
+            try:
+                module = importlib.import_module(name)
+            except ImportError:
+                continue  # found but broken: skip it
+            self.decode_block = module.decode_block
+            self.used.append(name)
+            break
+
+    def libraries_used(self):
+        return self.used
 ```
 
 ### Reporting what the header stores

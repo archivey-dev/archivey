@@ -87,9 +87,17 @@ def build_native(
         # Resolved by the code the child runs, so the two cannot disagree on a path.
         target = _guarded(_load_native(path), listed, args, kwargs, None)
         built = InProcessNative(target, listed)
-    if optional and not _note_libraries_used(call, built, kwargs["libraries"]):
-        built.close()
-        return None
+    if optional:
+        try:
+            used = _note_libraries_used(call, built, kwargs["libraries"])
+        except BaseException:
+            # Neither returned nor on the lease yet: nothing else would give back
+            # its child.
+            built.close()
+            raise
+        if not used:
+            built.close()
+            return None
     if isinstance(built, ChildNative):
         return speedups.lease.add(built)
     # Not on the lease: it holds no child, so there is nothing to give back.
@@ -100,11 +108,17 @@ def _note_libraries_used(
     call: CodecCall, built: Any, allowed: tuple[str, ...]
 ) -> tuple[str, ...]:
     """The speed-ups an object built with ``libraries=allowed`` uses, noted in the
-    reader's ``backends_used``: what its ``libraries_used()`` returns, or all of
-    ``allowed`` for an object without that method. A detection probe's decode
-    notes nothing, as core's do not."""
+    reader's ``backends_used``: those of ``allowed`` its ``libraries_used()``
+    returns, in ``allowed``'s order, or all of ``allowed`` for an object without
+    that method. A name it was not passed (one a policy turned off, or the letters
+    of a bare string) is not noted. A detection probe's decode notes nothing, as
+    core's do not."""
     method = getattr(built, "libraries_used", None)
-    used = allowed if method is None else tuple(method())
+    if method is None:
+        used = allowed
+    else:
+        returned = set(method())
+        used = tuple(name for name in allowed if name in returned)
     speedups = speedups_of(call)
     if speedups.usage is not None and call.probe_bound is None:
         for name in used:
