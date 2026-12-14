@@ -78,13 +78,18 @@ class ForwardSource(ReadOnlyIOStream):
     @override
     def read(self, size: int = -1, /) -> bytes:
         self._checkClosed()
-        if size < 0:
-            parts = []
-            while chunk := self.read(_SKIP_CHUNK):
-                parts.append(chunk)
-            return b"".join(parts)
         if size == 0 or self._pos > self._frontier:
             return b""
+        if size < 0:
+            # Read the rest into the held bytes, and move the position only once it
+            # is all in: a step that raises leaves the steps before it held and the
+            # position where it was, so the retry returns them.
+            while self._pull(_SKIP_CHUNK):
+                pass
+            data = bytes(self._held[self._pos - self._held_at :])
+            self._pos = self._frontier
+            self._trim()
+            return data
         out = bytearray()
         if self._pos < self._frontier:
             at = self._pos - self._held_at

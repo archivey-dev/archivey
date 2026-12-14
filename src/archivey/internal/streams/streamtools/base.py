@@ -102,9 +102,10 @@ class ReadOnlyIOStream(io.RawIOBase, BinaryIO):
 
         This method keeps its side only. A subclass whose own ``read(-1)`` gathers
         several reads and drops them when a later one raises still loses them. Such
-        streams are tracked internally; among them are ``ForwardSource``, the format
-        adapter's windows, ``_UnconfirmedZipCryptoStream``, the ZIP ``MemberData`` and
-        ``_PassStream``, and the 7z ``_ReadAheadStream`` (its bounded read).
+        streams are tracked internally; among them are ``_UnconfirmedZipCryptoStream``,
+        the ZIP ``MemberData`` and ``_PassStream``, and the 7z ``_ReadAheadStream`` (its
+        bounded read). A forward-only stream can keep them with
+        :func:`~.kept.read_keeping`.
         """
         data = self.read(-1)
         if not data:
