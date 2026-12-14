@@ -196,6 +196,38 @@ def test_a_bad_index_is_a_usage_error(indexed: None, index: object, match: str) 
         stream.read(1)
 
 
+@pytest.mark.parametrize(
+    ("hook", "match"),
+    [
+        (lambda self, source: None, "generator"),
+        (lambda self, source: iter([None]), "not a BlockStart"),
+    ],
+    ids=["returns-none", "yields-none"],
+)
+def test_a_none_from_the_index_is_a_usage_error(
+    indexed: None, monkeypatch: pytest.MonkeyPatch, hook: object, match: str
+) -> None:
+    """``None`` is not how a hook says its index is damaged: that is an error."""
+    monkeypatch.setattr(_IndexedHandler, "seek_index", hook)
+    with (
+        pytest.raises(ArchiveyUsageError, match=match),
+        open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream,
+    ):
+        stream.seek(_OUT[5])
+        stream.read(1)
+
+
+def test_a_hook_that_raised_is_not_called_again_on_a_retry(indexed: None) -> None:
+    """The index is tried at most once per stream, even when the try raised."""
+    _IndexedHandler.index = LookupError("a bug in the hook")
+    with open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream:
+        stream.seek(_OUT[5])
+        with pytest.raises(LookupError, match="a bug"):
+            stream.read(1)
+        assert stream.read(4) == _DATA[_OUT[5] : _OUT[5] + 4]
+    assert _IndexedHandler.walks == 1
+
+
 # --- further streams -----------------------------------------------------------------
 
 
