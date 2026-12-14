@@ -49,9 +49,10 @@ SpeedupName = Literal["adc", "crc16_arc", "lzfse", "lzh", "lzo1x", "lzvn", "lzw"
 - ``"adc"``: :class:`BlockDecompress`, Apple Data Compression (old DMG images).
 - ``"crc16_arc"``: :class:`Crc16`, CRC-16/ARC (LHA).
 - ``"lzfse"``, ``"lzvn"``: :class:`BlockDecompress`, Apple's LZFSE and raw LZVN (DMG).
-- ``"lzh"``: :class:`LzhFactory`, every LHA and ARJ method archivey reads (LHA's
-  ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``, ``-lz5-``; ARJ's
-  methods 1 to 4).
+- ``"lzh"``: :class:`LzhFactory`, every compressed LHA and ARJ method archivey reads
+  (LHA's ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``, ``-lz5-``;
+  ARJ's methods 1 to 4); stored members (``-lh0-``, ``-lz4-``, ``-pm0-``, ARJ method 0)
+  need no decoder.
 - ``"lzo1x"``: :class:`BlockDecompress`, one LZO1X block (lzop, SquashFS).
 - ``"lzw"``: :class:`LzwFactory`, Unix ``compress`` (``.Z``).
 - ``"lzx"``: :class:`LzxFactory`, Microsoft LZX (CAB).
