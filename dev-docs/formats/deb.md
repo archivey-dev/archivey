@@ -74,7 +74,7 @@ row's cases.
 | Guarantee | Why |
 | --- | --- |
 | The control tree and the data tree stay separate, through symlinks and hard links too, for every selection of members a caller extracts and every overwrite policy. A package that would join them is refused. [Separation rules](#separation-rules) has the exact conditions | A caller who reads or extracts `DEBIAN/postinst` gets the control tar's file, and installed files stay installed files, also when only part of a package is extracted |
-| A package that breaks a separation rule raises `CorruptionError` when the listing or iteration reaches the offending member: after the members before it are delivered, and before that member is listed. The members after it are not listed. The error has the member's name in `member_name`, and the link's target in `link_target` when a link's target is the cause | A caller keeps the earlier members and can say what stopped the walk (DR-2). Raising before the member is listed means extraction has not written it |
+| A package that breaks a separation rule raises `CorruptionError` when the listing or iteration reaches the offending member: after the members before it are delivered, and before that member is listed. The members after it are not listed. The error has the member's name in `member_name`, and the link's target in `link_target` when a link's target is the cause | A caller keeps the earlier members and can say what stopped the walk (DR-2). Raising before the member is listed means extraction has not written it. The listing stops there instead of going on without that member, for the reasons in [Why the separation rules are what they are](#why-the-separation-rules-are-what-they-are) |
 
 **Limits**
 
@@ -272,6 +272,26 @@ late, because extraction has already written `x`. As extraction's `LinkWatch` do
 tree keeps a dependency index (`internal/dependency_index.py`, shared with `LinkWatch`)
 of the paths each target's resolution looked up, so a new symlink resolves again only
 the targets that looked up its path.
+
+**The listing stops at the refused member.** Other refusals in archivey leave the
+listing whole: a ZIP member with an unsafe name is listed, and only its own extraction
+is refused. Here the listing ends at the member that breaks a rule, and the members
+after it are not listed. Three reasons:
+
+- **The refusal has to come from the listing.** Whether a member is safe depends on
+  which other members the caller extracts, so a refusal at extraction time cannot cover
+  every selection (rules 10 to 12). The listing is the one place every caller passes.
+- **`dpkg-deb -R` refuses the whole package** in these cases, so a caller gets no
+  member here that the official tool would have unpacked.
+- **Going on would list a tree nobody built.** The alternative is to drop the refused
+  member, list the rest as if it were absent, and raise at the end. The members after a
+  dropped symlink would then resolve without it, to paths that neither the package's
+  author nor `dpkg` meant. The checks would also have to stay right for every package
+  with one or more members removed, in the code that guards the control scripts, for
+  packages that no packaging tool writes.
+
+The maintainer confirmed this on 2026-12-14 (review of the Guarantees section). Revisit
+it if a real package turns up that these rules refuse.
 
 **The work is capped (Guarantees, Limits), and counted today in path steps.** Each later
 symlink can move every earlier one, so a crafted tar asks for links times links
