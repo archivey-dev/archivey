@@ -102,12 +102,11 @@ single declared requirement per package, so a packaging change cannot leave one 
 naming an extra that no longer exists while the other is correct.
 
 AES block operations are the only third-party crypto dependency (`CryptoBackend` in
-`internal/streams/crypto.py` for core readers; readers on public names import
-`cryptography` themselves after `ReaderContext.require_library`; PBKDF2/SHA/HMAC are
-stdlib). The system SHALL ship exactly one crypto backend, `cryptography`. Alternate AES
-providers MUST NOT be added merely to work around a runtime where `cryptography` cannot
-yet install, since that doubles the security surface for a transient gap; the backend
-abstraction is retained so the choice stays cheap to revisit.
+`internal/streams/crypto.py`; PBKDF2/SHA/HMAC are stdlib). The system SHALL ship exactly
+one crypto backend, `cryptography`. Alternate AES providers MUST NOT be added merely to
+work around a runtime where `cryptography` cannot yet install, since that doubles the
+security surface for a transient gap; the backend abstraction is retained so the choice
+stays cheap to revisit.
 
 The system SHALL treat `[free-threaded]` as a **measured, moving** set: membership is
 determined by whether importing the package leaves the GIL disabled on a free-threaded

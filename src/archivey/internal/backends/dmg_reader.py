@@ -82,7 +82,7 @@ from archivey.types import (
 )
 
 if TYPE_CHECKING:
-    from archivey.formats import SpanningCheck
+    from archivey.formats import _SpanningCheck
 
 # An encrypted image (``hdiutil create -encryption``) starts with the ``encrcdsa`` (v2)
 # header (``dmg_encrypted``); a pre-10.5 one ends with ``cdsaencr`` (v1), which is
@@ -281,7 +281,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             image.crc_covers(p.candidate.start, p.candidate.length) for p in self._parts
         ]
         # Each checked volume's check, made again at each listing.
-        self._checks: dict[int, SpanningCheck] = {}
+        self._checks: dict[int, _SpanningCheck] = {}
         # What the pass found, kept for every later ``verify_all()``: for each table
         # (by index in ``image.tables``) the error, or ``None`` when it matched; and
         # the image-wide one (data fork, master checksum).

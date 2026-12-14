@@ -1,10 +1,8 @@
 """AES stages via the ``[recommended]`` extra (``cryptography`` package).
 
-Core format parsers must not import ``cryptography`` directly — only this module does
-(the backend stays swappable). Readers on public names, which leave core in the plugin
-split, import it themselves after ``ReaderContext.require_library`` (ruling R29). AES is
-a *pipeline stage* ahead of a decompressor (e.g. AES → LZMA2 for an encrypted 7z
-folder).
+Format parsers must not import ``cryptography`` directly — only this module does
+(the backend stays swappable). AES is a *pipeline stage* ahead of a decompressor
+(e.g. AES → LZMA2 for an encrypted 7z folder).
 
 Layers here:
 
@@ -149,8 +147,7 @@ class _CryptographyDecryptStage:
     """AES-256-CBC decrypt stage backed by ``cryptography`` Cipher."""
 
     def __init__(self, params: AesParams) -> None:
-        # Local import: core format parsers never import cryptography; only this wrapper
-        # does.
+        # Local import: format parsers never import cryptography; only this wrapper does.
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
         if len(params.key) not in (16, 24, 32):
@@ -214,8 +211,7 @@ class _CryptographyCtrStage:
     """
 
     def __init__(self, params: AesCtrParams) -> None:
-        # Local import: core format parsers never import cryptography; only this wrapper
-        # does.
+        # Local import: format parsers never import cryptography; only this wrapper does.
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
         if len(params.key) not in (16, 24, 32):
