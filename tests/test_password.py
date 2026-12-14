@@ -29,7 +29,7 @@ from archivey.internal.password import (
 from archivey.internal.password_confirm import attempt_with_confirm
 from archivey.internal.plugin_passwords import SavedWinner, resolve_request
 from archivey.types import ArchiveMember, MemberType, PasswordConfirmVerdict
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, run_7z
 
 
 def _make_multi_password_zip(path: Path) -> None:
@@ -1005,12 +1005,7 @@ def _encrypted_symlink_archive(tmp_path: Path, kind: str) -> Path:
         return path
     path = tmp_path / "link.7z"
     (tmp_path / "link").symlink_to("target.txt")
-    subprocess.run(
-        ["7z", "a", "-snl", "-pright", str(path), "link"],
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-    )
+    run_7z(["a", "-snl", "-pright", str(path), "link"], cwd=tmp_path, check=True)
     return path
 
 
