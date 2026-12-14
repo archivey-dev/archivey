@@ -18,16 +18,16 @@ line. How to write the entry: see
 - Listing a ZIP with many small files takes about 10% less time and about 20% less peak
   Python memory. A ZIP member's `hashes` is now a read-only mapping rather than a
   `dict`; copy it with `dict(member.hashes)` to change it.
-- With archivey-speedups installed, LHA and ARJ members of every method archivey reads,
-  ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and old DMG images'
-  ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
+- With archivey-speedups installed, LHA and ARJ members of every compressed method
+  archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
+  old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
   `speedup("zip_legacy")` and `speedup("adc")`.
 
 ### Changed
 
-- A cut LHA or ARJ member, of any method, raises `TruncatedError` at the first command
-  past its data, where it often raised `CorruptionError` from the CRC. Valid members
-  read the same.
+- A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
+  first command past its data, where it often raised `CorruptionError` from the CRC.
+  Valid members read the same.
 
 ## [0.6.1] - 2026-12-13
 

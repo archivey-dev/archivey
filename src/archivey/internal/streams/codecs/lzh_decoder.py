@@ -256,8 +256,10 @@ class LhaPushDecoder:
             raise ValueError("decompress() after flush()")
         if self.eof:
             raise EOFError("End of stream already reached")
-        if len(data):
-            run = bytes(data)
+        # The buffer's bytes, as the kernel reads them: never ``__bytes__`` or a
+        # view's items.
+        run = data if type(data) is bytes else memoryview(data).tobytes()
+        if run:
             self._queue.append(run)
             self._given += 8 * len(run)
         return self._output(max_length)
