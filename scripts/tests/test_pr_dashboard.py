@@ -76,7 +76,7 @@ def node(
     merge_state: str = "CLEAN",
     commits: list[str] | None = None,
     labeled: list[tuple[str, str]] | None = None,
-    unlabeled: list[tuple[str, str]] | None = None,
+    unlabeled: list[tuple[str, ...]] | None = None,
     draft: bool = False,
     checks: list[dict] | None = None,
 ) -> dict:
@@ -127,8 +127,13 @@ def node(
                 for n, at in labeled or []
             ]
             + [
-                {"__typename": "UnlabeledEvent", "createdAt": at, "label": {"name": n}}
-                for n, at in unlabeled or []
+                {
+                    "__typename": "UnlabeledEvent",
+                    "createdAt": u[1],
+                    "label": {"name": u[0]},
+                    "actor": {"login": u[2] if len(u) > 2 else "davitf"},
+                }
+                for u in unlabeled or []
             ]
         },
     }
@@ -666,6 +671,103 @@ def test_a_conditional_approval_s_fixes_need_no_new_round_before_the_recheck() -
         "verdict=approved", "verdict=conditional"
     )
     assert dash.label_changes(pr) == []
+
+
+def _owed(**kw) -> dict:
+    """Codex reviewed SHAS[3] on 11-26 with findings; the fixes are the head, and Opus
+    approved them on 11-27. Nobody has put the recheck label on yet (#2075)."""
+    args: dict = {
+        "labels": ("risk: deep", "ok:opus"),
+        "reviews": [
+            review("Codex", "🔄 Request Changes", SHAS[3], "2026-11-26T00:00:00Z")
+        ],
+        "comments": [opus_round(3, SHAS[4], "approved", "2026-11-27T00:00:00Z")],
+    }
+    args.update(kw)
+    return node(**args)
+
+
+def test_the_dashboard_puts_an_owed_recheck_label_on() -> None:
+    """Once Opus has approved the fixes of a second model's findings, the recheck goes
+    to the same model, so the dashboard puts its label on rather than wait for the
+    implementer. The label it puts on survives its own next run."""
+    pr = _owed()
+    assert dash.label_changes(pr) == [("add", CODEX_READY)]
+    after = _owed(
+        labels=("risk: deep", "ok:opus", CODEX_READY),
+        labeled=[(CODEX_READY, "2026-11-27T01:00:00Z")],
+    )
+    assert dash.label_changes(after) == []
+
+
+def test_no_recheck_label_before_opus_approves_the_fixes() -> None:
+    # Opus has not approved since the model's review.
+    old = opus_round(2, SHAS[3], "approved", "2026-11-25T00:00:00Z")
+    assert dash.label_changes(_owed(comments=[old])) == []
+    # A round is queued.
+    assert dash.label_changes(_owed(labels=("risk: deep", "ok:opus", "review"))) == []
+    # Opus approval taken off after a significant change.
+    assert dash.label_changes(_owed(labels=("risk: deep",))) == []
+
+
+def test_no_recheck_label_when_none_is_owed() -> None:
+    # The model approved: nothing to recheck.
+    ok = [review("Codex", "✅ Approve", SHAS[3], "2026-11-26T00:00:00Z")]
+    assert ("add", CODEX_READY) not in dash.label_changes(_owed(reviews=ok))
+    # Three rounds spent: the maintainer decides.
+    spent = [
+        review("Codex", "🔄 Request Changes", SHAS[3], f"2026-11-2{n}T00:00:00Z")
+        for n in (4, 5, 6)
+    ]
+    assert dash.label_changes(_owed(reviews=spent)) == []
+    # Not deep, or waived, swept or left to a sweep.
+    assert dash.label_changes(_owed(labels=("risk: standard", "ok:opus"))) == []
+    for extra in (dash.WAIVER_LABEL, dash.SWEEP_LABEL, dash.SWEPT_LABEL):
+        assert dash.label_changes(_owed(labels=("risk: deep", "ok:opus", extra))) == []
+    # No second model has read it: the first read's model is the implementer's choice.
+    assert dash.label_changes(_owed(reviews=[])) == []
+    # Someone took the label off after Opus approved: that decision stands.
+    taken = _owed(unlabeled=[(CODEX_READY, "2026-11-27T02:00:00Z")])
+    assert dash.label_changes(taken) == []
+
+
+def test_the_dashboard_s_own_removal_does_not_block_the_recheck_label() -> None:
+    """K1 on #2108: Opus approves with a condition, the implementer pushes its fixes.
+    The dashboard waits for them, and when a commit still lands after its label, its
+    own stale-commit removal is no one's decision: the label goes back on."""
+    cond = opus_round(3, SHAS[3], "conditional", "2026-11-27T00:00:00Z")
+    # The conditional's fixes are not pushed yet: the head is still what Opus read.
+    waiting = _owed(comments=[cond], commits=SHAS[:4])
+    assert dash.label_changes(waiting) == []
+    # ... and the next step says so (K3): the implementer, not the model.
+    proof = proof_marker(SHAS[1], "2026-11-21T12:00:00Z")
+    pending = _owed(comments=[proof, cond], commits=SHAS[:4])
+    assert dash.summarize_all([pending])[0].next == "fixes"
+    assert dash.summarize_all([_owed(comments=[proof, cond])])[0].next == "codex"
+    # Pushed (the head moved past what Opus read): the label goes on.
+    assert dash.label_changes(_owed(comments=[cond])) == [("add", CODEX_READY)]
+    # The dashboard took it off after a later commit: it goes back on.
+    own = _owed(
+        comments=[cond],
+        labeled=[(CODEX_READY, "2026-11-27T01:00:00Z")],
+        unlabeled=[(CODEX_READY, "2026-11-27T02:05:00Z", "github-actions")],
+    )
+    assert dash.label_changes(own) == [("add", CODEX_READY)]
+
+
+def test_a_removal_out_of_the_label_window_adds_nothing() -> None:
+    """K2 on #2108: past `LABEL_WINDOW` events, a person's removal after the approval
+    may be out of sight, so the dashboard does not put the label back."""
+    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
+    assert dash.label_changes(_owed(labeled=churn)) == []
+
+
+def test_the_recheck_label_goes_to_the_model_that_read_last() -> None:
+    reviews = [
+        review("Antigravity", "🔄 Request Changes", SHAS[2], "2026-11-25T12:00:00Z"),
+        review("Codex", "🔄 Request Changes", SHAS[3], "2026-11-26T00:00:00Z"),
+    ]
+    assert dash.label_changes(_owed(reviews=reviews)) == [("add", CODEX_READY)]
 
 
 def test_the_query_reads_when_each_round_marker_was_posted() -> None:
