@@ -1144,41 +1144,56 @@ def test_a_source_drain_that_raised_gives_its_chunks_back(
 
 
 class _ShortPipe(io.RawIOBase):
-    """A pipe whose reads return at most ``chunk`` bytes, and whose first read from
-    ``at`` on raises ``BlockingIOError`` once: a stall, after which the caller reads
-    again."""
+    """A non-blocking pipe whose reads return at most ``chunk`` bytes, and whose
+    first two reads from ``at`` on find nothing ready (``None``): a stall, after
+    which the caller reads again. Two, so a buffer over it that asks once more after
+    a ``None`` meets one too."""
 
     def __init__(self, data: bytes, *, chunk: int, at: int) -> None:
         super().__init__()
         self._inner = io.BytesIO(data)
         self._chunk = chunk
         self._at = at
+        self._stalls = 2
         self.failed = False
 
     def readable(self) -> bool:
         return True
 
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        if not self.failed and self._inner.tell() >= self._at:
+    def readinto(self, b: WriteableBuffer, /) -> int | None:  # type: ignore[override]
+        if self._stalls and self._inner.tell() >= self._at:
+            self._stalls -= 1
             self.failed = True
-            raise BlockingIOError("stalled")
+            return None
         with memoryview(b) as view, view.cast("B") as flat:
             return self._inner.readinto(flat[: self._chunk])
 
 
-@pytest.mark.parametrize("size", [1 << 20, -1], ids=["sized", "drain"])
-def test_a_pipe_source_read_retried_after_a_stall_has_no_hole(size: int) -> None:
-    """Review K1: a full-count read over short pipe reads that stalls after taking
-    some chunks gives them back, so reads retried after it return every byte."""
+@pytest.mark.parametrize(
+    ("size", "buffered"),
+    [(1 << 20, False), (-1, False), (1 << 20, True)],
+    ids=["sized", "drain", "buffered-readinto"],
+)
+def test_a_pipe_source_read_retried_after_a_stall_has_no_hole(
+    size: int, buffered: bool
+) -> None:
+    """Review K1, K4: a full-count read over short pipe reads that stalls after
+    taking some chunks gives them back, so reads retried after it return every byte.
+    A buffered pipe is read by ``readinto``, which re-asks in its own loop."""
     from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * (12 << 10)  # 3 MiB
     pipe = _ShortPipe(data, chunk=5_000, at=(5 << 19) + 7)  # 2.5 MiB + 7
-    source = ArchiveSource.for_stream(cast("BinaryIO", pipe))
+    inner: io.IOBase = io.BufferedReader(pipe, 1 << 16) if buffered else pipe
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
     got = b""
     while True:
         try:
-            part = source.read(size)
+            if buffered:
+                buf = bytearray(size)
+                part = bytes(buf[: source.readinto(buf)])
+            else:
+                part = source.read(size)
         except BlockingIOError:
             continue
         if not part:
@@ -1199,6 +1214,8 @@ def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
     seen: list[int] = []
     source.report_reads(lambda p: seen.append(p.bytes_read))
     with pytest.raises(BlockingIOError):
+        source.read()
+    with pytest.raises(BlockingIOError):  # the second stalled read
         source.read()
     assert source.read() == data
     assert seen
