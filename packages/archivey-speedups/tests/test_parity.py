@@ -1581,8 +1581,8 @@ def test_zip_legacy_parity_random_bytes(method: int) -> None:
 
 @BOTH
 def test_zip_legacy_arguments(codecs: object) -> None:
-    """An unknown method, a size below 0, or no size for Reduce or Implode is
-    refused."""
+    """An unknown method, a size below 0, flags past 16 bits, or no size for Reduce or
+    Implode is refused, and a number that is not an int is a ``TypeError``."""
     make = codecs.zip_legacy.Decompressor  # type: ignore[attr-defined]
     with pytest.raises(ValueError, match="no legacy ZIP method has that number"):
         make(7, 1)
@@ -1593,6 +1593,15 @@ def test_zip_legacy_arguments(codecs: object) -> None:
             make(method, None)
     huge = make(1, 1 << 70)  # a size past 64 bits is never reached
     assert huge.needs_input
+    for method in (-1, 1 << 70):
+        with pytest.raises(ValueError, match="no legacy ZIP method has that number"):
+            make(method, 1)
+    for flags in (-1, 1 << 16, 1 << 70):
+        with pytest.raises(ValueError, match="general-purpose flags are 16 bits"):
+            make(6, 1, flags)
+    for bad in ((1.0, 1, 0), (1, 1.0, 0), (6, 1, 2.0)):
+        with pytest.raises(TypeError):
+            make(*bad)
     empty = make(10, None)
     assert empty.needs_input
     assert not empty.eof

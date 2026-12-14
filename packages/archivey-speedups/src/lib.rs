@@ -1118,6 +1118,31 @@ fn lzx_error_again(err: &(u8, String)) -> PyErr {
 
 /// A member's declared size: a size past `u64` is never reached, so it reads as
 /// `u64::MAX`; one below 0 is refused.
+/// A ZIP member's general-purpose flags: any int, `None` inside when it is past 16
+/// bits or below 0 (the constructor refuses it with a `ValueError`).
+#[derive(Clone, Copy)]
+struct ZipFlags(Option<u16>);
+
+impl<'a, 'py> FromPyObject<'a, 'py> for ZipFlags {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        Ok(ZipFlags(
+            small_int(&obj)?.and_then(|f| u16::try_from(f).ok()),
+        ))
+    }
+}
+
+/// An int argument as an `i64`: `None` when it is an int out of that range, the
+/// extraction's error (a `TypeError`) when it is not an int.
+fn small_int(value: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
+    match value.extract::<i64>() {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if !value.is_instance_of::<PyInt>() => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
 fn member_size(size: &Bound<'_, PyAny>) -> PyResult<u64> {
     match size.extract::<u64>() {
         Ok(size) => Ok(size),
@@ -1229,12 +1254,19 @@ struct ZipLegacyDecompressor {
 #[pymethods]
 impl ZipLegacyDecompressor {
     #[new]
-    #[pyo3(signature = (method, size, flags = 0))]
-    fn new(method: i64, size: Option<&Bound<'_, PyAny>>, flags: u32) -> PyResult<Self> {
-        let method = u32::try_from(method)
-            .ok()
+    #[pyo3(signature = (method, size, flags = ZipFlags(Some(0))))]
+    fn new(
+        method: &Bound<'_, PyAny>,
+        size: Option<&Bound<'_, PyAny>>,
+        flags: ZipFlags,
+    ) -> PyResult<Self> {
+        let method = small_int(method)?
+            .and_then(|m| u32::try_from(m).ok())
             .filter(|&m| zip_legacy::is_method(m))
             .ok_or_else(|| PyValueError::new_err("no legacy ZIP method has that number"))?;
+        let flags = flags
+            .0
+            .ok_or_else(|| PyValueError::new_err("ZIP's general-purpose flags are 16 bits"))?;
         let size = size.map(member_size).transpose()?;
         if size.is_none() && (2..=6).contains(&method) {
             return Err(PyValueError::new_err(
@@ -1242,7 +1274,7 @@ impl ZipLegacyDecompressor {
             ));
         }
         Ok(ZipLegacyDecompressor {
-            inner: zip_legacy::LegacyDecoder::new(method, size, flags),
+            inner: zip_legacy::LegacyDecoder::new(method, size, u32::from(flags)),
         })
     }
 

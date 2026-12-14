@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import random
+import traceback
 from pathlib import Path
 
 import pytest
@@ -327,9 +328,13 @@ def test_dcl_unused_data_does_not_depend_on_how_the_input_arrives(coded: bool) -
 
 def test_a_corrupt_code_raises_again_from_the_next_call() -> None:
     decompressor = DclImplodeDecompressor(None)
-    with pytest.raises(CorruptionError, match="literal mode 2"):
+    with pytest.raises(CorruptionError, match="literal mode 2") as first:
         decompressor.decompress(b"\x02\x04" + bytes(8))
-    with pytest.raises(CorruptionError, match="literal mode 2"):
-        decompressor.decompress(b"")
+    frames = len(traceback.extract_tb(first.value.__traceback__))
+    for again in (lambda: decompressor.decompress(b""), decompressor.end_input):
+        with pytest.raises(CorruptionError, match="literal mode 2") as later:
+            again()
+        # Each raise carries its own frames, not the earlier raises' too.
+        assert len(traceback.extract_tb(later.value.__traceback__)) <= frames
     assert not decompressor.needs_input
     assert not decompressor.eof

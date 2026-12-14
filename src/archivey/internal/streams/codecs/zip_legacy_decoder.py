@@ -32,6 +32,7 @@ All four decode forward only: a seek goes back to the start and decodes again.
 from __future__ import annotations
 
 import heapq
+import operator
 from collections.abc import Generator
 
 from archivey.exceptions import CorruptionError, TruncatedError
@@ -167,8 +168,8 @@ class _BitDecompressor:
         if self._raise_after is not None:
             if self._out:
                 return self._hand_out(max_length)
-            # The error again, from every call after it.
-            raise self._raise_after
+            # The error again, from every call after it, with only this call's frames.
+            raise self._raise_after.with_traceback(None)
         if data:
             if self._done:
                 self._unused += data
@@ -194,7 +195,7 @@ class _BitDecompressor:
         ``decompress(b"")``.
         """
         if self._raise_after is not None:
-            raise self._raise_after
+            raise self._raise_after.with_traceback(None)
         self._eof = True
         self._limit = -1
         try:
@@ -829,12 +830,19 @@ def decompressor(
     ``archivey_speedups.zip_legacy.Decompressor``.
 
     Reduce and Implode have no end marker, so they need the size; a method this
-    module does not decode, a size below 0, or a missing size raises ``ValueError``.
+    module does not decode, a size below 0, flags past 16 bits, or a missing size
+    raises ``ValueError``, and an argument that is not an int ``TypeError``.
     """
+    method = operator.index(method)
+    flags = operator.index(flags)
+    if size is not None:
+        size = operator.index(size)
     if method not in (1, 2, 3, 4, 5, 6, 10):
         raise ValueError("no legacy ZIP method has that number")
     if size is not None and size < 0:
         raise ValueError("a member size below 0")
+    if not 0 <= flags <= 0xFFFF:
+        raise ValueError("ZIP's general-purpose flags are 16 bits")
     if size is None and 2 <= method <= 6:
         raise ValueError("Reduce and Implode need the member's size")
     if method == 1:

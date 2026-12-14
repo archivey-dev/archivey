@@ -305,8 +305,9 @@ class ZipLegacyFactory(Protocol):
     Shrink, 2 to 5 Reduce, 6 Implode, 10 DCL Implode), ``size`` the member's decoded
     size (``None`` when unknown; Reduce and Implode need it), and ``flags`` its
     general-purpose flags, of which Implode reads bits 1 (an 8 KiB window) and 2 (a
-    literal tree). Another method, a size below 0, or a missing size raises
-    ``ValueError``."""
+    literal tree). Another method, a size below 0, flags below 0 or past 16 bits, or a
+    missing size raises ``ValueError``; an argument that is not an int raises
+    ``TypeError``."""
 
     def __call__(
         self, method: int, size: int | None, flags: int = 0, /
