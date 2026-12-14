@@ -1409,6 +1409,10 @@ def test_lzh_arguments(codecs: object) -> None:
         lzh.Decompressor("-lh9-", 1)
     with pytest.raises(ValueError, match="a member size below 0"):
         lzh.Decompressor("-lh5-", -1)
+    # A size past 64 bits (an LHA level-2 header can declare one) is never reached.
+    huge = lzh.Decompressor("-lh5-", 1 << 70)
+    assert huge.needs_input
+    assert not huge.eof
     empty = lzh.Decompressor("-lh5-", 0)
     assert empty.eof
     assert not empty.needs_input

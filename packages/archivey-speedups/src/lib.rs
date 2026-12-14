@@ -21,7 +21,7 @@ use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyEOFError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::critical_section::with_critical_section;
-use pyo3::types::{PyByteArray, PyBytes, PyDict, PyMemoryView};
+use pyo3::types::{PyByteArray, PyBytes, PyDict, PyInt, PyMemoryView};
 use pyo3::{PyTraverseError, PyVisit};
 
 pyo3::create_exception!(
@@ -1115,6 +1115,17 @@ fn lzx_error_again(err: &(u8, String)) -> PyErr {
     })
 }
 
+/// A member's declared size: a size past `u64` is never reached, so it reads as
+/// `u64::MAX`; one below 0 is refused.
+fn member_size(size: &Bound<'_, PyAny>) -> PyResult<u64> {
+    match size.extract::<u64>() {
+        Ok(size) => Ok(size),
+        Err(err) if !size.is_instance_of::<PyInt>() => Err(err),
+        Err(_) if size.lt(0)? => Err(PyValueError::new_err("a member size below 0")),
+        Err(_) => Ok(u64::MAX),
+    }
+}
+
 // ── LZH ─────────────────────────────────────────────────────────────────────────────
 
 /// One LZH member: LHA's `-lh4-` to `-lh7-`, `-lhx-` and `-lk7-`, or ARJ's methods 1
@@ -1143,9 +1154,8 @@ impl LzhDecompressor {
 #[pymethods]
 impl LzhDecompressor {
     #[new]
-    fn new(method: &str, size: i64) -> PyResult<Self> {
-        let size =
-            u64::try_from(size).map_err(|_| PyValueError::new_err("a member size below 0"))?;
+    fn new(method: &str, size: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let size = member_size(size)?;
         let inner = lzh::LzhDecoder::new(method, size)
             .ok_or_else(|| PyValueError::new_err("no LZH method has that name"))?;
         Ok(LzhDecompressor {
