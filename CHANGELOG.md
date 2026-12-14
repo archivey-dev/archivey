@@ -24,9 +24,9 @@ line. How to write the entry: see
 
 ### Changed
 
-- A cut LHA (`-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`) or ARJ (methods 1 to 3) member
-  raises `TruncatedError` at the first command past its data, where it often raised
-  `CorruptionError` from the CRC. Valid members read the same.
+- A cut LHA or ARJ member, of any method, raises `TruncatedError` at the first command
+  past its data, where it often raised `CorruptionError` from the CRC. Valid members
+  read the same.
 
 ## [0.6.1] - 2026-12-13
 

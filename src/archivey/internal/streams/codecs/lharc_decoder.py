@@ -48,8 +48,9 @@ _LH1_NODES = 2 * _LH1_CODES - 1  # 627
 _LH1_ROOT = _LH1_NODES - 1
 _LH1_REORDER = 0x8000
 _LH1_WINDOW = 4096
-# Bits at hand before a command: a symbol may sit 313 bits deep in a skewed tree (the
-# tree's 314 leaves on one path), then the distance reads at most 8 + 6.
+# Bits at hand before a command: a tree of 314 leaves is at most 313 deep (the 0x8000
+# count cap keeps the real tree near 22, but 313 needs no proof), then the distance
+# reads at most 8 + 6.
 LH1_COMMAND_BITS = 336
 
 # The high part of a distance: the next 8 bits name it and its length (3 to 8 bits),

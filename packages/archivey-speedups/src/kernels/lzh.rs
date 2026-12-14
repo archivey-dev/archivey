@@ -26,8 +26,9 @@ use crate::kernels::huffman::{build_table, Tree, MAX_CODE};
 pub const COMMAND_BITS: u64 = 72;
 /// Bits at hand before a block header starts: a header reads at most 14 010.
 pub const HEADER_BITS: u64 = 2048 * 8;
-/// Bits at hand before an `-lh1-` command: a symbol may sit 313 bits deep in a skewed
-/// tree, then the distance reads at most 8 + 6.
+/// Bits at hand before an `-lh1-` command: a tree of 314 leaves is at most 313 deep
+/// (the 0x8000 count cap keeps the real tree near 22, but 313 needs no proof), then
+/// the distance reads at most 8 + 6.
 const LH1_COMMAND_BITS: u64 = 336;
 /// `-lzs-`: a copy reads 1 + 15 bits.
 const LZS_COMMAND_BITS: u64 = 16;
