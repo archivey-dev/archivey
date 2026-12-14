@@ -27,6 +27,7 @@ from archivey.types import ArchiveMember, MemberType
 from tests.conftest import requires_binary
 from tests.salvage_util import with_salvage
 from tests.streams_util import NonSeekableBytesIO, open_mode
+from tests.zipcrypto import build_zipcrypto_zip
 
 
 def _tar(
@@ -526,6 +527,33 @@ def test_a_link_target_whose_read_fails_stays_provisional(tmp_path: Path) -> Non
         assert not link.member_state_final
         with pytest.raises(CorruptionError):
             reader.open(link)
+        assert link.link_target is None
+        assert not link.member_state_final
+    assert not link.member_state_final
+
+
+@pytest.mark.parametrize(
+    "extra_flags", [0, 0x40], ids=["zipcrypto-no-password", "strong-encryption"]
+)
+def test_a_link_target_the_reader_cannot_decrypt_stays_provisional(
+    extra_flags: int,
+) -> None:
+    """A read that reports the target unreachable and returns, rather than raising,
+    still established neither a target nor that there is none: the archive carries
+    one. Same outcome as the damaged target above. (Was: true.)"""
+    data = build_zipcrypto_zip(
+        b"PW",
+        b"link",
+        b"a.txt",
+        compression=zipfile.ZIP_STORED,
+        unix_mode=0o120777,
+        extra_flags=extra_flags,
+    )
+    with open_archive(io.BytesIO(data)) as reader:
+        report = reader.members_report()
+        assert report.error is None
+        (link,) = report.members
+        assert link.type is MemberType.SYMLINK
         assert link.link_target is None
         assert not link.member_state_final
     assert not link.member_state_final

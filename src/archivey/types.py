@@ -2027,7 +2027,8 @@ class ArchiveMember:
           :meth:`~archivey.ArchiveReader.open` and
           :meth:`~archivey.ForwardArchiveReader.extract_all` read it when they reach
           the link, on the member they are given, a copy included. A read that fails
-          (damaged data, a method this install cannot decode) leaves it ``False``.
+          (damaged data, a method this install cannot decode, a target encrypted
+          with no usable password) leaves it ``False``.
         - A member whose ``size`` is ``None`` until a full read fills it in: a
           single-file member (``.gz``, ``.bz2``, …) whose format records no size, read
           from the start to the end without skipping a byte; or a large member of a

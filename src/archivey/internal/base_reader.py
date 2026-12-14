@@ -3913,7 +3913,18 @@ class BaseArchiveReader(ArchiveReader):
         # A backend that catches EncryptionError returns normally, so the repeated-read
         # case this memo exists for is still covered.
         member._link_target_resolved = True
-        member._link_target_unread = False
+        # Final only when the read found a target or learned the archive records none.
+        # A backend that reports a target it cannot reach (encrypted with no usable
+        # password, PKWARE strong encryption, too long) returns normally, through
+        # `_emit_link_target_unavailable` with ``target_in_archive`` true: like a
+        # read that raises, that established nothing, so the member stays provisional.
+        # The memo above still keeps the read from running twice.
+        if (
+            member.link_target is not None
+            or not member.is_link
+            or member._link_target_absent
+        ):
+            member._link_target_unread = False
 
     def _read_link_target_on_request(self, member: ArchiveMember) -> None:
         """Read ``member``'s target because the caller asked for this link.
