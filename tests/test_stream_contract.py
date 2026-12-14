@@ -1096,8 +1096,13 @@ def test_a_program_stream_raises_its_exit_status_again_on_a_retry() -> None:
     try:
         with pytest.raises(OSError, match="exit 3"):
             stream.readall()
-        with pytest.raises(OSError, match="exit 3"):
+        with pytest.raises(OSError, match="exit 3") as again:
             stream.readall()
+        with pytest.raises(OSError, match="exit 3") as third:
+            stream.readall()
+        # A fresh copy each time: raising the kept instance again would add each
+        # retry's frames to its traceback and keep them alive.
+        assert third.value is not again.value
     finally:
         try:
             stream.close()
@@ -1141,6 +1146,45 @@ def test_a_source_drain_that_raised_gives_its_chunks_back(
         source.read()
     assert inner.failed
     assert source.read() == data
+
+
+class _MovesThenFails(io.BytesIO):
+    """A seekable inner whose first read past ``at`` moves half way, then raises
+    ``KeyboardInterrupt``; it counts its seeks."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+        self.seeks = 0
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self.seeks += 1
+        return super().seek(offset, whence)
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if not self.failed and n and n > 0 and self.tell() + n > self._at:
+            self.failed = True
+            super().read(n // 2)
+            raise KeyboardInterrupt
+        return super().read(n)
+
+
+def test_an_interrupted_seekable_source_read_seeks_back_only_on_the_next_read() -> None:
+    """An interrupt reaches the caller with no I/O on the way: the source is sent
+    back to the read's start only when the next read relies on it."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * 64
+    inner = _MovesThenFails(data, at=5000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
+    assert source.read(4096) == data[:4096]
+    seeks = inner.seeks
+    with pytest.raises(KeyboardInterrupt):
+        source.read(4096)
+    assert inner.failed
+    assert inner.seeks == seeks
+    assert source.read(4096) == data[4096:8192]
 
 
 class _ShortPipe(io.RawIOBase):

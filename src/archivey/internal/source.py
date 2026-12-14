@@ -492,6 +492,9 @@ class ArchiveSource(ReadOnlyIOStream):
         # Where the last seek landed; ``_pos`` still equal to it means no read has
         # returned bytes since.
         self._seek_target = position
+        # A read raised and may have left the reader past ``_pos``: the next read
+        # sends it back first (:meth:`_resync`).
+        self._resync_due = False
         # Only a non-seekable source replays a prefix; a seekable one is rewound instead.
         self._replay = None if seekable else bytearray()
         # Whether a peek met the end of a non-seekable source: the replay prefix then
@@ -1043,6 +1046,8 @@ class ArchiveSource(ReadOnlyIOStream):
     def read(self, n: int | None = -1, /) -> bytes:
         self._checkClosed()
         try:
+            if self._resync_due:
+                self._seek_back()
             if n is None or n < 0:
                 return self._read_all()
             # The common case, inlined: a sized read of a source whose length is a fact
@@ -1240,20 +1245,33 @@ class ArchiveSource(ReadOnlyIOStream):
                 self._progress.read(self._pos + len(self._replay), n)
 
     def _resync(self, exc: BaseException) -> None:
-        """After a read that raised ``exc``, put a seekable source back at ``_pos``.
+        """After a read that raised ``exc``, have the next read put a seekable source
+        back at ``_pos`` first (:meth:`_seek_back`).
 
         Every read assumes the source is at ``_pos``, which moves only once a read
         returns. A read that raised may have moved it anyway: steps of a drain that
-        returned, or a buffer's raw reads before the one that failed. The retry then
-        reads from ``_pos`` again. A seek that fails here leaves it where it is, as
-        before. A source that cannot seek gives back what it can instead
-        (:meth:`_drain`, :meth:`_put_back`). A stop from ``on_source_read`` is left
-        alone: no call after it touches the caller's source.
+        returned, or a buffer's raw reads before the one that failed. The seek waits
+        for the next read: on a decompressing source a seek back decodes again up to
+        ``_pos``, which an interrupt on its way to the caller, or a read nobody
+        retries, must not pay for. A source that cannot seek gives back what it can
+        instead (:meth:`_drain`, :meth:`_put_back`). A stop from ``on_source_read`` is
+        left alone: no call after it touches the caller's source.
         """
+        if (
+            self._seekable
+            and self._reader is not None
+            and not from_source_callback(exc)
+        ):
+            self._resync_due = True
+
+    def _seek_back(self) -> None:
+        """Send the reader back to ``_pos`` before a read, after one that raised. A
+        seek that raises leaves the flag set, so the next read tries again rather than
+        read from the wrong place."""
         reader = self._reader
-        if self._seekable and reader is not None and not from_source_callback(exc):
-            with contextlib.suppress(Exception):
-                reader.seek(self._pos)
+        assert reader is not None
+        reader.seek(self._pos)
+        self._resync_due = False
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
@@ -1261,6 +1279,8 @@ class ArchiveSource(ReadOnlyIOStream):
         # step. A replayed prefix or the gathering strategy goes through ``read``.
         self._checkClosed()
         try:
+            if self._resync_due:
+                self._seek_back()
             if self._replay or self._gatherer is not None or self._reader is None:
                 return super().readinto(b)
             # A stop holds before any I/O, and at the end too, as in ``read`` (inlined,
@@ -1468,7 +1488,11 @@ class ArchiveSource(ReadOnlyIOStream):
             pos = self._pos
             if pos != self._seek_target:
                 self._reached = max(self._reached, pos)
+            if self._resync_due and whence != io.SEEK_SET:
+                # Relative to where the caller is, not where the failed read left it.
+                self._seek_back()
             self._pos = self._seek_target = self._stream().seek(offset, whence)
+            self._resync_due = False
             return self._pos
         except Exception as exc:
             raise_recarried(exc)
