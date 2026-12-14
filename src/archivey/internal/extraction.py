@@ -906,6 +906,17 @@ class _RunState:
     # Kept so a REPLACE that removes an empty directory this run wrote can revise
     # that result to OVERWRITTEN.
     written_dirs: dict[str, list[int]] = field(default_factory=dict)
+    # Under TRUSTED, whose keys keep case variants apart, the directory results of
+    # ``written_dirs`` again by the directory's identity: a variant the filesystem
+    # joins removes the same directory (``_settle_removed_directory``).
+    dirs_by_id: dict[tuple[int, int], list[int]] = field(default_factory=dict)
+    # The groups of results (a dead claim's, ``_settle_orphans``) whose entry a
+    # directory took, by that directory's identity: settled whenever it is removed
+    # (``_settle_removed_directory``).
+    groups_by_dir: dict[tuple[int, int], list[_Claim]] = field(default_factory=dict)
+    # Directory results of ``dirs_by_id`` whose directory a take-back removed, to be
+    # settled once the member that took it back is handled (``_settle_orphans``).
+    taken_back_dirs: list[int] = field(default_factory=list)
     # Where each directory member this run wrote physically is, by result index, so
     # taking it back (``_take_back_written``) acts on that directory even after a
     # later member re-pointed a caller's symlink on its spelled path.
@@ -1455,6 +1466,7 @@ class ExtractionCoordinator:
                 self._remove_staging()
             # Links first: remaking one changes its directory, whose times come next.
             self._settle_link_kinds()
+            self._settle_orphans()
             # The directories the run did write end with their stored metadata, as
             # the ones of a completed run do.
             self._apply_directory_metadata()
@@ -2285,6 +2297,9 @@ class ExtractionCoordinator:
                         state.written_paths.discard(path)
                         # A later link may take the name (``_record_run_symlink``).
                         self._resolutions_changed()
+                        # What was recorded on it is settled once the member that
+                        # took it back is handled, which may make it again.
+                        self._defer_removed_directory(st, taken_back=index)
                 else:
                     # Gone, or no longer the directory this run wrote: nothing of
                     # this copy is left there to take back.
@@ -2683,9 +2698,13 @@ class ExtractionCoordinator:
             # A write that failed once the old entry was gone (removed up front, or
             # replaced by a landing before a later step failed) has still taken the
             # earlier member's content, so that member's result must stop reporting
-            # it EXTRACTED. One that failed before (``KEPT``) leaves the entry, its
-            # result and its claim as they were. This member's own result is recorded
-            # by the caller's handler.
+            # it EXTRACTED. Under TRUSTED no prior claim is routed: retiring the
+            # owner's claim makes it an orphan, whose result and tenants
+            # ``_settle_orphans`` revises once the entry is found gone (``sym A ->
+            # a`` clears ``a`` and is then refused as a loop to itself). One that
+            # failed before (``KEPT``) leaves the entry, its result and its claim as
+            # they were. This member's own result is recorded by the caller's
+            # handler.
             if self._current.old_entry in (_OldEntry.REMOVED, _OldEntry.REPLACED):
                 self._mark_overwritten(prior or self._replaced_kept_partial())
                 if self._retire_owner():
@@ -2744,9 +2763,7 @@ class ExtractionCoordinator:
             if transformed.type == MemberType.DIRECTORY:
                 self._retire_owner()
             if transformed.type == MemberType.DIRECTORY and result.path is not None:
-                self._state.written_dirs.setdefault(
-                    self._collision_key(result.path), []
-                ).append(result_index)
+                self._record_written_dir(result.path, result_index)
                 self._state.written_dir_places[result_index] = self._physical_path(
                     result.path
                 )
@@ -3192,6 +3209,7 @@ class ExtractionCoordinator:
             if cleanup is not None:
                 cleanup()
             link_error = self._recheck_links()
+            self._settle_orphans()
         if link_error is not None:
             raise link_error
 
@@ -3688,6 +3706,8 @@ class ExtractionCoordinator:
                 os.rmdir(long_path(dest_path))
                 # Its member's metadata has no directory left to go on.
                 self._drop_pending_dir(dest_path)
+                # The groups whose entry it held lose it with it.
+                self._settle_removed_directory(st, groups_only=True)
                 # A later link may take the name (``_record_run_symlink``).
                 self._resolutions_changed()
             else:
@@ -4857,6 +4877,74 @@ class ExtractionCoordinator:
             return False
         return self._state.placements.retire(owner)
 
+    def _settle_orphans(self) -> None:
+        """First settle the directory results a take-back removed during the unit
+        (``_settle_taken_back_dirs``). Then settle the claims that died during the
+        unit just handled (``Placements.orphans``): a claim's own result, which stays
+        EXTRACTED under TRUSTED when a directory lands over its file, and its tenants,
+        case variants that shared its entry.
+
+        All of them share one entry, so one look at it settles the group, whatever
+        its size. Gone: each still EXTRACTED is revised to OVERWRITTEN, a REPLACE took
+        it, whatever removed it (a refused link that cleared it, an anti-item, the
+        parked copy it shared being dropped). Still there: they stay EXTRACTED, as a
+        case variant landing over the entry leaves them, and the group is recorded
+        with what holds the entry now, to be settled again when that goes: the claim
+        on its file, which adopts it, or the run's directory there.
+        """
+        placements = self._state.placements
+        self._settle_taken_back_dirs()
+        orphans = placements.take_orphans()
+        if not orphans:
+            return
+        for dead in {id(claim): claim for claim in orphans}.values():
+            try:
+                st = os.lstat(long_path(dead.path))
+            except OSError:
+                self._revise_group(dead)
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                if st.st_ino == 0:
+                    # Not identifiable (``_settle_removed_directory``).
+                    continue
+                self._state.groups_by_dir.setdefault((st.st_dev, st.st_ino), []).append(
+                    dead
+                )
+                continue
+            holder = placements.by_identity(dead.path)
+            if holder is not None and holder is not dead:
+                holder.tenants.add(dead.result_index)
+                holder.tenants.adopt(dead.tenants)
+
+    def _settle_taken_back_dirs(self) -> None:
+        """Settle the directory results whose directory a take-back removed
+        (``taken_back_dirs``): one whose path is gone is revised to OVERWRITTEN, and one
+        whose path is a directory again is recorded under its new identity. A path
+        that holds something other than a directory is left as it is: a take-back is
+        made only for a later directory of the same name, which makes the directory
+        again."""
+        state = self._state
+        pending, state.taken_back_dirs = state.taken_back_dirs, []
+        for index in pending:
+            result = state.results[index]
+            if result.status is not ExtractionStatus.EXTRACTED or result.path is None:
+                continue
+            try:
+                st = os.lstat(long_path(result.path))
+            except OSError:
+                self._revise_to_overwritten(index)
+                continue
+            if stat.S_ISDIR(st.st_mode) and st.st_ino:
+                state.dirs_by_id.setdefault((st.st_dev, st.st_ino), []).append(index)
+
+    def _revise_group(self, dead: _Claim) -> None:
+        """Revise to OVERWRITTEN the results of ``dead``'s group still EXTRACTED: its
+        own and its tenants'. Their shared entry is gone."""
+        results = self._state.results
+        for index in (dead.result_index, *dead.tenants):
+            if results[index].status is ExtractionStatus.EXTRACTED:
+                self._revise_to_overwritten(index)
+
     def _mark_overwritten(self, prior: _Claim | None) -> None:
         """Revise a clobbered member's result to OVERWRITTEN: its content is gone.
 
@@ -4868,26 +4956,99 @@ class ExtractionCoordinator:
             return
         self._revise_to_overwritten(prior.result_index)
 
-    def _revise_removed_directory(self, removed: Path) -> None:
+    def _record_written_dir(self, path: Path, index: int) -> None:
+        """Record directory result ``index`` as reporting the directory at ``path``
+        (``written_dirs``), and under TRUSTED by its identity too (``dirs_by_id``)."""
+        state = self._state
+        state.written_dirs.setdefault(self._collision_key(path), []).append(index)
+        if self._policy is ExtractionPolicy.TRUSTED:
+            with contextlib.suppress(OSError):
+                st = os.lstat(long_path(path))
+                if st.st_ino:
+                    state.dirs_by_id.setdefault((st.st_dev, st.st_ino), []).append(
+                        index
+                    )
+
+    def _defer_removed_directory(self, st: os.stat_result, *, taken_back: int) -> None:
+        """Hand over what was recorded on the directory ``st`` described, which a
+        take-back just removed, to be settled once the member that took it back is
+        handled (``_settle_orphans``): that member may make the directory again (a
+        one-pass read writes ``a/`` and takes it back for the next ``a/``, where random
+        access writes only the last), and then nothing on it lost its entry. The
+        directory result ``taken_back`` is left to its caller, which supersedes it."""
+        if st.st_ino == 0:
+            return
+        state = self._state
+        file_id = (st.st_dev, st.st_ino)
+        state.placements.orphans.extend(state.groups_by_dir.pop(file_id, ()))
+        state.taken_back_dirs.extend(
+            index for index in state.dirs_by_id.pop(file_id, ()) if index != taken_back
+        )
+
+    def _settle_removed_directory(
+        self,
+        st: os.stat_result,
+        *,
+        taken_back: int | None = None,
+        groups_only: bool = False,
+    ) -> None:
+        """Settle what was recorded on the directory ``st`` described, which this run
+        just removed: the groups whose entry it held (``groups_by_dir``) and, under
+        TRUSTED, the directory results of case variants that reached it
+        (``dirs_by_id``). Each whose entry is gone is revised to OVERWRITTEN; a
+        directory result ``taken_back`` is left to its caller, which supersedes it.
+        An anti-item's removal settles the groups only (``groups_only``): the
+        directory results it deletes keep the status an anti-item leaves them.
+        Looked up by identity, so only what was on this directory is visited, and
+        all of it is forgotten, so a directory made later at a reused inode inherits
+        none of it. With inode 0 the directory cannot be identified, so nothing
+        recorded on it is settled: those results stay EXTRACTED, as at base."""
+        if st.st_ino == 0:
+            return
+        state = self._state
+        file_id = (st.st_dev, st.st_ino)
+        for dead in state.groups_by_dir.pop(file_id, ()):
+            if not os.path.lexists(long_path(dead.path)):
+                self._revise_group(dead)
+        # Dropped in every case: a directory written later at a reused inode must not
+        # inherit them.
+        directory_results = state.dirs_by_id.pop(file_id, ())
+        if groups_only:
+            return
+        for index in directory_results:
+            result = state.results[index]
+            if (
+                index != taken_back
+                and result.status is ExtractionStatus.EXTRACTED
+                and result.path is not None
+                and not os.path.lexists(long_path(result.path))
+            ):
+                self._revise_to_overwritten(index)
+
+    def _revise_removed_directory(self, removed: Path, st: os.stat_result) -> None:
         """Revise the directory results this run wrote at ``removed`` to OVERWRITTEN.
 
         Looked up by collision key, so a result that reached the same directory through
         a symlink or a case variant is found. A casefolded key can also cover a
         different directory on a case-sensitive filesystem (``X/`` beside ``x/``), so a
-        result is revised only when its own path is gone; the others stay recorded."""
+        result is revised only when its own path is gone; the others stay recorded.
+        What else was recorded on the directory (``st``, its ``lstat`` before the
+        removal) is settled by identity (``_settle_removed_directory``): under TRUSTED,
+        whose keys keep case variants apart, ``sym A -> a`` removes ``a/`` on a
+        case-insensitive filesystem."""
         key = self._collision_key(removed)
         indices = self._state.written_dirs.pop(key, None)
-        if not indices:
-            return
-        kept: list[int] = []
-        for index in indices:
-            path = self._state.results[index].path
-            if path is not None and os.path.lexists(long_path(path)):
-                kept.append(index)
-            else:
-                self._revise_to_overwritten(index)
-        if kept:
-            self._state.written_dirs[key] = kept
+        if indices:
+            kept: list[int] = []
+            for index in indices:
+                path = self._state.results[index].path
+                if path is not None and os.path.lexists(long_path(path)):
+                    kept.append(index)
+                else:
+                    self._revise_to_overwritten(index)
+            if kept:
+                self._state.written_dirs[key] = kept
+        self._settle_removed_directory(st)
 
     def _revise_to_overwritten(self, index: int) -> None:
         """Revise result ``index`` to OVERWRITTEN, keeping where it had written."""
@@ -5174,7 +5335,7 @@ class ExtractionCoordinator:
                 # result is revised (directories are never claimed, so there is no
                 # claim to hand over; ``_resolve_collision`` set this member's
                 # ``collided_with`` from ``_run_directory_at``).
-                self._revise_removed_directory(dest_path)
+                self._revise_removed_directory(dest_path, st)
                 return True
         # Reached by a parked copy of this name (never a directory), and by REPLACE
         # over an existing file or symlink.
