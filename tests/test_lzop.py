@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import io
+import logging
 import random
 import struct
 import sys
@@ -33,6 +34,7 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.formats import register_format
+from archivey.internal import native_codec
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.streams.codecs import deps, lzo_codec, lzo_decoder, lzop_codec
@@ -336,6 +338,42 @@ def test_a_child_import_that_raises_os_error_falls_back(
         assert isolated(_BLOCK, 6) == b"hello\n"
         # The Python decoder read the block, so compress-utils is not recorded.
         assert usage.backends() == ()
+    finally:
+        monkeypatch.undo()
+        POOL.close_idle()
+
+
+@pytest.mark.parametrize(
+    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
+)
+def test_an_lzop_compress_utils_that_raises_at_import_falls_back(
+    isolation: ProcessIsolation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    no_speedups: None,
+) -> None:
+    """A found compress-utils that raises something other than ImportError at import
+    (a broken shared library) escaped ``LzoNative``, and the ``.lzo`` file failed to
+    open; it is read as absent, and logged, as ``LazyOptional.load`` does."""
+    (tmp_path / "compress_utils.py").write_text(
+        "raise OSError('libstdc++.so.6: cannot open shared object file')\n"
+    )
+    POOL.close_idle()  # children inherit the environment when they start
+    try:
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.delitem(sys.modules, "compress_utils", raising=False)
+        # The parent caches find_spec per process.
+        monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
+        config = ArchiveyConfig(process_isolation=isolation)
+        with (
+            caplog.at_level(logging.WARNING, logger="archivey.streams"),
+            open_stream(_DATA / "text.txt.lzo", config=config) as stream,
+        ):
+            assert stream.read() == _TEXT
+        if isolation == ProcessIsolation.NONE:
+            assert "libstdc++" in caplog.text
     finally:
         monkeypatch.undo()
         POOL.close_idle()

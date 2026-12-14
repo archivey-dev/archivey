@@ -27,6 +27,7 @@ _ALLOWED = {
     ("internal/streams/streamtools/binaryio.py", "archivey.streams"),
     # Worker modules load in a decoder child without archivey's package.
     ("internal/streams/codecs/snappy_worker.py", "archivey.streams"),
+    ("internal/streams/codecs/lzop_worker.py", "archivey.streams"),
 }
 
 

@@ -8,8 +8,13 @@ nothing from archivey, so a child loads it without archivey's package.
 from __future__ import annotations
 
 import importlib
+import logging
 import sys
 from typing import Any
+
+# ``archivey.internal.logs.streams``, spelled here because this module imports
+# nothing from archivey.
+_LOG = logging.getLogger("archivey.streams")
 
 
 def _has_lzo(module: Any) -> bool:
@@ -35,6 +40,15 @@ class LzoNative:
                 try:
                     module = importlib.import_module("compress_utils")
                 except ImportError:
+                    module = None
+                except Exception as exc:  # noqa: BLE001 - any failure means absent
+                    # Found but broken (a missing shared library): read as if it
+                    # were absent, as ``LazyOptional.load`` does in core.
+                    _LOG.warning(
+                        "'compress_utils' is installed but failed to import (%r); "
+                        "archivey reads as if it were absent.",
+                        exc,
+                    )
                     module = None
             if module is not None and _has_lzo(module):
                 self._decompress = module.decompress
