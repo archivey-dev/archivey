@@ -53,16 +53,46 @@ uv run --extra all python -m benchmarks.harness --mode structural --scale ci
 uv run --extra all python -m benchmarks.harness --mode full --scale realistic
 ```
 
-## Release figures for 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
+## Release figures for 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
 
-The figures quoted in the CHANGELOG entries for 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and
-0.2.1. Each comes from a `benchmark-compare.yml` dispatch on a GitHub `ubuntu-24.04`
-runner (4 vCPUs, Python 3.11): the harness's `--mode full --scale realistic --warmup`
-for each tree, alternating three rounds per side. A cell is the fastest of the three
-rounds, for archivey and for its peer separately; ratio is archivey ÷ peer. The rows
-forcing an accelerator on are left out, because the default does not use one at this
-corpus size. The rows are the same cases as in [0.2.0 release
-figures](#020-release-figures-2026-10-21).
+The figures quoted in the CHANGELOG entries for 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1,
+0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml` dispatch on a GitHub
+`ubuntu-24.04` runner (4 vCPUs, Python 3.11): the harness's
+`--mode full --scale realistic --warmup` for each tree, alternating three rounds per
+side. A cell is the fastest of the three rounds, for archivey and for its peer
+separately; ratio is archivey ÷ peer. The rows forcing an accelerator on are left out,
+because the default does not use one at this corpus size. The rows are the same cases as
+in [0.2.0 release figures](#020-release-figures-2026-10-21).
+
+### 0.6.1 against 0.6.0 (2026-12-12)
+
+Run 49027841251, the 0.6.1 release branch at `b26ab372` as the candidate and the
+`v0.6.0` tag (`ca781863`) as the baseline, fastest of three runs each:
+
+| Case | archivey 0.6.0 | ratio 0.6.0 | archivey 0.6.1 | ratio 0.6.1 |
+| --- | ---: | ---: | ---: | ---: |
+| `gzip_read_all` | 40.8 ms | 1.08× | 40.6 ms | 1.06× |
+| `tar_read_all` | 10.3 ms | 3.62× | 10.1 ms | 3.64× |
+| `tarbz2_read_all_accel_off` | 135.2 ms | 1.18× | 135.2 ms | 1.19× |
+| `targz_read_all_accel_off` | 25.4 ms | 1.92× | 25.1 ms | 1.89× |
+| `zip_extract` | 50.4 ms | 2.34× | 49.5 ms | 2.34× |
+| `zip_read_all` | 26.3 ms | 2.30× | 25.7 ms | 2.24× |
+| `rar_many_open_list` | 35.0 ms | 2.41× | 34.9 ms | 2.44× |
+| `rar_nonsolid_open_list` | 10.2 ms | 2.71× | 10.1 ms | 2.72× |
+| `rar_open_list` | 1.6 ms | 10.20× | 1.6 ms | 10.30× |
+| `sevenzip_many_open_list` | 145.2 ms | 1.53× | 145.6 ms | 1.55× |
+| `sevenzip_nonsolid_open_list` | 22.7 ms | 1.54× | 22.7 ms | 1.54× |
+| `sevenzip_open_list` | 2.1 ms | 2.75× | 2.1 ms | 2.80× |
+| `tar_open_list` | 4.3 ms | 2.93× | 4.5 ms | 2.98× |
+| `zip_open_list` | 2.1 ms | 10.76× | 2.2 ms | 10.96× |
+
+The comparison flagged two cases faster. `sevenzip_solid_random` went from 180.9 to
+151.3 ms, and all three 0.6.1 runs (151.3 to 157.3 ms) beat all three 0.6.0 runs (180.9
+to 182.1 ms). `z_zeros_read_all` went from 153.8 to 132.8 ms, but its runs overlap
+(153.8 to 201.8 ms for 0.6.0, 132.8 to 199.9 ms for 0.6.1), so that flag is noise. The
+other cases moved by -7 to +5%, inside the flag band. Outside the table,
+`z_text_read_all` measured 3.71 s for 0.6.0 and 3.70 s for 0.6.1, and
+`tarbz2_read_all_accel_on` 113.8 ms and 113.2 ms.
 
 ### 0.6.0 against 0.5.1 (2026-12-10)
 

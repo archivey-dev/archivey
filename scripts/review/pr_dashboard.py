@@ -36,7 +36,9 @@ model's review, once its `COLD_REVIEW_ROUNDS` are spent, or, on a recheck, when 
 not approved after the model's review and before the label went on
 (`ready_label_removals`). It also takes one off a pull request that is not deep, and a
 first-read one off a head not ready for it: no `ok:opus`, the proof pass not settled
-or its threads open, a sweep, swept or waiver label, or a second model's `ok:`. The
+or its threads open, a sweep, swept or waiver label, or a second model's `ok:`. It puts
+a recheck `READY_LABEL` on once Opus has approved the fixes of the last second model's
+findings (`recheck_label_additions`), so the recheck waits on nobody. The
 "Cold review queue" section lists the pull requests that carry one, per model.
 
 After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
@@ -360,12 +362,17 @@ def _records(pr: dict) -> dict[str, tuple[str, str]]:
     return records
 
 
-def _label_times(pr: dict, kind: str) -> dict[str, str]:
+def _label_times(
+    pr: dict, kind: str, skip_actors: frozenset[str] = frozenset()
+) -> dict[str, str]:
     """Label name -> when it last went on (``LabeledEvent``) or came off
-    (``UnlabeledEvent``)."""
+    (``UnlabeledEvent``), leaving out events by `skip_actors` (read on removals
+    only)."""
     times: dict[str, str] = {}
     for ev in _nodes(pr, "timelineItems"):
         if ev.get("__typename") != kind:
+            continue
+        if skip_actors and ((ev.get("actor") or {}).get("login") or "") in skip_actors:
             continue
         name = (ev.get("label") or {}).get("name", "")
         times[name] = max(times.get(name, ""), ev.get("createdAt") or "")
@@ -418,7 +425,7 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
                 changes.append(("add", label))
         elif label in labels and at > on.get(label, ""):
             changes.append(("remove", label))
-    return changes + ready_label_removals(pr)
+    return changes + ready_label_removals(pr) + recheck_label_additions(pr)
 
 
 def _cold_rounds(pr: dict) -> dict[str, list[tuple[str, str]]]:
@@ -541,6 +548,69 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
         ):
             changes.append(("remove", label))
     return changes
+
+
+def _conditional_fixes_pending(pr: dict) -> bool:
+    """Whether the loop's last round approved with a condition and the head is still
+    the commit it read: the conditional's fixes are not pushed yet."""
+    last = _last_round(pr)
+    return (
+        last is not None
+        and last[1].get("verdict", "").rstrip("->") == "conditional"
+        and _is_head(pr, last[1].get("sha", "").rstrip("->"))
+    )
+
+
+def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
+    """The recheck `READY_LABEL` to put on, so nobody has to: a recheck always goes to
+    the model that read last, once Opus has approved the fixes of its findings (#2075
+    waited at `next: antigravity` because nobody put the label on).
+
+    It goes on when the pull request is deep, carries `ok:opus` and no `review` label
+    (a queued round), and has no sweep, waiver or second model's `ok:` label; the model
+    that reviewed last did not approve, has rounds left, and the loop's last round
+    approved after that review. After a conditional approval it waits until the head
+    has moved past the commit Opus read, so the model reads the conditional's fixes.
+
+    A label a person took off after that approval stays off: that was their decision.
+    The dashboard's own removals (a commit made after its label) do not count, so the
+    label goes back on for the new head. When the label events fill `LABEL_WINDOW` and
+    the oldest is newer than the approval, a person's removal may be out of sight, and
+    nothing goes on. The first read is not added here, since which model reads first is
+    the implementer's choice."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    if (
+        "risk: deep" not in labels
+        or "ok:opus" not in labels
+        or "review" in labels
+        or labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
+        or any(f"ok:{m}" in labels for m in SECOND_MODELS)
+    ):
+        return []
+    latest = _latest_cold_review(pr)
+    if latest is None:
+        return []
+    model, at, _ = latest
+    label = ready_label(model)
+    own = _cold_rounds(pr).get(model, [])
+    approved = _opus_approved_at(pr)
+    events = _nodes(pr, "timelineItems")
+    off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    if (
+        label in labels
+        or not own
+        or own[-1][1] == "approve"
+        or len(own) >= COLD_REVIEW_ROUNDS
+        or not approved > at
+        or _conditional_fixes_pending(pr)
+        or (
+            len(events) >= LABEL_WINDOW
+            and min(ev.get("createdAt") or "" for ev in events) > approved
+        )
+        or off.get(label, "") > approved
+    ):
+        return []
+    return [("add", label)]
 
 
 def apply_label_changes(pr: dict, changes: list[tuple[str, str]]) -> None:
@@ -760,7 +830,7 @@ def next_step(pr: dict, row: Row) -> str | None:
             return "cold-review"
         model, at, sha = latest
         if _opus_approved_at(pr) > at:
-            return model
+            return "fixes" if _conditional_fixes_pending(pr) else model
         return _fixes_or_opus(pr, sha)
     if row.open_threads:
         return "fixes"
@@ -1049,7 +1119,7 @@ query($owner: String!, $name: String!, $after: String) {
           nodes {
             __typename
             ... on LabeledEvent { createdAt label { name } }
-            ... on UnlabeledEvent { createdAt label { name } }
+            ... on UnlabeledEvent { createdAt label { name } actor { login } }
           }
         }
       }

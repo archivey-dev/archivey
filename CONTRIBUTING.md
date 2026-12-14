@@ -460,13 +460,17 @@ maintainer.
 - **A guard test must be shown to fail.** Red–green is not only for bug fixes. A new
   property test, inventory test, static guard, or assertion added to defend an invariant
   is done only once you have broken the thing it names and watched it fail. Write down in
-  the PR which mutation you applied. A test that passes against the unfixed or
-  un-guarded code is worse than no test, because it reports coverage that does not
-  exist — this repo has shipped a property test that passed a `return block_start`
-  mutant, an inventory test that passed vacuously, and a test whose fixture could not
-  reach the path it named. For a test the PR says fails on `main`,
-  `uv run python scripts/review/review_prep.py red-on-base <test ids>` runs it against the
-  merge base's `src/` and prints a table for the PR body.
+  the PR which mutation you applied. Clear `__pycache__` before each run in the cycle,
+  or set `PYTHONDONTWRITEBYTECODE=1` on every run, unmutated ones included: Python
+  checks a `.pyc` only by the source's size and its mtime in whole seconds, so a
+  same-size edit in the same second runs the old code. A stale unmutated `.pyc` makes a
+  mutant look missed; a stale mutant `.pyc` makes the reverted code look broken. A test
+  that passes against the unfixed or un-guarded code is worse than no test, because it
+  reports coverage that does not exist — this repo has shipped a property test that
+  passed a `return block_start` mutant, an inventory test that passed vacuously, and a
+  test whose fixture could not reach the path it named. For a test the PR says fails on
+  `main`, `uv run python scripts/review/review_prep.py red-on-base <test ids>` runs it
+  against the merge base's `src/` and prints a table for the PR body.
 - **A test you move or refactor still tests what it did.** When a change moves tests
   between files or swaps their setup for a shared helper, run the suite before it (twice,
   for the coverage baseline) and after it, and compare the runs with
@@ -643,15 +647,18 @@ behaviour, cite where the promise comes from. A handbook Guarantees row carries 
 reason instead, and the PR that adds it carries the citation
 ([`dev-docs/formats/README.md`](dev-docs/formats/README.md)):
 
-- a **decision**: point to the maintainer ruling, earlier PR or design note that made
-  it. Record a ruling as AGENTS.md §"Recording a ruling" says: who decided, when, where
-  (a message, a review, or an option picked on a decision card) and the decision in
-  your own words. Do not quote the maintainer's messages. The PR that states the
-  guarantee, or its own OpenSpec change, is not a basis for it until the maintainer
-  accepts it ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
+- a **decision**: point to the maintainer ruling, design note, or earlier PR that made
+  it. An earlier PR counts when its body stated the rule as a decision the maintainer
+  made or accepted; spec text the PR only added does not. Record a ruling as AGENTS.md
+  §"Recording a ruling" says: who decided, when, where (a message, a review, or an
+  option picked on a decision card) and the decision in your own words. Do not quote the
+  maintainer's messages. The PR that states the guarantee, or its own OpenSpec change,
+  is not a basis for it until the maintainer accepts it
+  ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
 - a **consequence**: name the requirement or design rule (DR-n) that implies it;
-- a **public commitment**: a promise the user docs (`docs/`) already make. A property of
-  the format alone shows what is possible or valid, not what archivey promises;
+- a **public commitment**: a promise the user docs (`docs/`) already make, including the
+  API reference that `docs/` renders from docstrings. A property of the format alone
+  shows what is possible or valid, not what archivey promises;
 - an **observation**: behaviour seen only in code or tests is not yet a decision. Say
   "observed" and do not turn it into a requirement by repeating it.
 
