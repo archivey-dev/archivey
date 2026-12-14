@@ -125,7 +125,11 @@ def build_native(
         )
     else:
         target = _guarded(native.build(), errors, args, kwargs, None)
-        built = InProcessNative(target, errors)
+        built = (
+            InProcessDecompressor(target, errors)
+            if callable(getattr(target, "decompress", None))
+            else InProcessNative(target, errors)
+        )
     if optional:
         try:
             used = _note_libraries_used(call, built, kwargs["libraries"])
@@ -392,3 +396,22 @@ class InProcessNative:
 
     def close(self) -> None:
         """Nothing to give back: it runs in this process, so no lease tracks it."""
+
+
+class InProcessDecompressor(InProcessNative):
+    """:class:`InProcessNative` for an object with a ``decompress`` method, which a
+    stream calls on every read: a method of the class, not a closure that each
+    object makes at its first call through ``__getattr__``."""
+
+    def __init__(self, target: Any, errors: frozenset[str]) -> None:
+        super().__init__(target, errors)
+        self._decompress = target.decompress
+
+    def decompress(self, *args: Any, **kwargs: Any) -> Any:
+        if self._panic:
+            raise CorruptionError(str(self._panic[0]))
+        try:
+            return self._decompress(*args, **kwargs)
+        except BaseException as exc:
+            _reraise_guarded(exc, self._errors, self._panic.append)
+            raise

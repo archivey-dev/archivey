@@ -472,6 +472,17 @@ class CallSpeedups:
         self.native = native
         self.lease = KernelLease()
 
+    def fresh(self) -> CallSpeedups:
+        """The same policy with a lease of its own: for the next decompressor of one
+        decode (``codec_adapter.HandlerCalls``)."""
+        return CallSpeedups(
+            self.excluded,
+            usage=self.usage,
+            isolation=self.isolation,
+            native=self.native,
+            label=self.label,
+        )
+
     @override
     def __reduce__(self) -> tuple[Any, ...]:
         # A copy asks with the same policy and owns what it hands out itself. It
