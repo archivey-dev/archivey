@@ -39,7 +39,7 @@ from collections.abc import Callable
 from itertools import compress
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
-from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.exceptions import ArchiveyUsageError, CorruptionError, TruncatedError
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -243,7 +243,7 @@ class LhaPushDecoder:
         self._loaded = 0
         self._given = 0
         self._ended = False
-        self._error: CorruptionError | TruncatedError | None = None
+        self._error: CorruptionError | ArchiveyUsageError | None = None
 
     # ── The decompressor interface ───────────────────────────────────────────────────
 
@@ -306,6 +306,14 @@ class LhaPushDecoder:
                 self._decode(want)
         except (CorruptionError, TruncatedError) as exc:
             self._error = exc
+            raise
+        except BaseException:
+            # Another exception (a KeyboardInterrupt, a signal handler's) stopped the
+            # decode with its state half written back: later calls refuse.
+            self._error = ArchiveyUsageError(
+                f"the {self._method} decoder was interrupted inside a call and cannot"
+                " go on"
+            )
             raise
         data = bytes(out[self._start : self._start + want])
         self._start += len(data)
