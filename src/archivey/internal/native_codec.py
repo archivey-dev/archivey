@@ -131,10 +131,17 @@ def _reraise_guarded(
     the caller re-raises as it is."""
     name = type(exc).__name__
     if isinstance(exc, Exception):
+        message = str(exc)
+        if isinstance(exc, UnicodeDecodeError) and isinstance(exc.object, bytes):
+            # A library message that is not UTF-8: the child reports it as this
+            # RuntimeError (``decoder_worker.error_payload``), so this process does too.
+            name, message = "RuntimeError", exc.object.decode("utf-8", "replace")
+            if name not in errors:
+                raise RuntimeError(message) from exc
         if name in errors:
             from archivey.formats import NativeError
 
-            raise NativeError(name, str(exc)) from exc
+            raise NativeError(name, message) from exc
         return
     if name != "PanicException":
         return
