@@ -39,7 +39,7 @@
   `CodecCall.check_decoder_memory`, and core's table giving the extension aliases and
   the lz4 requirement. The seek-point hooks of the 12-14 ruling are public
   (`CodecHandler.further_stream_restarts` for lz4's further frames,
-  `CodecHandler.seek_index` and `SeekIndex` for bzip3's header walk). lz4 is done:
+  `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk). lz4 is done:
   `Lz4Handler` with `further_stream_magic` (frame, legacy and skippable magics),
   `frame_check` (`FrameCheck`), `further_stream_restarts` for further frames, its frame
   and legacy blocks from `call.native()` through `lz4_worker.Lz4Native`, and the content
