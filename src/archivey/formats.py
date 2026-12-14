@@ -2242,9 +2242,10 @@ class CodecHandler(ABC):
     """The native decoder object the codec decodes with, as ``"module:Name"``
     (``"bz3.backends:BZ3Decompressor"``), which :meth:`CodecCall.native` builds. The
     module also goes in :attr:`requires`. For a library not shaped like one decoder
-    object (a one-shot function, two libraries), name a small class in a module of
-    your package that imports only those libraries. ``None``: the codec is pure
-    Python and never runs in a child process."""
+    object (a one-shot function, two libraries), name a small class, or a function
+    that returns the object, in a module of your package that imports only those
+    libraries. ``None``: the codec is pure Python and never runs in a child
+    process."""
 
     native_isolation: ClassVar[Literal["known_crashes", "native_decoders"]] = (
         "native_decoders"

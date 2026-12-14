@@ -2,9 +2,9 @@
 
 A frame decodes in ``lz4.frame``; a legacy stream (``lz4 -l``), which ``lz4.frame``
 does not read, decodes block by block in ``lz4.block``. Both come from one native
-object (``lz4_worker.Lz4Native``), which the caller's process isolation can put in a
-decoder child. Each stream gets its own decompressor; a frame or a legacy stream may
-follow another, and a skippable frame may come between them.
+function (``lz4_worker.lz4_native``), and the caller's process isolation can put
+what it builds in a decoder child. Each stream gets its own decompressor; a frame or
+a legacy stream may follow another, and a skippable frame may come between them.
 
 The legacy format is the one the ``lz4`` command wrote before the frame format
 existed, and the one Linux kernel images and initramfs files still use
@@ -308,7 +308,7 @@ class Lz4Handler(CodecHandler):
     # start at any block. A frame reports none: a decode that starts inside a frame
     # could not check its xxHash32 checksums.
     restart_points = True
-    native = "archivey.internal.streams.codecs.lz4_worker:Lz4Native"
+    native = "archivey.internal.streams.codecs.lz4_worker:lz4_native"
     native_errors = ("RuntimeError", "LZ4BlockError")
 
     @override

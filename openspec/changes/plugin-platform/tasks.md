@@ -42,7 +42,7 @@
   `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk). lz4 is done:
   `Lz4Handler` with `further_stream_magic` (frame, legacy and skippable magics),
   `frame_check` (`FrameCheck`), `further_stream_restarts` for further frames, its frame
-  and legacy blocks from `call.native()` through `lz4_worker.Lz4Native`, and the content
+  and legacy blocks from `call.native()` through `lz4_worker.lz4_native`, and the content
   checksum as the public `StreamChecksumError` (davi 12-14); core's table gives the
   requirement and the shell-script payload check. bzip3 is done: `Bzip3Handler` with
   `seek_index` for its header walk, its decoder from `call.native()`
