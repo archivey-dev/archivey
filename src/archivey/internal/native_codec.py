@@ -12,6 +12,7 @@ public ``NativeError``, so a codec writes and tests one branch.
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import sys
 from collections.abc import Callable
@@ -196,19 +197,39 @@ _INSTALLED: dict[str, bool] = {}
 
 
 def module_installed(name: str) -> bool:
-    """Whether ``name`` can be imported, found without importing it (its parent
-    package is imported for a dotted name, as ``find_spec`` must). A parent that
-    raises on import, whatever the error (a broken install), counts as missing."""
+    """Whether ``name`` can be imported, found without importing anything: a dotted
+    name is looked up through its packages' search paths, so no package's
+    ``__init__`` runs here (it may load a native extension, which belongs in the
+    decoder process). Importing it, and any error that raises, is left to the code
+    that uses it."""
     if name in sys.modules:
         return sys.modules[name] is not None
     found = _INSTALLED.get(name)
     if found is None:
-        try:
-            found = importlib.util.find_spec(name) is not None
-        except Exception:  # noqa: BLE001  # find_spec imports the parent; any error = missing
-            found = False
+        found = _find_without_importing(name)
         _INSTALLED[name] = found
     return found
+
+
+def _find_without_importing(name: str) -> bool:
+    parts = name.split(".")
+    try:
+        spec = importlib.util.find_spec(parts[0])  # a top-level name imports nothing
+        for at, part in enumerate(parts[1:], start=1):
+            if spec is None or spec.submodule_search_locations is None:
+                return False
+            parent = ".".join(parts[:at])
+            loaded = sys.modules.get(parent)
+            if loaded is not None:
+                # Already imported: its finder knows paths a package may add itself.
+                spec = importlib.util.find_spec(f"{parent}.{part}")
+            else:
+                spec = importlib.machinery.PathFinder.find_spec(
+                    f"{parent}.{part}", list(spec.submodule_search_locations)
+                )
+    except Exception:  # noqa: BLE001  # a broken path entry or install = missing
+        return False
+    return spec is not None
 
 
 class _NativePanic(CorruptionError):
