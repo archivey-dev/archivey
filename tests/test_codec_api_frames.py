@@ -246,6 +246,24 @@ def test_a_short_frame_counts_as_unchecked_however_the_reads_fall(
             assert stream.verified == Verification.LENGTH
 
 
+@pytest.mark.parametrize("pad", [0, 4, 5, 11, 12, 13, 101, 190])
+@pytest.mark.parametrize("source", ["bytesio", "trickle"])
+def test_an_empty_unchecked_frame_shorter_than_the_head_is_not_judged(
+    pad: int, source: str
+) -> None:
+    """An unchecked frame with no content, shorter than ``head``, is judged on the next
+    frame's bytes or not at all, depending on where reads end. It has no content, so
+    it counts for neither, and every read size gives the same level."""
+    empty = frame(b"", checked=False)
+    data = frame(b"x" * 200) * 300 + frame(b"y" * pad) + empty + frame(b"abc")
+    raw = io.BytesIO(data) if source == "bytesio" else _Trickle(data)
+    with registration_scope():
+        register_codec(_LongHead)
+        with open_stream(raw) as stream:  # type: ignore[arg-type]  # a raw source
+            assert stream.read()[-3:] == b"abc"
+            assert stream.verified == Verification.CHECKSUM
+
+
 _OPEN = b"OPN"
 
 
