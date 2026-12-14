@@ -1291,7 +1291,7 @@ class MyHandler(CodecHandler):
             name=stored_name_bytes,
             name_key="myformat.original_filename",
             modified=stored_time,
-            mode=stat.S_IMODE(stored_mode),
+            mode=stored_mode & 0o7777,
         )
 ```
 
@@ -1303,7 +1303,8 @@ place the file elsewhere. The stored name goes to `raw_name` and, decoded with
 exactly that size. `extra` holds more values under the format's own keys.
 
 A damaged header adds nothing: raise an `ArchiveyError`, or an error your
-`translate_exception` maps, and the read raises for the damage. Any other exception
+`translate_exception` maps, and the read raises for the damage. A stored name that
+`name_encoding` cannot decode, even with surrogates, drops the whole record too. Any other exception
 propagates, as a bug in the hook. A record checks its own fields when you make it: an
 unknown encoding, a negative size, a mode with more than permission bits, or a
 `name_key` that is also in `extra` raises `ValueError`.
