@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import datetime
 import io
-import stat
 import struct
 import threading
 from abc import ABC, abstractmethod
@@ -243,7 +242,7 @@ class StoredMetadata:
                 ) from None
         if self.size is not None and self.size < 0:
             raise ValueError(f"StoredMetadata's size is negative: {self.size}")
-        if self.mode is not None and not 0 <= self.mode == stat.S_IMODE(self.mode):
+        if self.mode is not None and not 0 <= self.mode <= 0o7777:
             raise ValueError(
                 f"StoredMetadata's mode holds more than permission bits: {self.mode:o}"
             )

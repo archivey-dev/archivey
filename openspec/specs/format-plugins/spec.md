@@ -630,8 +630,9 @@ returns that is not `None` on the member: the stored name as `raw_name` and, dec
 as `extra[name_key]`; `modified`, `mode` and `size`; and the record's `extra`. The
 member's `name` SHALL stay the one archivey gives every single file, from the
 source's name. An `ArchiveyError` from the hook, or an error the handler's
-`translate_exception` maps, SHALL add nothing and leave the open to proceed; any other
-exception SHALL propagate. A `StoredMetadata` SHALL refuse with `ValueError`, when it
+`translate_exception` maps, SHALL add nothing and leave the open to proceed; so SHALL
+a stored name that its `name_encoding` cannot decode; any other exception SHALL
+propagate. A `StoredMetadata` SHALL refuse with `ValueError`, when it
 is made, a name without a `name_key`, an unknown `name_encoding`, a negative `size`,
 a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
 
@@ -642,6 +643,7 @@ a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
 | `notes.txt.toym` whose record names `café.txt` under `toym.original_filename` | `name == "notes.txt"`, `raw_name == "café.txt".encode()`, `extra["toym.original_filename"] == "café.txt"` |
 | the hook raises an error `translate_exception` maps | the open succeeds; no field set |
 | the hook raises an error nothing maps | that error from `open_archive` |
+| a name `utf-16-le` cannot decode (odd length) | no field set; the open and the read succeed |
 | `StoredMetadata(mode=0o100644)` | `ValueError` |
 
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
