@@ -1390,7 +1390,8 @@ gets there:
   costs no more memory than an honest one. Of blocks at one output offset (an empty block),
   archivey keeps the last. Read only headers, and stop at the first one that looks wrong: the
   blocks before it stand, and the decode raises when it gets there. archivey checks the blocks
-  as it checks those a decoder reports and refuses a bad one with `ArchiveyUsageError`. A
+  as it checks those a decoder reports and refuses a bad one with `ArchiveyUsageError`, as it
+  does a result that is not an iterator and a returned size that is not a non-negative `int`. A
   decode that then reports another input offset or state for an indexed block raises
   `CorruptionError`. An `ArchiveyError`, or an error `translate_exception` maps, raised from
   the walk drops the whole index and reports `SEEK_INDEX_DEGRADED`; any other error
