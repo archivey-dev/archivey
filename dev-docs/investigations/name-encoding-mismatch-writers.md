@@ -50,8 +50,8 @@ the Joliet choice as open to revisit.
 ## Not checked
 
 No large corpus of real CAB, RAR5 or Joliet images was scanned; the rows rest on the
-writers above. tar-minefield (`tests/test_tar_minefield_corpus.py`) rejects a PAX
-`linkpath` that is not UTF-8 (N31), and even one under `hdrcharset=BINARY` (N24): its
+writers above. tar-minefield (`tests/test_tar_minefield_corpus.py`) rejects a member
+name that is not UTF-8 (N18), and even one under `hdrcharset=BINARY` (N24): its
 verdicts are about safe extraction, not about what writers make. Extraction under the
 default policy already refuses such a name (ADR 0013, 2026-10-31 amendment), whatever
 this diagnostic does; see `dev-docs/tar-minefield-results.md`.
