@@ -1206,7 +1206,7 @@ class BaseArchiveReader(ArchiveReader):
         # The same teardown for a member stream's close that drops the last lease.
         self._state.teardown_now = WeakMethod(self._maybe_teardown)
         # Its scope stack tells whether a thread is inside a member-stream call.
-        self._state.scopes = self._diagnostics_collector.scope_local()
+        self._state.scopes = self._diagnostics_collector.thread_state()
         self._closed = False
         # Run once, right after teardown completes, on whichever path ran it: close(),
         # the last call out, or a pass's own end. Internal; each must not raise. The
