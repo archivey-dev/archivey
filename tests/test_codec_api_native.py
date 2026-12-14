@@ -10,6 +10,7 @@ from __future__ import annotations
 import bz2
 import io
 import logging
+import sys
 from collections.abc import Iterator
 from typing import Any, ClassVar
 
@@ -583,6 +584,28 @@ def test_a_speedup_whose_package_fails_to_import_counts_as_missing(
     assert not native_codec.module_installed("archivey_test_brokenpkg.fast")
     call = _optional_call("NONE", ("archivey_test_brokenpkg.fast",))
     assert call.native(optional=True) is None
+
+
+def test_finding_a_dotted_speedup_runs_none_of_its_packages_code(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery imports nothing: a package's ``__init__`` may load a native
+    extension, which belongs in the decoder process, not in the caller."""
+    from archivey.internal import native_codec
+
+    package = tmp_path / "archivey_test_initpkg"
+    (package / "inner").mkdir(parents=True)
+    ran = tmp_path / "ran"
+    for init in (package / "__init__.py", package / "inner" / "__init__.py"):
+        init.write_text(f"open({str(ran)!r}, 'a').close()\n")
+    (package / "inner" / "fast.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(native_codec, "_INSTALLED", {})
+    assert native_codec.module_installed("archivey_test_initpkg.inner.fast")
+    assert not native_codec.module_installed("archivey_test_initpkg.inner.slow")
+    assert not native_codec.module_installed("archivey_test_initpkg.nothing.fast")
+    assert not ran.exists()
+    assert "archivey_test_initpkg" not in sys.modules
 
 
 @_PLACES
