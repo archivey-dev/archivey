@@ -41,6 +41,7 @@ from archivey.internal.streams.child_process import (
     spawn,
     wait_or_kill,
 )
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.win32_errors import ERROR_FILENAME_EXCED_RANGE
 from archivey.terminal import display_path
@@ -468,11 +469,9 @@ class ProcessOutputStream(DelegatingStream):
         self._proc = proc
         self._bytes_read = 0
         self._exit_checked = False
-        # The error the exit status mapped to, raised again by every later read at
-        # end of file: a retry after it must not see a clean end. Its traceback holds
-        # this stream's frames, so close() drops it: the cycle would keep an unclosed
-        # stream's pipe open until the cyclic GC runs.
-        self._exit_error: BaseException | None = None
+        # The error the exit status mapped to, raised again (a fresh copy) by every
+        # later read at end of file: a retry after it must not see a clean end.
+        self._exit_error: KeptError | None = None
         try:
             super().__init__(stdout)
         except BaseException:
@@ -491,11 +490,11 @@ class ProcessOutputStream(DelegatingStream):
         """Map the exit status on the read at end of file, so a fault raises from read,
         and from every read at end of file after it."""
         if self._exit_error is not None:
-            raise self._exit_error
+            self._exit_error.raise_again()
         try:
             self._check_exit(wait_timeout=self._EOF_EXIT_WAIT)
         except Exception as exc:
-            self._exit_error = exc
+            self._exit_error = KeptError.of(exc)
             raise
 
     @abstractmethod
@@ -520,7 +519,6 @@ class ProcessOutputStream(DelegatingStream):
     def close(self) -> None:
         if self.closed:
             return
-        self._exit_error = None
         close_error: BaseException | None = None
         try:
             try:
