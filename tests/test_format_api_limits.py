@@ -218,6 +218,19 @@ def test_a_missing_library_is_refused_with_the_install_hint(
     assert usage.backends() == ()
 
 
+def test_a_sub_module_of_a_known_library_gets_its_packages_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(registry, "_optional", lambda name: None)
+    with pytest.raises(PackageNotInstalledError) as raised:
+        _context().require_library(
+            "cryptography.hazmat.primitives.ciphers", purpose="AES decryption"
+        )
+    (missing,) = raised.value.missing
+    assert missing.name == OptionalLibrary.CRYPTOGRAPHY
+    assert "pip install archivey[recommended]" in str(raised.value)
+
+
 def test_a_library_outside_archiveys_list_gets_a_plain_hint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
