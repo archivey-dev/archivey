@@ -145,7 +145,6 @@ __all__ = [
     "ReaderContext",
     "ReaderSource",
     "RestartableDecompressor",
-    "SeekIndex",
     "SequentialFormatHandler",
     "SequentialReader",
     "StoredMetadata",
@@ -266,26 +265,6 @@ class FrameCheck:
 
     head: int
     judge: Callable[[bytes], bool | None]
-
-
-@dataclass(frozen=True)
-class SeekIndex:
-    """The blocks a decode can start at, as a file's own headers give them without
-    decoding (bzip3's block headers), from :meth:`CodecHandler.seek_index`.
-
-    Each :class:`BlockStart` holds its offsets in the whole data and the state a
-    decompressor built at it needs, as :attr:`CodecCall.restart` will pass it back.
-    The blocks come in order: each ``input_offset`` past the one before, each
-    ``output_offset`` at or past it. ``size`` is the data's decoded size when the
-    headers prove it (the last block ends exactly at the end of the data), else
-    ``None``. archivey checks each block's state as it checks the blocks a decode
-    reports and keeps a spaced subset when there are very many. A decode that
-    reports another input offset or state for a block of the index raises
-    ``CorruptionError``, as for a block a decode reported before.
-    """
-
-    blocks: tuple[BlockStart, ...] = ()
-    size: int | None = None
 
 
 class Hasher(Protocol):
@@ -2320,19 +2299,36 @@ class CodecHandler(ABC):
         del head
         return False
 
-    def seek_index(self, source: BinaryIO) -> SeekIndex | None:
-        """For a :attr:`restart_points` codec whose headers say where its blocks are:
-        the blocks read from ``source``, the compressed data, without decoding them.
+    def seek_index(self, source: BinaryIO) -> Generator[BlockStart, None, int | None]:
+        """For a :attr:`restart_points` codec whose headers say where its blocks are
+        (bzip3's block headers): a generator that reads ``source``, the compressed
+        data, without decoding it, and yields a :class:`BlockStart` for each block as
+        it reads its header, then returns the data's decoded size when the headers
+        prove it (the last block ends exactly at the end of the data), else ``None``.
+
         archivey calls it once, when the caller declared seek demand
         (``seekable=True``), and seeks from those blocks before any decode has
-        reached them. ``source`` can seek; read only headers from it, and stop at
-        the first header that looks wrong: the blocks before it stand, and the decode
-        raises when it gets there. Return ``None`` for no index. Errors follow
-        :meth:`stored_metadata`'s rule: an ``ArchiveyError`` or an error
-        :meth:`translate_exception` maps gives no index, any other error propagates.
-        A block out of order or a state :class:`BlockStart` refuses raises
-        ``ArchiveyUsageError``. Default: ``None``."""
+        reached them. It takes the blocks one at a time and keeps a spaced subset
+        when there are very many, so yield each block rather than build a list: then
+        a file of millions of tiny blocks costs no more memory than one of a few.
+
+        Each block holds its offsets in the whole data and the state a decompressor
+        built at it needs, as :attr:`CodecCall.restart` will pass it back. Yield
+        them in order: each ``input_offset`` past the one before, each
+        ``output_offset`` at or past it. Of blocks at one ``output_offset`` (an
+        empty block), archivey keeps the last. A decode that reports another input
+        offset or state for a block of the index raises ``CorruptionError``, as for
+        a block a decode reported before.
+
+        ``source`` can seek; read only headers from it, and stop at the first header
+        that looks wrong: the blocks before it stand, and the decode raises when it
+        gets there. An ``ArchiveyError`` or an error :meth:`translate_exception` maps,
+        raised from the walk, drops the whole index and reports
+        ``SEEK_INDEX_DEGRADED``; any other error propagates, as a bug in the hook. A
+        block out of order, a state :class:`BlockStart` refuses, or a block past the
+        returned size raises ``ArchiveyUsageError``. Default: no blocks."""
         del source
+        yield from ()
         return None
 
     @abstractmethod

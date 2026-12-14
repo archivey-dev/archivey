@@ -6,8 +6,8 @@ manifest's codec entry (``openspec/changes/plugin-platform``, step 1): the entry
 what detection and the stream rules read (the stream format, the magic, the flags),
 and names the handler by ``"module:Class"``. The handler's module imports
 ``archivey.formats``, which the registry cannot import while it loads, so the handler
-is loaded on the first decode. ``tests/test_unix_compress_handler.py`` checks that an
-entry declares what its handler does.
+is loaded on the first decode. ``tests/test_core_handler_entries.py`` checks that
+every entry declares what its handler does.
 
 A handler here keeps a built-in stream format and codec id, so detection, the format
 lists and ``FormatInfo.from_plugin`` do not change; ``register_codec`` would refuse
