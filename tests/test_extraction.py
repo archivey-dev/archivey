@@ -3988,6 +3988,28 @@ def test_removing_directories_costs_linear_lookups(
     assert large < 8 * small, (small, large)
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_same_key_file_replaced_under_trusted_is_settled_with_its_entry(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """Under REPLACE + TRUSTED, on any filesystem: ``/a`` is re-rooted to ``a``, the
+    member ``a`` lands over it under the same key, and ``sym a -> a`` clears the
+    entry and is refused as a loop. ``/a`` stayed EXTRACTED as the landing's tenant
+    only if the landing recorded it; it has nothing on disk."""
+    archive = _tar_bytes([("file", "/a", b"1"), ("file", "a", b"2"), ("sym", "a", "a")])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            tmp_path / "out",
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+        ).results
+    assert results[-1].status is ExtractionStatus.BLOCKED
+    for result in results:
+        if result.status is ExtractionStatus.EXTRACTED:
+            assert result.path is not None and os.path.lexists(result.path), result
+
+
 @pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
 def test_a_later_copy_landing_under_another_spelling_keeps_its_file(
     tmp_path: Path, policy: ExtractionPolicy
@@ -5307,6 +5329,30 @@ def _zip_bytes(specs: list[tuple]) -> bytes:
                 else:
                     z.writestr(name, payload)
     return buf.getvalue()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("build", [_tar_bytes, _zip_bytes], ids=["tar", "zip"])
+def test_a_directory_taken_back_for_another_copy_keeps_the_file_it_landed_on(
+    tmp_path: Path, build, streaming: bool
+) -> None:
+    """Under REPLACE + TRUSTED: ``a``, ``a/``, ``a/``. The last ``a/`` lands over ``a``
+    in random access; a one-pass read writes the first ``a/`` and takes it back for
+    the second. Both give the same results: the take-back's removal is settled after
+    the second ``a/`` is written, which holds the entry again."""
+    archive = build([("file", "a", b"1"), ("dir", "a", None), ("dir", "a", None)])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            tmp_path / "out",
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
 
 
 @pytest.mark.parametrize("build", [_tar_bytes, _zip_bytes], ids=["tar", "zip"])

@@ -914,6 +914,9 @@ class _RunState:
     # directory took, by that directory's identity: settled whenever it is removed
     # (``_settle_removed_directory``).
     groups_by_dir: dict[tuple[int, int], list[_Claim]] = field(default_factory=dict)
+    # Directory results of ``dirs_by_id`` whose directory a take-back removed, to be
+    # settled once the member that took it back is handled (``_settle_orphans``).
+    taken_back_dirs: list[int] = field(default_factory=list)
     # Where each directory member this run wrote physically is, by result index, so
     # taking it back (``_take_back_written``) acts on that directory even after a
     # later member re-pointed a caller's symlink on its spelled path.
@@ -2294,8 +2297,9 @@ class ExtractionCoordinator:
                         state.written_paths.discard(path)
                         # A later link may take the name (``_record_run_symlink``).
                         self._resolutions_changed()
-                        # What was recorded on it loses its entry with it.
-                        self._settle_removed_directory(st, taken_back=index)
+                        # What was recorded on it is settled once the member that
+                        # took it back is handled, which may make it again.
+                        self._defer_removed_directory(st, taken_back=index)
                 else:
                     # Gone, or no longer the directory this run wrote: nothing of
                     # this copy is left there to take back.
@@ -4888,6 +4892,7 @@ class ExtractionCoordinator:
         on its file, which adopts it, or the run's directory there.
         """
         placements = self._state.placements
+        self._settle_taken_back_dirs()
         orphans = placements.take_orphans()
         if not orphans:
             return
@@ -4909,6 +4914,24 @@ class ExtractionCoordinator:
             if holder is not None and holder is not dead:
                 holder.tenants.add(dead.result_index)
                 holder.tenants.adopt(dead.tenants)
+
+    def _settle_taken_back_dirs(self) -> None:
+        """Settle the directory results whose directory a take-back removed
+        (``taken_back_dirs``): one whose path is gone is revised to OVERWRITTEN, and one
+        whose path is a directory again is recorded under its new identity."""
+        state = self._state
+        pending, state.taken_back_dirs = state.taken_back_dirs, []
+        for index in pending:
+            result = state.results[index]
+            if result.status is not ExtractionStatus.EXTRACTED or result.path is None:
+                continue
+            try:
+                st = os.lstat(long_path(result.path))
+            except OSError:
+                self._revise_to_overwritten(index)
+                continue
+            if stat.S_ISDIR(st.st_mode) and st.st_ino:
+                state.dirs_by_id.setdefault((st.st_dev, st.st_ino), []).append(index)
 
     def _revise_group(self, dead: _Claim) -> None:
         """Revise to OVERWRITTEN the results of ``dead``'s group still EXTRACTED: its
@@ -4941,6 +4964,22 @@ class ExtractionCoordinator:
                     state.dirs_by_id.setdefault((st.st_dev, st.st_ino), []).append(
                         index
                     )
+
+    def _defer_removed_directory(self, st: os.stat_result, *, taken_back: int) -> None:
+        """Hand over what was recorded on the directory ``st`` described, which a
+        take-back just removed, to be settled once the member that took it back is
+        handled (``_settle_orphans``): that member may make the directory again (a
+        one-pass read writes ``a/`` and takes it back for the next ``a/``, where random
+        access writes only the last), and then nothing on it lost its entry. The
+        directory result ``taken_back`` is left to its caller, which supersedes it."""
+        if st.st_ino == 0:
+            return
+        state = self._state
+        file_id = (st.st_dev, st.st_ino)
+        state.placements.orphans.extend(state.groups_by_dir.pop(file_id, ()))
+        state.taken_back_dirs.extend(
+            index for index in state.dirs_by_id.pop(file_id, ()) if index != taken_back
+        )
 
     def _settle_removed_directory(
         self,

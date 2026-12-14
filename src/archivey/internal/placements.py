@@ -196,14 +196,17 @@ class Placements:
         case variant under TRUSTED, whose key does not fold it), so it can never
         answer for the new file; its result, which stays EXTRACTED, joins the new
         claim's ``tenants``. A replaced claim under ``key`` itself is superseded by
-        the new claim, which keeps its tenants."""
+        the new claim, which keeps its tenants and takes its result as one more."""
         if replaced is None or not self.is_live(replaced):
             # A dead claim's results were made orphans when it died.
             return self.claim(path, key, physical, index)
         tenants = replaced.tenants
+        # Its result joins the tenants under either key: under TRUSTED a landing on
+        # the same key (``/a`` re-rooted, then ``a``) revises nothing, so the result
+        # stays EXTRACTED; one a collision already revised is skipped when settled.
+        tenants.add(replaced.result_index)
         if replaced.key != key:
             self._drop(replaced)
-            tenants.add(replaced.result_index)
         return self.claim(path, key, physical, index, tenants, carried=replaced)
 
     def take_orphans(self) -> list[Claim]:
