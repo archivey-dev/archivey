@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import zlib
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -203,3 +204,123 @@ def test_bad_frame_declarations_are_refused_at_registration(
     bad = type("BadFrames", (FramesHandler,), attrs)
     with registration_scope(), pytest.raises(ArchiveyUsageError, match=match):
         register_codec(bad)
+
+
+# --- a frame shorter than the head: whichever way it ends, however it is read ------
+
+
+class _Trickle(io.RawIOBase):
+    """A source that returns at most 7 bytes per read."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = memoryview(data)
+        self._at = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        n = min(7, len(buffer), len(self._data) - self._at)
+        buffer[:n] = self._data[self._at : self._at + n]
+        self._at += n
+        return n
+
+
+class _LongHead(FramesHandler):
+    frame_check = FrameCheck(head=8, judge=_judge)
+
+
+@pytest.mark.parametrize("pad", [0, 3, 17, 101, 190])
+@pytest.mark.parametrize("source", ["bytesio", "trickle"])
+def test_a_short_frame_counts_as_unchecked_however_the_reads_fall(
+    pad: int, source: str
+) -> None:
+    """A checked frame shorter than ``head`` was judged on its own bytes plus the next
+    frame's, or noted unchecked, depending on where the source's reads ended."""
+    data = frame(b"x" * 200) * 300 + frame(b"y" * pad) + frame(b"a") + frame(b"abc")
+    raw = io.BytesIO(data) if source == "bytesio" else _Trickle(data)
+    with registration_scope():
+        register_codec(_LongHead)
+        with open_stream(raw) as stream:  # type: ignore[arg-type]  # a raw source
+            assert stream.read()[-4:] == b"aabc"[-4:]
+            assert stream.verified == Verification.LENGTH
+
+
+_OPEN = b"OPN"
+
+
+class _OpenEnded:
+    """``OPN`` then data to the end of the input: its end is ``end_input()``."""
+
+    def __init__(self) -> None:
+        self._in = b""
+        self._ended = False
+        self.eof = False
+        self.unused_data = b""
+        self.needs_input = True
+
+    def end_input(self) -> None:
+        self._ended = True
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        del max_length
+        self._in += data
+        if not self._ended:
+            return b""
+        self.eof = True
+        self.needs_input = False
+        return self._in[len(_OPEN) :]
+
+
+class _FramesOrOpen:
+    """A frame, or an open-ended stream, picked by the first bytes."""
+
+    def __init__(self) -> None:
+        self._inner: Any = None
+        self._head = b""
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        inner = self.__dict__.get("_inner")
+        if inner is None:
+            if name in ("eof",):
+                return False
+            if name == "needs_input":
+                return True
+            if name == "unused_data":
+                return b""
+            if name == "end_input":
+                return lambda: None
+            raise AttributeError(name)
+        return getattr(inner, name)
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        if self._inner is None:
+            self._head += data
+            if len(self._head) < 3:
+                return b""
+            self._inner = (
+                _OpenEnded() if self._head.startswith(_OPEN) else FramesDecompressor()
+            )
+            data, self._head = self._head, b""
+        return self._inner.decompress(data, max_length)
+
+
+class _WithOpen(_LongHead):
+    further_stream_magic = (_FRAME, _SKIP, _OPEN)
+
+    def decompressor(self, call: CodecCall) -> _FramesOrOpen:  # type: ignore[override]  # a wider toy
+        del call
+        return _FramesOrOpen()
+
+
+def test_a_short_stream_that_ends_with_the_input_counts_as_unchecked() -> None:
+    """A stream whose end is the end of the input (``end_input()``) was never judged
+    when shorter than ``head``, and the read claimed ``CHECKSUM``."""
+    data = frame(b"abc") + _OPEN + b"x"
+    with registration_scope():
+        register_codec(_WithOpen)
+        with open_stream(io.BytesIO(data)) as stream:
+            assert stream.read() == b"abcx"
+            assert stream.verified == Verification.LENGTH
