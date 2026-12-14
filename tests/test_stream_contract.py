@@ -1390,3 +1390,58 @@ def test_a_zipcrypto_stream_reads_none_after_a_failed_read() -> None:
     """``read(None)`` with kept bytes reads to the end, as ``read(-1)`` does."""
     stream = _zipcrypto_kept()
     assert stream.read(None) == DATA
+
+
+class _ChunkyFailsFrom(io.BytesIO):
+    """Returns at most 100 bytes a read; every read from ``at`` on raises
+    ``OSError("bad block")``, after a first one that raises ``OSError("transient")``."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self.tell() >= self._at:
+            if not self.failed:
+                self.failed = True
+                raise OSError("transient")
+            raise OSError("bad block")
+        if n is None or n < 0 or n > 100:
+            n = 100
+        return super().read(min(n, self._at - self.tell()))
+
+
+@pytest.mark.parametrize("window", ["span", "decoded"])
+def test_a_sized_read_after_a_failed_read_to_the_end_returns_the_kept_bytes(
+    window: str,
+) -> None:
+    """After a read to the end raised, a sized read longer than the kept bytes
+    returns them, as a sized read before an error does, and the next read raises:
+    a copy loop gets every byte before the damage either way."""
+    from types import SimpleNamespace
+
+    from archivey.formats import ForwardStream
+    from archivey.internal.format_adapter import (
+        _Decoded,
+        _DecodedWindow,
+        _Span,
+        _SpanWindow,
+    )
+
+    inner = _ChunkyFailsFrom(DATA, at=300)
+    stream: io.IOBase
+    if window == "span":
+        forward = ForwardStream(inner.read, lambda _at, _n: None)
+        span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
+        stream = _SpanWindow(forward, span, "archive")
+    else:
+        stream = _DecodedWindow(
+            _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+        )
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.read(512) == DATA[:300]
+    assert stream.tell() == 300
+    with pytest.raises(OSError, match="bad block"):
+        stream.read(512)
