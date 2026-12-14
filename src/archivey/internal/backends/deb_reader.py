@@ -153,9 +153,12 @@ class DebReader(SequentialReader):
         self._md5: dict[str, bytes] = {}
         # The names ``md5sums`` has on a line whose digest is not an MD5.
         self._md5_unreadable: set[str] = set()
-        # Those of them reported already: a walk started over to reach member data
-        # meets the same file again, and says nothing new about it.
-        self._md5_reported: set[str] = set()
+        # The data members reported for it already, by their position in the walk: a
+        # walk started over to reach member data meets the same members in the same
+        # order, and says nothing new about them. By position and not by name, so
+        # that each copy of a name the data tar has twice is reported.
+        self._md5_reported: set[int] = set()
+        self._data_position = 0
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
@@ -175,6 +178,7 @@ class DebReader(SequentialReader):
 
     @override
     def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+        self._data_position = 0
         magic = stream.read(len(AR_MAGIC))
         if magic != AR_MAGIC:
             if AR_MAGIC.startswith(magic):
@@ -498,15 +502,17 @@ class DebReader(SequentialReader):
         """
         for span in self._context.open_nested(data, fmt, keep_out=(CONTROL_DIR,)):
             member = span.member
+            position = self._data_position
+            self._data_position += 1
             if member.type is MemberType.FILE:
                 digest = self._md5.get(member.name)
                 if digest is not None:
                     member.hashes = {**member.hashes, HashAlgorithm.MD5: digest}
                 elif (
                     member.name in self._md5_unreadable
-                    and member.name not in self._md5_reported
+                    and position not in self._md5_reported
                 ):
-                    self._md5_reported.add(member.name)
+                    self._md5_reported.add(position)
                     self._report_unreadable(member)
             yield span
 

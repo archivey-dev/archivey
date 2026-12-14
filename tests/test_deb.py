@@ -307,6 +307,41 @@ def test_an_unreadable_md5sums_line_for_no_listed_file_reports_nothing() -> None
         assert not reader.diagnostics.counts
 
 
+def test_each_copy_of_a_duplicated_file_with_an_unreadable_line_is_reported() -> None:
+    """The later copy is the one a read by name gets, so it must not look like a file
+    ``md5sums`` never names."""
+    raw = _deb(
+        control=[("./control", CONTROL), ("./md5sums", b"z" * 32 + b"  usr/b")],
+        data=[("./usr/b", b"one"), ("./usr/a", b"alpha"), ("./usr/b", b"two")],
+    )
+    with open_archive(io.BytesIO(raw)) as reader:
+        copies = [m for m in reader.members() if m.name == "usr/b"]
+        assert reader.read("usr/b") == b"two"
+        assert reader.diagnostics.counts[DiagnosticCode.DIGEST_UNVERIFIABLE] == 2
+    assert len(copies) == 2
+    for copy in copies:
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE in [d.code for d in copy.diagnostics]
+
+
+def test_unreadable_md5sums_lines_are_charged_for_each_name() -> None:
+    """The names kept to report on are held for the reader's life: a crafted
+    ``md5sums`` of bad lines stops at ``max_metadata_bytes`` as one of good lines
+    does, and a name on two bad lines is charged once."""
+    sums = b"".join(b"z" * 32 + b"  usr/f%d\n" % i for i in range(20_000))
+
+    def members(sums: bytes, limit: int) -> None:
+        raw = _deb(control=[("./control", CONTROL), ("./md5sums", sums)])
+        limits = archivey.config.ListingLimits(max_metadata_bytes=limit)
+        config = archivey.ArchiveyConfig(listing_limits=limits)
+        with open_archive(io.BytesIO(raw), config=config) as reader:
+            reader.members()
+
+    with pytest.raises(ResourceLimitError, match="md5sums entries"):
+        members(sums, 2 * len(sums))
+    repeated = (b"z" * 32 + b"  usr/same\n") * 20_000
+    members(repeated, 2 * len(repeated))
+
+
 def test_md5sums_lines_that_name_nothing_are_skipped() -> None:
     sums = b"\n".join(
         [
