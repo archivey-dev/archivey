@@ -1314,3 +1314,35 @@ def test_a_window_serves_no_kept_bytes_once_its_walk_moved_on(window: str) -> No
         decoded.finish()
     with pytest.raises(ArchiveyUsageError, match="moved on"):
         stream.read(10)
+
+
+def _zipcrypto_kept() -> _UnconfirmedZipCryptoStream:
+    """A ZipCrypto confirm stream holding the 100 bytes before the confirm point: a
+    read that crossed it raised further on."""
+    inner = _FailsOnceFrom(DATA, at=100)
+    stream = _UnconfirmedZipCryptoStream(
+        cast("BinaryIO", inner), payload_complete=lambda: True, confirmed_after=100
+    )
+    with pytest.raises(OSError, match="transient"):
+        stream.read(300)
+    assert inner.failed
+    return stream
+
+
+def test_a_zipcrypto_stream_counts_its_kept_bytes_from_the_caller_s_position() -> None:
+    """``tell``, a relative ``seek`` and ``readinto`` after a failed read count from
+    the caller's position, not past the kept bytes."""
+    stream = _zipcrypto_kept()
+    assert stream.tell() == 0
+    assert stream.seek(10, io.SEEK_CUR) == 10
+    buf = bytearray(50)
+    assert stream.readinto(buf) == 50
+    assert bytes(buf) == DATA[10:60]
+    assert stream.tell() == 60
+    assert stream.read(300) == DATA[60:360]
+
+
+def test_a_zipcrypto_stream_reads_none_after_a_failed_read() -> None:
+    """``read(None)`` with kept bytes reads to the end, as ``read(-1)`` does."""
+    stream = _zipcrypto_kept()
+    assert stream.read(None) == DATA

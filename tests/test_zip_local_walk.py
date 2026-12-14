@@ -1140,3 +1140,33 @@ def test_a_read_to_the_end_of_member_data_that_raised_loses_no_bytes(
     with pytest.raises(OSError, match="transient"):
         data.read()
     assert data.read() == expected
+
+
+@pytest.mark.parametrize("past", [1, 100, 1000])
+def test_a_failed_read_keeps_the_bytes_a_codec_member_put_back(past: int) -> None:
+    """After a codec member of unknown size, the walk holds what its codec read ahead
+    (the start of the next member). A read that takes those bytes and then fails on
+    the stream leaves them in place, so the retry returns every byte."""
+    expected = bytes(range(256)) * (12 << 10)  # 3 MiB
+    out = _Unseekable()
+    with zipfile.ZipFile(out, "w") as zf:
+        for name, data, method in [
+            ("small.txt", random.Random(1).randbytes(5000), zipfile.ZIP_DEFLATED),
+            ("big.bin", expected, zipfile.ZIP_STORED),
+        ]:
+            info = zipfile.ZipInfo(name, date_time=(2020, 1, 2, 3, 4, 6))
+            info.compress_type = method
+            with zf.open(info, "w") as member:
+                member.write(data)
+    raw = out.getvalue()
+    start = raw.index(expected[:4096])
+    walk = LocalHeaderWalk(_FailsOnceFrom(raw, at=start + past))
+    while (entry := walk.next_entry()) is not None:
+        if entry.header.name == b"big.bin":
+            break
+        _decode(walk, entry)
+    assert entry is not None
+    data = walk.member_data(entry)
+    with pytest.raises(OSError, match="transient"):
+        data.read()
+    assert data.read() == expected
