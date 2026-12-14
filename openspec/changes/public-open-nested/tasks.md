@@ -1,7 +1,7 @@
 ## 1. Rulings
 
-- [ ] 1.1 davi rules Q1-Q5 (design.md §Open questions); update design.md with each
-  ruling and its date
+- [ ] 1.1 davi rules Q1-Q5 (Q1 ruled 12-14: copy as you go) (design.md §Open questions);
+  update design.md with each ruling and its date
 
 ## 2. Tests first (red)
 
@@ -58,5 +58,5 @@
 
 - [ ] 5.1 `./scripts/check.sh`, `./scripts/test.sh --all-configs`
 - [ ] 5.2 `openspec validate --strict public-open-nested`
-- [ ] 5.3 `openspec archive public-open-nested --yes` in the implementation PR, as its last
-  task (CONTRIBUTING §Archiving an OpenSpec change)
+- [ ] 5.3 `openspec archive public-open-nested --yes` in the implementation PR, as its
+  last task (CONTRIBUTING §Archiving an OpenSpec change)

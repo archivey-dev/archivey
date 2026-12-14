@@ -106,11 +106,11 @@ class ArchiveReader:
   inner ZIP still reads its directory at the end first, so its member is kept whole;
   an inner TAR read in one pass decodes forward once. The docstring states the cost.
 
-### D2. Where the inner reader's bytes come from (recommendation for Q1)
+### D2. Where the inner reader's bytes come from (Q1, ruled 12-14)
 
 davi (12-14): "I don't like spooling usually, but don't like redecompress either", and
 asked to avoid spooling when seeking inside the member is cheap. The recommendation is
-**copy as you go**:
+**copy as you go**, which davi chose on 12-14 (Q1 card):
 
 - The inner reader reads the outer member in place, through a member stream that can
   seek. When the member's own stream can seek back without decoding again from its
@@ -235,6 +235,7 @@ than a full decode each; bzip2 and LZMA decode again from the start.
 
 ## Open questions (davi rules, one at a time)
 
+- **Q1. RULED 12-14 (davi, decision card): copy as you go (D2).**
 - **Q1. Source of the inner reader's bytes.** A (recommended, D2): copy as you go,
   nothing written when the member seeks cheaply. B: copy the whole member up front.
   C: never spool, decode again on backward seeks. (Asked first on 12-14 as "copy up
