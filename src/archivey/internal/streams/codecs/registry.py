@@ -54,7 +54,7 @@ from archivey.internal.streams.codecs.lzma_codec import (
     LzmaCodec,
     XzCodec,
 )
-from archivey.internal.streams.codecs.lzo_codec import Lzo1xCodec, LzopCodec
+from archivey.internal.streams.codecs.lzo_codec import Lzo1xCodec
 from archivey.internal.streams.codecs.ppmd_codec import PpmdCodec
 from archivey.internal.streams.codecs.stored_codec import StoredCodec
 from archivey.internal.streams.codecs.text_codecs import Base64Codec, UuCodec
@@ -115,7 +115,7 @@ _STREAM_CODECS: list[StreamCodec] = [
     ImplodeCodec(),
     ReduceCodec(),
     DclImplodeCodec(),
-    LzopCodec(),
+    core_handler.lzop(),
     core_handler.mozlz4(),
     core_handler.bzip3(),
     core_handler.snappy(),

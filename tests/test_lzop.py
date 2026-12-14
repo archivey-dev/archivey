@@ -35,7 +35,7 @@ from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.formats import register_format
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.internal.streams.codecs import deps, lzo_decoder
+from archivey.internal.streams.codecs import deps, lzo_codec, lzo_decoder, lzop_codec
 from archivey.internal.streams.codecs.decoder_child import POOL
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.types import BackendUse, CompressionAlgorithm, OptionalLibrary
@@ -51,10 +51,8 @@ _RANDOM = random.Random(5).randbytes(20000)
 _MTIME = datetime.datetime(2024, 3, 1, 12, 0, tzinfo=datetime.UTC)
 TAR_LZOP = ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZOP)
 
-_has_compress_utils = lzo_decoder._compress_utils(frozenset()) is not None
-_has_speedups = (
-    lzo_decoder._archivey_speedups(frozenset(), IN_PROCESS, None) is not None
-)
+_has_compress_utils = lzo_codec._compress_utils(frozenset()) is not None
+_has_speedups = lzo_codec._archivey_speedups(frozenset(), IN_PROCESS, None) is not None
 
 
 @pytest.fixture(
@@ -78,16 +76,23 @@ def decoder(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     """Each LZO1X decoder in turn: archivey's own, compress-utils' and
     archivey-speedups'."""
     if request.param != "archivey-speedups":
-        monkeypatch.setattr(lzo_decoder, "_archivey_speedups", lambda *_: None)
+        _no_speedups(monkeypatch)
     if request.param == "python":
-        monkeypatch.setattr(lzo_decoder, "_compress_utils", lambda *_: None)
+        monkeypatch.setattr(lzo_codec, "_compress_utils", lambda *_: None)
+        monkeypatch.setattr(lzop_codec, "_native", lambda call: None)
     return request.param
+
+
+def _no_speedups(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Raw LZO1X picks in core; lzop through the public calls.
+    monkeypatch.setattr(lzo_codec, "_archivey_speedups", lambda *_: None)
+    monkeypatch.setattr(lzop_codec, "_kernel", lambda call: None)
 
 
 @pytest.fixture
 def no_speedups(monkeypatch: pytest.MonkeyPatch) -> None:
     """compress-utils' tests: archivey-speedups, tried first, is not used."""
-    monkeypatch.setattr(lzo_decoder, "_archivey_speedups", lambda *_: None)
+    _no_speedups(monkeypatch)
 
 
 _FILES = {
@@ -159,6 +164,7 @@ def test_compress_utils_can_be_excluded(
 
     monkeypatch.setattr(compress_utils, "decompress", spy_cu)
     monkeypatch.setattr(lzo_decoder, "lzo1x_decompress_python", spy_python)
+    monkeypatch.setattr(lzop_codec, "lzo1x_decompress_python", spy_python)
     excluded = {"compress_utils"} if exclude else set()
     config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries=excluded))
     with open_stream(_DATA / "text.txt.lzo", config=config) as stream:
@@ -180,6 +186,7 @@ def test_a_host_output_cap_below_a_block_is_not_corruption(
         return real_python(data, limit)
 
     monkeypatch.setattr(lzo_decoder, "lzo1x_decompress_python", spy_python)
+    monkeypatch.setattr(lzop_codec, "lzo1x_decompress_python", spy_python)
     compress_utils.set_max_decompressed_size(4096)
     try:
         with open_stream(_DATA / "text-9-crc32.txt.lzo") as stream:
@@ -207,7 +214,7 @@ def test_compress_utils_in_a_child_is_recorded_once_it_decodes(
     first block, so compress-utils is recorded then, not when the decoder is built."""
     pytest.importorskip("compress_utils")
     usage = ResourceUsageRecorder()
-    decode = lzo_decoder.lzo1x_decompressor(natives=ISOLATED, usage=usage)
+    decode = lzo_codec.lzo1x_decompressor(natives=ISOLATED, usage=usage)
     assert usage.backends() == ()
     assert decode(_BLOCK, 6) == b"hello\n"
     assert usage.backends() == (
@@ -298,9 +305,9 @@ def test_a_child_import_failure_leaves_this_process_its_compress_utils(
         "compress_utils",
         deps.LazyOptional(OptionalLibrary.COMPRESS_UTILS),
     )
-    isolated = lzo_decoder.lzo1x_decompressor(natives=ISOLATED)
+    isolated = lzo_codec.lzo1x_decompressor(natives=ISOLATED)
     assert isolated(_BLOCK, 6) == b"hello\n"
-    assert lzo_decoder.lzo1x_decompressor(natives=IN_PROCESS)(_BLOCK, 6) == (
+    assert lzo_codec.lzo1x_decompressor(natives=IN_PROCESS)(_BLOCK, 6) == (
         b"FAKE-COMPRESS-UTILS"
     )
     sys.modules.pop("compress_utils", None)
@@ -325,7 +332,7 @@ def test_a_child_import_that_raises_os_error_falls_back(
     POOL.close_idle()  # children inherit the environment when they start
     try:
         usage = ResourceUsageRecorder()
-        isolated = lzo_decoder.lzo1x_decompressor(natives=ISOLATED, usage=usage)
+        isolated = lzo_codec.lzo1x_decompressor(natives=ISOLATED, usage=usage)
         assert isolated(_BLOCK, 6) == b"hello\n"
         # The Python decoder read the block, so compress-utils is not recorded.
         assert usage.backends() == ()
@@ -389,12 +396,11 @@ def test_a_compress_utils_built_without_lzo_is_not_used(
     POOL.close_idle()
     try:
         use_compress_utils_without_lzo_or_snappy(tmp_path, monkeypatch)
-        monkeypatch.setattr(lzo_decoder, "_archivey_speedups", lambda *_: None)
         natives = (
             ISOLATED if isolation is ProcessIsolation.NATIVE_DECODERS else (IN_PROCESS)
         )
         usage = ResourceUsageRecorder()
-        decode = lzo_decoder.lzo1x_decompressor(natives=natives, usage=usage)
+        decode = lzo_codec.lzo1x_decompressor(natives=natives, usage=usage)
         assert decode(_BLOCK, 6) == b"hello\n"
         assert usage.backends() == ()
         config = ArchiveyConfig(process_isolation=isolation)
@@ -609,7 +615,7 @@ def test_raw_lzo1x_input_bound_edge() -> None:
     # Accepted at the bound, refused one byte past it.
     size = 1000
     most = size + size // 7 + 64 + 3
-    bounded = lzo_decoder.Lzo1xDecoder(lzo_decoder.lzo1x_decompress_python, size)
+    bounded = lzo_codec.Lzo1xDecoder(lzo_decoder.lzo1x_decompress_python, size)
     bounded.feed(bytes(most))
     with pytest.raises(CorruptionError, match="more than LZO1X takes"):
         bounded.feed(b"\x00")
@@ -625,7 +631,7 @@ def test_raw_lzo1x_longest_valid_stream_is_read() -> None:
     stream += b"\x11\x00\x00"
     plain = lzo_decoder.lzo1x_decompress_python(bytes(stream), 1 << 20)
     assert len(stream) > len(plain) + len(plain) // 16 + 64 + 3
-    bounded = lzo_decoder.Lzo1xDecoder(lzo_decoder.lzo1x_decompress_python, len(plain))
+    bounded = lzo_codec.Lzo1xDecoder(lzo_decoder.lzo1x_decompress_python, len(plain))
     bounded.feed(bytes(stream))
     assert bounded.flush().data == plain
 

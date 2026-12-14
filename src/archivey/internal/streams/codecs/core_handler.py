@@ -240,6 +240,23 @@ def bzip3() -> CoreHandlerCodec:
     )
 
 
+def lzop() -> CoreHandlerCodec:
+    """lzop's ``.lzo`` files: no package needed, compress-utils speeds them up."""
+    from archivey.internal.streams.codecs import speedups
+
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.lzop_codec:LzopHandler",
+        codec=Codec.LZOP,
+        stream_format=StreamFormat.LZOP,
+        magic=(b"\x89LZO\x00\r\n\x1a\n",),
+        concatenated=True,
+        restart_points=True,
+        holds_back_errors=True,
+        # Core's own text and install hint, as before the port.
+        missing_speedups=speedups.missing_lzo_native,
+    )
+
+
 def snappy() -> CoreHandlerCodec:
     """Snappy framed streams: no package needed, four optional speed-ups."""
     from archivey.internal.streams.codecs import speedups

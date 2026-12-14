@@ -47,6 +47,9 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.snappy_codec",
     "archivey.internal.streams.codecs.snappy_framed",
     "archivey.internal.streams.codecs.snappy_worker",
+    "archivey.internal.streams.codecs.lzop_codec",
+    "archivey.internal.streams.codecs.lzop_worker",
+    "archivey.internal.streams.codecs.lzo_decoder",
 )
 
 # Modules that leave core in one package, as the plan's packages group them. A module
@@ -80,6 +83,11 @@ SAME_PACKAGE = (
         "archivey.internal.streams.codecs.snappy_codec",
         "archivey.internal.streams.codecs.snappy_framed",
         "archivey.internal.streams.codecs.snappy_worker",
+    ),
+    (
+        "archivey.internal.streams.codecs.lzop_codec",
+        "archivey.internal.streams.codecs.lzop_worker",
+        "archivey.internal.streams.codecs.lzo_decoder",
     ),
 )
 

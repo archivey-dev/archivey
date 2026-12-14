@@ -261,17 +261,17 @@ def test_a_unar_spawn_records_the_binary(
 def test_compress_utils_is_recorded_when_chosen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.streams.codecs import lzo_decoder
+    from archivey.internal.streams.codecs import lzo_codec
 
     def package(data: bytes, size: int) -> bytes:
         return b""
 
-    monkeypatch.setattr(lzo_decoder, "_archivey_speedups", lambda *_a: None)
-    monkeypatch.setattr(lzo_decoder, "_compress_utils", lambda *_a: package)
+    monkeypatch.setattr(lzo_codec, "_archivey_speedups", lambda *_a: None)
+    monkeypatch.setattr(lzo_codec, "_compress_utils", lambda *_a: package)
     usage = ResourceUsageRecorder()
-    assert lzo_decoder.lzo1x_decompressor(usage=usage) is package
+    assert lzo_codec.lzo1x_decompressor(usage=usage) is package
     assert usage.backends() == (BackendUse("library", "compress_utils", "lzo"),)
-    monkeypatch.setattr(lzo_decoder, "_compress_utils", lambda *_a: None)
+    monkeypatch.setattr(lzo_codec, "_compress_utils", lambda *_a: None)
     usage = ResourceUsageRecorder()
-    lzo_decoder.lzo1x_decompressor(usage=usage)
+    lzo_codec.lzo1x_decompressor(usage=usage)
     assert usage.backends() == ()

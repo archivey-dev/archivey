@@ -64,10 +64,10 @@ from archivey.internal.streams.codecs.lzfse_decoder import (
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
 )
+from archivey.internal.streams.codecs.lzo_codec import lzo1x_decompressor
 from archivey.internal.streams.codecs.lzo_decoder import (
     LzoError,
     lzo1x_decompress_python,
-    lzo1x_decompressor,
 )
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
 from archivey.internal.streams.codecs.unix_compress_codec import (
@@ -737,6 +737,19 @@ def test_an_lzo_block_shorter_than_its_limit_is_decoded_once(
     assert _FakeLzo1x.calls == [4096]
     with pytest.raises(LzoError, match="decodes to more than 999 bytes"):
         decode(_LZO_BLOCK, 999)
+
+
+def test_an_lzop_read_lists_the_kernel_it_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A codec's ``call.speedup`` kernel is listed in ``backends_used``, as core's
+    own kernels are."""
+    _fake(monkeypatch, lzo1x=1)
+    with open_archive(LZOP_TEXT) as reader:
+        assert reader.read(next(iter(reader)).name) == LZOP_DATA
+        assert ("library", "archivey_speedups", "lzop") in [
+            (use.kind, use.name, use.used_for) for use in reader.backends_used
+        ]
 
 
 def test_a_panic_in_an_lzo_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> None:
