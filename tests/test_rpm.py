@@ -140,6 +140,32 @@ def test_list_and_read(compressor: str) -> None:
             assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
+@requires_zstd()
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_an_rpm_6_package_reads(pipe: bool) -> None:
+    """``rpm6.rpm`` is the test package as rpmbuild 6.0 writes it by default: RPM 6's
+    own format, whose lead still says 4, with RPMFORMAT 6, 64-bit sizes and a
+    stripped CPIO payload (``07070X``) compressed with zstd."""
+    data = (DATA / "rpm6.rpm").read_bytes()
+    assert data[:6] == b"\xed\xab\xee\xdb\x04\x00"
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    seen: dict[str, bytes] = {}
+    members = []
+    with open_archive(source, pipe=pipe) as reader:
+        assert reader.format == RPM
+        assert reader.info.format_version == "6"
+        assert reader.info.extra["rpm.payload_compressor"] == "zstd"
+        for member, stream in reader.stream_members():
+            members.append(member)
+            if stream is not None:
+                seen[member.name] = stream.read()
+                assert stream.verified is archivey.types.Verification.CHECKSUM
+    _check_listing(members)
+    assert seen == {
+        name: data for name, data in CONTENT.items() if TYPES[name] is MemberType.FILE
+    }
+
+
 @pytest.mark.parametrize("compressor", ["gzip", "none"])
 def test_stream_from_a_pipe(compressor: str) -> None:
     data = (DATA / f"payload-{compressor}.rpm").read_bytes()

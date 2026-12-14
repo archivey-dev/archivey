@@ -6,7 +6,9 @@
 #
 # A payload in the stripped CPIO form (07070X), which RPM 6 and RPM 4 packages with a
 # file of 4 GiB or more use, is built by tests/test_rpm.py itself: rpm 4.18 writes it
-# only for such a file.
+# only for such a file. With RPM6_PREFIX set to an install of rpm 6.0 (6.0.1 wrote the
+# committed one), the script writes rpm6.rpm alone instead: the same package in RPM
+# 6's own format (v6, rpm 6.0's default), with rpm 6.0's default zstd payload.
 set -euo pipefail
 cd "$(dirname "$0")"
 top="$(mktemp -d)"
@@ -52,6 +54,14 @@ build() {
     --define "_buildhost archivey.test" \
     "$@" "$top/archivey-test.spec"
 }
+
+if [[ -n "${RPM6_PREFIX:-}" ]]; then
+  PATH="$RPM6_PREFIX/bin:$PATH" \
+    LD_LIBRARY_PATH="$RPM6_PREFIX/lib:$RPM6_PREFIX/lib64:${LD_LIBRARY_PATH:-}" \
+    build -bb --define "_rpmformat 6"
+  mv "$top"/build/RPMS/noarch/*.rpm rpm6.rpm
+  exit 0
+fi
 
 for payload in gzip:w9.gzdio xz:w2.xzdio zstd:w3.zstdio bzip2:w9.bzdio lzma:w2.lzdio none:w.ufdio; do
   name="${payload%%:*}"
