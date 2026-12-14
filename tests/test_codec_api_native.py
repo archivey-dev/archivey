@@ -242,6 +242,7 @@ class Obj:
         self.eof = False
         self.needs_input = True
         self.unused_data = b""
+        self.unconsumed_tail = b""
 
     def decompress(self, data, max_length=-1):
         if data.startswith(b"P"):
@@ -254,6 +255,17 @@ class Obj:
 
     def reset(self):
         return None
+
+    def take_two(self, data):
+        """Decode two bytes, keep the rest for the next call."""
+        self.unconsumed_tail = bytes(data[2:])
+        return bytes(data[:2])
+
+    def close(self):
+        import os
+
+        with open(os.path.join(os.path.dirname(__file__), "closed"), "a") as marker:
+            marker.write("x")
 
 
 class Opt:
@@ -440,6 +452,42 @@ def test_a_unicode_error_over_bytes_is_listed_as_runtime_error(isolation: str) -
         assert type(plain.value) is RuntimeError
     finally:
         speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_the_input_suffix_is_the_last_calls_whatever_way_it_was_passed(
+    isolation: str,
+) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        native = call.native()
+        assert native.take_two(b"ab") == b"ab"
+        assert native.take_two(data=b"cdef") == b"cd"
+        assert native.unconsumed_tail == b"ef"
+    finally:
+        speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+@pytest.mark.parametrize("how", ["close", "lease"])
+def test_the_objects_own_close_runs_once(
+    isolation: str, how: str, tmp_path: Any
+) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    native = call.native()
+    try:
+        if how == "close":
+            native.close()
+            native.close()
+    finally:
+        speedups_of(call).lease.release()
+    assert (tmp_path / "closed").read_text() == "x"
 
 
 @_PLACES
