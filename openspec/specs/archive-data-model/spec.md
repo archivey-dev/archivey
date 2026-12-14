@@ -465,7 +465,7 @@ documentation names the fields that change in practice.
 | ZIP symlink under `read_link_targets=False` | `False` until `open()` or `extract_all()` reads its target, then `True`; `False` after the reader closes if nothing read it |
 | ZIP symlink under the default | `True` once listed |
 | A data-stored link target whose read fails (damaged data) | `False` |
-| A data-stored link target the reader cannot reach (encrypted with no usable password, unsupported encryption) | `False` |
+| A data-stored link target the archive carries that this reader cannot reach (for example encrypted with no usable password, unsupported encryption, too long) | `False` |
 | `.gz` / `.bz2` after `members()` | `False` until a read from the start to EOF that skips no byte sets `size`, then `True`; `False` after the reader closes if no such read ran |
 | `.xz` with a readable index, after `members()` | `True`: the index records the size |
 | macOS ZIP member whose size is unknown (stored modulo 2³²), after `members()` | `False` until a read whose length and CRC-32 check out sets `size`, then `True`; `False` after the reader closes if no such read ran |

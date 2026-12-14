@@ -33,7 +33,8 @@ further operation is possible, (4) failure or abandonment, (5) other.
 | same, `links_too=True` | `_link_target_unread`, `_size_unread` | — | 3 (never set on these members in practice) | removed |
 | `_abandon_walk` (streaming or poisoned walk) | `_listing_pending`, `_size_unread` | the pass failed and cannot be walked again | 4 | removed |
 | `_maybe_teardown` | all three | the reader closed | 3 | removed |
-| `_resolve_link_target_locked`, success | `_link_target_unread` | target read, or found empty (`_link_target_resolved`) | 1 / 2 | kept |
+| `_resolve_link_target_locked`, success | `_link_target_unread` | target read, found empty, or the archive records none (`_link_target_absent`) | 1 / 2 | kept |
+| same, reported unreachable (`_emit_link_target_unavailable` with `target_in_archive` true) | `_link_target_unread` | ZIP/7z/RAR 1.5-4 encrypted with no usable password, PKWARE strong encryption, RAR 1.5-4 compressed or split across volumes, too long, pipe-ZIP data dropped under `max_metadata_bytes` | 4 | removed |
 | same, `UNREADABLE_LINK_TARGET_ERRORS` | `_link_target_unread` | damaged data, undecodable method | 4 | removed |
 | `_finalize_links` weighing refused | restores the old value | the target was not kept | — | unchanged |
 | `MemberVerifier._note_end_seen`, `_check_digests_now` | `_size_unread` | a clean full read counted the size | 1 | kept |
