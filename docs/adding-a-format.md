@@ -1383,7 +1383,8 @@ gets there:
 - `seek_index(source)`: for a format whose headers say where each block is, such as bzip3's
   block headers, a generator that reads the compressed data without decoding it, yields a
   `BlockStart` for each block as it reads the header, and returns the decoded size when the
-  headers prove it, else `None`. The offsets count from the start of the data. archivey calls it
+  headers prove it, else `None`. `source` is at the start of the data, and the offsets count
+  from there. archivey calls it
   once, only when the caller asked for seeking, so that a seek forward starts at the block it
   lands in. It takes the blocks one at a time and keeps a spaced subset when there are very many,
   so yield each block rather than build a list: a crafted file of millions of tiny blocks then
