@@ -110,6 +110,7 @@ from archivey.internal.sfx import (
 )
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import read_exact
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 
 DATA_DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
 
@@ -548,18 +549,20 @@ class MemberData(ReadOnlyIOStream):
         self.passed_over = b""
         self._settled = False
         self._ahead = _READ_AHEAD_FIRST
+        # Bytes a failed read to the end took (counted in ``consumed``) and did not
+        # hand out: the next read returns them first.
+        self._unread = KeptBytes()
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
         if self._settled:
             raise ValueError("member data read after settle()")
-        if n < 0:
-            chunks = []
-            while chunk := self._read_some(_READ_CHUNK):
-                chunks.append(chunk)
-            return b"".join(chunks)
-        return self._read_some(n)
+        if n >= 0 and not self._unread.data:
+            return self._read_some(n)
+        # A read to the end keeps what it took before a later read raised, and
+        # returns it first, so the retry does not start past it.
+        return read_keeping(self._unread, n, self._read_some, _READ_CHUNK)
 
     def _read_some(self, size: int) -> bytes:
         raise NotImplementedError

@@ -101,11 +101,12 @@ class ReadOnlyIOStream(io.RawIOBase, BinaryIO):
         gathered.
 
         This method keeps its side only. A subclass whose own ``read(-1)`` gathers
-        several reads and drops them when a later one raises still loses them. Such
-        streams are tracked internally; among them are ``_UnconfirmedZipCryptoStream``,
-        the ZIP ``MemberData`` and ``_PassStream``, and the 7z ``_ReadAheadStream`` (its
-        bounded read). A forward-only stream can keep them with
-        :func:`~.kept.read_keeping`.
+        several reads keeps them itself when a later one raises, and returns them
+        first on the next read: a forward-only stream with :func:`~.kept.read_keeping`,
+        a seekable one with its own ``_unread`` that ``tell()`` and ``seek()`` count
+        from (``BudgetDrawStream``, the ratio checks). The end checks around the
+        rapidgzip accelerator still drop what their completing read drained
+        (``_drain_into``); that is tracked internally.
         """
         data = self.read(-1)
         if not data:

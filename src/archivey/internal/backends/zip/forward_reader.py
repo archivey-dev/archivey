@@ -142,6 +142,7 @@ from archivey.internal.streams.streamtools import (
     read_exact,
 )
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 from archivey.internal.streams.verification import (
     ask_verification_proofs,
     raise_member_level,
@@ -1835,6 +1836,7 @@ class _KeptData(MemberData):
         self.consumed = 0
         self.passed_over = b""
         self._settled = False
+        self._unread = KeptBytes()
         self._kept = kept.data
         self._descriptor = kept.descriptor
 
@@ -1961,6 +1963,8 @@ class _PassStream(ReadOnlyIOStream):
     def __init__(self, data: _PassData) -> None:
         super().__init__()
         self._pass_data = data
+        # What a failed read to the end took: the next read returns it first.
+        self._unread = KeptBytes()
 
     @override
     def read(self, n: int = -1, /) -> bytes:
@@ -1971,12 +1975,13 @@ class _PassStream(ReadOnlyIOStream):
             raise ValueError(
                 "ZIP member data is no longer readable: the walk has moved on"
             )
-        if n is None or n < 0:
-            chunks = []
-            while chunk := data.read(_DRAIN_CHUNK):
-                chunks.append(chunk)
-            return b"".join(chunks)
-        return data.read(n)
+        if n is None:
+            n = -1
+        if n >= 0 and not self._unread.data:
+            return data.read(n)
+        # A read to the end keeps what it took before a later read raised, and
+        # returns it first, so the retry does not start past it.
+        return read_keeping(self._unread, n, data.read, _DRAIN_CHUNK)
 
 
 class _DirectoryMatch(NamedTuple):
