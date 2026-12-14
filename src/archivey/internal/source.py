@@ -77,6 +77,7 @@ ownership rules (``dev-docs/topics/stream-ownership.md``).
 from __future__ import annotations
 
 import bz2
+import contextlib
 import gzip
 import io
 import lzma
@@ -177,37 +178,32 @@ class _GatheringReader:
     ``BlockingIOError``, including when it follows a short chunk. The first refusal
     has taken nothing, so the caller can read again. A refusal after a short chunk
     has already taken those bytes out of the source; they are not returned and
-    cannot be read again. A ``read(-1)`` drain that gathered some chunks and then
-    saw ``None`` drops those chunks the same way. Handing them back would report a
-    finished read.
+    cannot be read again.
 
-    ``read(-1)`` is never forwarded: an inner may have no ``readall``
+    There is no ``read(-1)``: an inner may have no ``readall``
     (``io.BufferedRWPair``, ``GzipFile`` over a pipe), and a non-blocking buffered
-    one hands back the arrived prefix rather than ``None``. A drain is served as
-    full-count reads of ``drain_chunk`` bytes instead. A raw inner drains in
+    one hands back the arrived prefix rather than ``None``. A drain
+    (:meth:`ArchiveSource._drain`) is full-count reads of ``drain_chunk`` bytes
+    instead, gathered there so a failed one can give them back. A raw inner drains in
     ``io.DEFAULT_BUFFER_SIZE`` steps, because a raw ``read(n)`` allocates ``n``
     bytes on every call whatever arrives; a buffered one takes larger steps, since
     it fills each request itself.
     """
 
-    __slots__ = ("_drain_chunk", "_inner")
+    __slots__ = ("_inner", "drain_chunk")
 
     def __init__(
         self, inner: BinaryIO, *, drain_chunk: int = io.DEFAULT_BUFFER_SIZE
     ) -> None:
         self._inner = inner
-        self._drain_chunk = drain_chunk
+        #: The size of each read a drain makes.
+        self.drain_chunk = drain_chunk
 
     def read(self, n: int = -1, /) -> bytes:
         if n <= 0:
             if n == 0:
                 return b""
-            # Drain in sized reads rather than forward ``read(-1)``; see the docstring.
-            chunks = []
-            step = self._drain_chunk
-            while chunk := self.read(step):
-                chunks.append(chunk)
-            return b"".join(chunks)
+            raise ValueError("a drain reads in drain_chunk steps; see the docstring")
         data = read_blocking(self._inner, n)
         got = len(data)
         if got == n:
@@ -1071,10 +1067,17 @@ class ArchiveSource(ReadOnlyIOStream):
                 head = self._take_replayed(n)
                 if len(head) == n:
                     return head
-                return head + self._read_source(n - len(head))
+                try:
+                    rest = self._read_source(n - len(head))
+                except BaseException:
+                    self._put_back(head)
+                    raise
+                return head + rest
             return self._read_source(n)
-        except Exception as exc:
-            raise_recarried(exc)
+        except BaseException as exc:
+            self._resync(exc)
+            if isinstance(exc, Exception):
+                raise_recarried(exc)
             raise
 
     def _take_replayed(self, n: int) -> bytes:
@@ -1127,20 +1130,70 @@ class ArchiveSource(ReadOnlyIOStream):
             self._progress.read(self._pos, len(data), at_end=len(data) < n)
         return data
 
+    def _put_back(self, taken: bytes) -> None:
+        """Undo :meth:`_take_replayed` for ``taken``, when the source read after it
+        raised: a read that raises returns nothing, so the retry starts with them."""
+        replay = self._replay
+        assert replay is not None
+        replay[:0] = taken
+        self._pos -= len(taken)
+
     def _read_all(self) -> bytes:
+        if self._length is not None:
+            # A fact length is a seekable source's, which has no replay prefix.
+            return self._read_source(max(self._length - self._pos, 0))
         replay = self._replay
         head = self._take_replayed(len(replay)) if replay else b""
-        if self._length is not None:
-            rest = self._read_source(max(self._length - self._pos, 0))
-        else:
-            # A drain in sized reads (the inner may have no ``readall``), each one
-            # full-count, so a stall after a short chunk raises.
-            self._raise_if_stopped()
-            rest = self._full_count_reader().read(-1)
-            self._pos += len(rest)
-            if self._progress is not None:
-                self._progress.read(self._pos, len(rest), at_end=True)
+        try:
+            rest = self._drain()
+        except BaseException:
+            if head:
+                self._put_back(head)
+            raise
+        self._pos += len(rest)
+        if self._progress is not None:
+            self._progress.read(self._pos, len(rest), at_end=True)
         return head + rest if head else rest
+
+    def _drain(self) -> bytes:
+        """The source to its end, in full-count sized reads (the inner may have no
+        ``readall``), so a stall after a short chunk raises.
+
+        A step that raises after earlier ones returned bytes gives those back for
+        the retry: into the replay prefix of a source that cannot seek. A seekable
+        one is sent back to ``_pos`` instead (:meth:`_resync`).
+        """
+        self._raise_if_stopped()
+        reader = self._full_count_reader()
+        step = reader.drain_chunk
+        parts: list[bytes] = []
+        try:
+            while part := reader.read(step):
+                parts.append(part)
+        except BaseException:
+            replay = self._replay
+            if replay is not None:
+                replay[:0] = b"".join(parts)
+            # The frame's own list goes first: the raise's traceback keeps it.
+            parts.clear()
+            raise
+        return b"".join(parts)
+
+    def _resync(self, exc: BaseException) -> None:
+        """After a read that raised ``exc``, put a seekable source back at ``_pos``.
+
+        Every read assumes the source is at ``_pos``, which moves only once a read
+        returns. A read that raised may have moved it anyway: steps of a drain that
+        returned, or a buffer's raw reads before the one that failed. The retry then
+        reads from ``_pos`` again. A seek that fails here leaves it where it is, as
+        before. A source that cannot seek gives back what it can instead
+        (:meth:`_drain`, :meth:`_put_back`). A stop from ``on_source_read`` is left
+        alone: no call after it touches the caller's source.
+        """
+        reader = self._reader
+        if self._seekable and reader is not None and not from_source_callback(exc):
+            with contextlib.suppress(Exception):
+                reader.seek(self._pos)
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
@@ -1166,8 +1219,10 @@ class ArchiveSource(ReadOnlyIOStream):
                     return 0
                 with whole[:limit] as view:
                     return self._fill(b, view)
-        except Exception as exc:
-            raise_recarried(exc)
+        except BaseException as exc:
+            self._resync(exc)
+            if isinstance(exc, Exception):
+                raise_recarried(exc)
             raise
 
     def _fill(self, b: WriteableBuffer, view: memoryview) -> int:

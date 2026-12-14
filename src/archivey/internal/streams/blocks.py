@@ -114,14 +114,18 @@ class BlockStream(ReadOnlyIOStream):
             return b""
         if n < 0 or n > remaining:
             n = remaining
+        # The position moves once every block is in: a block that fails to decode
+        # leaves the read where it started, so a retry returns the blocks before it.
+        pos = self._pos
         chunks: list[bytes] = []
         while n:
-            index, within = divmod(self._pos, self._block_size)
+            index, within = divmod(pos, self._block_size)
             block = self._block_at(index)
             chunk = block[within : within + n]
             chunks.append(chunk)
-            self._pos += len(chunk)
+            pos += len(chunk)
             n -= len(chunk)
+        self._pos = pos
         return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
     def nearest_resume_offset(self, target: int) -> int:

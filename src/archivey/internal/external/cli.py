@@ -468,6 +468,9 @@ class ProcessOutputStream(DelegatingStream):
         self._proc = proc
         self._bytes_read = 0
         self._exit_checked = False
+        # The error the exit status mapped to, raised again by every later read at
+        # end of file: a retry after it must not see a clean end.
+        self._exit_error: BaseException | None = None
         try:
             super().__init__(stdout)
         except BaseException:
@@ -483,8 +486,15 @@ class ProcessOutputStream(DelegatingStream):
         return data
 
     def _at_eof(self) -> None:
-        """Map the exit status on the read at end of file, so a fault raises from read."""
-        self._check_exit(wait_timeout=self._EOF_EXIT_WAIT)
+        """Map the exit status on the read at end of file, so a fault raises from read,
+        and from every read at end of file after it."""
+        if self._exit_error is not None:
+            raise self._exit_error
+        try:
+            self._check_exit(wait_timeout=self._EOF_EXIT_WAIT)
+        except Exception as exc:
+            self._exit_error = exc
+            raise
 
     @abstractmethod
     def _raise_for_returncode(self, rc: int) -> None:

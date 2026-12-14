@@ -36,7 +36,9 @@ class RespawnStream(ReadOnlyIOStream):
     the inner stream where it is: a read with ``pos > size`` is empty, and a read at
     ``pos == size`` still reaches the inner stream so fused verify's one-byte
     overrun probe can see trailing output — that boundary read is clamped to one
-    byte.
+    byte. A read to the end of a known size makes that probe itself, so a probe
+    that raises (a program's exit status) does not drop the bytes before it; the
+    caller stays where it was, and the next read respawns to get there again.
 
     ``_pos`` is the logical offset. ``_inner_pos`` is the inner stream's progress
     clamped to ``_size``: the overrun probe's extra byte advances ``_pos`` but not
@@ -196,6 +198,7 @@ class RespawnStream(ReadOnlyIOStream):
             return data
         if self._pos > self._size:  # the forward seek above found the end
             return b""
+        whole = n < 0
         if self._pos < self._size:
             remaining = self._size - self._pos
             if n < 0 or n > remaining:
@@ -205,6 +208,22 @@ class RespawnStream(ReadOnlyIOStream):
             # for one byte — read(-1) here would pull the rest of a corrupt
             # member into memory.
             n = 1 if n < 0 else min(n, 1)
+        data = self._read_inner(inner, n)
+        if whole and data and self._pos == self._size:
+            # A read to the end probes in the same call. On its own call, the probe
+            # would come from ``readall()``'s next ``read(-1)``, whose raise drops
+            # these bytes. If it raises here, the caller stays where it was and the
+            # next read respawns the inner to get there again.
+            try:
+                data += self._read_inner(inner, 1)
+            except BaseException:
+                self._pos -= len(data)
+                raise
+        return data
+
+    def _read_inner(self, inner: BinaryIO, n: int) -> bytes:
+        """``inner.read(n)`` of a member of known size, counted."""
+        assert self._size is not None
         data = inner.read(n)
         self._pos += len(data)
         # Overrun probe at pos == size can return one extra byte. Count it in
