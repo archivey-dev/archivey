@@ -46,7 +46,9 @@ block size, and ``DecoderLimits.max_decoder_memory`` is checked against it befor
 the decoder is built: under the default 2 GiB cap a block size up to about 200 MiB
 reads (the ``bzip3`` tool's default is 16 MiB).
 
-This module uses public archivey names only, as a codec outside archivey would: it
+This module uses public archivey names only, as a codec outside archivey would, with
+one exception: :attr:`Bzip3Decompressor.checks_output`, which core reads by duck
+typing and no public name documents yet (plugin-platform ``tasks.md`` 0.3). It
 leaves core with the compressors package (``openspec/changes/plugin-platform``). The
 native decoder comes from :meth:`~archivey.formats.CodecCall.native`
 (``Bzip3Handler.native``, with the ``known_crashes`` floor), the block walk is the
@@ -59,7 +61,7 @@ from __future__ import annotations
 
 import io
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.exceptions import (
@@ -73,7 +75,6 @@ from archivey.formats import (
     CodecHandler,
     Magic,
     NativeError,
-    SeekIndex,
 )
 
 # ``typing.override`` (Python 3.12) where there is one. A codec written outside
@@ -125,7 +126,10 @@ class Bzip3Decompressor:
     # A failed block raises only once the blocks before it are handed out
     # (``_raise_after``), which the codec declares (``holds_back_errors``).
     # libbzip3 checks a block's CRC-32 before it returns the block, so every byte
-    # handed out passed it (``checked_spans``).
+    # handed out passed it (``checked_spans``). Not a public name: core's
+    # ``FramedDecoder`` reads it by ``getattr`` (through the call's lease wrapper),
+    # and no public name documents it yet (plugin-platform ``tasks.md`` 0.3), so the
+    # richer decoder protocol must keep it or bzip3's verification level drops.
     checks_output = True
 
     def __init__(
@@ -414,7 +418,7 @@ class Bzip3Handler(CodecHandler):
         )
 
     @override
-    def seek_index(self, source: BinaryIO) -> SeekIndex | None:
+    def seek_index(self, source: BinaryIO) -> Generator[BlockStart, None, int | None]:
         return bzip3_index(source)
 
     @override
@@ -425,8 +429,9 @@ class Bzip3Handler(CodecHandler):
         return None
 
 
-def bzip3_index(inner: BinaryIO) -> SeekIndex:
-    """Every block with output, and the total size, from the block headers alone.
+def bzip3_index(inner: BinaryIO) -> Generator[BlockStart, None, int | None]:
+    """Every block with output, yielded as its header is read, then the total size
+    returned, from the block headers alone.
 
     The walk jumps from block header to block header. It ends quietly at a header
     whose sizes the decoder would refuse, or at a block that runs past the end of the
@@ -438,12 +443,11 @@ def bzip3_index(inner: BinaryIO) -> SeekIndex:
     inner.seek(0)
     header = inner.read(_HEADER_SIZE)
     if len(header) < _HEADER_SIZE or header[: len(BZIP3_MAGIC)] != BZIP3_MAGIC:
-        return SeekIndex()
+        return None
     block_size = _s32(header, len(BZIP3_MAGIC))
     if not MIN_BLOCK_SIZE <= block_size <= MAX_BLOCK_SIZE:
-        return SeekIndex()
+        return None
     bound = bz3_bound(block_size)
-    blocks: list[BlockStart] = []
     offset, decoded = _HEADER_SIZE, 0
     while offset + _BLOCK_HEADER_SIZE <= file_size:
         inner.seek(offset)
@@ -462,9 +466,9 @@ def bzip3_index(inner: BinaryIO) -> SeekIndex:
         if end > file_size:
             break
         if block_decoded:
-            blocks.append(BlockStart(offset, decoded, block_size))
+            yield BlockStart(offset, decoded, block_size)
         offset, decoded = end, decoded + block_decoded
-    return SeekIndex(tuple(blocks), decoded if offset == file_size else None)
+    return decoded if offset == file_size else None
 
 
 __all__ = ["Bzip3Decompressor", "Bzip3Handler", "bzip3_index"]
