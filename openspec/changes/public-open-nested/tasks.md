@@ -11,16 +11,25 @@
   tenth level raises `UnsupportedFeatureError`
 - [ ] 2.3 Test: nest totals hold through `open_nested` exactly as through `parent=`
   (members, ratio, `max_nest_decoded_bytes`)
-- [ ] 2.4 Test: a non-archive member raises `FormatDetectionError`, copies nothing, and
-  leaves the outer reader free for the next `open()`
-- [ ] 2.5 Test: detection parity between the prefix and the copy for every fixture
-  format
-- [ ] 2.6 Test: closing the inner reader removes the copy and closes the member stream;
-  an error during the inner open does the same
-- [ ] 2.7 Test: `SpoolLimits(max_bytes=0)` falls back to a seekable member stream with
-  the same members and bytes
+- [ ] 2.4 Test: a non-archive member raises `FormatDetectionError`, leaves no temporary
+  file, and leaves the outer reader free for the next `open()`
+- [ ] 2.5 Test: detection parity between `open_nested` and the member extracted to a
+  file, for every fixture format
+- [ ] 2.6 Test: closing the inner reader removes its temporary file and gives back its
+  reservation; an error during the inner open does the same
+- [ ] 2.7 Test: one close-order test (outer closed, then an inner call) and one busy
+  test (second `open()` while an inner reader is open), each over a stored member, a
+  deflated member, and `SpoolLimits(max_bytes=0)`: same outcome in every mode
 - [ ] 2.8 Test: reverse-order reads of an inner ZIP in a bzip2 outer member decode the
-  outer member once (count decoder output, not wall time)
+  outer member once (count decoder output, not wall time); a stored member writes no
+  temporary file
+- [ ] 2.10 Test: a member whose declared size is smaller than its data fills the nest
+  allowance; the inner reader still reads it (decoding again past the kept part), and
+  a later outer read that needs its own spool (a RAR from a stream) still works
+- [ ] 2.11 Test: `streaming=True` gives the same members and types as `streaming=False`
+  for a ZIP-in-ZIP, and an inner TAR in a pass is decoded once
+- [ ] 2.12 Test: two sibling inner readers (outer with `concurrent_operations=True`)
+  share one nest allowance
 - [ ] 2.9 Test: typing (`assert_type`) for both overloads; pyright and pyrefly accept
   the agent `find_deep` rewrite
 
@@ -30,9 +39,9 @@
   name hint; `open_archive` and `open_nested` both call it
 - [ ] 3.2 `ArchiveReader.open_nested` in `reader.py` with the docstring (signature,
   ownership, errors, cost); implementation in `base_reader.py`
-- [ ] 3.3 In-place test per reader ("member stream seeks without decoding again"), copy
-  under `SpoolLimits`, fallback
-- [ ] 3.4 Detection on the kept prefix, copy started from it
+- [ ] 3.3 Per-member "seeks without decoding again" flag; copy-as-you-go member stream;
+  one spool allowance per nest (reserve, stop without recording a refusal, release)
+- [ ] 3.4 Detection through the same source, so detected bytes are kept
 - [ ] 3.5 `scripts/api_surface.py` output updated
 
 ## 4. Docs and spec

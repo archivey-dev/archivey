@@ -24,8 +24,8 @@ by hand.
 There is also a cost trap in the hand-written version. A seekable member stream goes
 back by decoding again from the start. An inner ZIP read through one decodes its outer
 member several times: measured on main, a 6 MB inner ZIP inside a bzip2 or LZMA outer
-member took 1.3 s and 2.1 s to read in order (one decode: 0.6 s and 0.4 s), and 24.5 s
-and 61 s to read in reverse order, against 0.6 s and 0.4 s through a temporary copy
+member took 1.4 s and 1.9 s to read in order (one decode: 0.5 s and 0.4 s), and 25 s
+and 62 s to read in reverse order, against about 0.5 s through a temporary copy
 (design.md §Measurements).
 
 ## What Changes
@@ -34,8 +34,10 @@ and 61 s to read in reverse order, against 0.6 s and 0.4 s through a temporary c
   `member` and returns a reader that has joined this reader's nest, as
   `open_archive(..., parent=self)` does today. The returned reader owns what it reads
   from, so the caller closes one thing.
-- The outer reader needs no `seekable_members=True`: `open_nested` gets a seekable
-  source itself (design.md D2, open question Q1).
+- The outer reader needs no `seekable_members=True`. The member is read in place; when
+  it cannot seek back cheaply, its decoded bytes are kept in a temporary file as they
+  are decoded, so nothing is decoded twice (design.md D2, open question Q1). One spool
+  allowance per nest bounds the disk.
 - Detection sees the member's name, as it sees a file's name, so the inner archive is
   detected as it would be from the member extracted to a file.
 - Keywords mirror `open_archive`'s usage keywords (`format`, `streaming`,

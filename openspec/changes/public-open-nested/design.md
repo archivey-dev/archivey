@@ -88,45 +88,69 @@ class ArchiveReader:
   pipe-mode rules would only lose information. `encoding=` is deprecated and goes in
   0.7.0.
 - Only on `ArchiveReader`: `ForwardArchiveReader` has no `open()` either (Q2).
-- The returned reader owns its source. Closing it closes the member stream or the
-  temporary copy. Closing the outer reader closes the member streams it opened (`open()`
-  today), so an inner reader read in place raises `ArchiveyUsageError` ("its source has
-  been closed") once its parent closes, as a `parent=` reader over `open()` does today
-  (checked on main). A reader over a temporary copy keeps working after its parent
-  closes; the nest totals still hold for it, as for a `parent=` reader today.
-- While the inner reader holds the member stream, the outer reader counts it as an
-  open stream: without `concurrent_operations=True` on the outer reader, a second
-  `open()` or `open_nested()` raises `ArchiveyUsageError` until the inner reader
-  closes. Depth-first use (every agent's) never hits this. With a temporary copy the
-  member stream is closed once copied, so the outer reader is free again.
+- The returned reader owns its source: closing it closes the member stream and removes
+  any temporary file. One lifetime rule and one busy rule hold whatever source D2 picks
+  (in place, kept copy, or fallback), so caller code that works on one member works on
+  every member:
+  - **Lifetime.** Closing the outer reader closes every reader `open_nested` returned
+    from it; a later call on one raises `ArchiveyUsageError`. (On main, a `parent=`
+    reader over an `open()` stream already raises "its source has been closed" here,
+    while one over a caller's own temporary file keeps working; `open_nested` takes the
+    first rule for every source.)
+  - **Busy.** The inner reader counts as an open stream of the outer reader until it
+    closes: without `concurrent_operations=True` on the outer reader, a second `open()`
+    or `open_nested()` raises `ArchiveyUsageError`. Depth-first use (every agent's)
+    never hits this.
+- `streaming=True` reads from the same source as `streaming=False` (D2), so the inner
+  reader sees what a file would show (no pipe-mode ZIP rules), at the same cost: an
+  inner ZIP still reads its directory at the end first, so its member is kept whole;
+  an inner TAR read in one pass decodes forward once. The docstring states the cost.
 
 ### D2. Where the inner reader's bytes come from (recommendation for Q1)
 
-The outer member is read once, front to back, into a temporary file, and the inner
-reader opens the file. Exceptions:
+davi (12-14): "I don't like spooling usually, but don't like redecompress either", and
+asked to avoid spooling when seeking inside the member is cheap. The recommendation is
+**copy as you go**:
 
-- A member archivey can serve as a seekable slice of a seekable source (a stored,
-  unencrypted member of ZIP, TAR, ISO, CPIO, ar, a directory member) is read in place,
-  with no copy. The test is "the member stream seeks without decoding again", known to
-  the reader, not a format list.
-- The copy counts against the outer reader's `SpoolLimits.max_bytes` (1 GiB default),
-  the existing allowance for "what a reader writes to temporary storage". When the
-  copy has no room, `open_nested` falls back to a seekable member stream (slow
-  backward seeks, no disk), as a solid RAR pass decodes a file-copy source again when
-  the limit has no room to keep it. It never raises for lack of spool room.
-- The copy's bytes count as decoded by the outer reader (`max_decoded_bytes`, the nest
-  ratio, `max_nest_decoded_bytes`) when they are copied, as in the docs recipe today:
-  a nested archive cannot use more than what is left.
+- The inner reader reads the outer member in place, through a member stream that can
+  seek. When the member's own stream can seek back without decoding again from its
+  start, nothing is written: a stored member (a slice of a seekable source) today, and
+  later any decoder that can restart near the target. The reader knows this per member;
+  it is an internal flag, not a format list. (The public `CostReceipt` cannot answer
+  it: it describes the archive, and `access_cost` says only whether reading member N
+  decodes earlier members.)
+- Otherwise, every byte decoded from the member is also written, once, to a temporary
+  file. A seek to a position already decoded reads the file; a seek forward decodes on
+  and keeps writing. Nothing is decoded twice, and the disk used is only what was
+  decoded. An inner ZIP reads its central directory at the end first, so it still
+  ends up copied whole; any option without spooling decodes it at least twice.
+- **Budget (one per nest).** The temporary files of a whole nest draw from one
+  allowance: the outermost reader's `SpoolLimits.max_bytes` (1 GiB default), kept
+  apart from each reader's own source-copy budget, so a nested copy never changes what
+  an outer RAR's `unrar` copy may use. Writes reserve before they write
+  (`SpoolBudget.try_reserve` of at most the room left), stop at the reservation without
+  recording a refusal, and give the reservation back when the file is removed.
+- **No room.** When a write finds no room (the member is larger than declared, or the
+  nest's files fill the allowance), the file stops growing and the stream serves
+  positions past it by decoding, so backward seeks past the kept part decode again
+  from the start, as a solid RAR pass decodes a file-copy source again when the limit
+  has no room. `open_nested` never raises for lack of spool room.
+- **Charges.** Decoded bytes count toward the outer reader's `max_decoded_bytes`, the
+  nest ratio and `max_nest_decoded_bytes` as any member read does: once per decode.
+  Bytes served from the file are not decoded and count nothing; bytes decoded again
+  after the file ran out of room count again, as every second decode does today.
 
-Why: the inner reader then behaves exactly as if the member were extracted to a file
-and opened with `parent=`, which is the contract the docs already describe, and the
-cost is one decode of the outer member whatever order the inner members are read in.
+Why: no disk when seeking is cheap, no second decode when it is not, and disk bounded
+by the existing allowance for the whole nest.
 
-Rejected: always a seekable member stream (no disk, but the measured 24 to 61 s
-reverse-order reads below, and a 3 to 5 times cost in order for bzip2 and LZMA);
-requiring `seekable_members=True` on the outer reader (today's rule, the one agents
-miss, with the same cost); a new config field for "copy or not" (no caller has asked to
-choose, and `SpoolLimits` already holds the bound).
+Alternatives (on the Q1 card): copy the whole member up front (simple, one decode, but
+spools before the caller reads anything and even when the caller reads one inner
+member); never spool, decode again on every backward seek (no disk; measured below at
+25 s and 62 s for reverse-order reads through bzip2 and LZMA, and 2 to 5 times one
+decode in order). Rejected without a card: requiring `seekable_members=True` on the
+outer reader (today's rule, which agents miss, with the same cost as never spooling);
+a config field for "spool or not" (no caller has asked to choose, and `SpoolLimits`
+already holds the bound).
 
 ### D3. Detection
 
@@ -135,13 +159,12 @@ choose, and `SpoolLimits` already holds the bound).
   to a file. (On main a `.zz` member already opens through a seekable member stream,
   from its content; the name is passed so that every case matches the file, not to fix
   a known failure.)
-- Detection runs on the member's first bytes before any copy: a member that is not an
-  archive raises `FormatDetectionError` without being copied, and its member stream is
-  closed. Detection reads at most what it reads from a file (formats behind leading
-  bytes are found within the first 2 MiB, `docs/recipes.md`). The implementation keeps
-  those bytes and the copy starts with them, so nothing is decoded twice. A parity test
-  checks that this gives the same answer as detection on the copy, for every format in
-  the fixtures.
+- Detection reads the member through the same source D2 builds, so what it decodes is
+  kept and not decoded again. It reads at most what it reads from a file (formats
+  behind leading bytes are found within the first 2 MiB, `docs/recipes.md`). A member
+  that is not an archive raises `FormatDetectionError`, its member stream is closed and
+  any temporary file removed. A parity test checks that detection through `open_nested`
+  gives the same answer as on the member extracted to a file, for every fixture format.
 - `format=` skips detection, as in `open_archive`.
 
 ### D4. Errors
@@ -156,12 +179,13 @@ No new exception types. What raises, and when:
 | inner archive damaged, encrypted, unsupported | as `open_archive` |
 | nest totals, outer limits during the copy | `ResourceLimitError` |
 | tenth archive in a chain | `UnsupportedFeatureError` (existing nest rule) |
-| a second open on an outer reader without `concurrent_operations` while the inner holds the member stream | `ArchiveyUsageError` |
+| a second `open()` or `open_nested()` on an outer reader without `concurrent_operations` while an inner reader is open | `ArchiveyUsageError` |
+| any call on an inner reader after its outer reader closed | `ArchiveyUsageError` |
 
-An error raised while the inner reader opens closes the member stream and removes the
-copy. Error context (`member_name`) names the outer member for errors from the outer
-member's data and the inner member for errors from inside, as `parent=` readers do
-today.
+An error raised while the inner reader opens closes the member stream, removes any
+temporary file and gives its reservation back. Error context (`member_name`) names the
+outer member for errors from the outer member's data and the inner member for errors
+from inside, as `parent=` readers do today.
 
 ### D5. Limits
 
@@ -183,24 +207,27 @@ caller's guess to make. A caller who wants it passes the same value.
 ## Measurements
 
 Main `ca37057`, one core in a cloud container, inner ZIP of 300 deflated members (6.07
-MB), stored in an outer ZIP as one member. "seekable" = `open_archive(seekable_members=
-True)` outer, `open_archive(stream, parent=)` inner; "copy" = member copied to a
-temporary file, then `open_archive(file, parent=)`.
+MB), stored in an outer ZIP as one member, compressed with the outer method below.
+"seekable" = `open_archive(seekable_members=True)` outer, `open_archive(stream,
+parent=)` inner; "copy" = member copied to a temporary file, then `open_archive(file,
+parent=)`; "one decode" = reading the member stream once. Script in the PR description.
 
-| Outer method | In order, seekable | In order, copy | Reverse order, seekable | Reverse order, copy | One decode of the member |
+| Outer method | In order, seekable | In order, copy | Reverse, seekable | Reverse, copy | One decode |
 | -- | -- | -- | -- | -- | -- |
-| stored | 0.06 s | 0.05 s | | | |
-| deflate | 0.13 s | 0.08 s | 0.79 s | 0.07 s | |
-| bzip2 | 1.28 s | | 24.5 s | 0.57 s | 0.59 s |
-| LZMA | 2.13 s | | 61.0 s | 0.42 s | 0.43 s |
+| stored | 0.07 s | 0.05 s | 0.07 s | 0.05 s | 0.00 s |
+| deflate | 0.14 s | 0.08 s | 0.83 s | 0.08 s | 0.03 s |
+| bzip2 | 1.36 s | 0.63 s | 25.3 s | 0.56 s | 0.51 s |
+| LZMA | 1.90 s | 0.46 s | 61.8 s | 0.48 s | 0.40 s |
 
-The scripts are in the PR description. Deflate keeps a seek index, so its backward
-seeks are cheap; bzip2 and LZMA decode again from the start.
+Deflate keeps a seek index, so its backward seeks cost about 10 times a copy rather
+than a full decode each; bzip2 and LZMA decode again from the start.
 
 ## Risks / Trade-offs
 
-- Disk use without asking: bounded by `SpoolLimits.max_bytes`, removed on close, falls
-  back instead of failing. On `tmpfs` it is memory, as `SpoolLimits` says already.
+- Disk use without asking: only for members that cannot seek cheaply, only what was
+  decoded, bounded for the whole nest by the outermost `SpoolLimits.max_bytes`,
+  removed on close, and never a reason to raise. On `tmpfs` it is memory, as
+  `SpoolLimits` says already.
 - Two methods named `open_nested` with different meanings (`ArchiveReader` for callers,
   `ReaderContext` for plugins). Q5.
 - A caller on a pass (`stream_members()`) still writes `open_archive(stream,
@@ -208,11 +235,11 @@ seeks are cheap; bzip2 and LZMA decode again from the start.
 
 ## Open questions (davi rules, one at a time)
 
-- **Q1. Source of the inner reader's bytes.** A (recommended, D2): copy to a temporary
-  file under `SpoolLimits`, read stored members in place, fall back to a seekable
-  stream without room. B: always a seekable member stream, no disk. C: require
-  `seekable_members=True` on the outer reader and use its stream (today's behaviour,
-  one call shorter).
+- **Q1. Source of the inner reader's bytes.** A (recommended, D2): copy as you go,
+  nothing written when the member seeks cheaply. B: copy the whole member up front.
+  C: never spool, decode again on backward seeks. (Asked first on 12-14 as "copy up
+  front / seekable stream / require `seekable_members`"; withdrawn after davi's
+  comment and asked again with these three.)
 - **Q2. Nesting inside a `stream_members()` pass.** A (recommended): not in this
   change; `open_nested` is on `ArchiveReader` outside a pass, and the docs keep
   `open_archive(stream, parent=reader, pipe=True)` for a pass. B: `open_nested` also
