@@ -339,8 +339,13 @@ model's round". The implementer puts one on (`address-review-findings` §7):
   risk is mostly hostile input;
 - **for a recheck (step 6)**, once that model's findings are fixed and Opus has approved
   the fixes: the same model's label again, never before that approval. The PR
-  dashboard takes a recheck label off unless the loop's last round approved
-  (conditional included) after the model's review and before the label went on.
+  dashboard puts it on by itself (`recheck_label_additions`): on a deep pull request
+  with `ok:opus`, no queued round and no sweep, waiver or second model's `ok:`, when
+  the model that reviewed last asked for changes, has rounds left, and the loop's last
+  round approved after that review. A recheck label someone takes off after that
+  approval stays off. The dashboard also takes a recheck label off unless the loop's
+  last round approved (conditional included) after the model's review and before the
+  label went on.
 
 `batch_cold_review.py` (below) reviews only pull requests that carry the model's label,
 and takes the label off when it posts the review. The PR dashboard takes it off too
@@ -373,7 +378,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
 | `next: cold-review` | the first cold read: the implementer puts `cold-review: codex` or `cold-review: antigravity` on |
-| `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), its ready label is on, or Opus has approved the fixes for its recheck and the implementer puts the label on |
+| `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes) |
 | `next: ci` | CI, pending or red, on an approved head |
 | `next: merge` | an agent enables auto-merge, or the merge queue merges it |
 

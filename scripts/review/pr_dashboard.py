@@ -36,7 +36,9 @@ model's review, once its `COLD_REVIEW_ROUNDS` are spent, or, on a recheck, when 
 not approved after the model's review and before the label went on
 (`ready_label_removals`). It also takes one off a pull request that is not deep, and a
 first-read one off a head not ready for it: no `ok:opus`, the proof pass not settled
-or its threads open, a sweep, swept or waiver label, or a second model's `ok:`. The
+or its threads open, a sweep, swept or waiver label, or a second model's `ok:`. It puts
+a recheck `READY_LABEL` on once Opus has approved the fixes of the last second model's
+findings (`recheck_label_additions`), so the recheck waits on nobody. The
 "Cold review queue" section lists the pull requests that carry one, per model.
 
 After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
@@ -418,7 +420,7 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
                 changes.append(("add", label))
         elif label in labels and at > on.get(label, ""):
             changes.append(("remove", label))
-    return changes + ready_label_removals(pr)
+    return changes + ready_label_removals(pr) + recheck_label_additions(pr)
 
 
 def _cold_rounds(pr: dict) -> dict[str, list[tuple[str, str]]]:
@@ -541,6 +543,45 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
         ):
             changes.append(("remove", label))
     return changes
+
+
+def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
+    """The recheck `READY_LABEL` to put on, so nobody has to: a recheck always goes to
+    the model that read last, once Opus has approved the fixes of its findings (#2075
+    waited at `next: antigravity` because nobody put the label on).
+
+    It goes on when the pull request is deep, carries `ok:opus` and no `review` label
+    (a queued round), and has no sweep, waiver or second model's `ok:` label; the model
+    that reviewed last did not approve, has rounds left, and the loop's last round
+    approved after that review. A label taken off after that approval stays off: that
+    was someone's decision. The first read is not added here, since which model reads
+    first is the implementer's choice."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    if (
+        "risk: deep" not in labels
+        or "ok:opus" not in labels
+        or "review" in labels
+        or labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
+        or any(f"ok:{m}" in labels for m in SECOND_MODELS)
+    ):
+        return []
+    latest = _latest_cold_review(pr)
+    if latest is None:
+        return []
+    model, at, _ = latest
+    label = ready_label(model)
+    own = _cold_rounds(pr).get(model, [])
+    approved = _opus_approved_at(pr)
+    if (
+        label in labels
+        or not own
+        or own[-1][1] == "approve"
+        or len(own) >= COLD_REVIEW_ROUNDS
+        or not approved > at
+        or _label_times(pr, "UnlabeledEvent").get(label, "") > approved
+    ):
+        return []
+    return [("add", label)]
 
 
 def apply_label_changes(pr: dict, changes: list[tuple[str, str]]) -> None:
