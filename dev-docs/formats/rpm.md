@@ -46,7 +46,7 @@ cases.
 
 | Guarantee | Why |
 | --- | --- |
-| Binary and source packages with an RPM 3, 4 or 6 header, a newc or stripped CPIO payload, and a gzip, bzip2, xz, LZMA or Zstandard payload compressor, or none, are read | These are the packages rpm writes and has written (§3, `docs/formats.md`). RPM 6 writes the stripped form for every package, so a reader of newc alone would miss every new package |
+| Binary and source packages with an RPM 3, 4 or 6 header, a newc or stripped CPIO payload, and a gzip, bzip2, xz, LZMA or Zstandard payload compressor, or none, are read. A Zstandard payload needs what a `.zst` file needs (`[recommended]` before Python 3.14) | These are the packages rpm writes and has written (§3, `docs/formats.md`). RPM 6 writes the stripped form for every package, so a reader of newc alone would miss every new package |
 | A package lists one member per file of its main header that is not a `%ghost`, read from the lead and the two headers alone: listing reads no payload byte, and `cost.listing_cost` is `INDEXED` | The header is what `rpm` installs, so the listing is the package as installed. A ghost is never stored (§1). Listing a package costs two headers, however large its payload |
 | A member is named as the payload stores it, relative (`usr/bin/x` for `/usr/bin/x`), and `raw_name` is the header's name. Its type, mode, size, modification time, owner names (`uname`, `gname`; `uid` and `gid` are `None`) and link target come from the header | This is what `rpm2cpio \| cpio -i` extracts, so extraction's default policy does not block every name (§6). The header carries no numeric owners |
 | Members come in the order rpm writes the payload (§1), so `stream_members()` and `extract_all()` decode it once, front to back. `cost.access_cost` is `SOLID` for a compressed payload and `DIRECT` for one with no compressor | A pass over a solid payload must not decode it more than once. The cost receipt tells a caller which access pattern is cheap (DR-10) |
@@ -59,7 +59,7 @@ cases.
 
 | Guarantee | Why |
 | --- | --- |
-| Each digest of the main header that the signature header stores, SHA-256 (tag 273) and SHA-1 (tag 269), is checked at the open, before any member is listed, from a file and from a pipe. A mismatch, or a digest that is not hexadecimal, raises `CorruptionError` naming the digest. A package that stores neither is read unchecked | The member list comes from the header, and no member read checks names, modes, owners or link targets. The digests catch damage, not tampering: they are not signed, and signatures are not checked (§6) |
+| Each digest of the main header that the signature header stores, SHA-256 (tag 273) and SHA-1 (tag 269), is checked at the open, before any member is listed, from a file and from a pipe. A mismatch, or a digest that is not hexadecimal, raises `CorruptionError` naming the first that differs, SHA-256 before SHA-1. A package that stores neither is read unchecked | The member list comes from the header, and no member read checks names, modes, owners or link targets. The digests catch damage, not tampering: they are not signed, and signatures are not checked (§6) |
 | A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. An algorithm id rpm does not define leaves the file unchecked. The digests are not in `member.hashes` | Bytes that differ from the package's own record must not pass as the file (DR-1). An unknown algorithm cannot be checked, which is not damage (DR-4) |
 
 **Refusals and damage**
@@ -67,7 +67,7 @@ cases.
 | Guarantee | Why |
 | --- | --- |
 | A lead version other than 3 or 4, a payload format other than CPIO (`drpm` is a delta RPM) and a payload compressor archivey has no codec for raise `UnsupportedFeatureError` at the open | Each is something archivey does not read, not damage (DR-4). RPM 6 packages carry lead version 4 |
-| A main or signature header that does not parse (bad magic, an entry outside the data store, a repeated tag, a per-file array of the wrong length, a string with no NUL, more entries or data than rpm's own bounds of 65 535 and 256 MiB) raises `CorruptionError` at the open, before any member is listed | rpm refuses these headers too (DR-6), and the listing comes from the header, so none of it can be trusted |
+| A main or signature header with bad magic, a repeated tag, an entry that starts outside the data store, a per-file array of the wrong length, or more entries or data than rpm's own bounds of 65 535 and 256 MiB raises `CorruptionError` at the open, before any member is listed. So does a tag the reader reads whose value runs past the data store or holds a string with no NUL; a tag it does not read is not checked | rpm refuses these headers too (DR-6). The listing comes from the header, so a value the reader reads must be whole before it is trusted |
 | Damage to the payload is found only when a member's data is read: the listing is unaffected. A file the payload lacks where rpm's order puts it raises `CorruptionError` for that file alone, and the later files read. [Payload rules](#payload-rules) has the exact conditions | Listing never reads the payload (accepted in §6). A missing file says nothing about the files after it, so they stay readable (DR-2) |
 | A symlink whose payload entry stores another target than `FILELINKTOS` keeps the header's target, and is reported as `MEMBER_HEADER_AMBIGUOUS` (`ambiguity="copies_differ"`, `field="FILELINKTOS"`) once per reader, when a read of a later file passes the entry. `STRICT` raises it in that read | rpm installs the header's target, which the header digests cover; `rpm2cpio \| cpio -i` makes the payload's. No writer makes the two differ, and tools resolve it differently, so the caller is told (§6) |
 
@@ -183,10 +183,12 @@ lists them.
    another order than rpm's fails the same way, for the file found out of place.
 5. An entry that does not parse, a newc name the header does not list, a stripped index
    past the file list, a name longer than 4096 bytes (the longest rpm reads,
-   `lib/cpio.c`), and an entry size other than the header's raise `CorruptionError` for
-   the read that finds them. The header's size is 0 for every type but a regular file
-   and a symlink: rpm reads no data for a directory, a device, a FIFO, a socket or an
-   unknown type (`iterReadArchiveNext`), so payload bytes given for one are damage.
+   `lib/cpio.c`), and an entry size other than the one rpm reads for the file raise
+   `CorruptionError` for the read that finds them. rpm reads the header's size for a
+   symlink and for the regular file that carries a set's data, and 0 for everything
+   else: the earlier files of a hard-link set, a directory, a device, a FIFO, a socket
+   and an unknown type (`iterReadArchiveNext`). So payload bytes given for one of those
+   are damage.
 
 How the reader behaves past those rules today, not promised:
 
