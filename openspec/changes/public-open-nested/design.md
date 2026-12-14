@@ -113,12 +113,15 @@ asked to avoid spooling when seeking inside the member is cheap. The recommendat
 **copy as you go**, which davi chose on 12-14 (Q1 card):
 
 - The inner reader reads the outer member in place, through a member stream that can
-  seek. When the member's own stream can seek back without decoding again from its
-  start, nothing is written: a stored member (a slice of a seekable source) today, and
-  later any decoder that can restart near the target. The reader knows this per member;
-  it is an internal flag, not a format list. (The public `CostReceipt` cannot answer
-  it: it describes the archive, and `access_cost` says only whether reading member N
-  decodes earlier members.)
+  seek. When the member's bytes are the archive's bytes (stored and not encrypted, a
+  slice of a seekable source), nothing is written: seeking it costs no decoding.
+  Every member that has to be decoded takes the path below, deflate included, though
+  deflate keeps a seek index: measured, its reverse-order reads cost 10 times the copy.
+  A rule without a threshold does not change when a decoder gains or loses seek points
+  (davi asked 12-14 how "seeks cheaply" is defined; this is the answer proposed). The
+  reader knows this per member; the public `CostReceipt` cannot answer it, since it
+  describes the archive and `access_cost` says only whether reading member N decodes
+  earlier members.
 - Otherwise, every byte decoded from the member is also written, once, to a temporary
   file. A seek to a position already decoded reads the file; a seek forward decodes on
   and keeps writing. Nothing is decoded twice, and the disk used is only what was
