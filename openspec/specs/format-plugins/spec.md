@@ -625,7 +625,7 @@ usage record.
 
 `ReaderContext.speedup(name)` and `CodecCall.speedup(name)` SHALL return the named fast
 decoder of archivey-speedups when it can run: the package is installed and recent
-enough, the caller's library policy allows it, and, for the five decoders, under
+enough, the caller's library policy allows it, and, for the decoders, under
 `ProcessIsolation.NATIVE_DECODERS`, a decoder child can run it. The `"crc16_arc"`
 checksum SHALL follow the in-process checksum rule under every isolation setting.
 Otherwise they SHALL return `None`. A name that is not a speedup SHALL raise

@@ -466,7 +466,8 @@ def test_the_macbinary_probe_decodes_only_the_header(
     assert len(decoded) == 6
     # In -lh5- and -lhx- a command writes at most 256 bytes, so the probe can pass 128
     # by that much (-lk7-'s commands write up to 514).
-    assert sum(decoded) <= 3 * (128 + 256)
+    assert max(decoded) <= 128 + 256
+    assert decoded.count(0) == 3
 
 
 def _cut_stream(cut: int) -> io.RawIOBase:
