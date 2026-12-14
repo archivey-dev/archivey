@@ -245,6 +245,8 @@ class Obj:
             raise PanicException("boom")
         if data.startswith(b"E"):
             raise Obj.Error("bad block")
+        if data.startswith(b"U"):
+            raise UnicodeDecodeError("utf-8", b"\\xf2bad", 0, 1, "invalid")
         return bytes(data)
 
     def reset(self):
@@ -335,6 +337,26 @@ def test_a_nested_error_class_is_matched_by_its_own_name(isolation: str) -> None
         with pytest.raises(NativeError) as listed:
             call.native().decompress(b"E")
         assert (listed.value.type_name, listed.value.message) == ("Error", "bad block")
+    finally:
+        speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_unicode_error_over_bytes_is_the_same_runtime_error_in_both_places(
+    isolation: str,
+) -> None:
+    """A library's message that is not UTF-8 reaches Python as ``UnicodeDecodeError``
+    over its bytes; the child reports it as ``RuntimeError`` with that message, and
+    this process does the same."""
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            call.native().decompress(b"U")
+        assert type(raised.value) is not UnicodeDecodeError
+        assert str(raised.value) == "\ufffdbad"
     finally:
         speedups_of(call).lease.release()
 
