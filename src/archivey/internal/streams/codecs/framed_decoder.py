@@ -611,7 +611,7 @@ class FramedDecoder(BaseDecoder):
         ``ArchiveyUsageError`` here rather than a confusing error at a later seek.
         """
         # A detection probe's decompressor may report none
-        # (``restartable_decompressor``).
+        # (``StreamCodec.checked_decompressor``).
         report = self._report
         if not self._restart_points or report is None:
             return []
