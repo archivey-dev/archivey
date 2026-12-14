@@ -12,6 +12,8 @@
   known output size.
 - :mod:`archivey_speedups.lzfse` and :mod:`archivey_speedups.lzvn`: Apple's LZFSE streams
   and raw LZVN (DMG images, HFS+ compressed files), one-shot to a known output size.
+- :mod:`archivey_speedups.zip_legacy`: ZIP's DOS-era methods (Shrink, Reduce, Implode,
+  DCL Implode), a decompressor like :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.zipcrypto`: traditional PKWARE ZIP encryption.
 - :mod:`archivey_speedups.bcj2`: 7-Zip's four-stream BCJ2 x86 filter.
 - :mod:`archivey_speedups.filters`: the ARM64 and RISC-V branch-conversion filters.
@@ -33,6 +35,7 @@ from archivey_speedups import (
     lzvn,
     lzw,
     lzx,
+    zip_legacy,
     zipcrypto,
 )
 from archivey_speedups._speedups import (
@@ -62,5 +65,6 @@ __all__ = [
     "lzvn",
     "lzw",
     "lzx",
+    "zip_legacy",
     "zipcrypto",
 ]

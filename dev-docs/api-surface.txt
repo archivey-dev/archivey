@@ -1526,7 +1526,17 @@ method archivey.speedups.LzxDecompressor.set_output_size(self, output_size: int,
 property archivey.speedups.LzxDecompressor.total_out: int
 class archivey.speedups.LzxFactory(Protocol)
 init archivey.speedups.LzxFactory(*args, **kwargs)
-alias archivey.speedups.SpeedupName = Literal['adc', 'crc16_arc', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx']
+alias archivey.speedups.SpeedupName = Literal['adc', 'crc16_arc', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'zip_legacy']
+class archivey.speedups.ZipLegacyDecompressor(Protocol)
+init archivey.speedups.ZipLegacyDecompressor(*args, **kwargs)
+method archivey.speedups.ZipLegacyDecompressor.close(self) -> None
+method archivey.speedups.ZipLegacyDecompressor.decompress(self, data: bytes | bytearray | memoryview, max_length: int = -1) -> bytes
+method archivey.speedups.ZipLegacyDecompressor.end_input(self) -> None
+property archivey.speedups.ZipLegacyDecompressor.eof: bool
+property archivey.speedups.ZipLegacyDecompressor.needs_input: bool
+property archivey.speedups.ZipLegacyDecompressor.unused_data: bytes
+class archivey.speedups.ZipLegacyFactory(Protocol)
+init archivey.speedups.ZipLegacyFactory(*args, **kwargs)
 module archivey.terminal
 function archivey.terminal.display_path(path: str | os.PathLike[str]) -> str
 function archivey.terminal.escape_control_chars(text: str) -> str

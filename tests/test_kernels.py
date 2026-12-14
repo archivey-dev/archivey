@@ -81,6 +81,9 @@ from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
 from archivey.internal.streams.codecs.unix_compress_codec import (
     UnixCompressDecompressor,
 )
+from archivey.internal.streams.codecs.zip_legacy_decoder import (
+    decompressor as zip_legacy_decompressor,
+)
 from archivey.types import OptionalLibrary
 from tests.bcj2_util import bcj2_encode
 from tests.cab_util import CabFile, CabFolder, LzxEncoder, write_cab
@@ -1119,6 +1122,112 @@ def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
     _fake_lzh(monkeypatch, panic=True, lzh=2)
     with pytest.raises(CorruptionError) as info:
         _read_all(path)
+    assert kernels.caused_by_panic(info.value)
+
+
+def _legacy_zip_bytes() -> bytes:
+    """A ZIP with a member of each legacy method: Shrink, Reduce 1 and 4, Implode
+    with both settings, and DCL Implode."""
+    from tests.zip_legacy_build import (
+        build_zip,
+        dcl_implode_entry,
+        implode_entry,
+        reduce_entry,
+        shrink_entry,
+    )
+
+    data = b"".join(b"line %d of the legacy methods\n" % i for i in range(400))
+    return build_zip(
+        [
+            shrink_entry("shrunk.txt", data),
+            reduce_entry("reduced1.txt", data, factor=1),
+            reduce_entry("reduced4.txt", data, factor=4),
+            implode_entry("imploded.txt", data, large_window=False, literal_tree=False),
+            implode_entry("imploded8k.txt", data, large_window=True, literal_tree=True),
+            dcl_implode_entry("dcl.txt", data, coded=True, window_bits=5),
+        ]
+    )
+
+
+def _read_bytes(raw: bytes, config: ArchiveyConfig | None = None) -> dict[str, bytes]:
+    with open_archive(io.BytesIO(raw), config=config) as reader:
+        return {m.name: reader.read(m) for m in reader.members() if m.is_file}
+
+
+def _fake_zip_legacy(
+    monkeypatch: pytest.MonkeyPatch, *, panic: bool = False, **kernels: int
+) -> list[int]:
+    """A fake package whose ``zip_legacy.Decompressor`` is the Python decoder raising
+    the package's errors, recording each method it is built for; with ``panic`` set,
+    its ``decompress`` raises the fake panic."""
+    module = _fake(monkeypatch, **kernels)
+    _child_kernels(monkeypatch, None)
+    built: list[int] = []
+
+    class Decompressor:
+        def __init__(self, method: int, size: int | None, flags: int = 0) -> None:
+            built.append(method)
+            self._d = zip_legacy_decompressor(method, size, flags)
+
+        def _run(self, call):
+            if panic:
+                raise PanicException("index out of bounds")
+            try:
+                return call()
+            except TruncatedError as exc:
+                raise module.TruncatedDataError(exc.raw_message) from None
+            except CorruptionError as exc:
+                raise module.CorruptDataError(exc.raw_message) from None
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            return self._run(lambda: self._d.decompress(data, max_length))
+
+        def end_input(self) -> None:
+            self._run(self._d.end_input)
+
+        @property
+        def eof(self) -> bool:
+            return self._d.eof
+
+        @property
+        def unused_data(self) -> bytes:
+            return self._d.unused_data
+
+        @property
+        def needs_input(self) -> bool:
+            return self._d.needs_input
+
+    module.zip_legacy = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shrink, Reduce, Implode and DCL Implode members decode through the zip_legacy
+    kernel; switched off, or isolated with no decoder child, the Python decoder reads
+    the same bytes."""
+    raw = _legacy_zip_bytes()
+    expected = _read_bytes(raw, OFF)
+    built = _fake_zip_legacy(monkeypatch, zip_legacy=1)
+    assert _read_bytes(raw) == expected
+    assert sorted(set(built)) == [1, 2, 5, 6, 10]
+    built.clear()
+    isolated = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    assert _read_bytes(raw, isolated) == expected
+    assert _read_bytes(raw, OFF) == expected
+    assert built == []
+    built = _fake_zip_legacy(monkeypatch, zip_legacy=0)
+    assert _read_bytes(raw) == expected
+    assert built == []
+
+
+def test_a_panic_in_the_zip_legacy_kernel_is_corruption_caused_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=1)
+    with pytest.raises(CorruptionError) as info:
+        _read_bytes(_legacy_zip_bytes())
     assert kernels.caused_by_panic(info.value)
 
 
@@ -2252,6 +2361,29 @@ def test_dmg_in_the_child_reads_the_same(name: str, child_builds: list[str]) -> 
     assert _read_all(path, ISOLATED_CONFIG) == _read_all(path, OFF)
     assert "lzfse" in child_builds
     assert set(child_builds) <= {"lzfse", "lzvn"}
+
+
+@needs_speedups
+def test_legacy_zip_members_read_the_same_through_the_zip_legacy_kernel(
+    child_builds: list[str],
+) -> None:
+    """Each legacy method's member reads the same with the zip_legacy kernel, in this
+    process and in the decoder child, as with the Python decoder; and so does a cut
+    archive's error."""
+    raw = _legacy_zip_bytes()
+    expected = _read_bytes(raw, OFF)
+    assert _read_bytes(raw) == expected
+    assert _read_bytes(raw, ISOLATED_CONFIG) == expected
+    assert "zip_legacy.Decompressor" in child_builds
+    cut = raw[: len(raw) // 2]
+    errors = []
+    for config in (OFF, None, ISOLATED_CONFIG):
+        try:
+            _read_bytes(cut, config)
+        except ArchiveyError as exc:
+            errors.append((type(exc), str(exc)))
+    assert len(errors) == 3
+    assert errors[0] == errors[1] == errors[2]
 
 
 @needs_speedups

@@ -305,3 +305,31 @@ def test_a_pipe_dcl_member_with_a_data_descriptor_reads() -> None:
             assert stream is not None
             seen[member.name] = stream.read()
     assert seen == {"x": _TEXT, "y": b"second"}
+
+
+@pytest.mark.parametrize("coded", [False, True])
+def test_dcl_unused_data_does_not_depend_on_how_the_input_arrives(coded: bool) -> None:
+    """The bytes after the end code are the same ``unused_data`` whether the stream
+    comes whole or a byte at a time: a code lookup reads ahead at most to 13 bits,
+    and the end code's 15 bits always cover that. archivey-speedups' kernel, which
+    goes back to the start of a code it could not finish, relies on it."""
+    stream, _ = dcl_implode(_TEXT[:500], coded=coded, window_bits=5)
+    tail = b"\xff\xee\xdd"
+    whole = DclImplodeDecompressor(None)
+    assert whole.decompress(stream + tail) == _TEXT[:500]
+    assert whole.eof
+    pieces = DclImplodeDecompressor(None)
+    out = b"".join(pieces.decompress(bytes([b])) for b in stream + tail)
+    assert out == _TEXT[:500]
+    assert pieces.eof
+    assert whole.unused_data == pieces.unused_data == tail
+
+
+def test_a_corrupt_code_raises_again_from_the_next_call() -> None:
+    decompressor = DclImplodeDecompressor(None)
+    with pytest.raises(CorruptionError, match="literal mode 2"):
+        decompressor.decompress(b"\x02\x04" + bytes(8))
+    with pytest.raises(CorruptionError, match="literal mode 2"):
+        decompressor.decompress(b"")
+    assert not decompressor.needs_input
+    assert not decompressor.eof

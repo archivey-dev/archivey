@@ -161,10 +161,13 @@ class _BitDecompressor:
         del self._out[:max_length]
         return data
 
-    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
         if self._raise_after is not None:
             if self._out:
                 return self._hand_out(max_length)
+            # The error again, from every call after it.
             raise self._raise_after
         if data:
             if self._done:
@@ -177,25 +180,36 @@ class _BitDecompressor:
             try:
                 self._run()
             except CorruptionError as exc:
+                self._raise_after = exc
                 if not self._out:
                     raise
-                self._raise_after = exc
         return self._hand_out(max_length)
 
     def end_input(self) -> None:
         """The input ended: raise when the stream cannot end here.
 
-        Called once every byte of output has been returned, so the generator waits
-        for input; told there is none, it stops without output.
+        archivey calls it once every byte of output has been returned and the
+        generator waits for input; told there is none, it stops without output. Input
+        a ``max_length`` of 0 left undecoded is decoded now, and its output read with
+        ``decompress(b"")``.
         """
+        if self._raise_after is not None:
+            raise self._raise_after
         self._eof = True
         self._limit = -1
-        self._run()
-        assert not self._out, "the generator decodes nothing once its input has ended"
+        try:
+            self._run()
+        except CorruptionError as exc:
+            self._raise_after = exc
+            if not self._out:
+                raise
         if self._truncation is not None:
             raise TruncatedError(
                 f"{truncated_message(self.label)} ({self._truncation})"
             )
+
+    def close(self) -> None:
+        """Nothing to give back: the twin runs in this process."""
 
     @property
     def eof(self) -> bool:
@@ -792,3 +806,45 @@ class DclImplodeDecompressor(_BitDecompressor):
             if len(history) > 4 * window:
                 trimmed += len(history) - window
                 del history[: len(history) - window]
+
+
+# --- The decoder of a method, by its ZIP number ---
+
+#: The ZIP general-purpose flags Implode reads: an 8 KiB window, and a literal tree.
+IMPLODE_LARGE_WINDOW = 0x2
+IMPLODE_LITERAL_TREE = 0x4
+
+
+def decompressor(
+    method: int, size: int | None, flags: int = 0
+) -> (
+    ShrinkDecompressor
+    | ReduceDecompressor
+    | ImplodeDecompressor
+    | DclImplodeDecompressor
+):
+    """The decoder of ZIP ``method`` (1 Shrink, 2 to 5 Reduce, 6 Implode, 10 DCL
+    Implode) for a member of ``size`` bytes, ``None`` when unknown; ``flags`` is the
+    member's general-purpose flags, of which Implode reads bits 1 and 2. The twin of
+    ``archivey_speedups.zip_legacy.Decompressor``.
+
+    Reduce and Implode have no end marker, so they need the size; a method this
+    module does not decode, a size below 0, or a missing size raises ``ValueError``.
+    """
+    if method not in (1, 2, 3, 4, 5, 6, 10):
+        raise ValueError("no legacy ZIP method has that number")
+    if size is not None and size < 0:
+        raise ValueError("a member size below 0")
+    if size is None and 2 <= method <= 6:
+        raise ValueError("Reduce and Implode need the member's size")
+    if method == 1:
+        return ShrinkDecompressor(size)
+    if method == 6:
+        return ImplodeDecompressor(
+            size,
+            large_window=bool(flags & IMPLODE_LARGE_WINDOW),
+            literal_tree=bool(flags & IMPLODE_LITERAL_TREE),
+        )
+    if method == 10:
+        return DclImplodeDecompressor(size)
+    return ReduceDecompressor(size, factor=method - 1)

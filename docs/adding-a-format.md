@@ -1050,9 +1050,9 @@ make = context.speedup("lzw") or my_lzw.Decompressor
 decoder = make(max_width=16, block_mode=True)
 ```
 
-The names are `"adc"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"` and `"lzx"`;
-`archivey.speedups` has the interface each one returns. A speedup gives the same bytes and
-raises the same errors as a correct Python decoder of the same interface, so the
+The names are `"adc"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"`, `"lzx"` and
+`"zip_legacy"`; `archivey.speedups` has the interface each one returns. A speedup gives the same
+bytes and raises the same errors as a correct Python decoder of the same interface, so the
 choice changes speed only. When a speedup runs in a decoder child, archivey gives
 the child back when the reader closes (for `context.speedup()`) or when the member
 stream closes (for `call.speedup()`). It does so too when the reader's `open` or the

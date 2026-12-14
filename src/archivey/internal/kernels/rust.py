@@ -276,6 +276,46 @@ class LzwDecompressor(_Guarded):
         return self._k.total_out
 
 
+# ── ZIP legacy methods ────────────────────────────────────────────────────────────────
+
+
+class ZipLegacyDecompressor(_Guarded):
+    """``zip_legacy.Decompressor``."""
+
+    __slots__ = ()
+    _label = "ZIP legacy"
+
+    # Its kernel object may be in a decoder child (``release_decoder``).
+    holds_decoder_child = True
+
+    def __init__(
+        self, module: Kernels, method: int, size: int | None, flags: int = 0
+    ) -> None:
+        super().__init__(
+            module, lambda: module.zip_legacy.Decompressor(method, size, flags)
+        )
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        return self._run(lambda: self._k.decompress(data, max_length))
+
+    def end_input(self) -> None:
+        self._run(self._k.end_input)
+
+    @property
+    def eof(self) -> bool:
+        return self._k.eof
+
+    @property
+    def unused_data(self) -> bytes:
+        return self._k.unused_data
+
+    @property
+    def needs_input(self) -> bool:
+        return self._k.needs_input
+
+
 # ── LZH ───────────────────────────────────────────────────────────────────────────────
 
 
