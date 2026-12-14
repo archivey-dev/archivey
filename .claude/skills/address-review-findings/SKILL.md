@@ -528,7 +528,10 @@ approved and the proof pass is done and its fixes approved; Codex or Antigravity
 it up from there (`dev-docs/review-loop.md`, "The ready label"). After that model's
 review, fix its findings and run the loop until Opus approves the fixes. The PR
 dashboard then puts the same model's label on again for its recheck by itself, on its
-next run, when the model asked for changes and has rounds left; you need not. If you
+next run, when the model asked for changes and has rounds left; you need not. After a
+conditional approval it waits until the head moves past the commit Opus read, so when
+the conditional's fixes needed no commit (a PR-body edit, a reply), put the label on
+yourself. If you
 put it on yourself, do it only after the loop's last round has approved (conditional
 included) since the model's review: the dashboard takes off a label put on before that
 approval, and so does a new commit, and so does the model's review. That model's own

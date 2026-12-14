@@ -85,7 +85,8 @@ Run every `batch_cold_review.py` command below from there.
 After you post, the implementer fixes your findings, Opus approves the fixes, and only
 then your label comes back: the PR dashboard puts it on by itself on its next run (it
 takes off a recheck label put on before Opus approved the fixes, and `--status` does not
-call it ready). `next: <model>` without the label means the dashboard has not run since
+call it ready). After a conditional approval the label waits until the conditional's fixes
+are pushed. `next: <model>` without the label means the dashboard has not run since
 that approval: wait for the label, do not review without it. You do
 that recheck in this same conversation where the app allows it (step 2), so it already
 has your first read. Otherwise, or if this conversation is gone, a new one does it by

@@ -739,6 +739,11 @@ def test_the_dashboard_s_own_removal_does_not_block_the_recheck_label() -> None:
     # The conditional's fixes are not pushed yet: the head is still what Opus read.
     waiting = _owed(comments=[cond], commits=SHAS[:4])
     assert dash.label_changes(waiting) == []
+    # ... and the next step says so (K3): the implementer, not the model.
+    proof = proof_marker(SHAS[1], "2026-11-21T12:00:00Z")
+    pending = _owed(comments=[proof, cond], commits=SHAS[:4])
+    assert dash.summarize_all([pending])[0].next == "fixes"
+    assert dash.summarize_all([_owed(comments=[proof, cond])])[0].next == "codex"
     # Pushed (the head moved past what Opus read): the label goes on.
     assert dash.label_changes(_owed(comments=[cond])) == [("add", CODEX_READY)]
     # The dashboard took it off after a later commit: it goes back on.

@@ -550,6 +550,17 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     return changes
 
 
+def _conditional_fixes_pending(pr: dict) -> bool:
+    """Whether the loop's last round approved with a condition and the head is still
+    the commit it read: the conditional's fixes are not pushed yet."""
+    last = _last_round(pr)
+    return (
+        last is not None
+        and last[1].get("verdict", "").rstrip("->") == "conditional"
+        and _is_head(pr, last[1].get("sha", "").rstrip("->"))
+    )
+
+
 def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     """The recheck `READY_LABEL` to put on, so nobody has to: a recheck always goes to
     the model that read last, once Opus has approved the fixes of its findings (#2075
@@ -583,7 +594,6 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     label = ready_label(model)
     own = _cold_rounds(pr).get(model, [])
     approved = _opus_approved_at(pr)
-    last = _last_round(pr)
     events = _nodes(pr, "timelineItems")
     off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
     if (
@@ -592,11 +602,7 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
         or own[-1][1] == "approve"
         or len(own) >= COLD_REVIEW_ROUNDS
         or not approved > at
-        or (
-            last is not None
-            and last[1].get("verdict", "").rstrip("->") == "conditional"
-            and _is_head(pr, last[1].get("sha", "").rstrip("->"))
-        )
+        or _conditional_fixes_pending(pr)
         or (
             len(events) >= LABEL_WINDOW
             and min(ev.get("createdAt") or "" for ev in events) > approved
@@ -824,7 +830,7 @@ def next_step(pr: dict, row: Row) -> str | None:
             return "cold-review"
         model, at, sha = latest
         if _opus_approved_at(pr) > at:
-            return model
+            return "fixes" if _conditional_fixes_pending(pr) else model
         return _fixes_or_opus(pr, sha)
     if row.open_threads:
         return "fixes"

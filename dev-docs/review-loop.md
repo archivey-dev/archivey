@@ -380,7 +380,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
 | `next: cold-review` | the first cold read: the implementer puts `cold-review: codex` or `cold-review: antigravity` on |
-| `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes) |
+| `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed; until they are, `next: fixes`) |
 | `next: ci` | CI, pending or red, on an approved head |
 | `next: merge` | an agent enables auto-merge, or the merge queue merges it |
 
