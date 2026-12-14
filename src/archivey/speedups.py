@@ -34,6 +34,8 @@ from typing import Literal, Protocol, overload
 __all__ = [
     "BlockDecompress",
     "Crc16",
+    "LzhDecompressor",
+    "LzhFactory",
     "LzwDecompressor",
     "LzwFactory",
     "LzxDecompressor",
@@ -41,12 +43,14 @@ __all__ = [
     "SpeedupName",
 ]
 
-SpeedupName = Literal["adc", "crc16_arc", "lzfse", "lzo1x", "lzvn", "lzw", "lzx"]
+SpeedupName = Literal["adc", "crc16_arc", "lzfse", "lzh", "lzo1x", "lzvn", "lzw", "lzx"]
 """The speedups a plugin can ask for, and what each one returns:
 
 - ``"adc"``: :class:`BlockDecompress`, Apple Data Compression (old DMG images).
 - ``"crc16_arc"``: :class:`Crc16`, CRC-16/ARC (LHA).
 - ``"lzfse"``, ``"lzvn"``: :class:`BlockDecompress`, Apple's LZFSE and raw LZVN (DMG).
+- ``"lzh"``: :class:`LzhFactory`, LHA's ``-lh4-`` to ``-lh7-``, ``-lhx-`` and
+  ``-lk7-``, and ARJ's methods 1 to 3.
 - ``"lzo1x"``: :class:`BlockDecompress`, one LZO1X block (lzop, SquashFS).
 - ``"lzw"``: :class:`LzwFactory`, Unix ``compress`` (``.Z``).
 - ``"lzx"``: :class:`LzxFactory`, Microsoft LZX (CAB).
@@ -84,6 +88,50 @@ class BlockDecompress(Protocol):
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes: ...
+
+
+class LzhDecompressor(Protocol):
+    """One LZH member (LHA's static-Huffman methods, ARJ's methods 1 to 3), with the
+    interface of ``lzma.LZMADecompressor`` plus ``flush()``, which marks the end of
+    the input and returns the rest of the output.
+
+    Before ``flush()``, a call decodes only as far as the input given surely goes: a
+    block header starts with 2 KiB of input at hand, and a command with 9 bytes. After
+    it, the stream reads as zero bytes past its end, and a decode that used them
+    raises ``TruncatedError``. Decoding stops at the member's size, and input after it
+    is ignored. ``max_length`` bounds what each call returns, ``flush()`` included, and
+    how far it decodes. A decode error raises from the call that finds it and from
+    every later call.
+    """
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes: ...
+
+    def flush(self, max_length: int = -1) -> bytes: ...
+
+    def close(self) -> None:
+        """Give back the decoder child this object runs in, if any; in this process it
+        does nothing. Close it when the member it decodes is done: archivey closes what
+        is still open when the reader or the stream closes. Closing twice is
+        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        ...
+
+    @property
+    def eof(self) -> bool:
+        """All the member's bytes are decoded and returned."""
+        ...
+
+    @property
+    def needs_input(self) -> bool: ...
+
+
+class LzhFactory(Protocol):
+    """``Decompressor(method, size)``: ``method`` is the LHA method name
+    (``"-lh4-"`` to ``"-lh7-"``, ``"-lhx-"``, ``"-lk7-"``) or ``"arj"`` for ARJ's
+    methods 1 to 3, and ``size`` the member's decoded size."""
+
+    def __call__(self, method: str, size: int, /) -> LzhDecompressor: ...
 
 
 class LzwDecompressor(Protocol):

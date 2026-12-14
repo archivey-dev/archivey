@@ -164,6 +164,24 @@ class ChildLzwDecompressor(_Counted):
         return b""
 
 
+class ChildLzhDecompressor(_KernelProxy):
+    """``lzh.Decompressor`` in a child."""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        return self._call("decompress", data, max_length)
+
+    def flush(self, max_length: int = -1) -> bytes:
+        return self._call("flush", None, max_length)
+
+    @property
+    def eof(self) -> bool:
+        return self._child.flag("eof")
+
+    @property
+    def needs_input(self) -> bool:
+        return self._child.flag("needs_input")
+
+
 class ChildLzxDecompressor(_Counted):
     """``lzx.Decompressor`` in a child."""
 
@@ -229,6 +247,11 @@ class ChildCodecs:
             )
         )
         self.lzx = SimpleNamespace(Decompressor=_ChildLzx(self))
+        self.lzh = SimpleNamespace(
+            Decompressor=lambda method, size: ChildLzhDecompressor(
+                self.build("lzh.Decompressor", method, size)
+            )
+        )
         self.lzo1x = SimpleNamespace(
             decompress=functools.partial(self.one_shot, "lzo1x")
         )

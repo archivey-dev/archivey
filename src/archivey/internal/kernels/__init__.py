@@ -40,6 +40,8 @@ from archivey.internal.overrides import override
 from archivey.speedups import (
     BlockDecompress,
     Crc16,
+    LzhDecompressor,
+    LzhFactory,
     LzwDecompressor,
     LzwFactory,
     LzxDecompressor,
@@ -63,6 +65,9 @@ __all__ = [
     "Crc16",
     "Filters",
     "KernelLease",
+    "Lzh",
+    "LzhDecompressor",
+    "LzhFactory",
     "Lzo1x",
     "Lzw",
     "LzwDecompressor",
@@ -83,6 +88,7 @@ __all__ = [
     "for_plugin",
     "is_panic",
     "lzfse",
+    "lzh",
     "lzo1x",
     "lzvn",
     "lzw",
@@ -218,6 +224,14 @@ class AppleLz:
 
 
 @dataclass(frozen=True, slots=True)
+class Lzh:
+    """``archivey_speedups.lzh``."""
+
+    Decompressor: LzhFactory
+    library: OptionalLibrary | None
+
+
+@dataclass(frozen=True, slots=True)
 class Lzw:
     """``archivey_speedups.lzw``."""
 
@@ -320,6 +334,18 @@ def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzw:
     from archivey.internal.kernels import rust
 
     return Lzw(Decompressor=_bind(rust.LzwDecompressor, module), library=_CODECS)
+
+
+def lzh(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzh:
+    """``lzh`` (LHA's static-Huffman methods, ARJ's methods 1 to 3)."""
+    module = decoding_kernels("lzh", excluded, isolated=isolated)
+    if module is None:
+        from archivey.internal.kernels.python import lzh as twin
+
+        return Lzh(Decompressor=twin.Decompressor, library=None)
+    from archivey.internal.kernels import rust
+
+    return Lzh(Decompressor=_bind(rust.LzhDecompressor, module), library=_CODECS)
 
 
 def lzx(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzx:
@@ -558,8 +584,10 @@ def for_plugin(
     if name in ("adc", "lzfse", "lzvn"):
         apple = _apple_lz(name, excluded, isolated=isolated)
         return None if apple.library is None else apple.decompress
-    if name == "lzw":
-        stream: Lzw | Lzx = lzw(excluded, isolated=isolated)
+    if name == "lzh":
+        stream: Lzh | Lzw | Lzx = lzh(excluded, isolated=isolated)
+    elif name == "lzw":
+        stream = lzw(excluded, isolated=isolated)
     elif name == "lzx":
         stream = lzx(excluded, isolated=isolated)
     else:
