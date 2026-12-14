@@ -362,6 +362,9 @@ class _DeferringBlock:
     def __enter__(self) -> Callable[[], BaseException | None]:
         state = self._state
         if state.deferred is not None:
+            # Nested this time, whatever an earlier entry of this object was: its
+            # exit must leave the outer block's list in place.
+            self._held = None
             return nothing_held
         self._held = state.deferred = []
         return self._first_held
