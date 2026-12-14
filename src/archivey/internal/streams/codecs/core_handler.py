@@ -240,6 +240,24 @@ def bzip3() -> CoreHandlerCodec:
     )
 
 
+def snappy() -> CoreHandlerCodec:
+    """Snappy framed streams: no package needed, four optional speed-ups."""
+    from archivey.internal.streams.codecs import speedups
+
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.snappy_codec:SnappyHandler",
+        codec=Codec.SNAPPY,
+        stream_format=StreamFormat.SNAPPY,
+        magic=(b"\xff\x06\x00\x00sNaPpY",),
+        concatenated=False,
+        restart_points=True,
+        holds_back_errors=False,
+        checks_content=True,
+        # Core's own text and install hints for the two jobs, as before the port.
+        missing_speedups=speedups.missing_snappy_native,
+    )
+
+
 def mozlz4() -> CoreHandlerCodec:
     """Firefox's mozlz4 files, which need lz4."""
     return core_handler_codec(

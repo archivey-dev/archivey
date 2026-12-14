@@ -31,16 +31,16 @@ Snappy's worst case for 64 KiB is refused before it is buffered. Skippable chunk
 one chunk of input and one decoded chunk, whatever the input declares; nothing is left
 for ``DecoderLimits.max_decoder_memory`` to cap.
 
-**Raw blocks.** :func:`raw_block_decoder` picks ``compress-utils``, else ``cramjam``,
-else :func:`decode_raw_python`. Every check of the framing, the sizes and the CRC is
-done here, the same for all of them, and a block a native package refuses is decoded
-again in Python, which decides (:func:`checked_by_python`). So the installed packages
-change the speed, never which files read or what they read to.
+**Raw blocks.** ``compress-utils``, else ``cramjam``, decodes a raw block when one is
+installed (``snappy_worker``, through ``call.native(optional=True)``), else
+:func:`decode_raw_python`. Every check of the framing, the sizes and the CRC is done
+here, the same for all of them, and a block a native package refuses is decoded again
+in Python, which decides (:class:`NativeChunks`). So the installed packages change the
+speed, never which files read or what they read to.
 
 **Process isolation.** Under ``ProcessIsolation.NATIVE_DECODERS`` the same packages
-run in a child process held for the stream (:func:`chunk_decoder`), and the framing
-and every check stay here; only the Python decoder and CRC run here when no package is
-usable.
+run in a decoder child held for the stream, and the framing and every check stay here;
+only the Python decoder and CRC run here when no package is usable.
 
 **CRC-32C.** The standard library has no CRC-32C (``zlib.crc32`` is a different
 polynomial). ``google-crc32c`` (only with its C extension), else ``crc32c``, is used
@@ -55,24 +55,12 @@ from __future__ import annotations
 
 import functools
 import struct
-import warnings
 from array import array
-from collections.abc import Callable, Iterable
-from types import ModuleType
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any
 
-from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.decoder_worker import compress_utils_has
-from archivey.internal.streams.codecs.isolated import (
-    IN_PROCESS,
-    ChildSnappyNatives,
-    Natives,
-    SnappyChildError,
-)
-from archivey.types import BlockStart, OptionalLibrary
-
-if TYPE_CHECKING:
-    from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.formats import BlockStart
+from archivey.internal.streams.codecs.snappy_worker import CRCS, DECODERS
 
 STREAM_IDENTIFIER = b"\xff\x06\x00\x00sNaPpY"
 
@@ -148,45 +136,6 @@ def crc32c_python(data: bytes | memoryview) -> int:
     return crc ^ 0xFFFFFFFF
 
 
-# The native CRC-32C packages, in the order they are tried: (library, function name).
-_NATIVE_CRC = (
-    (OptionalLibrary.GOOGLE_CRC32C, "value"),
-    (OptionalLibrary.CRC32C, "crc32c"),
-)
-
-
-def _is_native(library: OptionalLibrary, module: ModuleType) -> bool:
-    """Whether ``module`` computes the CRC in native code. google-crc32c imports
-    without its C extension when that fails to load, falls back to its own Python CRC
-    (about 3 times slower than :func:`crc32c_python`) and says so in
-    ``implementation``."""
-    if library is OptionalLibrary.GOOGLE_CRC32C:
-        return getattr(module, "implementation", None) == "c"
-    return True
-
-
-def crc32c_function(
-    excluded: frozenset[OptionalLibrary] = frozenset(),
-    usage: ResourceUsageRecorder | None = None,
-) -> Callable[[bytes], int]:
-    """The CRC-32C to check chunks with in this process: ``google-crc32c``, else
-    ``crc32c``, when one is installed and not ``excluded``, else
-    :func:`crc32c_python`."""
-    for library, function in _NATIVE_CRC:
-        if library in excluded:
-            continue
-        with warnings.catch_warnings():
-            # google-crc32c warns at import when it falls back to its Python CRC,
-            # which is then skipped here.
-            warnings.simplefilter("ignore", RuntimeWarning)
-            module = deps.snappy_libraries[library].load()
-        if module is not None and _is_native(library, module):
-            if usage is not None:
-                usage.note_backend("library", library.value, "snappy")
-            return getattr(module, function)
-    return crc32c_python
-
-
 def masked_crc(crc: int) -> int:
     """The masked CRC that a chunk stores (framing_format.txt §3)."""
     return ((((crc >> 15) | (crc << 17)) & 0xFFFFFFFF) + 0xA282EAD8) & 0xFFFFFFFF
@@ -212,38 +161,6 @@ def raw_length(block: bytes) -> int:
                 )
             return value
     raise SnappyFormatError("compressed chunk has no valid decoded-length varint")
-
-
-def _cramjam(module: ModuleType) -> Callable[[bytes, int], bytes]:
-    decompress_raw = module.snappy.decompress_raw
-    error = module.DecompressionError
-
-    def decode(block: bytes, size: int) -> bytes:
-        try:
-            out = decompress_raw(block)
-        except error as exc:
-            raise SnappyFormatError(f"cramjam refused the raw block: {exc}") from exc
-        return bytes(out)
-
-    return decode
-
-
-def _compress_utils(module: ModuleType) -> Callable[[bytes, int], bytes]:
-    decompress = module.decompress
-    algorithm = module.Algorithm.snappy
-    error = module.CompressError
-
-    def decode(block: bytes, size: int) -> bytes:
-        try:
-            # expected_size is an upper bound on the output, so this cannot allocate
-            # more than the varint this module already checked.
-            return decompress(block, algorithm, expected_size=size)
-        except error as exc:
-            raise SnappyFormatError(
-                f"compress-utils refused the raw block: {exc}"
-            ) from exc
-
-    return decode
 
 
 def _python_refused(reason: str) -> SnappyFormatError:
@@ -338,132 +255,56 @@ def decode_raw_python(block: bytes, size: int) -> bytes:
     return bytes(out)
 
 
-# The native raw-block decoders, in the order they are tried. compress-utils first: it
-# matched Google Snappy on every input measured, while cramjam refuses three valid but
-# unusual raw encodings (dev-docs/investigations/snappy-framing-backends.md). cramjam
-# second: it has wheels for more interpreters, PyPy included. The Python decoder is
-# the fallback and needs nothing installed.
-NATIVE_DECODERS: dict[
-    OptionalLibrary, Callable[[ModuleType], Callable[[bytes, int], bytes]]
-] = {
-    OptionalLibrary.COMPRESS_UTILS: _compress_utils,
-    OptionalLibrary.CRAMJAM: _cramjam,
-}
-
-
-def checked_by_python(
-    native: Callable[[bytes, int], bytes],
-) -> Callable[[bytes, int], bytes]:
-    """``native``, with any block it refuses, or decodes to the wrong length, decoded
-    again by :func:`decode_raw_python`, which then decides.
-
-    So which blocks are accepted, and what they decode to, does not depend on the
-    package installed (DR-1): cramjam refuses three valid encodings that Google Snappy
-    and the Python decoder accept. A valid block costs nothing more; only a refused one
-    is decoded twice.
-    """
-
-    def decode(block: bytes, size: int) -> bytes:
-        try:
-            out = native(block, size)
-        except SnappyFormatError:
-            return decode_raw_python(block, size)
-        if len(out) != size:
-            return decode_raw_python(block, size)
-        return out
-
-    return decode
-
-
-def _has_snappy(library: OptionalLibrary, module: ModuleType) -> bool:
-    """Whether ``module`` decodes Snappy. compress-utils builds each algorithm as an
-    option, and a build without Snappy refuses every block."""
-    if library is OptionalLibrary.COMPRESS_UTILS:
-        return compress_utils_has(module, "snappy")
-    return True
-
-
-def raw_block_decoder(
-    excluded: frozenset[OptionalLibrary] = frozenset(),
-    usage: ResourceUsageRecorder | None = None,
-) -> Callable[[bytes, int], bytes]:
-    """The raw-block decoder to use in this process: the first of
-    :data:`NATIVE_DECODERS` that is installed and not ``excluded``, checked by the
-    Python decoder, else the Python decoder alone."""
-    for library, adapt in NATIVE_DECODERS.items():
-        if library in excluded:
-            continue
-        module = deps.snappy_libraries[library].load()
-        if module is not None and _has_snappy(library, module):
-            if usage is not None:
-                usage.note_backend("library", library.value, "snappy")
-            return checked_by_python(adapt(module))
-    return decode_raw_python
-
-
-def _allowed(
-    libraries: Iterable[OptionalLibrary],
-    excluded: frozenset[OptionalLibrary],
-    natives: Natives,
-) -> list[OptionalLibrary]:
-    return [
-        library
-        for library in libraries
-        if library not in excluded
-        and not deps.snappy_libraries[library].child_import_failed
-        and deps.snappy_libraries[library].child_has.get("snappy") is not False
-        and natives.package_available(deps.snappy_libraries[library])
-    ]
-
-
 class LocalChunks:
-    """A data chunk's decode and CRC-32C in this process."""
+    """A data chunk's decode and CRC-32C in this process: in Python when no native
+    package is usable (a test passes another ``decode``)."""
 
-    def __init__(
-        self, decode: Callable[[bytes, int], bytes], crc32c: Callable[[bytes], int]
-    ) -> None:
-        self.decode = decode
-        self.crc32c = crc32c
+    def __init__(self, decode: Callable[[bytes, int], bytes] | None = None) -> None:
+        self.decode = decode_raw_python if decode is None else decode
 
     def __call__(self, compressed: bool, body: bytes) -> tuple[bytes, int]:
         """The chunk's data (``body`` decoded when ``compressed``) and its CRC-32C."""
         data = decode_raw_chunk(self.decode, body) if compressed else body
-        return data, self.crc32c(data)
+        return data, crc32c_python(data)
 
 
-class ChildChunks:
-    """A data chunk's decode and CRC-32C in a child process held for the stream, one
-    round trip per chunk (``ChildSnappyNatives.chunk``), whichever of the two has a
-    native package there; the other runs here, in Python.
+class NativeChunks:
+    """A data chunk's decode and CRC-32C through the native packages
+    (``snappy_worker.SnappyNative``, here or in a decoder child): one call per chunk,
+    whichever of the two jobs has a package; the other runs here, in Python.
 
-    A block the child's package refuses, or decodes to the wrong length, is decoded
-    again here in Python, which decides, as :func:`checked_by_python` does in process.
+    The packages are tried in this order. compress-utils first: it matched Google
+    Snappy on every input measured, while cramjam refuses three valid but unusual raw
+    encodings (dev-docs/investigations/snappy-framing-backends.md). cramjam second: it
+    has wheels for more interpreters, PyPy included. A block the package refuses, or
+    decodes to the wrong length, is decoded again here in Python, which decides. So
+    which blocks are accepted, and what they decode to, does not depend on the package
+    installed (DR-1). A valid block costs nothing more; only a refused one is decoded
+    twice.
     """
 
-    def __init__(self, child: ChildSnappyNatives, decoder: bool, crc: bool) -> None:
-        # An attribute, so that ``release_decoder_children`` finds the child.
-        self._child = child
-        self._decoder = decoder
-        self._crc = crc
+    def __init__(self, native: Any) -> None:
+        # An attribute, so that the stream finds a child to give back.
+        self._native = native
+        self._chunk = native.chunk
+        used = native.libraries_used()
+        self._decoder = any(name in DECODERS for name in used)
+        self._crc = any(name in CRCS for name in used)
 
     def _crc32c(self, data: bytes) -> int:
         if not self._crc:
             return crc32c_python(data)
-        return int.from_bytes(self._child.chunk(data, -1), "little")
+        reply = self._chunk(data, -1)
+        assert reply is not None
+        return reply[1]
 
     def __call__(self, compressed: bool, body: bytes) -> tuple[bytes, int]:
         if compressed and self._decoder:
             size = raw_length(body)
-            try:
-                out = self._child.chunk(body, size)
-            except SnappyChildError:
-                out = None
-            if out is not None:
-                data = out[:-_CRC] if self._crc else out
-                if len(data) == size:
-                    if self._crc:
-                        return data, int.from_bytes(out[-_CRC:], "little")
-                    return data, crc32c_python(data)
+            reply = self._chunk(body, size)
+            if reply is not None and len(reply[0]) == size:
+                data, crc = reply
+                return data, crc32c_python(data) if crc < 0 else crc
             data = decode_raw_chunk(decode_raw_python, body)
             return data, self._crc32c(data)
         data = decode_raw_chunk(decode_raw_python, body) if compressed else body
@@ -473,51 +314,12 @@ class ChildChunks:
 ChunkDecoder = Callable[[bool, bytes], tuple[bytes, int]]
 
 
-def chunk_decoder(
-    excluded: frozenset[OptionalLibrary] = frozenset(),
-    natives: Natives = IN_PROCESS,
-    usage: ResourceUsageRecorder | None = None,
-) -> ChunkDecoder:
-    """What decodes a data chunk and computes its CRC-32C.
-
-    In this process, :func:`raw_block_decoder` and :func:`crc32c_function`. Under
-    ``ProcessIsolation.NATIVE_DECODERS`` (``natives.isolated``) the same packages, in
-    the same order, run in one child process held for the stream, and the framing stays
-    here: one round trip per chunk carries its block there and its data and CRC back,
-    far cheaper than the Python decoder and CRC. A package the child cannot import is
-    skipped, and with none left the Python decoder and CRC run here, with no child.
-    """
-    if not natives.isolated:
-        return LocalChunks(
-            raw_block_decoder(excluded, usage), crc32c_function(excluded, usage)
-        )
-    decoders = _allowed(NATIVE_DECODERS, excluded, natives)
-    crcs = _allowed((library for library, _ in _NATIVE_CRC), excluded, natives)
-    if not decoders and not crcs:
-        return LocalChunks(decode_raw_python, crc32c_python)
-    child = natives.snappy_natives(
-        [library.value for library in decoders], [library.value for library in crcs]
-    )
-    decoder, crc, without = child.chosen()
-    for tried, chosen in ((decoders, decoder), (crcs, crc)):
-        for library in tried:
-            if library.value == chosen:
-                if usage is not None:
-                    usage.note_backend("library", library.value, "snappy")
-                break
-            if library.value in without:
-                # It imports there, but its build has no Snappy.
-                deps.snappy_libraries[library].child_has["snappy"] = False
-                continue
-            # The child takes the first it can use: this one was found here but not
-            # importable there (or google-crc32c without its C extension).
-            deps.snappy_libraries[library].failed_in_child(
-                ImportError(f"{library.value} is not usable in the decoder process")
-            )
-    if not decoder and not crc:
-        child.close()
-        return LocalChunks(decode_raw_python, crc32c_python)
-    return ChildChunks(child, bool(decoder), bool(crc))
+def chunk_decoder(native: Any) -> ChunkDecoder:
+    """What decodes a data chunk and computes its CRC-32C: the native packages
+    ``native`` uses (``call.native(optional=True)``), or Python alone for ``None``."""
+    if native is None:
+        return LocalChunks()
+    return NativeChunks(native)
 
 
 def decode_raw_chunk(decode: Callable[[bytes, int], bytes], block: bytes) -> bytes:

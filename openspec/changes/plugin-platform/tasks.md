@@ -52,7 +52,10 @@
   `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi 12-14):
   `None` when no speed-up module can run, else the object built with `libraries=`; a
   missing one is listed in `faster_with`; core's table entries keep their own
-  `missing_speedups` reports
+  `missing_speedups` reports. Snappy is done: `SnappyHandler` with four `speedups`
+  (`compress_utils`, `cramjam` for blocks; `google_crc32c`, `crc32c` for the CRC)
+  built by `call.native(optional=True)` as `snappy_worker.SnappyNative`, which reports
+  the ones it uses (`libraries_used`); a block a package refuses is decided in Python
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the
