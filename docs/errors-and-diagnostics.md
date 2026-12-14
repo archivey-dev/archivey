@@ -365,6 +365,30 @@ such as while opening or listing the archive, stay in `reader.diagnostics`. Diag
 decides which ones are errors, and one it raises on stops `verify_all()` with
 `DiagnosticRaisedError`.
 
+### Damaged or possibly incomplete
+
+`report.ok` can be `True` for an archive that is cut short. A TAR cut exactly between two members
+lists as a shorter archive whose members all pass their checks, and only the diagnostic
+`ARCHIVE_EOF_MARKER_MISSING` shows the cut. Each diagnostic code has a `group` that says what it
+tells you, and the codes in `DiagnosticGroup.DAMAGE` say that the listing may be incomplete or a
+member's data or fields may be wrong or unchecked. To reject an archive for any of them, check
+`reader.diagnostics`, which holds every diagnostic since the archive was opened:
+
+```python
+from archivey.diagnostics import DiagnosticGroup
+
+report = reader.verify_all()
+damaged = any(code.group is DiagnosticGroup.DAMAGE for code in reader.diagnostics.counts)
+if not report.ok or damaged:
+    ...  # damaged, or possibly incomplete
+```
+
+This gives the same answer whether you listed the archive before `verify_all()` or not, and after
+a `stream_members()` pass that ran to the end in place of `verify_all()`. A name that displays as
+a different one is in `DiagnosticGroup.NAMES` instead: the archive isn't damaged, though
+`DiagnosticPolicy.STRICT` refuses it. The [reference][archivey.diagnostics.DiagnosticGroup] lists
+the groups.
+
 [Damaged members](extracting.md#damaged-members) covers what extraction does.
 
 ## Diagnostics

@@ -13,6 +13,14 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `DiagnosticCode.group` says what each code tells you, from
+  `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
+  archive is damaged or possibly incomplete, such as a TAR cut between two members,
+  which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
+  leaves out names that only display oddly.
+
 ## [0.6.1] - 2026-12-13
 
 A patch release: one security fix for reading a ZIP from a pipe, extraction fixes on

@@ -131,11 +131,49 @@ class _DiagnosticCodeType(EnumType):
         return cls._member_map_[name]
 
 
+class DiagnosticGroup(StrEnum):
+    """What a :class:`DiagnosticCode` tells the caller. Every code is in exactly one
+    group: ``code.group``.
+
+    To ask whether an archive is damaged or possibly incomplete, look for a code in
+    ``DAMAGE`` among the diagnostics::
+
+        damaged = any(
+            code.group is DiagnosticGroup.DAMAGE for code in reader.diagnostics.counts
+        )
+
+    A release may add codes to any group, and may move a code to another group only in a
+    minor release.
+    """
+
+    DAMAGE = "damage"
+    """The listing may be incomplete, or a member's data or fields may be wrong or
+    unchecked: the archive's bytes are damaged, contradict themselves, end early, hold
+    data the listing leaves out, or carry no checksum for a member's data."""
+    NAMES = "names"
+    """A member's name was changed, decoded by a guess, or holds characters that make it
+    display as another name."""
+    TOLERATED_SHAPE = "tolerated_shape"
+    """An unusual shape that a known writer produces and archivey reads as the format's
+    own tool does, such as a repeated name or a size past 4 GiB in a Mac ZIP."""
+    CALLER = "caller"
+    """About the calling code or its source, not the archive's bytes: an argument that
+    went unused, an access pattern that decompresses again, a stream abandoned before
+    its check, or a store that cannot pin a version."""
+    DETECTION = "detection"
+    """About how the format was found: an empty archive, a file name that disagrees with
+    the content, or a guess that could not be confirmed."""
+    SALVAGE = "salvage"
+    """Recorded only when the caller turned salvage on: what salvage found or skipped."""
+
+
 class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     """Stable machine codes for advisory events.
 
     The codes in :data:`ARCHIVE_INTEGRITY_CODES` report the archive's own bytes or
-    metadata as anomalous, and ``DiagnosticPolicy.STRICT`` raises them. A diagnostic's
+    metadata as anomalous, and ``DiagnosticPolicy.STRICT`` raises them. Each code's
+    ``group`` (:class:`DiagnosticGroup`) says what it tells the caller, such as
+    ``DAMAGE`` for an archive that is damaged or possibly incomplete. A diagnostic's
     ``context`` carries the details, such as the member and the field involved.
     """
 
@@ -379,6 +417,11 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     # No per-member extraction outcome has a code here. Extraction returns a structured
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
     # the placement clause in ``openspec/specs/diagnostics``.
+
+    @property
+    def group(self) -> DiagnosticGroup:
+        """What the code tells the caller (:class:`DiagnosticGroup`)."""
+        return _CODE_GROUPS[self]
 
     if TYPE_CHECKING:
         # The names merged in 0.6.0, for type checkers; ``_MERGED_IN_0_6`` serves them
@@ -1773,6 +1816,61 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
 )
 
 
+# Each code's group (``DiagnosticCode.group``). ``test_diagnostic_groups`` fails until a
+# new code has a row, so each one gets a deliberate choice.
+_CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
+    {
+        DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.ARCHIVE_TRAILING_DATA: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.ARCHIVE_UNLISTED_DATA: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.ARCHIVE_UNREAD_SESSION: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_HEADER_DAMAGED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_HEADER_AMBIGUOUS: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_NAME_ENCODING_MISMATCH: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_TIMESTAMP_INVALID: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_DATA_IGNORED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.DIGEST_UNVERIFIABLE: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.SCAN_ENTRY_VANISHED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_NAME_NORMALIZED: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_NAME_BIDI_CONTROL: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_NAME_ZERO_WIDTH_CHARACTER: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_NAME_INVISIBLE_CHARACTER: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_LOCAL_CRC_USED: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.ARCHIVE_OFFSET_WRAPPED: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_SIZE_WRAPPED: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_TYPE_UNKNOWN: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_NAME_DUPLICATE: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_READERS_DISAGREE: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.ENCODING_ARGUMENT_UNUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.PASSWORD_ARGUMENT_UNUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_PATH_REFUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.STREAM_REWIND_REDECOMPRESSES: DiagnosticGroup.CALLER,
+        DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: DiagnosticGroup.CALLER,
+        DiagnosticCode.SEEK_INDEX_DEGRADED: DiagnosticGroup.CALLER,
+        DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED: DiagnosticGroup.CALLER,
+        DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE: DiagnosticGroup.CALLER,
+        DiagnosticCode.PROBE_FORMAT_UNCONFIRMED: DiagnosticGroup.DETECTION,
+        DiagnosticCode.FORMAT_EXTENSION_CONFLICT: DiagnosticGroup.DETECTION,
+        DiagnosticCode.DETECTION_DECODER_LIMITED: DiagnosticGroup.DETECTION,
+        DiagnosticCode.EMPTY_ARCHIVE: DiagnosticGroup.DETECTION,
+        DiagnosticCode.MEMBER_FOUND_BY_SCAN: DiagnosticGroup.SALVAGE,
+        DiagnosticCode.MEMBER_NAME_UNKNOWN: DiagnosticGroup.SALVAGE,
+        DiagnosticCode.ARCHIVE_REGION_SKIPPED: DiagnosticGroup.SALVAGE,
+        DiagnosticCode.SALVAGE_UNAVAILABLE: DiagnosticGroup.SALVAGE,
+    }
+)
+
+
 ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
     {
         DiagnosticCode.MEMBER_NAME_NORMALIZED,
@@ -2566,6 +2664,7 @@ __all__ = [
     "DiagnosticCode",
     "DiagnosticCodeStr",
     "DiagnosticContext",
+    "DiagnosticGroup",
     "DiagnosticPolicy",
     "DiagnosticSummary",
     "DigestContext",

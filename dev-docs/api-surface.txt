@@ -255,6 +255,7 @@ value archivey.DiagnosticCode.MEMBER_FOUND_BY_SCAN = 'member_found_by_scan'
 value archivey.DiagnosticCode.ARCHIVE_REGION_SKIPPED = 'archive_region_skipped'
 value archivey.DiagnosticCode.SALVAGE_UNAVAILABLE = 'salvage_unavailable'
 value archivey.DiagnosticCode.MEMBER_NAME_UNKNOWN = 'member_name_unknown'
+property archivey.DiagnosticCode.group: DiagnosticGroup
 class archivey.DiagnosticPolicy()
 init archivey.DiagnosticPolicy(*, ignore: Iterable[DiagnosticCode | DiagnosticCodeStr] | None = None, raise_on: Iterable[DiagnosticCode | DiagnosticCodeStr] | None = None) -> None
 field archivey.DiagnosticPolicy.ignore: frozenset[DiagnosticCode]
@@ -929,6 +930,14 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'member-directory-data-ignor
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_link_data_ignored'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-link-data-ignored'
 alias archivey.diagnostics.DiagnosticContext = NameNormalizationContext | NameEncodingContext | MemberNameControlsContext | UnusedArgumentContext | EmptyArchiveContext | UnconfirmedFormatContext | FormatConflictContext | DetectionDecoderLimitContext | ScanRaceContext | ArchiveEofContext | ArchiveStructureContext | UnlistedDataContext | UnreadSessionContext | MemberTimestampContext | MemberHeaderDamageContext | MemberHeaderRecordContext | SymlinkTargetContext | DigestContext | DirectoryDataContext | LinkDataContext | HeaderAmbiguityContext | EncryptedVerificationContext | SeekIndexContext | StreamRewindContext | SolidReopenContext | SelectorUnmatchedContext | SpecialFileDataContext | LocalHeaderContext | OffsetWrapContext | SizeWrapContext | UnknownMemberTypeContext | SourceChangeContext | PathRefusedContext | NameDuplicateContext | UnexpectedNameDuplicateContext | ReaderDisagreementContext | SalvageScanContext | RegionSkippedContext | SalvageUnavailableContext
+class archivey.diagnostics.DiagnosticGroup(StrEnum)
+enum archivey.diagnostics.DiagnosticGroup
+value archivey.diagnostics.DiagnosticGroup.DAMAGE = 'damage'
+value archivey.diagnostics.DiagnosticGroup.NAMES = 'names'
+value archivey.diagnostics.DiagnosticGroup.TOLERATED_SHAPE = 'tolerated_shape'
+value archivey.diagnostics.DiagnosticGroup.CALLER = 'caller'
+value archivey.diagnostics.DiagnosticGroup.DETECTION = 'detection'
+value archivey.diagnostics.DiagnosticGroup.SALVAGE = 'salvage'
 reexport archivey.diagnostics.DiagnosticPolicy = archivey.DiagnosticPolicy
 class archivey.diagnostics.DiagnosticSummary()
 init archivey.diagnostics.DiagnosticSummary(total_count: int, counts: Mapping[DiagnosticCode, int] = <factory>, retained: tuple[Diagnostic, ...] = (), dropped_count: int = 0) -> None

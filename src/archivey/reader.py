@@ -831,15 +831,18 @@ class ForwardArchiveReader(ABC):
         archive was opened, the listing's included::
 
             report = reader.verify_all()
-            codes = archivey.diagnostics.ARCHIVE_INTEGRITY_CODES
-            found = reader.diagnostics.counts.keys() & codes
-            if not report.ok or found:
+            damaged = any(
+                code.group is DiagnosticGroup.DAMAGE
+                for code in reader.diagnostics.counts
+            )
+            if not report.ok or damaged:
                 ...  # damaged, or possibly incomplete
 
-        ``ARCHIVE_INTEGRITY_CODES`` is the set ``DiagnosticPolicy.STRICT`` raises on, so
-        it also holds codes for unusual archives that are not damaged, such as a name
-        that displays as a different one. To raise instead, open with
-        ``ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)``.
+        :class:`~archivey.diagnostics.DiagnosticGroup` is in ``archivey.diagnostics``.
+        To raise instead, open with
+        ``ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)``, which also
+        refuses unusual archives that are not damaged, such as a name that displays as a
+        different one.
 
         On a random-access reader a second call reads again the members that failed
         (asking the password input again), the members whose ``verifiable`` is
