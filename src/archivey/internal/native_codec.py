@@ -150,9 +150,12 @@ def build_native(
         if not used:
             built.close()
             return None
-    if isinstance(built, ChildNative):
-        return speedups.lease.add(built)
-    # Not on the lease: it holds no child, so there is nothing to give back.
+    # A child stand-in is on the lease, to give its child back; an object here only
+    # when it has its own ``close`` to run.
+    if isinstance(built, ChildNative) or callable(
+        getattr(built._target, "close", None)  # this module's class
+    ):
+        speedups.lease.add(built)
     return built
 
 
@@ -361,6 +364,7 @@ class ChildNative:
         methods = child.result
         self._methods = frozenset(methods) if isinstance(methods, list) else frozenset()
         self._panicked: CorruptionError | None = None
+        self._closed = False
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
@@ -398,8 +402,16 @@ class ChildNative:
         self._child.spoil()
 
     def close(self) -> None:
-        """Give the child back."""
-        self._child.close()
+        """Run the object's own ``close``, if it has one and has not panicked, then
+        give the child back. Only the first call does anything."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if "close" in self._methods and self._panicked is None:
+                self._child.call("close", None)
+        finally:
+            self._child.close()
 
 
 class InProcessNative:
@@ -414,6 +426,7 @@ class InProcessNative:
         # kept on the instance holds no reference back to it: no cycle for the
         # collector per stream.
         self._panic: list[CorruptionError] = []
+        self._closed = False
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
@@ -454,7 +467,19 @@ class InProcessNative:
         return self._target.unused_data
 
     def close(self) -> None:
-        """Nothing to give back: it runs in this process, so no lease tracks it."""
+        """Run the object's own ``close``, if it has one and has not panicked. Only
+        the first call does anything; the lease calls it for an object that has a
+        ``close`` (``build_native``)."""
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._target, "close", None)
+        if callable(close) and not self._panic:
+            try:
+                close()
+            except BaseException as exc:
+                _reraise_guarded(exc, self._errors, self._panic.append)
+                raise
 
 
 class InProcessDecompressor(InProcessNative):
