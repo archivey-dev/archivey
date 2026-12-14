@@ -21,6 +21,7 @@ from archivey import (
     CorruptionError,
     DiagnosticCode,
     DiagnosticPolicy,
+    DiagnosticRaisedError,
     open_stream,
 )
 from archivey.formats import BlockStart, CodecCall, register_codec
@@ -137,14 +138,14 @@ def test_a_damaged_index_gives_no_points(
     _IndexedHandler.index = _index(good[:6], error=error) if during_walk else error
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.PEDANTIC)
     with (
-        pytest.raises(Exception, match="index could not be read") as raised,
+        pytest.raises(DiagnosticRaisedError, match="index could not be read") as raised,
         open_stream(
             io.BytesIO(blk_compress(*_BLOCKS)), seekable=True, config=config
         ) as stream,
     ):
         stream.seek(_OUT[5])
         stream.read()
-    assert raised.value.diagnostic.code == DiagnosticCode.SEEK_INDEX_DEGRADED  # type: ignore[attr-defined]
+    assert raised.value.diagnostic.code == DiagnosticCode.SEEK_INDEX_DEGRADED
     _IndexedHandler.index = _index(good[:6], error=error) if during_walk else error
     BlockHandler.calls.clear()
     with open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream:
