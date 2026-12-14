@@ -121,8 +121,16 @@ def build_native(
         kwargs = {**kwargs, "libraries": allowed}
     if isolates(speedups.isolation, native.floor):
         built: Any = _child_native(
-            native.path, speedups.isolation, native.floor, errors, args, kwargs
+            native.path,
+            speedups.isolation,
+            native.floor,
+            errors,
+            args,
+            kwargs,
+            optional=optional,
         )
+        if built is None:
+            return None
     else:
         target = _guarded(native.build(), errors, args, kwargs, None)
         built = (
@@ -189,14 +197,15 @@ _INSTALLED: dict[str, bool] = {}
 
 def module_installed(name: str) -> bool:
     """Whether ``name`` can be imported, found without importing it (its parent
-    package is imported for a dotted name, as ``find_spec`` must)."""
+    package is imported for a dotted name, as ``find_spec`` must). A parent that
+    raises on import, whatever the error (a broken install), counts as missing."""
     if name in sys.modules:
         return sys.modules[name] is not None
     found = _INSTALLED.get(name)
     if found is None:
         try:
             found = importlib.util.find_spec(name) is not None
-        except (ImportError, ValueError):
+        except Exception:  # noqa: BLE001  # a parent that fails to import, however
             found = False
         _INSTALLED[name] = found
     return found
@@ -258,11 +267,18 @@ def _child_native(
     errors: frozenset[str],
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
-) -> ChildNative:
+    *,
+    optional: bool,
+) -> ChildNative | None:
+    """The object in a decoder child. When no child can start: ``None`` for an
+    ``optional`` speed-up, which then cannot run (the handler decodes in Python, as
+    when ``call.speedup()`` gives ``None``), else ``ResourceUnavailableError``."""
     codec = NATIVE_PREFIX + path
     unless_none = floor == "known_crashes"
     reason = decoder_child_unavailable_reason(path)
     if reason is not None:
+        if optional:
+            return None
         raise isolation_error(reason, setting, isolated_unless_none=unless_none)
     child_class = _FloorChild if unless_none else DecoderChild
     try:
@@ -275,6 +291,8 @@ def _child_native(
             native_errors=errors,
         )
     except DecoderChildStartError as exc:
+        if optional:
+            return None
         raise isolation_error(
             str(exc), setting, isolated_unless_none=unless_none
         ) from exc
