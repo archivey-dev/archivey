@@ -603,6 +603,17 @@ def test_a_removal_not_visible_yet_is_not_undone() -> None:
         ],
     )
     assert dash.label_changes(fresh) == []
+    # Past a full window, a missing event may be an old one: the stale `ok:` label
+    # still comes off after a later review that does not approve.
+    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
+    stale = node(
+        labels=("ok:codex",),
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-29T00:00:00Z")
+        ],
+        labeled=churn,
+    )
+    assert dash.label_changes(stale) == [("remove", "ok:codex")]
 
 
 def test_the_model_s_review_after_the_ready_label_takes_it_off() -> None:
