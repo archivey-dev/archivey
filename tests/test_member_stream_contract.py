@@ -1627,7 +1627,8 @@ def test_an_exact_size_read_after_a_rewind_needs_its_own_end() -> None:
 def test_an_exact_size_read_after_a_seek_is_not_a_checksum_proof() -> None:
     """Review K2: a seek before the exact read leaves ``verified`` at ``LENGTH``.
 
-    Mutation it fails against: dropping the ``uninterrupted`` test from ``StreamLevel.note_end``."""
+    Mutation it fails against: dropping ``level.uninterrupted`` from the end clause
+    in ``ArchiveStreamImpl._read``."""
     data = b"hello world" * 10
     with _bz2_member_stream(data, seekable=True) as stream:
         stream.seek(3)

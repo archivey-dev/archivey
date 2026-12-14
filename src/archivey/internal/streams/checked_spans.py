@@ -116,5 +116,5 @@ def find_checked_spans(stream: object) -> CheckedSpans | None:
 
 
 # The refresh a reader gives its member streams, to run before they read the member's
-# level (``ArchiveStream._level_refresh``).
+# level (``StreamLevel.refresh``).
 LevelRefresh = Callable[[], None]
