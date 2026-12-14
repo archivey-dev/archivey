@@ -140,6 +140,7 @@ def test_list_and_read(compressor: str) -> None:
             assert stream.verified is archivey.types.Verification.CHECKSUM
 
 
+@requires_zstd()
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_an_rpm_6_package_reads(pipe: bool) -> None:
     """``rpm6.rpm`` is the test package as rpmbuild 6.0 writes it by default: RPM 6's
