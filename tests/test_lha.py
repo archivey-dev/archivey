@@ -1058,8 +1058,8 @@ def test_decoder_stops_at_the_size() -> None:
 
 
 def _old(method: str, stored: bytes, size: int) -> bytes:
-    chunks = iter([stored])
-    return DECODERS[method](size, lambda: next(chunks, None)).read(size)
+    decoder = DECODERS[method](size)
+    return decoder.decompress(stored) + decoder.flush()
 
 
 def _stored(fixture: str) -> tuple[bytes, int]:
@@ -1084,9 +1084,10 @@ def _stored(fixture: str) -> tuple[bytes, int]:
 def test_old_methods_cut_streams_are_truncated(
     fixture: str, method: str, cut: int | str
 ) -> None:
-    """A stream a few bytes short decodes into the zero padding before it runs out;
-    only the over-read check refuses it (a no-op ``_check_overread`` fails the short
-    cuts). A stream cut in half runs out of padding first."""
+    """Past the end of the input the stream reads as zeros. A stream a few bytes short
+    may decode its last commands from them; only the over-read check at the end of the
+    call refuses it (a no-op ``_check_overread`` fails the short cuts). A stream cut
+    in half reaches a command that starts past the input first."""
     stored, size = _stored(fixture)
     assert hashlib.sha256(_old(method, stored, size)).hexdigest()[:16] == (
         "8177f97513213526"

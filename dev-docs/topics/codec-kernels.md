@@ -142,7 +142,7 @@ was, and the twin gives it the package's API.
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `python.lzw` | re-exports `Decompressor` of `streams/codecs/unix_compress_decoder.py`, which moves with `.Z` |
-| `python.lzh` | re-exports `LzhDecoder` of `streams/codecs/lzh_decoder.py` (push mode), which moves with LHA and ARJ |
+| `python.lzh` | re-exports `decompressor` of `streams/codecs/lzh_decoder.py` (every LHA and ARJ method, push mode; the older methods in `lharc_decoder.py` and `arj_fast_decoder.py`), which moves with LHA and ARJ |
 | `python.lzx` | `streams/codecs/lzx_decoder.py` (`LzxDecoder` in push mode) |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
 | `python.adc` | `streams/codecs/adc_decoder.py` |

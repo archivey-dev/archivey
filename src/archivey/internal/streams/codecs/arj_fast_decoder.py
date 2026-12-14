@@ -16,74 +16,44 @@ first byte of output reads ARJ's uninitialised buffer, so it is refused as
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import typing
+from typing import TYPE_CHECKING
 
-from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.exceptions import CorruptionError
+from archivey.internal.streams.codecs.lzh_decoder import LhaPushDecoder
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 _DICTIONARY = 26624
 _THRESHOLD = 3
 # unarj's STRTL/STOPL and STRTP/STOPP: the widths a length and a distance code take.
 _LENGTH_WIDTHS = (0, 7)
 _DISTANCE_WIDTHS = (9, 13)
-# Bits made available before each command: the longest is 7 + 7 + 4 + 13 = 31.
-_COMMAND_BITS = 32
-_CHUNK = 1 << 16
-# Zero bytes the decoder may read past the input; a command reads at most 4 bytes.
-_MAX_PADDING = 8
+# Bits at hand before each command: the longest is 7 + 7 + 4 + 13 = 31.
+COMMAND_BITS = 32
 
 
-class ArjFastDecoder:
-    """Decodes one method-4 member, ``size`` bytes of output.
+class ArjFastDecoder(LhaPushDecoder):
+    """Decodes one method-4 member, ``size`` bytes of output, with the push interface
+    of :class:`~archivey.internal.streams.codecs.lzh_decoder.LhaPushDecoder`: the
+    Python twin of ``archivey_speedups.lzh.Decompressor("arj4", size)``."""
 
-    ``more`` returns the next run of the member's stored bytes, or ``None`` at their
-    end. :meth:`read` returns the output in order, and ``b""`` once ``size`` bytes
-    have been returned.
-    """
+    def __init__(self, size: int) -> None:
+        super().__init__("ARJ method 4", size, history=_DICTIONARY)
 
-    def __init__(self, size: int, more: Callable[[], bytes | None]) -> None:
-        self._more = more
-        self._left = size
-        # History, then output not yet handed over from ``_start``.
-        self._out = bytearray()
-        self._start = 0
-        # Input: unread bytes from ``_pos``, and a bit buffer of ``_nbits`` bits.
-        self._buf = b""
-        self._pos = 0
-        self._bits = 0
-        self._nbits = 0
-        self._padding = 0
+    @override
+    def _need(self) -> int:
+        return COMMAND_BITS
 
-    def _refill(self) -> None:
-        buf, pos = self._buf, self._pos
-        while self._nbits < _COMMAND_BITS:
-            if pos >= len(buf):
-                data = None if self._padding else self._more()
-                if data is None:
-                    if self._padding >= _MAX_PADDING:
-                        raise TruncatedError(
-                            "the ARJ method 4 stream ends before the member's data"
-                        )
-                    self._padding += 4
-                    data = bytes(4)
-                buf, pos = data, 0
-                continue
-            take = min(len(buf) - pos, 8)
-            chunk = int.from_bytes(buf[pos : pos + take], "big")
-            self._bits = (self._bits << (8 * take)) | chunk
-            self._nbits += 8 * take
-            pos += take
-        self._buf, self._pos = buf, pos
-
-    def _check_overread(self) -> None:
-        if self._padding * 8 > (len(self._buf) - self._pos) * 8 + self._nbits:
-            raise TruncatedError(
-                "the ARJ method 4 stream ends before the member's data"
-            )
-
-    def _code(self, widths: tuple[int, int]) -> int:
-        """A length or distance code: unary width bits, then the value's bits."""
-        first, last = widths
-        bits, nbits = self._bits, self._nbits
+    @staticmethod
+    def _code(bits: int, nbits: int, first: int, last: int) -> tuple[int, int]:
+        """A length or distance code (unary width bits, then the value's bits) read
+        from ``nbits``: the value and the bits left."""
         plus = 0
         width = first
         while width < last:
@@ -93,52 +63,42 @@ class ArjFastDecoder:
             plus += 1 << width
             width += 1
         nbits -= width
-        value = ((bits >> nbits) & ((1 << width) - 1)) + plus
-        self._nbits = nbits
-        return value
+        return ((bits >> nbits) & ((1 << width) - 1)) + plus, nbits
 
+    @override
     def _decode(self, want: int) -> None:
         out = self._out
-        target = self._start + want
-        while len(out) < target and self._left > 0:
-            if self._nbits < _COMMAND_BITS:
-                self._refill()
-            before = len(out)
-            length = self._code(_LENGTH_WIDTHS)
+        code = self._code
+        before = len(out)
+        stop = before + min(self._left, self._start + want - before)
+        bits, nbits = self._bits, self._nbits
+        floor = COMMAND_BITS + max(0, self._loaded - self._given)
+        while len(out) < stop:
+            if nbits < floor:
+                self._bits, self._nbits = bits, nbits
+                floor = self._ready(nbits, COMMAND_BITS)
+                if floor < 0:
+                    break
+                bits, nbits = self._bits, self._nbits
+            length, nbits = code(bits, nbits, *_LENGTH_WIDTHS)
             if length == 0:
-                self._nbits -= 8
-                out.append((self._bits >> self._nbits) & 0xFF)
+                nbits -= 8
+                out.append((bits >> nbits) & 0xFF)
+                continue
+            count = length - 1 + _THRESHOLD
+            distance, nbits = code(bits, nbits, *_DISTANCE_WIDTHS)
+            distance += 1
+            start = len(out) - distance
+            if start < 0:
+                raise CorruptionError(
+                    f"ARJ method 4 match reaches {distance} bytes back, before the "
+                    f"start of the output ({len(out)} bytes)"
+                )
+            if count <= distance:
+                out += out[start : start + count]
             else:
-                count = length - 1 + _THRESHOLD
-                distance = self._code(_DISTANCE_WIDTHS) + 1
-                start = len(out) - distance
-                if start < 0:
-                    raise CorruptionError(
-                        f"ARJ method 4 match reaches {distance} bytes back, before the "
-                        f"start of the output ({len(out)} bytes)"
-                    )
-                if count <= distance:
-                    out += out[start : start + count]
-                else:
-                    pattern = out[start:]
-                    out += (pattern * ((count + distance - 1) // distance))[:count]
-            self._bits &= (1 << self._nbits) - 1
-            self._left -= len(out) - before
-        if self._left < 0:  # the last match ran past the member's end
-            del out[len(out) + self._left :]
-            self._left = 0
-        self._check_overread()
-
-    def read(self, n: int) -> bytes:
-        if n <= 0:
-            return b""
-        out = self._out
-        if len(out) - self._start < n:
-            self._decode(max(n, _CHUNK))
-        data = bytes(out[self._start : self._start + n])
-        self._start += len(data)
-        if self._start > _DICTIONARY + 4 * _CHUNK:
-            cut = self._start - _DICTIONARY
-            del out[:cut]
-            self._start -= cut
-        return data
+                pattern = out[start:]
+                out += (pattern * ((count + distance - 1) // distance))[:count]
+        self._bits, self._nbits = bits, nbits
+        self._left -= len(out) - before
+        self._finish()

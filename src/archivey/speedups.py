@@ -91,17 +91,17 @@ class BlockDecompress(Protocol):
 
 
 class LzhDecompressor(Protocol):
-    """One LZH member (LHA's static-Huffman methods, ARJ's methods 1 to 3), with the
-    interface of ``lzma.LZMADecompressor`` plus ``flush()``, which marks the end of
-    the input and returns the rest of the output.
+    """One LHA or ARJ member, with the interface of ``lzma.LZMADecompressor`` plus
+    ``flush()``, which marks the end of the input and returns the rest of the output.
 
     Before ``flush()``, a call decodes only as far as the input given surely goes: a
-    block header starts with 2 KiB of input at hand, and a command with 9 bytes. After
-    it, the stream reads as zero bytes past its end, and a decode that used them
-    raises ``TruncatedError``. Decoding stops at the member's size, and input after it
-    is ignored. ``max_length`` bounds what each call returns, ``flush()`` included, and
-    how far it decodes. A decode error raises from the call that finds it and from
-    every later call.
+    command starts only with as much input at hand as its method's longest command reads
+    (9 bytes for the static-Huffman methods, 42 for ``-lh1-``), and a static-Huffman
+    block header with 2 KiB. After it, the stream reads as zero bytes past its end, and
+    a decode that used them raises ``TruncatedError``. Decoding stops at the member's
+    size, and input after it is ignored. ``max_length`` bounds what each call returns,
+    ``flush()`` included, and how far it decodes. A decode error raises from the call
+    that finds it and from every later call.
     """
 
     def decompress(
@@ -128,8 +128,9 @@ class LzhDecompressor(Protocol):
 
 class LzhFactory(Protocol):
     """``Decompressor(method, size)``: ``method`` is the LHA method name
-    (``"-lh4-"`` to ``"-lh7-"``, ``"-lhx-"``, ``"-lk7-"``) or ``"arj"`` for ARJ's
-    methods 1 to 3, and ``size`` the member's decoded size."""
+    (``"-lh1-"``, ``"-lh4-"`` to ``"-lh7-"``, ``"-lhx-"``, ``"-lk7-"``, ``"-lzs-"``,
+    ``"-lz5-"``), ``"arj"`` for ARJ's methods 1 to 3 or ``"arj4"`` for its method 4,
+    and ``size`` the member's decoded size. Another name raises ``ValueError``."""
 
     def __call__(self, method: str, size: int, /) -> LzhDecompressor: ...
 

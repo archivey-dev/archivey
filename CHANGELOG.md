@@ -18,9 +18,9 @@ line. How to write the entry: see
 - Listing a ZIP with many small files takes about 10% less time and about 20% less peak
   Python memory. A ZIP member's `hashes` is now a read-only mapping rather than a
   `dict`; copy it with `dict(member.hashes)` to change it.
-- With archivey-speedups installed, LHA members (`-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`),
-  ARJ members of methods 1 to 3 and old DMG images' ADC runs decode in Rust; a plugin
-  asks for them as `speedup("lzh")` and `speedup("adc")`.
+- With archivey-speedups installed, LHA and ARJ members of every method archivey reads
+  and old DMG images' ADC runs decode in Rust; a plugin asks for them as
+  `speedup("lzh")` and `speedup("adc")`.
 
 ## [0.6.1] - 2026-12-13
 

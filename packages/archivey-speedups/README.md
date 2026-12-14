@@ -19,7 +19,7 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | `filters.Arm64Decoder`, `filters.RiscvDecoder` | 7z ARM64 and RISC-V branch filters | `kernels.python.filters` |
 | `lzx.Decompressor` | LZX folders in Microsoft cabinets | `kernels.python.lzx` |
 | `bcj2.Decompressor` | 7z BCJ2 (four-stream x86 filter) | `kernels.python.bcj2` |
-| `lzh.Decompressor` | LHA's `-lh4-` to `-lh7-`, `-lhx-` and `-lk7-` members, ARJ methods 1 to 3 | `kernels.python.lzh` |
+| `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4 | `kernels.python.lzh` |
 | `adc.decompress` | ADC runs in old DMG images | `kernels.python.adc` |
 | `lzfse.decompress`, `lzvn.decompress` | LZFSE runs in DMG images, LZFSE and LZVN compressed files on HFS+ | `kernels.python.lzfse`, `kernels.python.lzvn` |
 

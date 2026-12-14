@@ -58,7 +58,7 @@ const KERNELS: &[(&str, u32)] = &[
     ("bcj2", 1),
     ("crc16_arc", 1),
     ("lzfse", 1),
-    ("lzh", 1),
+    ("lzh", 2),
     ("lzo1x", 1),
     ("lzvn", 1),
     ("lzw", 1),
@@ -1117,8 +1117,9 @@ fn lzx_error_again(err: &(u8, String)) -> PyErr {
 
 // ── LZH ─────────────────────────────────────────────────────────────────────────────
 
-/// One LZH member: LHA's `-lh4-` to `-lh7-`, `-lhx-` and `-lk7-`, or ARJ's methods 1
-/// to 3 (`"arj"`), with the interface of `lzma.LZMADecompressor` plus `flush()`.
+/// One LHA or ARJ member: LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-`
+/// and `-lz5-`, ARJ's methods 1 to 3 (`"arj"`) or 4 (`"arj4"`), with the interface of
+/// `lzma.LZMADecompressor` plus `flush()`.
 #[pyclass(module = "archivey_speedups.lzh", name = "Decompressor")]
 struct LzhDecompressor {
     inner: lzh::LzhDecoder,
@@ -1144,6 +1145,9 @@ impl LzhDecompressor {
 impl LzhDecompressor {
     #[new]
     fn new(method: &str, size: i64) -> PyResult<Self> {
+        if !lzh::is_method(method) {
+            return Err(PyValueError::new_err("no LZH method has that name"));
+        }
         let size =
             u64::try_from(size).map_err(|_| PyValueError::new_err("a member size below 0"))?;
         let inner = lzh::LzhDecoder::new(method, size)
