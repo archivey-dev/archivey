@@ -414,9 +414,8 @@ fn read_tree(inp: &mut Input, values: usize) -> Step<SfTree> {
 
 fn read_symbol(inp: &mut Input, tree: &SfTree) -> Step<u32> {
     let mut acc: u16 = 0;
-    for length in 1..=16 {
+    for codes in &tree.by_length[1..] {
         acc = (acc << 1) | inp.read(1)? as u16;
-        let codes = &tree.by_length[length];
         if let Ok(i) = codes.binary_search_by_key(&acc, |&(code, _)| code) {
             return Ok(u32::from(codes[i].1));
         }
