@@ -21,13 +21,61 @@ as a built-in the way ar and CPIO are.
 | Checksums | The main header's SHA-256 and SHA-1 digests from the signature header, each one stored checked as the header is read; each regular file's digest from `FILEDIGESTS` (SHA-256 in current packages, MD5 in old ones), checked as it is read |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Refuses | Lead versions other than 3 and 4, delta RPMs, payload compressors archivey has no codec for |
-| Spec | `openspec/specs/format-rpm/spec.md` |
+| Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec |
 
 Not here, though a reader might look for it: signatures are not checked (only reported),
 the payload digests (`PAYLOADSHA256` and friends) and the MD5 over header and payload
 (signature tag 1004) are not checked, bytes after the payload's trailer are not read,
 `%ghost` files are not listed, and scriptlets, dependencies and the changelog are not
 exposed.
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows and the exact rules a row links to by name: today
+that is [Payload rules](#payload-rules) only. A link to a section for its reasoning does
+not make that section binding, so the rest of this page describes how the reader behaves
+today and may change. Rows also promised in the public docs (`docs/formats.md`, RPM)
+change only together with that page. Behaviour every reader shares (the reader API,
+`format=` spellings, detection, limits, the timing of a failed check, the same contents
+whatever the access mode, extraction rules, `MEMBER_TYPE_UNKNOWN` for a type the format
+does not name) is not repeated here. The tests in the file §8 names explore each row's
+cases.
+
+**Reading a package**
+
+| Guarantee | Why |
+| --- | --- |
+| Binary and source packages with an RPM 3, 4 or 6 header, a newc or stripped CPIO payload, and a gzip, bzip2, xz, LZMA or Zstandard payload compressor, or none, are read | These are the packages rpm writes and has written (§3, `docs/formats.md`). RPM 6 writes the stripped form for every package, so a reader of newc alone would miss every new package |
+| A package lists one member per file of its main header that is not a `%ghost`, read from the lead and the two headers alone: listing reads no payload byte, and `cost.listing_cost` is `INDEXED` | The header is what `rpm` installs, so the listing is the package as installed. A ghost is never stored (§1). Listing a package costs two headers, however large its payload |
+| A member is named as the payload stores it, relative (`usr/bin/x` for `/usr/bin/x`), and `raw_name` is the header's name. Its type, mode, size, modification time, owner names (`uname`, `gname`; `uid` and `gid` are `None`) and link target come from the header | This is what `rpm2cpio \| cpio -i` extracts, so extraction's default policy does not block every name (§6). The header carries no numeric owners |
+| Members come in the order rpm writes the payload (§1), so `stream_members()` and `extract_all()` decode it once, front to back. `cost.access_cost` is `SOLID` for a compressed payload and `DIRECT` for one with no compressor | A pass over a solid payload must not decode it more than once. The cost receipt tells a caller which access pattern is cheap (DR-10) |
+| In a hard-link set (regular files sharing `FILEDEVICES` and `FILEINODES`), the last file in header order is the `FILE` and the others are `HARDLINK` members to it, listed after it | rpm stores the set's data with its last file (§1), and a hard link points back to a member already listed, as in every format |
+| A package can be read forward-only: from a file, a seekable stream or a pipe (`pipe=True`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The header lists every file before the payload, so nothing later is needed to list a member |
+| `ArchiveInfo.format_version` is `"6"` when the header stores `RPMFORMAT`, else `"4"` for a header with an immutable region (tag 63), else `"3"` | This is rpm's own rule, so a caller can tell an RPM 6 package, which older tools refuse (§3), without parsing the header |
+| `ArchiveInfo.extra` has `rpm.name`, `rpm.version`, `rpm.release`, `rpm.arch`, `rpm.source` (no `SOURCERPM` tag), `rpm.signed` (the signature header holds a signature, §2.2), `rpm.payload_compressor` (`"none"` when the tag is absent) and `rpm.epoch` when the header sets one, from the open | A caller can name the package and see how it was built without parsing the header. The open reads the header anyway, so the keys cost nothing (DR-15b) |
+
+**Checksums**
+
+| Guarantee | Why |
+| --- | --- |
+| Each digest of the main header that the signature header stores, SHA-256 (tag 273) and SHA-1 (tag 269), is checked at the open, before any member is listed, from a file and from a pipe. A mismatch, or a digest that is not hexadecimal, raises `CorruptionError` naming the digest. A package that stores neither is read unchecked | The member list comes from the header, and no member read checks names, modes, owners or link targets. The digests catch damage, not tampering: they are not signed, and signatures are not checked (§6) |
+| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. An algorithm id rpm does not define leaves the file unchecked. The digests are not in `member.hashes` | Bytes that differ from the package's own record must not pass as the file (DR-1). An unknown algorithm cannot be checked, which is not damage (DR-4) |
+
+**Refusals and damage**
+
+| Guarantee | Why |
+| --- | --- |
+| A lead version other than 3 or 4, a payload format other than CPIO (`drpm` is a delta RPM) and a payload compressor archivey has no codec for raise `UnsupportedFeatureError` at the open | Each is something archivey does not read, not damage (DR-4). RPM 6 packages carry lead version 4 |
+| A main or signature header that does not parse (bad magic, an entry outside the data store, a repeated tag, a per-file array of the wrong length, a string with no NUL, more entries or data than rpm's own bounds of 65 535 and 256 MiB) raises `CorruptionError` at the open, before any member is listed | rpm refuses these headers too (DR-6), and the listing comes from the header, so none of it can be trusted |
+| Damage to the payload is found only when a member's data is read: the listing is unaffected. A file the payload lacks where rpm's order puts it raises `CorruptionError` for that file alone, and the later files read. [Payload rules](#payload-rules) has the exact conditions | Listing never reads the payload (accepted in §6). A missing file says nothing about the files after it, so they stay readable (DR-2) |
+| A symlink whose payload entry stores another target than `FILELINKTOS` keeps the header's target, and is reported as `MEMBER_HEADER_AMBIGUOUS` (`ambiguity="copies_differ"`, `field="FILELINKTOS"`) once per reader, when a read of a later file passes the entry. `STRICT` raises it in that read | rpm installs the header's target, which the header digests cover; `rpm2cpio \| cpio -i` makes the payload's. No writer makes the two differ, and tools resolve it differently, so the caller is told (§6) |
+
+**Limits**
+
+| Guarantee | Why |
+| --- | --- |
+| The size both headers declare counts against `ListingLimits.max_metadata_bytes` before they are read, a header listing more files or directory names than `ListingLimits.max_members` is refused before any per-file list is built, and each member's name is weighed as it is listed. Crossing a limit raises `ResourceLimitError` | Sizes and counts come from the package, and must not decide how much memory a read takes before the limit applies (DR-9). `DIRINDEXES` lets every file share one long directory name, so the names must be weighed as they are made (§4) |
 
 ## 1. Shape
 
@@ -65,13 +113,10 @@ By the lead's magic at offset 0, `.rpm` by extension. There is no content probe.
 
 ### 2.2 Open and list
 
-The walk reads the lead and both headers. When the signature header stores a digest
-of the main header, `RPMSIGTAG_SHA256` (tag 273), `RPMSIGTAG_SHA1` (269) or both, the
-walk hashes the main header as it reads it, once for each digest stored, from its magic to the end of its data store,
-and any mismatch is `CorruptionError` before any member is listed: in both access modes,
-since both read the header the same way. The digest covers what only the header holds
-(names, modes, owners, link targets, file digests), which no member read checks. A
-package with neither tag is read unchecked.
+The walk reads the lead and both headers. For each digest of the main header the
+signature header stores (Guarantees, Checksums), it hashes the main header as it reads
+it, from its magic to the end of its data store. Both access modes read the header the
+same way, so the check is the same in both.
 
 The walk then hands the rest of the file to `ForwardStream.decompress()` with the codec
 `PAYLOADCOMPRESSOR` names, which decodes nothing yet. With no such tag the payload is
@@ -88,69 +133,74 @@ header's absolute name is `raw_name`. A source package's names are relative alre
 
 Device nodes, FIFOs and sockets are `OTHER` members with `extra["special_file_type"]`, as
 in every format. A type the header does not name is `OTHER` too, reported with
-`MEMBER_TYPE_UNKNOWN` (DR-25): rpm reads no payload data for it. Neither may carry payload
-bytes, nor may a directory: rpm takes a size of 0 for every type but a regular file and a
-symlink (`iterReadArchiveNext` sets the expected size, whatever the newc entry says), so
-the bytes would be read as the next entry's header and the package fails in rpm. A newc
-size that disagrees with that 0 is `CorruptionError`, as any size that disagrees with the
-header.
+`MEMBER_TYPE_UNKNOWN` (DR-25). None of these carries payload bytes, nor does a directory
+([Payload rules](#payload-rules) 5): rpm would read such bytes as the next entry's
+header, and the package fails in rpm.
 
 Hard links: the set's earlier files are held (`ReaderContext.hold()`, counted toward the
 listing's limits), and the set's last file, which carries the data, is yielded as the
 `FILE` with the held ones as `HARDLINK` members to it after it. A symlink's target is
-the header's; its payload copy is compared with it when a read passes the entry (§2.3).
+the header's (Guarantees, Refusals and damage).
 
 `ArchiveInfo`:
 
-- `format_version`: `"6"` when the header stores `RPMFORMAT`, else `"4"` for a header
-  with an immutable region (tag 63), else `"3"`: rpm's own rule.
+- `format_version`: see Guarantees, Reading a package.
 - `is_solid` is true for a compressed payload and false for one with no compressor
   (`identity`, `ufdio` or no tag), which reads as a CPIO archive does. The header that
   says which is read by the open's first walk step, so the cost receipt is right from
   the open.
-- `extra["rpm.name"]`, `rpm.version`, `rpm.release`, `rpm.arch` (strings), `rpm.epoch`
-  (int, when set), `rpm.source` (no `SOURCERPM` tag), `rpm.signed` (the signature header
-  holds an RSA, DSA, PGP, GPG or OpenPGP signature: tags 267, 268, 278, 1002, 1005 or
-  1006, as rpm numbers them on disk) and `rpm.payload_compressor` (the tag's
-  value, `"none"` when absent). Set once the walk has read the header, which the open
-  does.
+- `extra` (Guarantees, Reading a package): `rpm.signed` is true when the signature
+  header holds an RSA, DSA, PGP, GPG or OpenPGP signature: tags 267, 268, 278, 1002,
+  1005 or 1006, as rpm numbers them on disk. The keys are set once the walk has read
+  the header, which the open does.
 
 ### 2.3 Member data
 
 Each walk has one cursor in the payload (`_Payload`), shared by the data streams of the
 members it yields, which moves forward only. A file's data stream, read for the first
-time, moves the cursor to the file's entry: it skips the entries on the way
-(directories, symlinks, the empty entries of earlier hard links, files nobody read,
-ghosts rpm < 4.11 stored, a second entry for a file already passed), maps each entry to
-its file as `rpm` does (`lib/rpmfi.c`: a newc entry by its name, a stripped one by its
-index), and checks each entry's size against the header's. archivey reads a pass's
-members in the walk's order, which is the payload's, so `stream_members()` and
+time, moves the cursor to the file's entry by the payload rules below. archivey reads a
+pass's members in the walk's order, which is the payload's, so `stream_members()` and
 `extract_all` decode the payload once. `open()` of one member walks again from the start
 of the archive with a cursor of its own, as for any solid archive.
 
-- **A file the payload lacks fails alone.** The search for it stops at the next entry
-  that carries a later file's data (by rpm's order, §1), leaves that entry for that
-  file, and raises `CorruptionError` for this one. The same holds for a payload whose
-  data entries are in another order than rpm's: the file found out of place fails.
-- **Damage to the payload's structure** (an entry that does not parse, a name the header
-  does not list, a stripped index past the file list, an entry size other than the
-  header's, which rpm reads by, a cut or a codec error) raises for the read that finds
-  it and for every later read of that cursor: rpm would not get past it either.
-- **A symlink's payload target that differs from the header's** is reported, once per
-  reader, as `MEMBER_HEADER_AMBIGUOUS` with `ambiguity="copies_differ"` and
-  `field="FILELINKTOS"`, when a read of a later file passes the entry. The member keeps
-  the header's target. `STRICT` raises it, in the read that passed the entry. A
-  symlink whose entry no read passes is not compared.
-- **Nothing past the last file read is read.** Listing never reads the payload, and a
-  pass stops after the last file's data, so the trailer, what follows it and the
-  codec's own end check are not reached, and damage in the entries after the last file
-  read is not reported.
+#### Payload rules
 
-A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5
-when absent), is a `MemberDigest`, checked as the data is read; a mismatch is
-`CorruptionError` and a match is `Verification.CHECKSUM`. An algorithm id rpm does not
-define leaves the file unchecked. The digests are not in `ArchiveMember.hashes`, which
-holds only `HashAlgorithm` names.
+These rules are part of the guarantee "Damage to the payload is found only when a
+member's data is read" ([Guarantees](#guarantees)): each numbered rule is a promise, and
+a change to one needs the decision a Guarantees row needs. This is the one place that
+lists them.
+
+1. An entry maps to its file as `rpm` maps it (`lib/rpmfi.c`): a newc entry by its name,
+   a stripped one by its index in the header.
+2. The entries on the way to a file's entry are skipped: directories, symlinks, the
+   empty entries of earlier hard links, files nobody read, a ghost that rpm < 4.11
+   stored, a second entry for a file already passed.
+3. A stripped entry whose index is `ffffffff` ends the payload, as the newc trailer does
+   (rpm's `rpmcpioHeaderRead` accepts it).
+4. A file the payload lacks fails alone. The search for it stops at the next entry that
+   carries a later file's data (by rpm's order, §1), leaves that entry for that file,
+   and raises `CorruptionError` for this one. A payload whose data entries are in
+   another order than rpm's fails the same way, for the file found out of place.
+5. An entry that does not parse, a newc name the header does not list, a stripped index
+   past the file list, a name longer than 4096 bytes (the longest rpm reads,
+   `lib/cpio.c`), and an entry size other than the header's raise `CorruptionError` for
+   the read that finds them. The header's size is 0 for every type but a regular file
+   and a symlink: rpm reads no data for a directory, a device, a FIFO, a socket or an
+   unknown type (`iterReadArchiveNext`), so payload bytes given for one are damage.
+
+How the reader behaves past those rules today, not promised:
+
+- **Payload damage that is not a missing file** (rule 5, a cut, a codec error) also
+  raises for every later read of that cursor: rpm would not get past it either.
+- **A symlink's payload target** is compared with the header's only when a read of a
+  later file passes the entry; a symlink whose entry no read passes is not compared.
+- **Nothing past the last file read is read.** Listing never reads the payload, and a
+  pass stops after the last file's data, so the trailer, what follows it and the codec's
+  own end check are not reached, and damage in the entries after the last file read is
+  not reported.
+
+A regular file's digest (Guarantees, Checksums) is a `MemberDigest`, checked as the data
+is read. It is not in `ArchiveMember.hashes`, which holds only `HashAlgorithm` names.
 
 ### 2.4 Extract
 
@@ -185,18 +235,17 @@ Names and link targets are archive-controlled bytes like any format's, and go th
 the same extraction rules ([`threat-model.md`](../threat-model.md)). The format-specific
 surface is memory a header can ask for:
 
-- A header's entry count and data size are bounded as rpm bounds them (65 535 entries,
-  256 MiB), and both headers together by `ListingLimits.max_metadata_bytes`, before the
-  index and the data are read.
+- A header's entry count and data size are bounded before the index and the data are
+  read (Guarantees, Refusals and damage and Limits).
 - Every value read from the store is bounds-checked; a string must end inside it.
 - Every per-file array must have one entry per file; a directory index must name a
   directory.
-- A payload entry's name is bounded to 4096 bytes (rpm's own bound); a stripped entry's
-  index must name a file.
+- A payload entry's name and a stripped entry's index are checked
+  ([Payload rules](#payload-rules) 5).
 - A header listing more files, or more directory names, than
-  `ListingLimits.max_members` is refused before any per-file list is built. Below that a
-  file costs about 400 bytes while the walk lists (about 100 MiB at the default
-  262 144).
+  `ListingLimits.max_members` is refused before any per-file list is built (Guarantees,
+  Limits). Below that, the memory a file costs while the walk lists is measured in
+  [`rpm-measurements.md`](../investigations/rpm-measurements.md).
 - Names stay split as the header stores them (directory, base) and each member is made
   as the walk yields it, since `DIRINDEXES` lets every file share one long directory
   name: joined up front, the names grow with files times directory length. Each
