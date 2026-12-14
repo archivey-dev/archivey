@@ -33,9 +33,9 @@ What each part does and what happens without it:
 
 Two things already settled that this design builds on:
 
-- `open_archive(parent=)` and the nest totals: davi's rulings of 11-13/11-14 (nest-scoped
-  limits, PR 1541): a child keeps its own limits, joins the parent's nest, config is
-  inherited when none is given, no parent inference.
+- `open_archive(parent=)` and the nest totals: davi's rulings of 11-13/11-14
+  (nest-scoped limits, PR 1541): a child keeps its own limits, joins the parent's nest,
+  config is inherited when none is given, no parent inference.
 - Keyword vs config (davi, 11-28): `open_archive` keywords describe how calling code
   uses the reader; `ArchiveyConfig` describes how archivey handles the archive. So
   `open_nested` takes the usage keywords and a `config`, and adds no config field.
@@ -89,10 +89,10 @@ class ArchiveReader:
   0.7.0.
 - Only on `ArchiveReader`: `ForwardArchiveReader` has no `open()` either (Q2).
 - The returned reader owns its source. Closing it closes the member stream or the
-  temporary copy. Closing the outer reader closes the member streams it opened
-  (`open()` today), so an inner reader read in place raises `ArchiveyUsageError`
-  ("its source has been closed") once its parent closes, as a `parent=` reader over
-  `open()` does today (checked on main). A reader over a temporary copy keeps working after its parent
+  temporary copy. Closing the outer reader closes the member streams it opened (`open()`
+  today), so an inner reader read in place raises `ArchiveyUsageError` ("its source has
+  been closed") once its parent closes, as a `parent=` reader over `open()` does today
+  (checked on main). A reader over a temporary copy keeps working after its parent
   closes; the nest totals still hold for it, as for a `parent=` reader today.
 - While the inner reader holds the member stream, the outer reader counts it as an
   open stream: without `concurrent_operations=True` on the outer reader, a second
@@ -123,10 +123,10 @@ and opened with `parent=`, which is the contract the docs already describe, and 
 cost is one decode of the outer member whatever order the inner members are read in.
 
 Rejected: always a seekable member stream (no disk, but the measured 24 to 61 s
-reverse-order reads below, and a 3 to 5 times cost in order for bzip2 and LZMA); requiring
-`seekable_members=True` on the outer reader (today's rule, the one agents miss, with the
-same cost); a new config field for "copy or not" (no caller has asked to choose, and
-`SpoolLimits` already holds the bound).
+reverse-order reads below, and a 3 to 5 times cost in order for bzip2 and LZMA);
+requiring `seekable_members=True` on the outer reader (today's rule, the one agents
+miss, with the same cost); a new config field for "copy or not" (no caller has asked to
+choose, and `SpoolLimits` already holds the bound).
 
 ### D3. Detection
 

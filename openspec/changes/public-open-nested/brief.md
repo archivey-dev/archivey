@@ -1,13 +1,32 @@
 # public-open-nested — one call to open an archive stored inside another
 
-**Status:** Blocked on a decision: five open questions, each with a recommendation. Depends on nothing. Blocks nothing. Not breaking. Effort: medium, one code PR after the rulings. Target 0.7.0.
+**Status:** Blocked on a decision: five open questions, each with a recommendation.
+Depends on nothing. Blocks nothing. Not breaking. Effort: medium, one code PR after the
+rulings. Target 0.7.0.
 
-**Why it matters:** Every agent in the December agent evaluation, eleven of eleven, wrote its own helper to open a nested archive, and so did both example apps. Doing it right takes four things the call shape does not suggest: seekable members on the outer reader, again on each inner reader, the parent argument, and keeping the member stream open. The hand-written version also has a cost trap: an inner ZIP inside a bzip2 or LZMA member took 24 and 61 seconds to read in reverse order, against about half a second through a temporary copy.
+**Why it matters:** Every agent in the December agent evaluation, eleven of eleven,
+wrote its own helper to open a nested archive, and so did both example apps. Doing it
+right takes four things the call shape does not suggest: seekable members on the outer
+reader, again on each inner reader, the parent argument, and keeping the member stream
+open. The hand-written version also has a cost trap: an inner ZIP inside a bzip2 or LZMA
+member took 24 and 61 seconds to read in reverse order, against about half a second
+through a temporary copy.
 
-**What it does:** Adds reader dot open nested, taking a member. It returns a reader that has joined the outer reader's nest, exactly like opening with parent today, and owns its source, so the caller closes one thing. The outer reader needs no seekable members. The keywords are open archive's usage keywords plus config.
+**What it does:** Adds reader dot open nested, taking a member. It returns a reader that
+has joined the outer reader's nest, exactly like opening with parent today, and owns its
+source, so the caller closes one thing. The outer reader needs no seekable members. The
+keywords are open archive's usage keywords plus config.
 
-**Decided:** No new limits and no new config fields; the nest totals, the nine-archive chain and the errors are the existing ones. A member that is not an archive raises the usual format detection error without being copied. Detection sees the member's name, as it would for a file.
+**Decided:** No new limits and no new config fields; the nest totals, the nine-archive
+chain and the errors are the existing ones. A member that is not an archive raises the
+usual format detection error without being copied. Detection sees the member's name, as
+it would for a file.
 
-**Your call later:** Whether the inner archive is copied to a temporary file under the existing spool limit, recommended, or read through a seekable member stream; whether nesting inside a stream members pass is in this change, recommended not; whether the outer password is tried on the inner archive, recommended not; whether the nest cap overrun must be fixed first, recommended not; and the name.
+**Your call later:** Whether the inner archive is copied to a temporary file under the
+existing spool limit, recommended, or read through a seekable member stream; whether
+nesting inside a stream members pass is in this change, recommended not; whether the
+outer password is tried on the inner archive, recommended not; whether the nest cap
+overrun must be fixed first, recommended not; and the name.
 
-**Bottom line:** The most-requested missing call, small to build once the copy question is ruled.
+**Bottom line:** The most-requested missing call, small to build once the copy question
+is ruled.
