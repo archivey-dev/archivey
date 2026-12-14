@@ -539,6 +539,15 @@ class FramedDecoder(BaseDecoder):
             points += self._block_points(self._produced + got)
             data = b""
             if self._decomp.eof:
+                if self._head_pending:
+                    # A stream that ended before its check's head was all in was
+                    # never judged: one with output counts as without a check.
+                    self._head_pending = False
+                    if (
+                        self.frame_checks is not None
+                        and self._produced + got > self._stream_dec
+                    ):
+                        self.frame_checks.note(False)
                 self._end_held_blocks(self._produced + got)
                 # lz4 reports no leftover as None rather than b"".
                 data = self._decomp.unused_data or b""
