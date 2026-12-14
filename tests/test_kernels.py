@@ -848,8 +848,7 @@ def test_other_exceptions_pass_unchanged() -> None:
         raise KeyboardInterrupt
 
 
-# ── ADC, LZFSE and LZVN
-# ────────────────────────────────────────────────────────────────────
+# ── ADC, LZFSE and LZVN ───────────────────────────────────────────────────────────────
 
 
 def _fake_apple(
@@ -858,8 +857,8 @@ def _fake_apple(
     child: bool = False,
     **kernels: int,
 ):
-    """A fake package whose ``adc``, ``lzfse`` and ``lzvn`` run the Python decoders with the
-    kernel's ``max_size`` contract, recording each call as ``(kernel, max_size)``;
+    """A fake package whose ``adc``, ``lzfse`` and ``lzvn`` run the Python decoders with
+    the kernel's ``max_size`` contract, recording each call as ``(kernel, max_size)``;
     with ``panic`` set, each raises the fake panic instead. Under ``NATIVE_DECODERS``
     the fake also stands in for the decoder child's package when ``child`` is set;
     otherwise no child can run the package."""
