@@ -621,6 +621,9 @@ class DecoderChild:
         request: tuple[Any, ...] = (method, args, kwargs or {}, data is not None)
         header = marshal.dumps(request)
         if data is None:
+            # The input, if any, went another way (a keyword): the suffixes the
+            # decoder keeps are fetched with ``GET``, not cut from an older input.
+            self._input = b""
             out = self._request(CALL, len(header), header)
         else:
             if type(data) is not bytes:
