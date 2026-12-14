@@ -243,8 +243,7 @@ class Lz4Decompressor:
     def _pick(self, data: bytes) -> bytes:
         """Choose the decompressor once ``data`` tells; return what it should be fed."""
         data = self._head + data
-        seen = min(len(data), len(LEGACY_MAGIC))
-        if data[:seen] == LEGACY_MAGIC[:seen] and seen < len(LEGACY_MAGIC):
+        if len(data) < len(LEGACY_MAGIC) and LEGACY_MAGIC.startswith(data):
             self._head = data
             return b""
         self._head = b""

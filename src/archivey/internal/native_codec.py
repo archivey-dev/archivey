@@ -90,6 +90,8 @@ def build_native(call: CodecCall, args: tuple[Any, ...], kwargs: dict[str, Any])
         )
     target = _guarded(native.build(), errors, args, kwargs, None)
     # Not on the lease: it holds no child, so there is nothing to give back.
+    if callable(getattr(target, "decompress", None)):
+        return InProcessDecompressor(target, errors)
     return InProcessNative(target, errors)
 
 
@@ -287,3 +289,22 @@ class InProcessNative:
 
     def close(self) -> None:
         """Nothing to give back: it runs in this process, so no lease tracks it."""
+
+
+class InProcessDecompressor(InProcessNative):
+    """:class:`InProcessNative` for an object with a ``decompress`` method, which a
+    stream calls on every read: a method of the class, not a closure that each
+    object makes at its first call through ``__getattr__``."""
+
+    def __init__(self, target: Any, errors: frozenset[str]) -> None:
+        super().__init__(target, errors)
+        self._decompress = target.decompress
+
+    def decompress(self, *args: Any, **kwargs: Any) -> Any:
+        if self._panic:
+            raise CorruptionError(str(self._panic[0]))
+        try:
+            return self._decompress(*args, **kwargs)
+        except BaseException as exc:
+            _reraise_guarded(exc, self._errors, self._panic.append)
+            raise

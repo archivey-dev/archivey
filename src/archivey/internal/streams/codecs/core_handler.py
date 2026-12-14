@@ -35,6 +35,7 @@ from archivey.internal.streams.codecs.base import (
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    BlockStart,
     ContainerFormat,
     MagicSignature,
     MissingComponent,
@@ -90,6 +91,14 @@ class CoreHandlerCodec(StreamCodec):
         from archivey.internal.codec_adapter import handler_decompressor
 
         return handler_decompressor(self.handler, params, config)
+
+    @override
+    def decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[BlockStart | None], Decompressor]:
+        from archivey.internal.codec_adapter import handler_decompressor_factory
+
+        return handler_decompressor_factory(self, self.handler, params, config)
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
