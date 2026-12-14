@@ -44,15 +44,15 @@
   `frame_check` (`FrameCheck`), `further_stream_restarts` for further frames, its frame
   and legacy blocks from `call.native()` through `lz4_worker.Lz4Native`, and the content
   checksum as the public `StreamChecksumError` (davi 12-14); core's table gives the
-  requirement and the shell-script payload check bzip3 is done: `Bzip3Handler` with
+  requirement and the shell-script payload check. bzip3 is done: `Bzip3Handler` with
   `seek_index` for its header walk, its decoder from `call.native()`
   (`bz3.backends:BZ3Decompressor`, `native_isolation = "known_crashes"`, the binding's
   `ValueError` as `NativeError`), its memory check on `CodecCall.check_decoder_memory`;
-  it still sets the decoder's `checks_output`, which no public name documents yet
+  it still sets the decoder's `checks_output`, which no public name documents yet.
   `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi 12-14):
   `None` when no speed-up module can run, else the object built with `libraries=`; a
   missing one is listed in `faster_with`; core's table entries keep their own
-  `missing_speedups` reports
+  `missing_speedups` reports.
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the

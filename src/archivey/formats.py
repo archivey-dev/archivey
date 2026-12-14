@@ -2071,7 +2071,9 @@ class CodecCall:
         :attr:`CodecHandler.speedups` is installed and allowed by the caller's library
         policy, so the handler decodes in Python. Otherwise the object is built with
         ``libraries=``, the tuple of those it may use, in the handler's order, and
-        imports only those. If the object has a ``libraries_used()`` method, it
+        imports only those. archivey finds them without importing them, so the
+        object imports each inside ``try``/``except ImportError`` and skips one that
+        fails. If the object has a ``libraries_used()`` method, it
         returns those it uses: archivey lists them in ``ArchiveReader.backends_used``,
         and returns ``None`` when it uses none (one that imports but cannot decode).
         Without that method, every library passed is listed.
