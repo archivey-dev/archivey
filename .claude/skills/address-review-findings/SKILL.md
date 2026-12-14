@@ -516,10 +516,11 @@ puts `ok:opus` back with its next approving round, and a second model's label co
 by itself when its recheck approves. A label you take off stays off until then: the
 earlier approval does not put it back. Never add an `ok:` label yourself, and never
 `second-model: waived`, which is the maintainer's. `second-model: sweep` is yours to put
-on, after its proof pass, a deep pull request that `dev-docs/review-loop.md` ("Per pull
-request or at the sweep") leaves to a feature-end sweep: an opt-in feature still being
-built, or the fix for a sweep's finding. Name the sweep that owes the read in the Risk
-line; the label stays until that sweep has read it.
+on, as soon as its proof pass finishes (the dashboard may queue Codex's first read right
+after; the sweep label takes that off), a deep pull request that
+`dev-docs/review-loop.md` ("Per pull request or at the sweep") leaves to a feature-end
+sweep: an opt-in feature still being built, or the fix for a sweep's finding. Name the
+sweep that owes the read in the Risk line; the label stays until that sweep has read it.
 
 **Queue the second model's round with its ready label.** On a deep pull request that
 gets its own second-model read, the PR dashboard puts `cold-review: codex` on by itself

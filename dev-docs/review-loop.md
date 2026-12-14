@@ -331,7 +331,8 @@ fixed a sweep's findings asks for the batch recheck when its last fix merges.
 ### The ready label
 
 `cold-review: codex` and `cold-review: antigravity` say "this head is ready for that
-model's round". The implementer puts one on (`address-review-findings` §7):
+model's round". The PR dashboard puts one on by itself; the implementer can choose
+another (`address-review-findings` §7):
 
 - **for the first read (step 3)**, once Opus has approved and the proof pass's findings
   are fixed and approved, on a deep pull request that gets its own read (not
@@ -339,7 +340,9 @@ model's round". The implementer puts one on (`address-review-findings` §7):
   (`first_read_label_additions`) once the head is ready and no ready label is on. When
   the risk is mostly hostile input, the implementer puts `cold-review: antigravity` on
   first, or swaps the label. A ready label a person took off stops the dashboard from
-  adding one again;
+  adding one again, and so does a full label window: then the implementer puts it on.
+  On a pull request left to the sweep, put `second-model: sweep` on as soon as the proof
+  pass finishes; a `cold-review: codex` the dashboard already put on then comes off;
 - **for a recheck (step 6)**, once that model's findings are fixed and Opus has approved
   the fixes: the same model's label again, never before that approval. The PR
   dashboard puts it on by itself (`recheck_label_additions`): on a deep pull request

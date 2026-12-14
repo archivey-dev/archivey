@@ -112,8 +112,9 @@ SWEEP_LABEL = "second-model: sweep"
 #: Replaces `SWEEP_LABEL` once the sweep has read the pull request (on its hub), so
 #: an open pull request keeps the exemption and a label query lists only owed reads.
 SWEPT_LABEL = "second-model: swept"
-#: The label the implementer puts on a pull request when its head is ready for that
-#: model's cold round (`dev-docs/review-loop.md`, "Second-model reviews");
+#: The label the PR dashboard puts on (the implementer, for Antigravity's first read)
+#: when a pull request's head is ready for that model's cold round
+#: (`dev-docs/review-loop.md`, "Second-model reviews");
 #: `batch_cold_review.py` picks only pull requests that carry it.
 READY_LABEL = "cold-review: {model}"
 #: The models that read from `READY_LABEL`.
@@ -132,8 +133,8 @@ NEXT_PREFIX = "next: "
 NEXT_STEPS = {
     "opus": "An Opus round of the review loop: queued, or the implementer adds `review`",
     "proof": "The proof pass: running, or the implementer adds `proof`",
-    "cold-review": "A second model's first read: the implementer puts a "
-    "`cold-review:` label on",
+    "cold-review": "A second model's first read: the dashboard queues Codex, unless a "
+    "person took a ready label off or the label window is full",
     "codex": "Codex's cold read or recheck (`cold-review: codex`)",
     "antigravity": "Antigravity's cold read or recheck (`cold-review: antigravity`)",
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
@@ -650,7 +651,9 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
 
     A ready label a person ever took off on this pull request means someone chose:
     nothing goes on. So does a label taken off whose removal the timeline does not show
-    yet (its last visible event still puts it on)."""
+    yet (its last visible event still puts it on). "Ever" cannot be proven once the
+    label events fill `LABEL_WINDOW`, so then nothing goes on either, and the
+    implementer puts the label on (the pull request still shows `next: cold-review`)."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     ready = {ready_label(m) for m in COLD_REVIEWERS}
     if (
@@ -659,6 +662,7 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
         or labels & ready
         or _latest_cold_review(pr) is not None
         or _first_read_unready(pr, labels)
+        or len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
     ):
         return []
     on = _label_times(pr, "LabeledEvent")

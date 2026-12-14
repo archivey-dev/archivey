@@ -604,6 +604,13 @@ def test_the_dashboard_queues_a_ready_first_read_for_codex() -> None:
     # A person took a ready label off: their choice stands.
     taken = node(**ready, unlabeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
     assert dash.label_changes(taken) == []
+    # Taken off, the removal not visible yet (K3 on #2115; fails if the
+    # `on > off_all` guard is dropped).
+    lag = node(**ready, labeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
+    assert dash.label_changes(lag) == []
+    # A full label window may hide a person's removal (K1 on #2115).
+    churn = [(f"next: {i}", "2026-11-26T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
+    assert dash.label_changes(node(**ready, labeled=churn)) == []
     # The dashboard's own removal does not count as a choice.
     own = node(
         **ready,
