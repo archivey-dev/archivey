@@ -59,7 +59,7 @@
   done for `.lzo` files: `LzopHandler` with `stored_metadata` (name, time, mode),
   archivey-speedups' LZO1X kernel from `call.speedup`, else compress-utils from
   `call.native(optional=True)` (`lzop_worker.LzoNative`), else Python. Raw LZO1X
-  (SquashFS blocks) stays core's `lzo_codec` until the richer decoder is public
+  (SquashFS blocks) stays core's `lzo_codec` until the richer decoder is public.
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the
