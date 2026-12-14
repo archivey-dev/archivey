@@ -1041,6 +1041,20 @@ def _rar_ctime(info: RarMemberInfo) -> datetime | None:
     return info.ctime
 
 
+def _rar5_name_is_utf8(raw: bytes | None) -> bool:
+    """Whether a RAR5 name's bytes are UTF-8 as RARLAB writes it: strict UTF-8, or a
+    lone surrogate in three bytes, which WinRAR's ``WideToUtf`` writes for an NTFS
+    name that holds one (``surrogatepass`` accepts exactly that form). A member with
+    no stored name has nothing to check."""
+    if raw is None:
+        return True
+    try:
+        raw.decode("utf-8", "surrogatepass")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _timestamp_field_name(info: RarMemberInfo, slot: str) -> str:
     """The ``ArchiveMember`` field a parser time slot would have filled.
 
@@ -3151,6 +3165,20 @@ class RarReader(BaseArchiveReader):
             self._emit_name_fallback_encoding(
                 member, index, codec=info.rar3_fallback_encoding, format_label="RAR"
             )
+        elif info.rar5_algorithm_version is not None and not _rar5_name_is_utf8(
+            info.orig_filename
+        ):
+            # RAR5 declares every name UTF-8 and no RARLAB writer stores other bytes
+            # (dev-docs/investigations/name-encoding-mismatch-writers.md), so there is
+            # no code page to try: the name keeps its surrogate escapes.
+            self._emit_name_encoding_mismatch(
+                member,
+                index,
+                codec="surrogateescape",
+                declared="RAR5 member name is declared UTF-8",
+                how="kept with surrogate escapes",
+            )
+            member.name_encoding = "surrogateescape"
         for issue in info.timestamp_issues:
             field = _timestamp_field_name(info, issue.field)
             self._emit_timestamp_invalid(member, index, replace(issue, field=field))

@@ -681,3 +681,66 @@ def test_two_iso_placeholders_of_one_directory_keep_their_own_codecs() -> None:
     prefix = "/".join(f"l{depth}" for depth in range(1, 8))
     assert names[f"{prefix}/x\udce9/"] == ("surrogateescape", ["surrogateescape"])
     assert names[f"{prefix}/yy/"] == (None, [])
+
+
+def _rar5_with_name(raw: bytes) -> bytes:
+    """A one-member RAR5 archive whose stored member is named ``raw``."""
+    from tests.test_rar_parser import _rar5_block, _rar5_stored, _vint
+
+    return (
+        b"Rar!\x1a\x07\x01\x00"
+        + _rar5_block(1, _vint(0))  # MAIN
+        + _rar5_stored(2, raw, 4)
+        + b"data"
+        + _rar5_block(5, _vint(0))  # ENDARC
+    )
+
+
+def _rar5_member(raw: bytes, *, pipe: bool, **kwargs: object) -> archivey.ArchiveMember:
+    from tests.streams_util import NonSeekableBytesIO
+
+    data = _rar5_with_name(raw)
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with archivey.open_archive(source, pipe=pipe, **kwargs) as reader:  # type: ignore[arg-type]
+        report = reader.members_report()
+        if report.error is not None:
+            raise report.error
+        (member,) = report.members
+    return member
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_rar5_name_that_is_not_utf8_breaks_its_declared_encoding(pipe: bool) -> None:
+    """RAR5 declares every name UTF-8, and no RARLAB writer stores other bytes (RAR
+    for Unix maps them to U+E080..U+E0FF first), so such a name is reported as a
+    mismatch. The name keeps its surrogate escapes: no writer means no code page to
+    guess, so ``fallback_encoding`` does not apply."""
+    config = ArchiveyConfig(fallback_encoding="cp1252")
+    member = _rar5_member(_RAW, pipe=pipe, config=config)
+    assert member.name == "caf\udce9.txt"
+    assert member.name_encoding == "surrogateescape"
+    (mismatch,) = [d for d in member.diagnostics if d.code is _MISMATCH]
+    assert mismatch.context.declared_encoding == "utf-8"
+    assert mismatch.context.fallback_encoding == "surrogateescape"
+    assert "RAR5" in mismatch.message
+    assert _FALLBACK not in {d.code for d in member.diagnostics}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param("café.txt".encode(), id="utf-8"),
+        # WinRAR's WideToUtf writes an NTFS name's lone surrogate as three bytes.
+        pytest.param(b"a\xed\xa0\x80.txt", id="encoded-lone-surrogate"),
+    ],
+)
+def test_a_rar5_name_a_writer_makes_is_not_a_mismatch(raw: bytes) -> None:
+    member = _rar5_member(raw, pipe=False)
+    assert _MISMATCH not in {d.code for d in member.diagnostics}
+
+
+def test_strict_refuses_a_rar5_name_that_is_not_utf8() -> None:
+    strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
+    with pytest.raises(DiagnosticRaisedError) as excinfo:
+        _rar5_member(_RAW, pipe=False, config=strict)
+    assert excinfo.value.diagnostic.code is _MISMATCH

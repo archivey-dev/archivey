@@ -15,12 +15,15 @@ writer makes the shape. This page is that check (2026-12-14).
 | 7z | lone UTF-16 surrogate | 7-Zip on Windows, for an NTFS name that holds one | No |
 | 7z | odd byte count | none: already `CorruptionError` | n/a |
 | ISO Joliet | lone UTF-16 surrogate | Windows-side mastering of an NTFS name (same as 7z) | No |
-| ISO Joliet | odd trailing byte | none found | Open |
+| ISO Joliet | odd trailing byte | none found | No (decided; open to revisit) |
 | RAR5 | an encoded lone surrogate (`ED A0..BF xx`) | WinRAR, for an NTFS name that holds one | No |
-| RAR5 | any other byte sequence that is not UTF-8 | none found: RAR for Unix maps such bytes to U+E080..U+E0FF | Open |
+| RAR5 | any other byte sequence that is not UTF-8 | none found: RAR for Unix maps such bytes to U+E080..U+E0FF | Yes |
 
-"Open" rows have no writer found, so the rule allows the code there. Each changes what
-`STRICT` refuses, so they wait for a maintainer decision.
+The two rows with no writer found were a maintainer decision (2026-12), because each
+changes what `STRICT` refuses. RAR5 emits: the format declares UTF-8 and both RARLAB
+writers keep to it, apart from the CESU surrogate. Joliet stays silent for now: no
+evidence either way, and Linux isofs drops the odd byte quietly. `formats/iso.md` records
+the Joliet choice as open to revisit.
 
 ## How each was checked
 

@@ -843,8 +843,14 @@ shared way (refused under `STRICT`, `a%FFq.txt` under `STANDARD`, the raw byte u
 used to decode with `replace`, so `a\xffq.txt` and `a\xfeq.txt` both listed as
 `a\ufffdq.txt` and the second superseded the first. `unrar` 7.00 reads both names as
 `a` (it stops at the first bad byte), and each still reads its own bytes, because no
-stored name reaches `unrar` (§2.3). A
-RAR 1.5-4 name with only the 8-bit bytes records no code page, so it is decoded like an
+stored name reaches `unrar` (§2.3). Such a RAR5 name also reports
+`MEMBER_NAME_ENCODING_MISMATCH`, so `STRICT` refuses it: the format declares UTF-8 and
+no RARLAB writer stores other bytes (RAR for Unix maps each one to U+E000 plus the byte
+first), so `fallback_encoding` has no code page to recover and does not apply. A lone
+surrogate written in three bytes (`ED A0..BF xx`), which WinRAR's `WideToUtf` stores for
+an NTFS name that holds one, is not reported (`_rar5_name_is_utf8`). Evidence:
+[`investigations/name-encoding-mismatch-writers.md`](../investigations/name-encoding-mismatch-writers.md).
+A RAR 1.5-4 name with only the 8-bit bytes records no code page, so it is decoded like an
 unflagged ZIP name: strict UTF-8 first, with or without the Unicode flag, then
 `fallback_encoding` when the caller passed one, otherwise cp437 for a member whose host
 is MS-DOS, OS/2 or Win32 and windows-1252 for any other host (§7 has the evidence). So

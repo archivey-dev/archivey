@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Changed
+
+- A RAR5 member name whose bytes are not UTF-8 now reports
+  `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
+  declares every name UTF-8, and no RAR writer stores other bytes.
+
 ### Performance
 
 - Listing a ZIP with many small files takes about 10% less time and about 20% less peak
