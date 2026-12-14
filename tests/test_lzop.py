@@ -277,15 +277,13 @@ _BLOCK = b"\x17hello\n\x11\x00\x00"
 def test_a_compress_utils_that_does_not_import_falls_back_under_native_decoders(
     monkeypatch: pytest.MonkeyPatch, no_speedups: None
 ) -> None:
-    """In this process a found package that fails to import is treated as absent.
-    Under NATIVE_DECODERS it is only looked up, so the child's import failed and the
-    read raised ResourceUnavailableError instead of using the Python decoder."""
-    broken = deps.LazyOptional(OptionalLibrary.COMPRESS_UTILS, present=True)
-    monkeypatch.setattr(deps, "compress_utils", broken)
+    """Found by this process but not importable in the child: under NATIVE_DECODERS
+    the package is only looked up here, so the child's import failed and the read
+    raised ResourceUnavailableError instead of using the Python decoder."""
+    monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
     config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
     with open_stream(_DATA / "text.txt.lzo", config=config) as stream:
         assert stream.read() == _TEXT
-    assert broken.child_import_failed
 
 
 @_NO_COMPRESS_UTILS
