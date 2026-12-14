@@ -2253,9 +2253,10 @@ class CodecHandler(ABC):
     native_errors: ClassVar[tuple[str, ...]] = ()
     """The names of the exception types :attr:`native` raises on bad data
     (``"LZ4BlockError"``, ``"error"``), matched by name alone because the module that
-    raises one can differ by build. Each reaches :meth:`translate_exception` as a
-    :class:`NativeError`, whether the object ran in this process or in a child. A
-    builtin type may be listed (``"OSError"``)."""
+    raises one can differ by build. The name is the class's own ``__name__``: a class
+    nested in another (``Decoder.Error``) is listed as ``"Error"``. Each reaches
+    :meth:`translate_exception` as a :class:`NativeError`, whether the object ran in
+    this process or in a child. A builtin type may be listed (``"OSError"``)."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before
@@ -2313,7 +2314,9 @@ class CodecHandler(ABC):
         offset or state for a block of the index raises ``CorruptionError``, as for
         a block a decode reported before.
 
-        ``source`` can seek; read only headers from it, and stop at the first header
+        ``source`` is at offset 0 of the compressed data, wherever a decode has
+        reached, and archivey puts it back afterwards. It can seek; read only headers
+        from it, and stop at the first header
         that looks wrong: the blocks before it stand, and the decode raises when it
         gets there. An ``ArchiveyError`` or an error :meth:`translate_exception` maps,
         raised from the walk, drops the whole index and reports
