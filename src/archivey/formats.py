@@ -1991,13 +1991,14 @@ class RestartableDecompressor(Decompressor, Protocol):
 
 
 @functools.cache
-def _build_native() -> Callable[..., Any]:
-    """``native_codec.build_native``, imported at its first use (its module imports
-    this one) and once: an import statement in :meth:`CodecCall.native` would cost
-    more than the rest of the call on Python 3.11, for every frame of a stream."""
-    from archivey.internal.native_codec import build_native
+def _native_codec() -> Any:
+    """``archivey.internal.native_codec``, imported at its first use (it imports
+    this module) and once: an import statement in :meth:`CodecCall.native` would
+    cost more than the rest of the call on Python 3.11, for every frame of a
+    stream. The module, not its function, so a test's patch of it still applies."""
+    from archivey.internal import native_codec
 
-    return build_native
+    return native_codec
 
 
 @dataclass(frozen=True)
@@ -2095,7 +2096,7 @@ class CodecCall:
         ``decompressor()`` raises. Raises ``ResourceUnavailableError`` when the object
         must run in a child and none can start, and ``ArchiveyUsageError`` when the
         handler declares no :attr:`CodecHandler.native`."""
-        return _build_native()(self, args, kwargs)
+        return _native_codec().build_native(self, args, kwargs)
 
     def check_decoder_memory(
         self, declared: int, *, what: str, counted_from: str | None = None
