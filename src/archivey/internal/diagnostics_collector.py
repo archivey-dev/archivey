@@ -314,7 +314,13 @@ class CollectorThreadState(threading.local):
 
 
 class _ReplayingBlock:
-    """The context manager :meth:`DiagnosticCollector.replaying` returns."""
+    """The context manager :meth:`DiagnosticCollector.replaying` returns.
+
+    It holds the thread-local, whose fields resolve to the thread that reads them, so
+    the block must be exited on the thread that entered it, and must not span a
+    ``yield`` that another thread could resume. Every caller opens and closes it in
+    one plain function.
+    """
 
     __slots__ = ("_log", "_outer", "_state")
 
@@ -341,7 +347,10 @@ def nothing_held() -> BaseException | None:
 
 
 class _DeferringBlock:
-    """The context manager :meth:`DiagnosticCollector.deferring_raises` returns."""
+    """The context manager :meth:`DiagnosticCollector.deferring_raises` returns.
+
+    Exited on the thread that entered it, as :class:`_ReplayingBlock` is.
+    """
 
     __slots__ = ("_held", "_state")
 
