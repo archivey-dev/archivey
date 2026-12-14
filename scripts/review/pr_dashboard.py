@@ -167,6 +167,8 @@ LOOP_AGENT_ROUNDS = 5
 REVIEW_WINDOW = 100
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
 LABEL_WINDOW = 100
+#: Sorts after every ISO timestamp: when a label went on that is newer than anything.
+NOW_SENTINEL = "~"
 
 _FIELD = re.compile(r"(\w+)=(\S+)")
 _REVIEW_HEAD = re.compile(
@@ -530,12 +532,16 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     )
     rounds = _cold_rounds(pr)
     tier = next((n for n in labels if n.startswith("risk: ")), "")
+    window_full = len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
     changes = []
     for model in COLD_REVIEWERS:
         label = ready_label(model)
         if label not in labels:
             continue
-        at = on.get(label, "")
+        # No event for a label that is on: with the window not full, the timeline has
+        # not caught up with a label put on seconds ago (2026-12-14: 2089, 2091, 2094,
+        # 2095 and 2097 lost theirs within a minute, three times), so it is the newest.
+        at = on.get(label) or ("" if window_full else NOW_SENTINEL)
         own = rounds.get(model, [])
         approved = _opus_approved_at(pr)
         if (

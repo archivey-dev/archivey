@@ -569,6 +569,21 @@ def test_a_push_after_the_ready_label_takes_it_off() -> None:
     assert dash.label_changes(fresh) == []
 
 
+def test_a_ready_label_whose_event_is_not_visible_yet_stays() -> None:
+    """2026-12-14: `cold-review: codex` put on 2089, 2091, 2094, 2095 and 2097 came off
+    within a minute, three times, with no reason a rebuild from REST data could find.
+    A label the labels list shows but whose `LabeledEvent` the timeline does not (yet)
+    show is new, not stale: with the label window not full, it stays."""
+    ready = {
+        "labels": ("risk: deep", "ok:opus", CODEX_READY),
+        "comments": [OPUS_OK, proof_marker(SHAS[4])],
+    }
+    assert dash.label_changes(node(**ready)) == []
+    # A full window may hide an old event: the stale-label rule still applies.
+    churn = [(f"next: {i}", "2026-11-19T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
+    assert dash.label_changes(node(**ready, labeled=churn)) == [("remove", CODEX_READY)]
+
+
 def test_the_model_s_review_after_the_ready_label_takes_it_off() -> None:
     """Backstop for a review posted without `gh`, where the script cannot take it off."""
     reviews = [review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")]
