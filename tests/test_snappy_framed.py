@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import os
 import random
 import sys
@@ -753,18 +754,40 @@ def test_isolated_runs_the_native_packages_in_a_child(selected: str) -> None:
 
 @pytest.mark.parametrize("isolation", ["NONE", "NATIVE_DECODERS"])
 def test_a_package_that_cannot_be_imported_is_skipped(
-    isolation: str, monkeypatch: pytest.MonkeyPatch
+    isolation: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # Found by the parent, but it does not import: a broken install.
-    monkeypatch.setattr(SnappyHandler, "speedups", ("archivey_no_such_module",))
-    monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
-    usage = ResourceUsageRecorder()
-    chunks, state = _chunks(isolation, usage=usage)
+    """A package that is found but raises something other than ImportError at import
+    (a broken wheel, a missing shared library) is skipped and logged, as
+    ``LazyOptional.load`` does in core; it escaped the worker, and the stream failed
+    to open."""
+    (tmp_path / "cramjam.py").write_text('raise RuntimeError("broken cramjam")\n')
+    POOL.close_idle()
     try:
-        assert isinstance(chunks, LocalChunks)
-        assert usage.backends() == ()
+        # Children inherit PYTHONPATH when they start: the idle ones are closed
+        # before and after.
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.delitem(sys.modules, "cramjam", raising=False)
+        monkeypatch.setattr(SnappyHandler, "speedups", ("cramjam",))
+        # The parent caches find_spec per process: an earlier test may have found
+        # no cramjam.
+        monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
+        usage = ResourceUsageRecorder()
+        with caplog.at_level(logging.WARNING, logger="archivey.streams"):
+            chunks, state = _chunks(isolation, usage=usage)
+        try:
+            assert isinstance(chunks, LocalChunks)
+            assert usage.backends() == ()
+        finally:
+            state.lease.release()
+        if isolation == "NONE":
+            assert "broken cramjam" in caplog.text
     finally:
-        state.lease.release()
+        monkeypatch.undo()
+        POOL.close_idle()
 
 
 @pytest.mark.parametrize("isolated", [False, True])

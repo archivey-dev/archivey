@@ -214,7 +214,8 @@ def compress_utils_has(module: Any, algorithm: str) -> bool:
     """Whether the compress-utils ``module`` decodes ``algorithm`` (``"lzo"``,
     ``"snappy"``). Each algorithm is a build option of compress-utils, and a build
     without one raises ``CompressError`` for every input, as it does for damaged data.
-    ``is_available`` is in every version archivey accepts (0.12.1 and later)."""
+    ``is_available`` is in every version archivey accepts (0.12.1 and later).
+    ``snappy_worker.compress_utils_has`` is a copy: keep the two in step."""
     try:
         return bool(module.is_available(algorithm))
     except ValueError:  # "Unknown algorithm": a name this build does not know
