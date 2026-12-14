@@ -43,6 +43,7 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.mozlz4_worker",
     "archivey.internal.streams.codecs.lz4_codec",
     "archivey.internal.streams.codecs.lz4_worker",
+    "archivey.internal.streams.codecs.bzip3_codec",
 )
 
 # Modules that leave core in one package, as the plan's packages group them. A module

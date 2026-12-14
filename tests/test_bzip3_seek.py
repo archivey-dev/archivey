@@ -241,15 +241,13 @@ def test_the_walk_stops_at_a_header_the_decoder_would_refuse(
     if compressed is not None:
         struct.pack_into("<i", raw, offsets[3], compressed)
     struct.pack_into("<i", raw, offsets[3] + 4, decoded)
-    points, size = bzip3_codec.build_bzip3_index(io.BytesIO(raw), SeekPoint(0, 0), None)
+    points, size = _walk(io.BytesIO(raw), SeekPoint(0, 0))
     assert [p.decompressed_offset for p in points] == STARTS[1:3]
     assert size is None
 
 
 def test_the_walk_lists_only_points_after_the_last_known_one() -> None:
-    points, size = bzip3_codec.build_bzip3_index(
-        io.BytesIO(_raw()), SeekPoint(STARTS[3], 0), None
-    )
+    points, size = _walk(io.BytesIO(_raw()), SeekPoint(STARTS[3], 0))
     assert [p.decompressed_offset for p in points] == STARTS[4:]
     assert [p.compressed_offset for p in points] == _block_offsets(_raw())[4:]
     assert all(p.state == BlockState(BLOCK) for p in points)
@@ -260,7 +258,7 @@ def test_the_walk_lists_only_points_after_the_last_known_one() -> None:
     "raw", [b"", b"BZ3v", b"BZ2v1\x00\x00\x01\x00", b"BZ3v1\x00\x00\x00\x00"]
 )
 def test_the_walk_finds_nothing_without_a_valid_header(raw: bytes) -> None:
-    assert bzip3_codec.build_bzip3_index(io.BytesIO(raw), SeekPoint(0, 0), None) == (
+    assert _walk(io.BytesIO(raw), SeekPoint(0, 0)) == (
         [],
         None,
     )
@@ -268,7 +266,7 @@ def test_the_walk_finds_nothing_without_a_valid_header(raw: bytes) -> None:
 
 def test_headers_that_claim_whole_blocks_for_nothing_add_no_size() -> None:
     raw = _raw()[:9] + struct.pack("<ii", 0, BLOCK) * 1000
-    assert bzip3_codec.build_bzip3_index(io.BytesIO(raw), SeekPoint(0, 0), None) == (
+    assert _walk(io.BytesIO(raw), SeekPoint(0, 0)) == (
         [],
         None,
     )
@@ -296,6 +294,18 @@ def test_a_walk_over_the_cap_is_thinned_and_keeps_the_total(
             assert stream.read(7) == data[pos : pos + 7]
 
 
+def _walk(
+    source: io.BytesIO, last_known: SeekPoint
+) -> tuple[list[SeekPoint], int | None]:
+    """The handler's header walk (``seek_index``) as core turns it into seek points
+    after ``last_known``."""
+    from archivey.internal.codec_adapter import handler_seek_points
+
+    return handler_seek_points(
+        bzip3_codec.Bzip3Handler(), source, last_known, None, "bzip3"
+    )
+
+
 def _headers(block_size: int, *blocks: tuple[int, int]) -> bytes:
     """A file of block headers and filler, for the walk, which never decodes."""
     out = bytearray(bzip3_codec.BZIP3_MAGIC + struct.pack("<i", block_size))
@@ -310,7 +320,7 @@ def test_the_walk_steps_over_blocks_the_decoder_accepts_at_their_bounds() -> Non
     points, and the first, at output 0, is the known start."""
     bound = bzip3_codec.bz3_bound(BLOCK)
     raw = _headers(BLOCK, (8, 0), (bound, BLOCK), (20, 0), (30, 5))
-    points, size = bzip3_codec.build_bzip3_index(io.BytesIO(raw), SeekPoint(0, 0), None)
+    points, size = _walk(io.BytesIO(raw), SeekPoint(0, 0))
     assert [(p.compressed_offset, p.decompressed_offset) for p in points] == [
         (9 + 16 + 8 + bound + 28, BLOCK)
     ]
@@ -319,14 +329,14 @@ def test_the_walk_steps_over_blocks_the_decoder_accepts_at_their_bounds() -> Non
 
 def test_the_walk_reads_the_largest_block_size() -> None:
     raw = _headers(bzip3_codec.MAX_BLOCK_SIZE, (30, 5), (30, 5))
-    points, size = bzip3_codec.build_bzip3_index(io.BytesIO(raw), SeekPoint(0, 0), None)
+    points, size = _walk(io.BytesIO(raw), SeekPoint(0, 0))
     assert [p.state for p in points] == [BlockState(bzip3_codec.MAX_BLOCK_SIZE)]
     assert size == 10
 
 
 def test_the_walk_needs_the_magic_even_with_a_valid_block_size() -> None:
     raw = b"BZ2v1" + _headers(BLOCK, (30, 5))[5:]
-    assert bzip3_codec.build_bzip3_index(io.BytesIO(raw), SeekPoint(0, 0), None) == (
+    assert _walk(io.BytesIO(raw), SeekPoint(0, 0)) == (
         [],
         None,
     )

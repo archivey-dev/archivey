@@ -246,10 +246,6 @@ def _load_inflate64() -> Callable[..., Any]:
     return importlib.import_module("inflate64").Inflater
 
 
-def _load_bzip3() -> Callable[..., Any]:
-    return importlib.import_module("bz3.backends").BZ3Decompressor
-
-
 class _Snappy:
     """Snappy's native raw-block decoder and CRC-32C, for the parent's framing
     (``snappy_framed``). ``decoders`` and ``crcs`` list the packages the parent allows,
@@ -436,7 +432,6 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "brotli": _load_brotli,
     "lzo": _load_lzo,
     "inflate64": _load_inflate64,
-    "bzip3": _load_bzip3,
     "snappy": _load_snappy,
     "ppmd7": _load_ppmd7,
     "ppmd8": _load_ppmd8,

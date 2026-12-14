@@ -30,7 +30,7 @@ CVEs in 2023.
 **Seeking.** Every block decodes on its own, and its header gives both its compressed
 and decoded size. Under declared seek demand each block a read reaches is a seek point
 (``restart_points``: the decompressor's ``block_starts``), and on a
-source that can seek :func:`build_bzip3_index` walks the block headers from the start
+source that can seek :func:`bzip3_index` walks the block headers from the start
 of the file without decoding, one 8-byte read per block, for every point and the size.
 A seek then decodes at most one block. The walk trusts the block sizes, as the xz and
 lzip indexes are trusted (threat-model O17); a block that is decoded is still checked
@@ -45,48 +45,43 @@ compressed block. :func:`decoder_memory` counts all of them, about ten times the
 block size, and ``DecoderLimits.max_decoder_memory`` is checked against it before
 the decoder is built: under the default 2 GiB cap a block size up to about 200 MiB
 reads (the ``bzip3`` tool's default is 16 MiB).
+
+This module uses public archivey names only, as a codec outside archivey would: it
+leaves core with the compressors package (``openspec/changes/plugin-platform``). The
+native decoder comes from :meth:`~archivey.formats.CodecCall.native`
+(``Bzip3Handler.native``, with the ``known_crashes`` floor), the block walk is the
+handler's :meth:`~archivey.formats.CodecHandler.seek_index`. Until the manifest
+exists, core's codec table names :class:`Bzip3Handler` and loads it on the first
+decode (``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
 
 import io
+import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     ResourceLimitError,
-    exception_detail,
 )
-from archivey.internal.config import StreamConfig, check_decoder_memory
-from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.overrides import override
-from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.base import (
-    Codec,
-    CodecParams,
-    StreamCodec,
-)
-from archivey.internal.streams.codecs.framed_decoder import BlockState, StreamIndex
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
-from archivey.internal.streams.decompressor_stream import (
-    SeekPoint,
-    SpacedCollector,
-    emit_index_thinned,
-)
-from archivey.types import (
-    ArchiveFormat,
+from archivey.formats import (
     BlockStart,
-    MagicSignature,
-    MissingComponent,
-    OptionalLibrary,
-    StreamFormat,
+    CodecCall,
+    CodecHandler,
+    Magic,
+    NativeError,
+    SeekIndex,
 )
 
+# ``typing.override`` (Python 3.12) where there is one. A codec written outside
+# archivey carries the same lines, so the module imports no internal name for it.
 if TYPE_CHECKING:
-    from archivey.formats import Decompressor
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 BZIP3_MAGIC = b"BZ3v1"
 _HEADER_SIZE = len(BZIP3_MAGIC) + 4
@@ -98,10 +93,6 @@ MAX_BLOCK_SIZE = 511 << 20
 _MAX_LITERAL = 64
 # The LZP table ``bz3_new`` allocates: 2**18 entries of 4 bytes.
 _LZP_TABLE = (1 << 18) * 4
-
-BZIP3_REQUIREMENT = MissingComponent(
-    OptionalLibrary.BZIP3, "pip install archivey[bzip3]", ("bzip3",)
-)
 
 
 def bz3_bound(size: int) -> int:
@@ -328,9 +319,11 @@ class Bzip3Decompressor:
     def _call_native(self, data: bytes) -> bytes:
         try:
             return self._native.decompress(data)
-        except ValueError as exc:
+        except NativeError as exc:
+            # The binding's ValueError (``Bzip3Handler.native_errors``), here or
+            # from a decoder child.
             raise CorruptionError(
-                f"bzip3 block does not decode: {exception_detail(exc)}"
+                f"bzip3 block does not decode: {exc.message or exc.type_name}"
             ) from None
 
 
@@ -366,12 +359,11 @@ _PROBE_BLOCK_SIZE_MAX = 16 << 20
 _PROBE_COMPRESSED_MAX = 1 << 20
 
 
-def _block_size_check(config: StreamConfig) -> Callable[[int], None]:
+def _block_size_check(call: CodecCall) -> Callable[[int], None]:
     """What refuses the header's block size before the decoder is built, as
     ``ResourceLimitError``, which a probe reads as "can't tell": the decoder memory
     cap, and for a detection probe also 16 MiB."""
-    limits, usage = config.decoder_limits, config.usage
-    probe = config.probe_read_bound is not None
+    probe = call.probe_bound is not None
 
     def check(block_size: int) -> None:
         if probe and block_size > _PROBE_BLOCK_SIZE_MAX:
@@ -379,27 +371,25 @@ def _block_size_check(config: StreamConfig) -> Callable[[int], None]:
                 f"a bzip3 header declares {block_size}-byte blocks, over the "
                 f"{_PROBE_BLOCK_SIZE_MAX} a detection probe decodes"
             )
-        check_decoder_memory(
+        call.check_decoder_memory(
             decoder_memory(block_size),
-            limits=limits,
             what="a bzip3 decode",
             counted_from=(
                 f"the {block_size}-byte block size the header declares (libbzip3's "
                 "state, about five times the block size, plus the block buffers)"
             ),
-            usage=usage,
         )
 
     return check
 
 
-class Bzip3Codec(StreamCodec):
+class Bzip3Handler(CodecHandler):
     """bzip3 files: blocks of a BWT and context-mixing coder behind ``BZ3v1``."""
 
-    codec = Codec.BZIP3
-    stream_format = StreamFormat.BZIP3
-    magic = (MagicSignature(0, BZIP3_MAGIC, ArchiveFormat.BZIP3),)
-    requirement = BZIP3_REQUIREMENT
+    # No ``stream_format``: bzip3 keeps the built-in ``StreamFormat.BZIP3``, which a
+    # handler cannot declare and ``register_codec`` would refuse. Core's table gives
+    # it, with the bzip3 requirement (``core_handler``).
+    magic = (Magic(0, BZIP3_MAGIC),)
     # Every block carries a CRC-32 that libbzip3 checks before it returns the block.
     checks_content = True
     # No end mark: the blocks run to the end of the input.
@@ -407,71 +397,53 @@ class Bzip3Codec(StreamCodec):
     # Every block decodes on its own: a decode can start at any block.
     restart_points = True
     holds_back_errors = True
+    native = "bz3.backends:BZ3Decompressor"
+    # In a child unless ``process_isolation`` is ``NONE``: libbzip3 had seven
+    # memory-safety CVEs in 2023.
+    native_isolation = "known_crashes"
+    native_errors = ("ValueError",)
 
     @override
-    def _backend_present(self) -> bool:
-        return deps.bzip3.available()
-
-    @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        isolation = config.process_isolation
-        # In a child unless NONE, as PPMd: this process imports bz3 only under NONE.
-        natives = ISOLATED if isolation is not ProcessIsolation.NONE else IN_PROCESS
-        setting = isolation.name
-        probe = config.probe_read_bound is not None
+    def decompressor(self, call: CodecCall) -> Bzip3Decompressor:
+        probe = call.probe_bound is not None
         return Bzip3Decompressor(
-            _block_size_check(config),
-            lambda: natives.bzip3_decompressor(setting),
+            _block_size_check(call),
+            call.native,
             probe_block_max=_PROBE_COMPRESSED_MAX if probe else None,
-            restart=params.restart,
+            restart=call.restart,
         )
 
     @override
-    def stream_index(
-        self, params: CodecParams, config: StreamConfig
-    ) -> StreamIndex | None:
-        del params
-        if not config.records_restart_points:
-            return None
-        # Declared seek demand or restart points only, as zstd
-        # (``seekable-decompressor-streams``): no stream follows the last block, so the
-        # points are the blocks.
-        collector = config.collector
-        return StreamIndex(
-            resumes_at=lambda data: False,
-            build=lambda inner, last: build_bzip3_index(inner, last, collector),
-        )
+    def seek_index(self, source: BinaryIO) -> SeekIndex | None:
+        return bzip3_index(source)
 
     @override
-    def translate(self, exc: Exception) -> ArchiveyError | None:
-        # The decompressor turns the binding's ValueError into CorruptionError itself.
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        # The decompressor turns the binding's errors into CorruptionError itself.
         # MemoryError propagates unchanged, as the error-handling spec asks.
         del exc
         return None
 
 
-def build_bzip3_index(
-    inner: BinaryIO, last_known: SeekPoint, collector: DiagnosticCollector | None
-) -> tuple[list[SeekPoint], int | None]:
-    """Seek points at every block with output after ``last_known``, and the total
-    size, from the block headers alone.
+def bzip3_index(inner: BinaryIO) -> SeekIndex:
+    """Every block with output, and the total size, from the block headers alone.
 
     The walk jumps from block header to block header. It ends quietly at a header
     whose sizes the decoder would refuse, or at a block that runs past the end of the
-    file: the points before it stand, and the decode raises when it gets there. The
-    size is known only when the last block ends exactly at the end of the file. More
-    blocks than the seek-table cap are thinned, as for BGZF.
+    file: the blocks before it stand, and the decode raises when it gets there. The
+    size is known only when the last block ends exactly at the end of the file.
+    archivey thins the blocks past its seek-table cap.
     """
     file_size = inner.seek(0, io.SEEK_END)
     inner.seek(0)
     header = inner.read(_HEADER_SIZE)
     if len(header) < _HEADER_SIZE or header[: len(BZIP3_MAGIC)] != BZIP3_MAGIC:
-        return [], None
+        return SeekIndex()
     block_size = _s32(header, len(BZIP3_MAGIC))
     if not MIN_BLOCK_SIZE <= block_size <= MAX_BLOCK_SIZE:
-        return [], None
+        return SeekIndex()
     bound = bz3_bound(block_size)
-    kept: SpacedCollector[tuple[int, int]] = SpacedCollector(lambda b: b[1])
+    blocks: list[BlockStart] = []
     offset, decoded = _HEADER_SIZE, 0
     while offset + _BLOCK_HEADER_SIZE <= file_size:
         inner.seek(offset)
@@ -490,13 +462,9 @@ def build_bzip3_index(
         if end > file_size:
             break
         if block_decoded:
-            kept.add((offset, decoded))
+            blocks.append(BlockStart(offset, decoded, block_size))
         offset, decoded = end, decoded + block_decoded
-    if kept.thinned:
-        emit_index_thinned(collector, "bzip3", "bzip3_blocks", units="blocks")
-    points = [
-        SeekPoint(start, comp, BlockState(block_size))
-        for comp, start in kept.items
-        if start > last_known.decompressed_offset
-    ]
-    return points, decoded if offset == file_size else None
+    return SeekIndex(tuple(blocks), decoded if offset == file_size else None)
+
+
+__all__ = ["Bzip3Decompressor", "Bzip3Handler", "bzip3_index"]

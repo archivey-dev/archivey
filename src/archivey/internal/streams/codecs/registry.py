@@ -45,7 +45,6 @@ from archivey.internal.streams.codecs.base import (
 )
 from archivey.internal.streams.codecs.brotli_codec import BrotliCodec
 from archivey.internal.streams.codecs.bzip2_codec import Bzip2Codec
-from archivey.internal.streams.codecs.bzip3_codec import Bzip3Codec
 from archivey.internal.streams.codecs.deflate64_codec import Deflate64Codec
 from archivey.internal.streams.codecs.gzip_codec import GzipCodec
 from archivey.internal.streams.codecs.lzma_codec import (
@@ -119,7 +118,7 @@ _STREAM_CODECS: list[StreamCodec] = [
     DclImplodeCodec(),
     LzopCodec(),
     core_handler.mozlz4(),
-    Bzip3Codec(),
+    core_handler.bzip3(),
     SnappyCodec(),
     core_handler.pbzx(),
     Lzo1xCodec(),

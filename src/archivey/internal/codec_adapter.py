@@ -309,7 +309,9 @@ def handler_seek_points(
             )
         )
     if kept.thinned:
-        emit_index_thinned(collector, codec_name, "plugin_seek_index", units="blocks")
+        emit_index_thinned(
+            collector, codec_name, f"{codec_name}_blocks", units="blocks"
+        )
     points = [
         point
         for point in kept.items

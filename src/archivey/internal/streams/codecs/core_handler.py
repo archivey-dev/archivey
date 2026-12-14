@@ -61,6 +61,12 @@ LZ4_REQUIREMENT = MissingComponent(
 )
 
 
+# What a bzip3 file needs.
+BZIP3_REQUIREMENT = MissingComponent(
+    OptionalLibrary.BZIP3, "pip install archivey[bzip3]", ("bzip3",)
+)
+
+
 class CoreHandlerCodec(StreamCodec):
     """A codec of core's whose decoder is a :class:`~archivey.formats.CodecHandler`,
     named by ``handler_path`` (``"module:Class"``) and loaded on first use.
@@ -130,13 +136,15 @@ def core_handler_codec(
     requirement: MissingComponent | None = None,
     backend_present: Callable[[], bool] | None = None,
     checks_frames: bool = False,
+    checks_content: bool = False,
     script_payload_check: Callable[..., Any] | None = None,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
     read: each ``magic`` at offset 0, and the handler's flags. A codec that needs an
     optional package gives its ``requirement`` and ``backend_present``, whether the
-    package can be used here. ``checks_frames`` repeats whether the handler has a
-    ``frame_check``, for listing without loading it; ``script_payload_check`` is the
+    package can be used here. ``checks_frames`` and ``checks_content`` repeat the
+    handler's ``frame_check`` (set or not) and ``checks_content``, for listing without
+    loading it; ``script_payload_check`` is the
     codec's test for a payload inside a shell script (LZ4)."""
     fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
     attrs: dict[str, object] = {
@@ -150,6 +158,7 @@ def core_handler_codec(
         "extension_aliases": extension_aliases,
         "requirement": requirement,
         "checks_frames": checks_frames,
+        "checks_content": checks_content,
     }
     if script_payload_check is not None:
         attrs["script_payload_check"] = staticmethod(script_payload_check)
@@ -203,6 +212,22 @@ def lz4() -> CoreHandlerCodec:
         ),
         checks_frames=True,
         script_payload_check=check_lz4,
+    )
+
+
+def bzip3() -> CoreHandlerCodec:
+    """bzip3 files, which need the bzip3 package (imported as ``bz3``)."""
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.bzip3_codec:Bzip3Handler",
+        codec=Codec.BZIP3,
+        stream_format=StreamFormat.BZIP3,
+        magic=(b"BZ3v1",),
+        concatenated=False,
+        restart_points=True,
+        holds_back_errors=True,
+        requirement=BZIP3_REQUIREMENT,
+        backend_present=lambda: deps.bzip3.available(),
+        checks_content=True,
     )
 
 
