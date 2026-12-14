@@ -340,3 +340,43 @@ def test_the_walk_needs_the_magic_even_with_a_valid_block_size() -> None:
         [],
         None,
     )
+
+
+def _tiny_blocks(count: int) -> bytes:
+    """A ``.bz3`` header, then ``count`` blocks of 17 bytes that each declare 1 byte
+    of output: the headers' walk sees them, though they need not decode."""
+    header = bzip3_codec.BZIP3_MAGIC + struct.pack("<i", bzip3_codec.MIN_BLOCK_SIZE)
+    return header + b"".join([struct.pack("<ii", 9, 1) + bytes(9)] * count)
+
+
+def test_the_index_walk_memory_stays_at_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk yields each block, and core thins as it takes them, so memory stays
+    at the seek-table cap whatever the block count. The walk built a tuple of every
+    block first: about ten times the file for a file of tiny blocks."""
+    from archivey.internal.codec_adapter import handler_seek_points
+    from archivey.internal.diagnostics_collector import DiagnosticCollector
+    from archivey.internal.streams import decompressor_stream
+    from tests.memory_util import traced_peak
+
+    monkeypatch.setattr(decompressor_stream, "MAX_SEEK_POINTS", 1000)
+    handler = bzip3_codec.Bzip3Handler()
+
+    def walk(count: int) -> int:
+        data = io.BytesIO(_tiny_blocks(count))
+        peak = traced_peak(
+            lambda: handler_seek_points(
+                handler, data, SeekPoint(0, 0), DiagnosticCollector(), "bzip3"
+            )
+        )
+        points, size = handler_seek_points(
+            handler, io.BytesIO(_tiny_blocks(count)), SeekPoint(0, 0), None, "bzip3"
+        )
+        assert size == count
+        assert len(points) <= 1000
+        return peak
+
+    small, large = walk(10_000), walk(100_000)
+    # The data itself is outside the window (made before it).
+    assert large < small * 1.5 + 50_000

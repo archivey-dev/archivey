@@ -10,14 +10,26 @@ from length byte to length byte finds every block."""
 from __future__ import annotations
 
 import io
-from collections.abc import Iterator
+from collections.abc import Generator, Iterable, Iterator
 from typing import BinaryIO, ClassVar
 
 import pytest
 
-from archivey import ArchiveyUsageError, CorruptionError, open_stream
-from archivey.formats import BlockStart, CodecCall, SeekIndex, register_codec
+from archivey import (
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    CorruptionError,
+    DiagnosticCode,
+    DiagnosticPolicy,
+    open_stream,
+)
+from archivey.formats import BlockStart, CodecCall, register_codec
+from archivey.internal.codec_adapter import handler_seek_points
+from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_adapter import registration_scope
+from archivey.internal.streams import decompressor_stream
+from archivey.internal.streams.decompressor_stream import SeekPoint
+from tests.memory_util import traced_peak
 from tests.test_codec_api_restart import (
     _MAGIC,
     BlockDecompressor,
@@ -31,21 +43,33 @@ _OUT = [sum(len(b) for b in _BLOCKS[:i]) for i in range(len(_BLOCKS))]
 _IN = [len(_MAGIC) + sum(1 + len(b) for b in _BLOCKS[:i]) for i in range(len(_BLOCKS))]
 
 
-def _walk(source: BinaryIO) -> SeekIndex:
+def _walk(source: BinaryIO) -> Generator[BlockStart, None, int | None]:
     data = source.read()
-    blocks, at, out = [], len(_MAGIC), 0
+    at, out, number = len(_MAGIC), 0, 0
     while at < len(data) and data[at] != 0xFF:
         size = data[at]
-        blocks.append(BlockStart(at, out, len(blocks)))
-        at, out = at + 1 + size, out + size
-    return SeekIndex(tuple(blocks), out if at < len(data) else None)
+        yield BlockStart(at, out, number)
+        at, out, number = at + 1 + size, out + size, number + 1
+    return out if at < len(data) else None
+
+
+def _index(
+    blocks: Iterable[BlockStart],
+    size: int | None = None,
+    error: Exception | None = None,
+) -> Generator[BlockStart, None, int | None]:
+    """An index of ``blocks`` returning ``size``, or raising ``error`` after them."""
+    yield from blocks
+    if error is not None:
+        raise error
+    return size
 
 
 class _IndexedHandler(BlockHandler):
     walks: ClassVar[int] = 0
     index: ClassVar[object] = None
 
-    def seek_index(self, source: BinaryIO) -> SeekIndex | None:
+    def seek_index(self, source: BinaryIO) -> Generator[BlockStart, None, int | None]:
         type(self).walks += 1
         if type(self).index is not None:
             made = type(self).index
@@ -101,15 +125,33 @@ def test_without_seek_demand_the_headers_are_not_walked(indexed: None) -> None:
     assert _IndexedHandler.walks == 0
 
 
+@pytest.mark.parametrize("during_walk", [False, True], ids=["at-call", "mid-walk"])
 @pytest.mark.parametrize(
     "error", [CorruptionError("bad"), KeyError("mapped")], ids=["archivey", "mapped"]
 )
-def test_a_damaged_index_gives_no_points(indexed: None, error: Exception) -> None:
-    _IndexedHandler.index = error
+def test_a_damaged_index_gives_no_points(
+    indexed: None, error: Exception, during_walk: bool
+) -> None:
+    """The index is dropped, and reported: it was dropped with no trace."""
+    good = list(_walk(io.BytesIO(blk_compress(*_BLOCKS))))
+    _IndexedHandler.index = _index(good[:6], error=error) if during_walk else error
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.PEDANTIC)
+    with (
+        pytest.raises(Exception, match="index could not be read") as raised,
+        open_stream(
+            io.BytesIO(blk_compress(*_BLOCKS)), seekable=True, config=config
+        ) as stream,
+    ):
+        stream.seek(_OUT[5])
+        stream.read()
+    assert raised.value.diagnostic.code == DiagnosticCode.SEEK_INDEX_DEGRADED  # type: ignore[attr-defined]
+    _IndexedHandler.index = _index(good[:6], error=error) if during_walk else error
+    BlockHandler.calls.clear()
     with open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream:
         stream.seek(_OUT[5])
         assert stream.read() == _DATA[_OUT[5] :]
     assert _reads()[0].restart is None
+    assert all(call.restart is None for call in _reads())
 
 
 def test_an_unmapped_error_from_the_index_propagates(indexed: None) -> None:
@@ -125,14 +167,23 @@ def test_an_unmapped_error_from_the_index_propagates(indexed: None) -> None:
 @pytest.mark.parametrize(
     ("index", "match"),
     [
-        (SeekIndex((BlockStart(9, 0, 1), BlockStart(9, 5, 2))), "in order"),
-        (SeekIndex((BlockStart(9, 5, 1), BlockStart(19, 4, 2))), "in order"),
-        (SeekIndex((BlockStart(-1, 0, 1),)), "0 or more"),
-        (SeekIndex((BlockStart(9, 0, object()),)), "state"),  # type: ignore[arg-type]  # bad on purpose
-        (SeekIndex((BlockStart(9, 50, 1),), size=10), "past its size"),
-        ([BlockStart(9, 0, 1)], "SeekIndex"),
+        (_index([BlockStart(9, 0, 1), BlockStart(9, 5, 2)]), "in order"),
+        (_index([BlockStart(9, 5, 1), BlockStart(19, 4, 2)]), "in order"),
+        (_index([BlockStart(-1, 0, 1)]), "0 or more"),
+        (_index([BlockStart(9, 0, object())]), "state"),  # type: ignore[arg-type]  # bad on purpose
+        (_index([BlockStart(9, 50, 1)], size=10), "past its size"),
+        (_index([BlockStart(9, 5, 1)], size=-1), "bad size"),
+        ([BlockStart(9, 0, 1)], "generator"),
     ],
-    ids=["input-order", "output-order", "negative", "state", "past-size", "not-index"],
+    ids=[
+        "input-order",
+        "output-order",
+        "negative",
+        "state",
+        "past-size",
+        "bad-size",
+        "not-generator",
+    ],
 )
 def test_a_bad_index_is_a_usage_error(indexed: None, index: object, match: str) -> None:
     _IndexedHandler.index = index
@@ -193,13 +244,67 @@ def test_a_further_stream_start_is_a_seek_point(streams: None) -> None:
 
 
 def test_a_decode_that_disagrees_with_the_index_is_corruption(indexed: None) -> None:
-    good = _walk(io.BytesIO(blk_compress(*_BLOCKS)))
-    lying = list(good.blocks)
+    lying = list(_walk(io.BytesIO(blk_compress(*_BLOCKS))))
     lying[5] = BlockStart(_IN[5], _OUT[5], 99)
-    _IndexedHandler.index = SeekIndex(tuple(lying), good.size)
+    _IndexedHandler.index = _index(lying, len(_DATA))
     with (
         pytest.raises(CorruptionError, match="seek index and the data do not agree"),
         open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream,
     ):
         stream.seek(_OUT[2])
         stream.read()
+
+
+# --- an empty block, and very many blocks ------------------------------------------
+
+
+@pytest.mark.parametrize("target", [40, 5])
+def test_an_empty_block_in_the_index_is_not_corruption(
+    indexed: None, target: int
+) -> None:
+    """An honest file with an empty block gives two index blocks at one output
+    offset; the seek table took both, then called the file corrupt: "Output offset 21
+    starts at compressed offset 27 and also at compressed offset 28"."""
+    blocks = [b"A" * 10, b"B" * 11, b"", b"C" * 12, b"D" * 13, b"E" * 14]
+    data = b"".join(blocks)
+    with open_stream(io.BytesIO(blk_compress(*blocks)), seekable=True) as stream:
+        stream.seek(target)
+        assert stream.read() == data[target:]
+
+
+def _points(
+    count: int, monkeypatch: pytest.MonkeyPatch, collector: DiagnosticCollector
+) -> tuple[list[SeekPoint], int | None]:
+    def blocks() -> Generator[BlockStart, None, int]:
+        for number in range(count):
+            yield BlockStart(1 + 2 * number, number, None)
+        return count
+
+    monkeypatch.setattr(_IndexedHandler, "seek_index", lambda self, source: blocks())
+    return handler_seek_points(
+        _IndexedHandler(), io.BytesIO(), SeekPoint(0, 0), collector, "blk"
+    )
+
+
+def test_a_large_index_is_thinned_and_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails without the ``emit_index_thinned`` call: past the seek-table cap the
+    index keeps a spaced subset, and says so."""
+    monkeypatch.setattr(decompressor_stream, "MAX_SEEK_POINTS", 1000)
+    collector = DiagnosticCollector()
+    points, size = _points(5000, monkeypatch, collector)
+    assert size == 5000
+    assert len(points) <= 1000
+    assert points[-1].decompressed_offset > 4000
+    assert collector.snapshot().counts[DiagnosticCode.SEEK_INDEX_DEGRADED] == 1
+
+
+def test_a_large_index_costs_memory_up_to_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The blocks are taken as the handler yields them: the walk's memory stays at
+    the seek-table cap, however many blocks the headers name. A tuple of every block
+    grew with the file (about 168 bytes per block)."""
+    monkeypatch.setattr(decompressor_stream, "MAX_SEEK_POINTS", 1000)
+    small = traced_peak(lambda: _points(10_000, monkeypatch, DiagnosticCollector()))
+    large = traced_peak(lambda: _points(100_000, monkeypatch, DiagnosticCollector()))
+    assert large < small * 1.5 + 50_000
