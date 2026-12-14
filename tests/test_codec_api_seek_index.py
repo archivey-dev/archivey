@@ -21,9 +21,9 @@ from archivey import (
     CorruptionError,
     DiagnosticCode,
     DiagnosticPolicy,
-    DiagnosticRaisedError,
     open_stream,
 )
+from archivey.exceptions import DiagnosticRaisedError
 from archivey.formats import BlockStart, CodecCall, register_codec
 from archivey.internal.codec_adapter import handler_seek_points
 from archivey.internal.diagnostics_collector import DiagnosticCollector
