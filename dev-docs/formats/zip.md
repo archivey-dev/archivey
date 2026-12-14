@@ -17,9 +17,35 @@ states the behaviour and links the row.
 | Core dependencies | None — ZIP reads on a zero-dependency install |
 | Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
 | Refuses | A pipe without `pipe=True` · from a pipe, a bit-3 LZMA member without the end marker (§2.2.2) · a split or spanned set with parts missing (both kinds are joined, §2.2) · unknown compression methods, at read · LZMA with `lc + lp` over 4 and PPMd restore method 2, at read (§2.3) · AES without `cryptography` · PKWARE Strong Encryption, at read (§2.3) |
+| Contract | Member order, and a local header that disagrees with its directory entry: [Guarantees](#guarantees) below. Everything else: the [`format-zip`](../../openspec/specs/format-zip/spec.md) spec |
 
 The extras are named for what they provide, not for ZIP, because every one of those
 codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. This section covers two topics only: the order members are listed in, and a
+member whose local header disagrees with its central directory entry. The `format-zip`
+spec holds the rest of the ZIP contract. Rows also promised in the public docs
+(`docs/opening.md` §"Members with the same name", and the `DiagnosticCode` and
+`ARCHIVE_INTEGRITY_CODES` reference) change only together with them. Anything else on
+this page describes how the reader behaves today and may change. Behaviour every reader
+shares (duplicate-name reports, `member_state_final`, the listing limits, DR-5's one
+outcome for a file and a pipe) is not repeated here. "Every read" means a file read, a
+streaming read of a file, and a read from a pipe.
+
+| Guarantee | Why |
+| --- | --- |
+| Every read lists the members in data order: the order of their local headers in the file. This holds for `members()`, `members_report()`, iteration and `stream_members()` | One archive lists its members in one order whatever the source, so a caller who reads it from a pipe and from a file sees them in the same order. A pipe meets the members only in data order, so it is the one order every read can give (§6). Member ids are not part of this promise: a pipe numbers a local entry that the directory does not list, and then drops it, so its ids can skip a number that a file read uses |
+| Of two or more members with one name, the copy the central directory lists last is current, in every read. A lookup by name returns it, and extraction never writes a superseded copy in its place. From a pipe, when the directory makes current a copy whose data comes before another copy's, that current copy fails to extract (§2.2.2) | unzip, 7-Zip, Java and Python's `zipfile` all give the copy the directory lists last, so the caller gets the file the archive's own tools give (§3, "Replacing a member") |
+| A read of a file yields each copy from `stream_members()` already marked current or not | A caller that acts on each member as it comes (writes it, indexes it) never acts on a copy the archive replaced. A file read has the whole directory before its first member, so it can mark each copy before it is yielded. From a pipe, `is_current` can change until the pass ends, as for every forward pass |
+| When a file read stops listing early (at a listing limit or a failure) before it keeps the directory's current copy of a name, the kept copy that the directory lists last is current | Each name the caller received has exactly one current copy. A copy the caller never received cannot replace one it did |
+| Every read weighs the central directory text it holds (names, extra fields, comments) against `max_metadata_bytes` as it arrives: a file read before it lists the first member, a pipe at the end of its pass | To list in data order, a file read holds the whole directory before the first member, and a pipe holds it to match each entry to a member it met. Without the weight, an archive could make archivey hold text that no limit counts (DR-9) |
+| A local header that stores another name: the member reads and keeps the central directory's name. A file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses, once archivey reads that header; a directory entry reports nothing, since extraction never reads its data | Real archives have this shape (another code page, or `\` where the directory has `/`), and unzip reads them. Every listed field comes from the directory (the CRC-32 below aside), so the local name changes nothing that archivey gives. `STRICT` refuses because a tool that trusts the local header shows another name (§6) |
+| A local header that names another compression method: the member is decoded by the local method in every read. A file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses, once its local header passes archivey's checks; a member another check refuses first may report from a pipe and not from a file (§2.2.2). The listing (`compression`, `extra["zip.compress_type"]`) keeps the directory's method | The local header is next to the data, and it is all that a pipe has, so decoding by it gives one result from every read. The CRC-32 still checks the bytes. `STRICT` refuses because a tool that trusts the directory decodes other bytes or fails. Every listed field comes from the directory (the CRC-32 below aside), and the report carries both methods (§6) |
+| Two headers that disagree on the encryption refuse the member, in every read: WinZip AES (method 99) in one header only, two AES records that differ in any field or one that is missing or unparseable, or the encryption bit in one header only | The AES record and the encryption bit decide how the bytes are decrypted. If the headers disagree, a file read and a pipe would decrypt different data. The error type can differ between a file and a pipe (§2.2.2) |
+| A file or link whose central CRC-32 is 0 over data, with a non-zero local CRC-32 and no data descriptor: the member reads, its digest and every check of its data use the local value, and it reports `MEMBER_LOCAL_CRC_USED`, which `STRICT` reads. A WinZip AE-2 member keeps its own check | Every Adobe AIR package stores `META-INF/AIR/hash` this way, and unzip reads it. The data is still checked, against the local value, so `STRICT` has nothing to refuse (§6) |
 
 ## 1. Shape
 
@@ -202,21 +228,22 @@ with no further archive I/O.
 
 **Members list in data order** (davi, 2026-12-03): the order of their local headers
 in the file, as a read from a pipe meets them (§2.2.2), in `members()`,
-`members_report()` and `stream_members()` alike. A member's id is its position in that
-order. Writers put the directory in data order, so for nearly every ZIP the two orders
-are the same; a directory in another order (a tool that rewrote it, a crafted archive)
-no longer decides the listing. It still decides which of two members with one name is
-current: the one it lists last, as `unzip` writes it and as the pipe decides once the
-directory arrives. The members are marked before the first is listed, so a streaming
-pass or extraction never writes the copy the directory supersedes, and a lookup by name
-returns the current copy. `MEMBER_NAME_DUPLICATE` follows the listing's order, as for
-every format: it is reported on the copy listed later, naming the copy listed before it,
-as each member is listed (only the pipe, whose names change once the directory arrives,
-reports at the end). Which copy is current and which is reported are separate questions:
-the directory answers the first. Two entries over one local header keep
-the directory's order, and the members past a damaged directory (below) take their
-place among the others by offset. CAB sorts into data order too, when table order would
-decode a block twice.
+`members_report()` and `stream_members()` alike. In a file read a member's id is its
+position in that order; a pipe also numbers a local entry the directory does not list,
+then drops it, so its ids can skip one. Writers put the directory in data order, so for
+nearly every ZIP the two orders are the same; a directory in another order (a tool that
+rewrote it, a crafted archive) no longer decides the listing. It still decides which of
+two members with one name is current: the one it lists last, as `unzip` writes it and as
+the pipe decides once the directory arrives. The members are marked before the first is
+listed, so a streaming pass or extraction never writes the copy the directory
+supersedes, and a lookup by name returns the current copy. `MEMBER_NAME_DUPLICATE`
+follows the listing's order, as for every format: it is reported on the copy listed
+later, naming the copy listed before it, as each member is listed (only the pipe, whose
+names change once the directory arrives, reports at the end). Which copy is current and
+which is reported are separate questions: the directory answers the first. Two entries
+over one local header keep the directory's order, and the members past a damaged
+directory (below) take their place among the others by offset. CAB sorts into data order
+too, when table order would decode a block twice.
 
 To list in data order the walk holds the directory's entries until it ends, and builds
 each member from its entry in offset order, freeing the entry as it goes. The text it
@@ -461,7 +488,7 @@ took nothing from in `extra["zip.extra_fields"]`.
 | `extra["zip.extra_fields"]` | The CDH extra fields archivey took no value from, as `{tag: data}`: unknown tags (a vendor's field, the `jar` tool's empty `0xcafe`) and known ones that gave nothing (malformed, a Unicode Path field about another name, a `0x5855` under a `0x5455`). The first of several fields with one tag; a tag any copy of which gave a value is left out, and so are the structural ZIP64, WinZip AES and Strong Encryption fields. Charged to `max_metadata_bytes` at 72 bytes per field plus its data (an empty field retains about 70 bytes). A pipe pass sets it when it reaches the directory | Every field gave a value, or there are none: the usual case |
 
 Raw extra-field blobs are not surfaced. Duplicate names are legal and are not merged:
-members keep a positional `member_id`, name lookup is last-wins, and currency is computed
+each copy keeps its own `member_id`, name lookup is last-wins, and currency is computed
 in the reader spine so ZIP behaves like every other format.
 
 #### 2.2.1 Windows reparse points, and the junction that cannot be found
@@ -651,8 +678,9 @@ then updated in place from the directory entry at its offset: type (an entry who
 attributes alone mark it a directory was yielded as a `FILE`, with its stream, and becomes
 a `DIRECTORY` here; DR-25), name (a DOS host
 makes `\` a separator), mode, host, comment, times and owner ids from the directory's
-extra fields, and `is_current`, which follows the directory order. Member ids and listing
-order stay the file's. A local entry no directory entry points to is dropped and reported
+extra fields, and `is_current`, which follows the directory order. Member ids stay those the
+pass gave at the yield (an unlisted local entry's id is not reused), and the listing stays
+in data order. A local entry no directory entry points to is dropped and reported
 as `ARCHIVE_UNLISTED_DATA`. A reparse-flagged member whose data is not a reparse buffer
 stays a file. `max_members` is charged on the local headers as they are yielded and again
 on the directory's entries, whose text is weighed against `max_metadata_bytes` as it

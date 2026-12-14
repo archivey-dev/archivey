@@ -1628,6 +1628,57 @@ def test_members_list_in_data_order_whatever_the_directory_order(read: str) -> N
 
 
 @pytest.mark.parametrize("read", _READS)
+def test_an_id_seen_at_the_yield_names_the_same_member_in_the_report(
+    read: str,
+) -> None:
+    """A local entry the directory does not list, between two copies of one name: a
+    pipe yields it and then drops it. Within one reader, the id each member had when
+    it was yielded still names that member, with the same data, in the report; no
+    particular numbers are promised."""
+    hand = _Hand()
+    hand.local(b"dup", b"first")
+    hand.local(b"omitted", b"skip")
+    hand.local(b"dup", b"second")
+    data = hand.directory(2, 0)
+    with _open_as(data, read) as reader:
+        seen = {
+            member.member_id: None if stream is None else stream.read()
+            for member, stream in reader.stream_members()
+        }
+        report = reader.members_report()
+    assert report.error is None
+    listed = {m.member_id: m for m in report.members}
+    assert sorted(seen[i] for i in listed) == [b"first", b"second"]
+    # The two copies differ in size, so the size the report gives each id shows
+    # whether the id still names the bytes it was yielded with.
+    assert {i: len(seen[i]) for i in listed} == {i: m.size for i, m in listed.items()}
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["file", "file-streaming"])
+def test_a_member_found_past_a_damaged_directory_takes_its_place_in_data_order(
+    streaming: bool,
+) -> None:
+    """The directory lists ``c`` and ``a``, then its third entry is damaged. The
+    local headers give ``b``, which no undamaged entry lists: it is listed between
+    ``a`` and ``c``, where its data is, before the damage is raised."""
+    hand = _Hand()
+    hand.local(b"a.txt", b"one")
+    hand.local(b"b.txt", b"two")
+    hand.local(b"c.txt", b"three")
+    data = bytearray(hand.directory(2, 0, 1))
+    third = data.rindex(b"PK\x01\x02")
+    data[third : third + 2] = b"XX"
+    with archivey.open_archive(io.BytesIO(bytes(data)), streaming=streaming) as reader:
+        report = reader.members_report()
+    assert isinstance(report.error, CorruptionError)
+    assert [(m.name, m._member_id) for m in report.members] == [
+        ("a.txt", 0),
+        ("b.txt", 1),
+        ("c.txt", 2),
+    ]
+
+
+@pytest.mark.parametrize("read", _READS)
 @pytest.mark.parametrize("field", ["name", "method"])
 def test_a_local_header_report_names_the_member_by_its_id(
     read: str, field: str
@@ -1898,6 +1949,31 @@ def test_the_directory_decides_which_copy_is_current_in_data_order(read: str) ->
         if d.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
     ]
     assert duplicates == [(2, 0)]
+
+
+@pytest.mark.parametrize("directory", [(2, 1, 0), (0, 1, 2)], ids=["out", "in"])
+def test_a_file_read_yields_each_copy_already_marked(
+    directory: tuple[int, ...],
+) -> None:
+    """A streaming read of a file has the whole directory before its first member,
+    so each copy of a name comes out of ``stream_members()`` already marked current
+    or not, whatever the directory's order: a caller acting on a member as it comes
+    never takes a superseded copy for the current one."""
+    hand = _Hand()
+    hand.local(b"dup.txt", b"first")
+    hand.local(b"other.txt", b"x")
+    hand.local(b"dup.txt", b"second")
+    with archivey.open_archive(
+        io.BytesIO(hand.directory(*directory)), streaming=True
+    ) as reader:
+        # Read at the yield, before the walk goes on.
+        seen = [(m.name, m.is_current) for m, _ in reader.stream_members()]
+    first_current = directory == (2, 1, 0)
+    assert seen == [
+        ("dup.txt", first_current),
+        ("other.txt", True),
+        ("dup.txt", not first_current),
+    ]
 
 
 def _planted_prefix_zip() -> tuple[bytes, bytes]:
