@@ -315,7 +315,14 @@ class FramedDecoder(BaseDecoder):
         self._frame_check = frame_check
         self.frame_checks = FrameChecks() if frame_check is not None else None
         self._head = b""
-        self._head_pending = frame_check is not None
+        # Whether this decoder saw the current stream's start, so it can judge it: not
+        # one built at a block inside a stream.
+        starts_a_stream = start is None or not isinstance(start.state, BlockState)
+        self._head_pending = frame_check is not None and starts_a_stream
+        self._judging = self._head_pending
+        # A ``True`` verdict waits for the stream's end, where its length shows the head
+        # was all its own (``_end_stream_check``).
+        self._verdict = False
         self._magic = magic
         self._index = index
         # Source offset just past every byte fed, and output offset just past every
@@ -411,8 +418,27 @@ class FramedDecoder(BaseDecoder):
             return
         self._head_pending = False
         verdict = check.judge(self._head)
-        if verdict is not None and self.frame_checks is not None:
-            self.frame_checks.note(verdict)
+        if verdict is False and self.frame_checks is not None:
+            # Noted at once: a lower level is never wrong, should the decoder go.
+            self.frame_checks.note(False)
+        self._verdict = verdict is True
+
+    def _end_stream_check(self, output_end: int, unused: bytes) -> None:
+        """Note the verdict on the stream that just ended. A stream shorter than the
+        check's head was judged on bytes past its end, or not at all: one with output
+        counts as without a check. Else its head was all its own, and a ``True``
+        verdict stands. Called at every stream end, in ``feed`` and in ``flush``, so
+        the verdict depends neither on how the stream ended nor on where reads fell."""
+        check = self._frame_check
+        if check is None or not self._judging or self.frame_checks is None:
+            return
+        length = self._fed_end - len(unused) - self._stream_comp
+        if length < check.head:
+            if output_end > self._stream_dec:
+                self.frame_checks.note(False)
+        elif self._verdict:
+            self.frame_checks.note(True)
+        self._head_pending = self._judging = self._verdict = False
 
     def _next_stream(self, data: bytes) -> bytes:
         """Resolve ``data`` past a stream's end: the next stream's input, or ``b""``.
@@ -462,7 +488,7 @@ class FramedDecoder(BaseDecoder):
             self._between = False
             if self._frame_check is not None:
                 self._head = b""
-                self._head_pending = True
+                self._head_pending = self._judging = True
             return rest
         self._past_end(rest)
         self._done = True
@@ -539,18 +565,10 @@ class FramedDecoder(BaseDecoder):
             points += self._block_points(self._produced + got)
             data = b""
             if self._decomp.eof:
-                if self._head_pending:
-                    # A stream that ended before its check's head was all in was
-                    # never judged: one with output counts as without a check.
-                    self._head_pending = False
-                    if (
-                        self.frame_checks is not None
-                        and self._produced + got > self._stream_dec
-                    ):
-                        self.frame_checks.note(False)
-                self._end_held_blocks(self._produced + got)
                 # lz4 reports no leftover as None rather than b"".
                 data = self._decomp.unused_data or b""
+                self._end_stream_check(self._produced + got, data)
+                self._end_held_blocks(self._produced + got)
                 self._between = True
                 continue
             if self._decomp.needs_input or not produced:
@@ -587,6 +605,9 @@ class FramedDecoder(BaseDecoder):
         points = self._block_points(self._produced + len(output))
         self._draining = False
         if self._decomp.eof:
+            self._end_stream_check(
+                self._produced + len(output), self._decomp.unused_data or b""
+            )
             self._end_held_blocks(self._produced + len(output))
             # A stream with no end mark ended with its input, so no stream follows
             # it: any byte it did not use is after its end.
