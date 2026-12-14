@@ -1490,9 +1490,11 @@ class BaseArchiveReader(ArchiveReader):
 
         The single backend-side error boundary (the out-of-stream counterpart of
         ``ArchiveStreamImpl._fail``): an already-typed ``ArchiveyError`` is stamped and
-        re-raised as-is; a closed source (``as_closed_source_error``) raises a usage
-        error naming ``member_name``, as it does inside a member stream; a
-        raw exception the translator recognizes is stamped and raised chained to the
+        re-raised as-is; an over-read (``OverReadError``) is raised as itself,
+        unstamped, before the translator, because a stream broke the read contract,
+        which is never damage in the data; a closed source (``as_closed_source_error``)
+        raises a usage error naming ``member_name``, as it does inside a member stream;
+        a raw exception the translator recognizes is stamped and raised chained to the
         original; an unrecognized exception propagates unchanged (the catch-all-free
         rule in CONTRIBUTING). ``stamp_encryption=False`` skips member stamping for
         ``EncryptionError`` (ZIP's password errors carry their own message and must
