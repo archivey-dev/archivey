@@ -796,6 +796,7 @@ class DryRun:
                 names = sorted(os.listdir(long_path(source)))
             except OSError as exc:
                 # The pass then meets none of what it holds.
+                plain_os_error(exc)
                 logger.debug("Dry run could not list %r: %s", str(source), exc)
             else:
                 trimmed: dict[str, str] = {}
@@ -828,6 +829,7 @@ class DryRun:
             try:
                 os.chmod(long_path(directory), _dir_copy_mode(st.st_mode))
             except OSError as exc:
+                plain_os_error(exc)
                 logger.debug("Dry run could not set the root's mode: %s", exc)
             return self.shown_dest
         copy = self._copies.get(directory)

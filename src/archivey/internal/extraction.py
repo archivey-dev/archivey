@@ -5315,6 +5315,8 @@ class ExtractionCoordinator:
                 return
             landed = self._swap_into_place(tmp, dest_path, member, fresh=True)
         except (ArchiveyError, OSError, _NameTakenSince) as landing_exc:
+            if isinstance(landing_exc, OSError):
+                self._rebase_os_error(landing_exc)
             logger.debug(
                 "Could not keep the partial file of %r: %s", member.name, landing_exc
             )
