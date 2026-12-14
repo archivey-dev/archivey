@@ -1298,9 +1298,10 @@ class in a module of your package that imports only that library.
 A library that only speeds up a decoder you also have in Python goes in `speedups`, not
 `requires`: without it the format stays readable and `format_availability` lists it in
 `faster_with`. `call.native(optional=True)` then returns `None` when none of the
-`speedups` is installed and allowed by the caller's library policy, so the handler uses
-its Python decoder. Otherwise it builds the object with `libraries=`, the ones it may
-use, in the order the handler lists them. archivey finds them without importing them,
+`speedups` is installed and allowed by the caller's library policy, or when the object
+must run in a decoder child and none can start, so the handler uses its Python decoder.
+Otherwise it builds the object with `libraries=`, the ones it may use, in the order the
+handler lists them. archivey finds them without importing them,
 so one may still fail to import (a broken build): the class imports each inside
 `try: ... except ImportError` and skips the ones that fail. Give it a
 `libraries_used()` method that returns the ones it imported and uses: archivey lists

@@ -491,6 +491,51 @@ def test_an_optional_object_is_none_when_nothing_can_run(
     assert _optional_call("NONE", speedups, excluded).native(optional=True) is None
 
 
+@pytest.mark.usefixtures("fake_native")
+def test_an_optional_object_is_none_when_no_child_can_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speed-up that must run in a child, when no child can (a frozen app), cannot
+    run: ``None``, and the handler decodes in Python, as ``call.speedup()`` does. It
+    raised ``ResourceUnavailableError`` for data Python decodes."""
+    from archivey.internal import native_codec
+
+    monkeypatch.setattr(
+        native_codec, "decoder_child_unavailable_reason", lambda path: "frozen"
+    )
+    assert _optional_call("NATIVE_DECODERS", ("zlib",)).native(optional=True) is None
+
+
+def test_an_optional_object_is_none_when_its_child_fails_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from archivey.internal import native_codec
+    from archivey.internal.streams.codecs.decoder_child import DecoderChildStartError
+
+    def no_start(*args: object, **kwargs: object) -> None:
+        raise DecoderChildStartError("no interpreter")
+
+    monkeypatch.setattr(native_codec.DecoderChild, "__init__", no_start)
+    assert _optional_call("NATIVE_DECODERS", ("zlib",)).native(optional=True) is None
+
+
+def test_a_speedup_whose_package_fails_to_import_counts_as_missing(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``find_spec`` of a dotted name imports its parent: a parent that raises
+    anything there (a broken install) leaves the format readable, as if missing."""
+    from archivey.internal import native_codec
+
+    package = tmp_path / "archivey_test_brokenpkg"
+    package.mkdir()
+    (package / "__init__.py").write_text('raise RuntimeError("broken")\n')
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(native_codec, "_INSTALLED", {})
+    assert not native_codec.module_installed("archivey_test_brokenpkg.fast")
+    call = _optional_call("NONE", ("archivey_test_brokenpkg.fast",))
+    assert call.native(optional=True) is None
+
+
 @_PLACES
 @pytest.mark.usefixtures("fake_native")
 def test_the_libraries_an_optional_object_uses_are_noted(isolation: str) -> None:

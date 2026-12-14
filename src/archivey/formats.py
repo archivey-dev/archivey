@@ -2084,7 +2084,8 @@ class CodecCall:
         With ``optional=True``, for a native object that only speeds up a Python
         decoder the handler has: ``None`` when none of the handler's
         :attr:`CodecHandler.speedups` is installed and allowed by the caller's library
-        policy, so the handler decodes in Python. Otherwise the object is built with
+        policy, or when the object must run in a decoder child and none can start, so
+        the handler decodes in Python. Otherwise the object is built with
         ``libraries=``, the tuple of those it may use, in the handler's order, and
         imports only those. archivey finds them without importing them, so the
         object imports each inside ``try``/``except ImportError`` and skips one that
