@@ -171,8 +171,7 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
     return decompress
 
 
-# ── ADC, LZFSE and LZVN
-# ────────────────────────────────────────────────────────────────────
+# ── ADC, LZFSE and LZVN ───────────────────────────────────────────────────────────────
 
 _APPLE_LABELS = {"adc": "ADC", "lzfse": "LZFSE", "lzvn": "LZVN"}
 
