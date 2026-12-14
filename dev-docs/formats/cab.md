@@ -321,7 +321,7 @@ are added.)
   cabinet; the default policy lists it. Each such entry also reports
   `MEMBER_NAME_DUPLICATE`, from the check every format runs: accepted, since that code
   carries the earlier member's id and a caller who already raises on it keeps working.
-  The code is not CAB's own: another format with no way to repeat a name, such as XAR,
-  can report it. Rejected: dropping the generic report for CAB (its spec says every
-  format reports it), and putting `MEMBER_NAME_DUPLICATE` itself in `STRICT` (that
-  refuses appended tarballs).
+  `MEMBER_NAME_DUPLICATE_UNEXPECTED` is not CAB's own: another format with no way to
+  repeat a name, such as XAR, can report it. Rejected: dropping the generic report for
+  CAB (its spec says every format reports it), and putting `MEMBER_NAME_DUPLICATE`
+  itself in `STRICT` (that refuses appended tarballs).
