@@ -1319,6 +1319,9 @@ class FastHandler(CodecHandler):
 
 
 # mypackage/fast_worker.py
+import importlib
+
+
 class FastBlocks:
     def __init__(self, libraries):
         self.decode_block = None
