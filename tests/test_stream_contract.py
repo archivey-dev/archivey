@@ -1122,24 +1122,27 @@ def test_a_source_drain_that_raised_gives_its_chunks_back(
 
 
 class _ShortPipe(io.RawIOBase):
-    """A pipe whose reads return at most ``chunk`` bytes, and whose first read from
-    ``at`` on raises ``BlockingIOError`` once: a stall, after which the caller reads
-    again."""
+    """A non-blocking pipe whose reads return at most ``chunk`` bytes, and whose
+    first two reads from ``at`` on find nothing ready (``None``): a stall, after
+    which the caller reads again. Two, so a buffer over it that asks once more after
+    a ``None`` meets one too."""
 
     def __init__(self, data: bytes, *, chunk: int, at: int) -> None:
         super().__init__()
         self._inner = io.BytesIO(data)
         self._chunk = chunk
         self._at = at
+        self._stalls = 2
         self.failed = False
 
     def readable(self) -> bool:
         return True
 
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        if not self.failed and self._inner.tell() >= self._at:
+    def readinto(self, b: WriteableBuffer, /) -> int | None:  # type: ignore[override]
+        if self._stalls and self._inner.tell() >= self._at:
+            self._stalls -= 1
             self.failed = True
-            raise BlockingIOError("stalled")
+            return None
         with memoryview(b) as view, view.cast("B") as flat:
             return self._inner.readinto(flat[: self._chunk])
 
@@ -1189,6 +1192,8 @@ def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
     seen: list[int] = []
     source.report_reads(lambda p: seen.append(p.bytes_read))
     with pytest.raises(BlockingIOError):
+        source.read()
+    with pytest.raises(BlockingIOError):  # the second stalled read
         source.read()
     assert source.read() == data
     assert seen

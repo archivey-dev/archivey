@@ -1307,16 +1307,23 @@ class ArchiveSource(ReadOnlyIOStream):
                 f"inner returned {got} bytes for readinto({len(view)}): {reader!r}"
             )
         total = got
-        while 0 < got and total < len(view):
-            want = len(view) - total
-            with view[total:] as rest:
-                got = _readinto_or_stall(reader, rest)
-            assert got is not None, f"readinto refused after serving: {reader!r}"
-            if got > want:
-                raise ValueError(
-                    f"inner returned {got} bytes for readinto({want}): {reader!r}"
-                )
-            total += got
+        try:
+            while 0 < got and total < len(view):
+                want = len(view) - total
+                with view[total:] as rest:
+                    got = _readinto_or_stall(reader, rest)
+                assert got is not None, f"readinto refused after serving: {reader!r}"
+                if got > want:
+                    raise ValueError(
+                        f"inner returned {got} bytes for readinto({want}): {reader!r}"
+                    )
+                total += got
+        except BaseException:
+            if self._replay is not None and total:
+                # Already out of a source that cannot seek, and the prefix is empty
+                # here (``readinto`` checks): the next read returns them.
+                self._give_back(bytes(view[:total]))
+            raise
         self._pos += total
         if self._progress is not None:
             self._progress.read(self._pos, total, at_end=total < len(view))
