@@ -41,6 +41,10 @@
 - [ ] 2.15 Test: `max_seek_bytes=0` gives today's behaviour and still allows a RAR
   source copy under `max_bytes`
 
+- [ ] 2.16 Test: a member with a large declared dictionary read with reverse-order
+  seeks: the summed declared memory of the stream's live and parked decoders never
+  passes `max_decoder_memory`
+
 ## 3. Implementation
 
 - [ ] 3.1 Shared open path in `core.py` that takes a source, a parent and a detection

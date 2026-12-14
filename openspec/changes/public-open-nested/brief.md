@@ -19,11 +19,11 @@ keywords are open archive's usage keywords plus config. The member is read in pl
 when it cannot seek back cheaply its decoded bytes are kept in a temporary file as they
 are decoded, so nothing is decoded twice.
 
-**Decided:** No new limits and no new config fields; the nest totals, the nine-archive
-chain and the errors are the existing ones. A member that is not an archive raises the
-usual format detection error and leaves no temporary file. Closing the outer reader
-closes the inner ones, whatever the member's compression. Detection sees the member's
-name, as it would for a file.
+**Decided:** No new limits on open nested, and one new config field, a spool limit for
+seeks; the nest totals, the nine-archive chain and the errors are the existing ones. A
+member that is not an archive raises the usual format detection error and leaves no
+temporary file. Closing the outer reader closes the inner ones, whatever the member's
+compression. Detection sees the member's name, as it would for a file.
 
 **Your call later:** The source question is ruled: copy as you go, and every seekable
 member stream gets it, keeping decoded ranges after its first costly backward seek,

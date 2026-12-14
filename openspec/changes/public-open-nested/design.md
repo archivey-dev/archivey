@@ -38,7 +38,8 @@ Two things already settled that this design builds on:
   config is inherited when none is given, no parent inference.
 - Keyword vs config (davi, 11-28): `open_archive` keywords describe how calling code
   uses the reader; `ArchiveyConfig` describes how archivey handles the archive. So
-  `open_nested` takes the usage keywords and a `config`, and adds no config field.
+  `open_nested` takes the usage keywords and a `config`, and adds no config field of
+  its own; D2 adds one, `SpoolLimits.max_seek_bytes`, on the config side.
 
 `ReaderContext.open_nested` (`src/archivey/formats.py`) is a different thing: a plugin
 calls it to list an inner archive's members as members of the outer archive (a `.deb`'s
@@ -52,7 +53,8 @@ gets by hand; no cost trap from backward seeks on a compressed member; one objec
 close.
 
 **Non-goals:** a recursive walker; nesting inside a `stream_members()` pass (Q2);
-changing the nest totals or their bounds (Q4); new config fields.
+changing the nest totals or their bounds (Q4); config fields other than D2's
+`SpoolLimits.max_seek_bytes`.
 
 ## Decisions
 
@@ -141,8 +143,11 @@ parked decoders, and the seek points it knows.
   decoder. When the reader seeks away, the live decoder is parked instead of dropped,
   and a new one starts from the nearest seek point before the new position. No
   decoder state is copied (bz2, lzma and zstd decoders cannot be). Parked decoders are
-  few (proposed: up to 4, least recently used dropped first) and each counts against
-  `max_decoder_memory` like any decoder.
+  few (proposed: up to 4). The stream's live and parked decoders are live at the same
+  time, so their declared working sets count together against `max_decoder_memory`,
+  as a 7z folder's coders do (threat model, Decoder memory): a decoder is parked only
+  while the sum stays under the cap, the least recently used is dropped first to make
+  room, and all are dropped when the new decoder alone needs the whole cap.
 - Otherwise the stream starts a decoder at the nearest seek point before the position:
   one the file carries (xz block index, BGZF, multi-frame zstd, bzip2 block starts),
   or one recorded while decoding (deflate checkpoints, decoder snapshots). Bytes it
@@ -170,7 +175,7 @@ room left), stop at the reservation without recording a refusal, and give the
 reservation back when a stream closes and its file is removed. With no room the file
 stops growing and seeks go through the parked decoders and seek points; nothing raises
 for lack of room. The first 8 MiB of each stream's kept bytes stay in memory, as RAR
-file-copy sources already do.
+file-copy sources already do; those bytes count toward `max_seek_bytes` like the file's.
 
 **Charges.** Decoded bytes count toward `max_decoded_bytes`, the nest ratio and
 `max_nest_decoded_bytes` as any member read does: once per decode. Bytes read from the
@@ -272,7 +277,8 @@ than a full decode each; bzip2 and LZMA decode again from the start.
   close, never a reason to raise. `max_seek_bytes=0` restores today's behaviour. On
   `tmpfs` it is memory, as `SpoolLimits` says already. A behaviour change for existing
   callers: a CHANGELOG line, `needs-minor`.
-- Parked decoders hold memory (each under `max_decoder_memory`); the count is capped.
+- Parked decoders hold memory: a stream's live and parked decoders together stay under
+  `max_decoder_memory`, and their count is capped.
 - Two methods named `open_nested` with different meanings (`ArchiveReader` for callers,
   `ReaderContext` for plugins). Q5.
 - A caller on a pass (`stream_members()`) still writes `open_archive(stream,
