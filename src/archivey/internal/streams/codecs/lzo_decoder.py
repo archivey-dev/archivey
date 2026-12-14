@@ -214,7 +214,7 @@ _LZO1X_METHODS = frozenset({1, 2, 3})
 # A block is decoded whole, so a block's declared size is what it allocates: above
 # 64 MiB lzop itself refuses the file, and archivey does too (CorruptionError). Below
 # it, the codec checks the size against the caller's limits (``_block_check`` in
-# ``lzo_codec``, which ``LzopCodec.decompressor`` passes to ``LzopDecompressor``).
+# ``lzop_codec``, which ``LzopHandler.decompressor`` passes to ``LzopDecompressor``).
 LZOP_BLOCK_SIZE = 256 * 1024
 _MAX_BLOCK = 64 * 1024 * 1024
 

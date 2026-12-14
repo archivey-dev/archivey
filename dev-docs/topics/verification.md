@@ -506,7 +506,7 @@ Only the rulings that shape behavior. Naming and wording are not listed.
   today and never over-reports.
 - **LZO block checksums are not counted.** Each `lzop` block can carry an Adler-32 or
   CRC-32 of its decompressed data, and the decoder checks it (`lzo_decoder.py`), but
-  `LzopCodec` sets neither `checks_content` nor `checks_frames`. An `.lzo` file therefore
+  `LzopHandler` sets neither `checks_content` nor `checks_frames`. An `.lzo` file therefore
   stops at `LENGTH` even when every block was checked.
 - **Promotion to stable** is planned for 0.4.0, after use.
 

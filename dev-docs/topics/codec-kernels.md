@@ -114,18 +114,20 @@ The call sites:
 | `crc16_arc` | `backends/lha_reader.py` |
 | `zipcrypto` | `backends/zip/zipcrypto.py` |
 | `filters` | `streams/codecs/lzma_filter_decoder.py` (7z ARM64 and RISC-V) |
-| `lzo1x` | `streams/codecs/lzo_decoder.py` |
+| `lzo1x` | `streams/codecs/lzo_codec.py` (raw LZO1X, SquashFS); `streams/codecs/lzop_codec.py` (`.lzo` files, through `CodecCall.speedup`) |
 | `lzw` | `streams/codecs/unix_compress_codec.py` (through `CodecCall.speedup`, as a plugin asks) |
 | `lzx` | `backends/cab_reader.py` (its folder stream's frame loop) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
 | `lzfse`, `lzvn` | `streams/codecs/lzfse_decoder.py` (DMG runs, HFS+ compressed files) |
 
-LZO is the exception to "one code path". Its order is archivey-speedups, then
-compress-utils, then Python (design question 11), so its call site takes only the
-package from the switch, falls back to compress-utils itself, and calls the Python
-decoder last. It is also the one call site that records `library` as the backend
-that decoded the block. The LZFSE and LZVN call site reads `library` too, but only to
-call its Python decoder directly when the switch gives the twin.
+Core's raw LZO1X path (`lzo_codec.py`) is the exception to "one code path". Its order
+is archivey-speedups, then compress-utils, then Python (design question 11), so its call
+site takes only the package from the switch, falls back to compress-utils itself, and
+calls the Python decoder last. It is also the one call site that records `library` as
+the backend that decoded the block. The `.lzo` handler keeps the same order through
+public names: `call.speedup("lzo1x")`, which records `archivey_speedups` itself, then
+`call.native(optional=True)`. The LZFSE and LZVN call site reads `library` too, but only
+to call its Python decoder directly when the switch gives the twin.
 
 ### 2.2 The Python twins (`kernels/python/`)
 
