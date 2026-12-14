@@ -1300,7 +1300,11 @@ A library that only speeds up a decoder you also have in Python goes in `speedup
 `faster_with`. `call.native(optional=True)` then returns `None` when none of the
 `speedups` is installed and allowed by the caller's library policy, so the handler uses
 its Python decoder. Otherwise it builds the object with `libraries=`, the ones it may
-use, in the order the handler lists them:
+use, in the order the handler lists them. Give the class a `libraries_used()` method
+that returns the ones it imported and uses: archivey lists those in `backends_used`,
+and `call.native(optional=True)` returns `None` when it uses none (a library can import
+and still be unusable, such as a build without the algorithm). Without the method,
+every library passed is listed:
 
 ```python
 class FastHandler(CodecHandler):
@@ -1308,7 +1312,7 @@ class FastHandler(CodecHandler):
     speedups = ("fastlib", "otherlib")  # either one decodes blocks faster
 
     def decompressor(self, call):
-        fast = call.native(optional=True)  # FastBlocks(libraries=(...)) or None
+        fast = call.native(optional=True)  # FastBlocks(libraries=...) or None
         return MyDecoder(fast.decode_block if fast else decode_block_python)
 ```
 

@@ -2091,8 +2091,11 @@ class CodecCall:
         decoder the handler has: ``None`` when none of the handler's
         :attr:`CodecHandler.speedups` is installed and allowed by the caller's library
         policy, so the handler decodes in Python. Otherwise the object is built with
-        ``libraries=``, the tuple of those it may use, in the handler's order: it
-        imports only those, and says which it uses.
+        ``libraries=``, the tuple of those it may use, in the handler's order, and
+        imports only those. If the object has a ``libraries_used()`` method, it
+        returns those it uses: archivey lists them in ``ArchiveReader.backends_used``,
+        and returns ``None`` when it uses none (one that imports but cannot decode).
+        Without that method, every library passed is listed.
 
         Without ``optional``, it is the object itself, or, where the caller's
         ``ArchiveyConfig.process_isolation`` and :attr:`CodecHandler.native_isolation`

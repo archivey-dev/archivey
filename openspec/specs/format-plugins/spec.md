@@ -613,7 +613,10 @@ one the library policy turns off SHALL be listed with the policy as its reason.
 installed and allowed, SHALL otherwise build the `native` object with `libraries=`
 those that are, in the handler's order, here or in a decoder child alike, and SHALL
 raise `ArchiveyUsageError` for a handler with no `speedups` or a caller that passes
-`libraries=`.
+`libraries=`. When the object has a `libraries_used()` method, archivey SHALL list what
+it returns in `backends_used` and SHALL return `None` when it returns none; without
+the method, archivey SHALL list every library passed. A detection probe's decode SHALL
+list none.
 
 #### Scenario: optional speed-ups
 
@@ -622,6 +625,9 @@ raise `ArchiveyUsageError` for a handler with no `speedups` or a caller that pas
 | `speedups` = installed, missing, installed, installed | the object gets the three installed, in order |
 | one turned off by the policy | the object gets the others |
 | none installed, or all turned off | `None` |
+| `libraries_used()` returns the first | `backends_used` lists that one |
+| `libraries_used()` returns none | `None` |
+| no `libraries_used()` | `backends_used` lists every library passed |
 | a missing speed-up | `FULL`, listed in `faster_with` |
 | a speed-up the policy turns off | listed in `faster_with` with a reason |
 | a list, an empty name, or a module also in `requires` | `ArchiveyUsageError` at registration |

@@ -441,7 +441,15 @@ class CallSpeedups:
     ``dataclasses.replace`` copy keeps the caller's policy and lease;
     :meth:`__reduce__` keeps the record picklable."""
 
-    __slots__ = ("excluded", "isolated", "isolation", "lease", "native", "usage")
+    __slots__ = (
+        "excluded",
+        "isolated",
+        "isolation",
+        "label",
+        "lease",
+        "native",
+        "usage",
+    )
 
     def __init__(
         self,
@@ -451,8 +459,11 @@ class CallSpeedups:
         usage: ResourceUsageRecorder | None = None,
         isolation: str = "KNOWN_CRASHES",
         native: tuple[str, str, tuple[str, ...], tuple[str, ...]] | None = None,
+        label: str = "",
     ) -> None:
         self.excluded = excluded
+        # The stream's name, what ``backends_used`` says a speed-up was used for.
+        self.label = label
         self.isolated = isolated
         self.usage = usage
         # ``ProcessIsolation``'s member name, a plain string so this module imports

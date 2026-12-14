@@ -89,7 +89,7 @@ class CoreHandlerCodec(StreamCodec):
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
         from archivey.internal.codec_adapter import handler_decompressor
 
-        return handler_decompressor(self.handler, params, config)
+        return handler_decompressor(self.handler, params, config, self.stream_name)
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:

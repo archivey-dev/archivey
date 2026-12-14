@@ -79,16 +79,37 @@ def build_native(
             return None
         kwargs = {**kwargs, "libraries": allowed}
     if isolates(speedups.isolation, floor):
-        return speedups.lease.add(
-            _child_native(
-                path, speedups.isolation, floor, frozenset(errors), args, kwargs
-            )
+        built: Any = _child_native(
+            path, speedups.isolation, floor, frozenset(errors), args, kwargs
         )
-    listed = frozenset(errors)
-    # Resolved by the code the child runs, so the two cannot disagree on a path.
-    target = _guarded(_load_native(path), listed, args, kwargs, None)
+    else:
+        listed = frozenset(errors)
+        # Resolved by the code the child runs, so the two cannot disagree on a path.
+        target = _guarded(_load_native(path), listed, args, kwargs, None)
+        built = InProcessNative(target, listed)
+    if optional and not _note_libraries_used(call, built, kwargs["libraries"]):
+        built.close()
+        return None
+    if isinstance(built, ChildNative):
+        return speedups.lease.add(built)
     # Not on the lease: it holds no child, so there is nothing to give back.
-    return InProcessNative(target, listed)
+    return built
+
+
+def _note_libraries_used(
+    call: CodecCall, built: Any, allowed: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The speed-ups an object built with ``libraries=allowed`` uses, noted in the
+    reader's ``backends_used``: what its ``libraries_used()`` returns, or all of
+    ``allowed`` for an object without that method. A detection probe's decode
+    notes nothing, as core's do not."""
+    method = getattr(built, "libraries_used", None)
+    used = allowed if method is None else tuple(method())
+    speedups = speedups_of(call)
+    if speedups.usage is not None and call.probe_bound is None:
+        for name in used:
+            speedups.usage.note_backend("library", name, speedups.label)
+    return used
 
 
 def usable_speedups(

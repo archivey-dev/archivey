@@ -33,6 +33,7 @@ from archivey.formats import (
 )
 from archivey.internal import native_codec
 from archivey.internal.format_adapter import registration_scope
+from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.types import ArchiveFormat, ContainerFormat
 
 _TEXT = b"the native object decodes this\n" * 200
@@ -255,6 +256,13 @@ class Opt:
 
     def libs(self):
         return [self.tag, *self.libraries]
+
+
+class Picky(Opt):
+    """A speed-up object that uses the first library it may, or none for tag "none"."""
+
+    def libraries_used(self):
+        return [] if self.tag == "none" else list(self.libraries[:1])
 '''
 
 
@@ -342,7 +350,13 @@ def test_a_method_that_returns_none_returns_none(isolation: str) -> None:
 
 
 def _optional_call(
-    isolation: str, speedups: tuple[str, ...], excluded: frozenset[str] = frozenset()
+    isolation: str,
+    speedups: tuple[str, ...],
+    excluded: frozenset[str] = frozenset(),
+    *,
+    target: str = "Opt",
+    usage: ResourceUsageRecorder | None = None,
+    probe_bound: int | None = None,
 ) -> CodecCall:
     from archivey.internal.kernels import CallSpeedups
 
@@ -350,9 +364,11 @@ def _optional_call(
         excluded,  # type: ignore[arg-type]  # plugin module names, as a policy holds them
         isolated=False,
         isolation=isolation,
-        native=(f"{_FAKE}:Opt", "native_decoders", (), speedups),
+        native=(f"{_FAKE}:{target}", "native_decoders", (), speedups),
+        usage=usage,
+        label="fastz",
     )
-    return CodecCall(_speedups=state)
+    return CodecCall(probe_bound=probe_bound, _speedups=state)
 
 
 @_PLACES
@@ -386,6 +402,52 @@ def test_an_optional_object_is_none_when_nothing_can_run(
     speedups: tuple[str, ...], excluded: frozenset[str]
 ) -> None:
     assert _optional_call("NONE", speedups, excluded).native(optional=True) is None
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_the_libraries_an_optional_object_uses_are_noted(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib", "bz2"), target="Picky", usage=usage)
+    try:
+        assert call.native("t", optional=True).libs() == ["t", "zlib", "bz2"]
+    finally:
+        speedups_of(call).lease.release()
+    assert [(u.kind, u.name, u.used_for) for u in usage.backends()] == [
+        ("library", "zlib", "fastz")
+    ]
+    # Without ``libraries_used``, every library passed is noted.
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib", "bz2"), usage=usage)
+    try:
+        call.native(optional=True)
+    finally:
+        speedups_of(call).lease.release()
+    assert [u.name for u in usage.backends()] == ["zlib", "bz2"]
+    # A detection probe's decode notes nothing.
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib",), usage=usage, probe_bound=100)
+    try:
+        call.native(optional=True)
+    finally:
+        speedups_of(call).lease.release()
+    assert usage.backends() == ()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_an_optional_object_that_uses_nothing_is_none(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib",), target="Picky", usage=usage)
+    try:
+        assert call.native("none", optional=True) is None
+    finally:
+        speedups_of(call).lease.release()
+    assert usage.backends() == ()
 
 
 @pytest.mark.usefixtures("fake_native")

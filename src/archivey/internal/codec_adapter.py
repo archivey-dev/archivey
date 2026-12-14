@@ -94,13 +94,13 @@ class PluginCodec(StreamCodec):
     def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
         # The plugin, then the packages its ``requires`` names, as a format plugin's
         # are listed. A codec archivey ships through the plugin interface is
-        # archivey's own code, so only its packages are listed.
+        # archivey's own code, so only its packages are listed. The speed-ups a
+        # decode uses are noted when ``call.native(optional=True)`` builds them.
         name = handler_name(self.handler)
         uses: list[tuple[BackendKindStr, str]] = []
         if name != "archivey":
             uses.append(("codec", name))
         uses.extend(("library", module) for module in self.handler.requires)
-        uses.extend(("library", module) for module in self.handler.speedups)
         return tuple(uses)
 
     @override
@@ -156,7 +156,7 @@ class PluginCodec(StreamCodec):
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        return handler_decompressor(self.handler, params, config)
+        return handler_decompressor(self.handler, params, config, self.stream_name)
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
@@ -451,11 +451,12 @@ class LeasedDecompressor:
 
 
 def handler_decompressor(
-    handler: CodecHandler, params: CodecParams, config: StreamConfig
+    handler: CodecHandler, params: CodecParams, config: StreamConfig, label: str
 ) -> Decompressor:
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
     the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
-    own table (``codecs/core_handler.py``)."""
+    own table (``codecs/core_handler.py``). ``label`` is the stream's name, what
+    ``backends_used`` says a speed-up was used for."""
     native = handler.native
     speedups = CallSpeedups(
         config.excluded_libraries,
@@ -472,6 +473,7 @@ def handler_decompressor(
                 tuple(handler.speedups),
             )
         ),
+        label=label,
     )
     call = codec_call(params, config, speedups)
     try:
