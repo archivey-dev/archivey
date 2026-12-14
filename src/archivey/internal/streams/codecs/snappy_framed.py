@@ -351,7 +351,7 @@ class SnappyFramedDecompressor:
     def __init__(
         self, chunks: ChunkDecoder, *, restart: BlockStart | None = None
     ) -> None:
-        # Decodes a data chunk and computes its CRC (``LocalChunks``, ``ChildChunks``).
+        # Decodes a data chunk and computes its CRC (``LocalChunks``, ``NativeChunks``).
         self._chunks = chunks
         self._input = bytearray()
         # Bytes of a skippable chunk still to drop as they arrive.

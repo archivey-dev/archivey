@@ -25,6 +25,8 @@ _ALLOWED = {
     ("cli/logging_config.py", "archivey"),
     # streamtools imports nothing from archivey, by design.
     ("internal/streams/streamtools/binaryio.py", "archivey.streams"),
+    # Worker modules load in a decoder child without archivey's package.
+    ("internal/streams/codecs/snappy_worker.py", "archivey.streams"),
 }
 
 

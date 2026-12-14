@@ -10,6 +10,7 @@ archivey.internal`` alone takes half a second there).
 from __future__ import annotations
 
 import importlib
+import logging
 import sys
 import warnings
 from collections.abc import Callable
@@ -19,11 +20,17 @@ from typing import Any
 DECODERS = ("compress_utils", "cramjam")
 CRCS = ("google_crc32c", "crc32c")
 
+# ``archivey.internal.logs.streams``, spelled here because this module imports
+# nothing from archivey.
+_LOG = logging.getLogger("archivey.streams")
+
 
 def compress_utils_has(module: Any, algorithm: str) -> bool:
     """Whether the compress-utils ``module`` decodes ``algorithm`` (``"lzo"``,
-    ``"snappy"``). Each algorithm is a build option of compress-utils, and a build
-    without one raises ``CompressError`` for every input, as it does for damaged data.
+    ``"snappy"``). A copy of ``decoder_worker.compress_utils_has``: keep the two in
+    step (this module imports nothing from archivey). Each algorithm is a build
+    option of compress-utils, and a build without one raises ``CompressError`` for
+    every input, as it does for damaged data.
     ``is_available`` is in every version archivey accepts (0.12.1 and later)."""
     try:
         return bool(module.is_available(algorithm))
@@ -44,6 +51,16 @@ def _import(name: str) -> Any:
             warnings.simplefilter("ignore", RuntimeWarning)
             return importlib.import_module(name)
     except ImportError:
+        return None
+    except Exception as exc:  # noqa: BLE001 - any import failure means absent
+        # Found but broken (a bad wheel, a missing shared library): read as if it
+        # were absent, as ``LazyOptional.load`` does in core.
+        _LOG.warning(
+            "%r is installed but failed to import (%r); archivey reads as if it "
+            "were absent.",
+            name,
+            exc,
+        )
         return None
 
 
