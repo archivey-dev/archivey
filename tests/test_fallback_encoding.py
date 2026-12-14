@@ -727,16 +727,30 @@ def test_a_rar5_name_that_is_not_utf8_breaks_its_declared_encoding(pipe: bool) -
 
 
 @pytest.mark.parametrize(
-    "raw",
+    ("raw", "name_encoding"),
     [
-        pytest.param("café.txt".encode(), id="utf-8"),
+        pytest.param("café.txt".encode(), None, id="utf-8"),
         # WinRAR's WideToUtf writes an NTFS name's lone surrogate as three bytes.
-        pytest.param(b"a\xed\xa0\x80.txt", id="encoded-lone-surrogate"),
+        # The name still holds escapes, so name_encoding says so.
+        pytest.param(
+            b"a\xed\xa0\x80.txt", "surrogateescape", id="encoded-lone-surrogate"
+        ),
     ],
 )
-def test_a_rar5_name_a_writer_makes_is_not_a_mismatch(raw: bytes) -> None:
+def test_a_rar5_name_a_writer_makes_is_not_a_mismatch(
+    raw: bytes, name_encoding: str | None
+) -> None:
     member = _rar5_member(raw, pipe=False)
     assert _MISMATCH not in {d.code for d in member.diagnostics}
+    assert member.name_encoding == name_encoding
+
+
+def test_a_rar5_surrogate_pair_in_six_bytes_is_a_mismatch() -> None:
+    """CESU-8: WinRAR's WideToUtf joins a valid pair into one 4-byte sequence, so no
+    RAR writer stores a pair as two 3-byte ones."""
+    member = _rar5_member(b"a\xed\xa0\x80\xed\xb0\x80.txt", pipe=False)
+    assert _MISMATCH in {d.code for d in member.diagnostics}
+    assert member.name_encoding == "surrogateescape"
 
 
 def test_strict_refuses_a_rar5_name_that_is_not_utf8() -> None:

@@ -848,7 +848,9 @@ stored name reaches `unrar` (§2.3). Such a RAR5 name also reports
 no RARLAB writer stores other bytes (RAR for Unix maps each one to U+E000 plus the byte
 first), so `fallback_encoding` has no code page to recover and does not apply. A lone
 surrogate written in three bytes (`ED A0..BF xx`), which WinRAR's `WideToUtf` stores for
-an NTFS name that holds one, is not reported (`_rar5_name_is_utf8`). Evidence:
+an NTFS name that holds one, is not reported (`_rar5_name_is_utf8`); a pair written as
+two such sequences is, since WinRAR writes a pair as one 4-byte sequence. Either way the
+name has `name_encoding == "surrogateescape"`. Evidence:
 [`investigations/name-encoding-mismatch-writers.md`](../investigations/name-encoding-mismatch-writers.md).
 A RAR 1.5-4 name with only the 8-bit bytes records no code page, so it is decoded like an
 unflagged ZIP name: strict UTF-8 first, with or without the Unicode flag, then

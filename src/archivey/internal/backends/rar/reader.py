@@ -63,6 +63,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
+import re
 import subprocess
 import unicodedata
 import zlib
@@ -1042,14 +1043,29 @@ def _rar_ctime(info: RarMemberInfo) -> datetime | None:
 
 
 def _rar5_name_is_utf8(raw: bytes | None) -> bool:
-    """Whether a RAR5 name's bytes are UTF-8 as RARLAB writes it: strict UTF-8, or a
-    lone surrogate in three bytes, which WinRAR's ``WideToUtf`` writes for an NTFS
-    name that holds one (``surrogatepass`` accepts exactly that form). A member with
-    no stored name has nothing to check."""
+    """Whether a RAR5 name's bytes are UTF-8 as RARLAB writes it: strict UTF-8, or
+    UTF-8 with a lone surrogate in three bytes, which WinRAR's ``WideToUtf`` writes for
+    an NTFS name that holds one. A surrogate pair in two such sequences (CESU-8) is
+    not: ``WideToUtf`` joins a valid pair into one 4-byte sequence first. A member
+    with no stored name has nothing to check."""
     if raw is None:
         return True
     try:
-        raw.decode("utf-8", "surrogatepass")
+        text = raw.decode("utf-8", "surrogatepass")
+    except UnicodeDecodeError:
+        return False
+    return _SURROGATE_PAIR.search(text) is None
+
+
+_SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+
+
+def _is_strict_utf8(raw: bytes | None) -> bool:
+    """Whether ``raw`` decodes as strict UTF-8 (a missing name counts as one)."""
+    if raw is None:
+        return True
+    try:
+        raw.decode("utf-8")
     except UnicodeDecodeError:
         return False
     return True
@@ -3165,20 +3181,24 @@ class RarReader(BaseArchiveReader):
             self._emit_name_fallback_encoding(
                 member, index, codec=info.rar3_fallback_encoding, format_label="RAR"
             )
-        elif info.rar5_algorithm_version is not None and not _rar5_name_is_utf8(
+        elif info.rar5_algorithm_version is not None and not _is_strict_utf8(
             info.orig_filename
         ):
-            # RAR5 declares every name UTF-8 and no RARLAB writer stores other bytes
-            # (dev-docs/investigations/name-encoding-mismatch-writers.md), so there is
-            # no code page to try: the name keeps its surrogate escapes.
-            self._emit_name_encoding_mismatch(
-                member,
-                index,
-                codec="surrogateescape",
-                declared="RAR5 member name is declared UTF-8",
-                how="kept with surrogate escapes",
-            )
+            # The name holds surrogate escapes (``rar5._parse_rar5_file_block``),
+            # whether or not it is reported. Set before the report, which can raise
+            # under ``STRICT``.
             member.name_encoding = "surrogateescape"
+            if not _rar5_name_is_utf8(info.orig_filename):
+                # RAR5 declares every name UTF-8 and no RARLAB writer stores other
+                # bytes (dev-docs/investigations/name-encoding-mismatch-writers.md),
+                # so there is no code page to try: the name keeps its escapes.
+                self._emit_name_encoding_mismatch(
+                    member,
+                    index,
+                    codec="surrogateescape",
+                    declared="RAR5 member name is declared UTF-8",
+                    how="kept with surrogate escapes",
+                )
         for issue in info.timestamp_issues:
             field = _timestamp_field_name(info, issue.field)
             self._emit_timestamp_invalid(member, index, replace(issue, field=field))

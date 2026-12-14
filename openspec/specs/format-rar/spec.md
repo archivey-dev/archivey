@@ -103,7 +103,14 @@ its PACK_SIZE (with HIGH_PACK_SIZE when set) whether or not LONG_BLOCK is set, a
 A RAR5 name, and a RAR 1.5-4 name whose UTF-16 field decodes, SHALL be listed as that
 text. A RAR5 name or redirect target that is not valid UTF-8 SHALL decode with
 `surrogateescape`, so two names that differ only in such bytes stay two members and
-extraction escapes the bytes by the portable-name rule, as for a TAR name. A RAR 1.5-4
+extraction escapes the bytes by the portable-name rule, as for a TAR name, and its
+`name_encoding` SHALL be `"surrogateescape"`. RAR5 declares every name UTF-8, so such a
+name SHALL also carry `MEMBER_NAME_ENCODING_MISMATCH` (which `STRICT` refuses), and not
+`MEMBER_NAME_FALLBACK_ENCODING`: `fallback_encoding` does not apply to it. The one
+exception is a lone surrogate written in three bytes (`ED A0..BF xx`), which WinRAR
+writes for an NTFS name that holds one: it is not reported. A surrogate pair written as
+two such sequences is reported, because WinRAR writes a pair as one 4-byte sequence.
+A RAR 1.5-4
 name stored only as 8-bit bytes records no code page. The system SHALL try strict UTF-8
 first, with or without the Unicode flag. When the bytes are not valid UTF-8 it SHALL
 decode them with the caller's `fallback_encoding` when one is set, and without one with
@@ -136,6 +143,8 @@ name that is not plain.
 | Any 8-bit name | `raw_name` is the stored bytes |
 | UTF-16 field holds a lone surrogate (`hi` U+D800) | `name == "hi\ud800"`; `raw_name` is the 8-bit field; the member reads |
 | RAR5 `a\xffq.txt` and `a\xfeq.txt` | Two members, `a\udcffq.txt` and `a\udcfeq.txt`; each reads its own bytes through `unrar` |
+| RAR5 `caf\xe9.txt`, with or without `fallback_encoding` | `caf\udce9.txt`; `name_encoding == "surrogateescape"`; `MEMBER_NAME_ENCODING_MISMATCH`, so `STRICT` refuses it |
+| RAR5 `a\xed\xa0\x80.txt` (a lone surrogate in three bytes) | `a\udced\udca0\udc80.txt`; `name_encoding == "surrogateescape"`; no report |
 | 8-bit `b\x81.txt` and `b\x8d.txt` written on Unix | `b\udc81.txt` and `b\udc8d.txt` |
 
 ### Requirement: Decode RAR 1.5-4 comments in the order names use

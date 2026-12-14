@@ -1671,7 +1671,11 @@ class ArchiveMember:
     ``ArchiveyConfig.max_retained_diagnostic_references`` like every report: the field
     is set whether or not the report is kept on the member. A ZIP member listed from its
     local header alone (no central directory, damage before it, or a pipe cut before
-    it) carries the field without the report."""
+    it) carries the field without the report. A RAR5 name that is not valid UTF-8 is
+    ``"surrogateescape"`` too, but ``fallback_encoding`` does not apply to it and it
+    gets no fallback report: RAR5 declares UTF-8, so it gets
+    ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except for a lone surrogate written in
+    three bytes (WinRAR's form for an NTFS name), which gets no report."""
 
     # Private internal fields (not part of the public contract)
     _member_id: int | None = field(default=None, repr=False, compare=False)
