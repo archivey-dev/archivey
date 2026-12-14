@@ -1019,7 +1019,7 @@ def _encrypted_symlink_archive(tmp_path: Path, kind: str) -> tuple[Path, bytes]:
     "kind",
     [
         "zip",
-        pytest.param("7z", marks=requires_binary("7z")),
+        pytest.param("7z", marks=[requires_binary("7z"), requires("cryptography")]),
         pytest.param("rar", marks=requires("cryptography")),
     ],
 )
