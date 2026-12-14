@@ -369,7 +369,7 @@ fn lzo1x_decompress<'py>(
     Ok(PyBytes::new(py, &out))
 }
 
-// ── LZFSE and LZVN ──────────────────────────────────────────────────────────────────
+// ── ADC, LZFSE and LZVN ─────────────────────────────────────────────────────────────
 
 /// The output limit of a one-shot block function given `out_size` (exact) or
 /// `max_size` (a bound): exactly one of the two.

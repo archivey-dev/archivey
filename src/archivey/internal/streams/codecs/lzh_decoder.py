@@ -545,15 +545,11 @@ class LzhDecoder(LhaPushDecoder):
             while left and len(out) < stop:
                 if nbits < floor:
                     self._bits, self._nbits = bits, nbits
-                    if self._ended:
-                        if self._loaded - nbits > self._given:
-                            raise self._truncated()
-                    elif self._given - self._loaded + nbits < COMMAND_BITS:
+                    floor = self._ready(nbits, COMMAND_BITS)
+                    if floor < 0:
                         stalled = True
                         break
-                    self._refill(COMMAND_BITS)
                     bits, nbits = self._bits, self._nbits
-                    floor = COMMAND_BITS + max(0, self._loaded - self._given)
                 left -= 1
                 if c_root:
                     entry = c_table[(bits >> (nbits - c_root)) & c_mask]
@@ -632,12 +628,7 @@ class LzhDecoder(LhaPushDecoder):
             self._left -= len(out) - before
             if stalled:
                 break
-        # Cut what the last command wrote past the member's end, then refuse output
-        # that needed the zero bytes past the input.
-        if self._left < 0:
-            del out[len(out) + self._left :]
-            self._left = 0
-        self._check_overread()
+        self._finish()
 
 
 def decompressor(method: str, size: int) -> LhaPushDecoder:

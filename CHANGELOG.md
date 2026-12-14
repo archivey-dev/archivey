@@ -23,6 +23,12 @@ line. How to write the entry: see
   ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
   `speedup("zip_legacy")` and `speedup("adc")`.
 
+### Changed
+
+- A cut LHA or ARJ member, of any method, raises `TruncatedError` at the first command
+  past its data, where it often raised `CorruptionError` from the CRC. Valid members
+  read the same.
+
 ## [0.6.1] - 2026-12-13
 
 A patch release: one security fix for reading a ZIP from a pipe, extraction fixes on

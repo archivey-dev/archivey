@@ -78,7 +78,7 @@ Both decoders stop at the member's size and ignore input after it, as UNARJ does
 from before the first byte of output reads ARJ's uninitialised buffer; method 4 refuses it
 as `CorruptionError`, and methods 1 to 3 copy the spaces LHA's window starts with. No ARJ
 writer makes one, and the CRC-32 then fails. Speed: about 10 to 30 MB/s for methods 1 to 3
-and 8 to 11 MB/s for method 4, on text.
+(about 260 MB/s through the kernel) and 8 to 11 MB/s for method 4, on text.
 
 ## 3. Ends
 

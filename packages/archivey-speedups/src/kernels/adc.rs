@@ -16,9 +16,9 @@ use crate::kernels::error::{corrupt, truncated, Result};
 /// Decode one ADC run to at most `max_length` bytes.
 pub fn adc_decompress(src: &[u8], max_length: usize) -> Result<Vec<u8>> {
     let n = src.len();
-    // A run decodes to at most about 34 times its size (a 2-byte match of 18 bytes
-    // after a 2-byte literal); reserve no more than the limit allows.
-    let mut out: Vec<u8> = Vec::with_capacity(max_length.min(n.saturating_mul(34)));
+    // A run decodes to at most 67/3 times its size (a 3-byte long match writes 67
+    // bytes); reserve no more than the limit allows, and no more than 64 MiB up front.
+    let mut out: Vec<u8> = Vec::with_capacity(max_length.min(n.saturating_mul(23)).min(1 << 26));
     let overrun = || format!("ADC data decodes to more than {max_length} bytes");
     let mut i = 0;
     while i < n {
