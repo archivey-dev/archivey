@@ -1,6 +1,6 @@
 ## 1. Rulings
 
-- [ ] 1.1 davi rules Q1-Q5 (Q1 ruled 12-14: copy as you go) (design.md §Open questions);
+- [ ] 1.1 davi rules Q1-Q5 (Q1, Q1b ruled 12-14) (design.md §Open questions);
   update design.md with each ruling and its date
 
 ## 2. Tests first (red)
@@ -19,7 +19,7 @@
   reservation; an error during the inner open does the same
 - [ ] 2.7 Test: one close-order test (outer closed, then an inner call) and one busy
   test (second `open()` while an inner reader is open), each over a stored member, a
-  deflated member, and `SpoolLimits(max_bytes=0)`: same outcome in every mode
+  deflated member, and `SpoolLimits(max_seek_bytes=0)`: same outcome in every mode
 - [ ] 2.8 Test: reverse-order reads of an inner ZIP in a bzip2 outer member decode the
   outer member once (count decoder output, not wall time); a stored member writes no
   temporary file
@@ -33,15 +33,26 @@
 - [ ] 2.9 Test: typing (`assert_type`) for both overloads; pyright and pyrefly accept
   the agent `find_deep` rewrite
 
+- [ ] 2.13 Test: an `open()` stream read forward only writes nothing; the first backward
+  seek that would decode again starts keeping; a second visit reads the file
+- [ ] 2.14 Test: davi's worked case (points every 1 MB; read 1.5-1.6, seek away, seek
+  to 1.7): the parked decoder continues, nothing decoded twice; with the parked set
+  full, restart from the 1.0 MB point and no bytes written twice
+- [ ] 2.15 Test: `max_seek_bytes=0` gives today's behaviour and still allows a RAR
+  source copy under `max_bytes`
+
 ## 3. Implementation
 
 - [ ] 3.1 Shared open path in `core.py` that takes a source, a parent and a detection
   name hint; `open_archive` and `open_nested` both call it
 - [ ] 3.2 `ArchiveReader.open_nested` in `reader.py` with the docstring (signature,
   ownership, errors, cost); implementation in `base_reader.py`
-- [ ] 3.3 Per-member "bytes are the archive's bytes" flag (stored, unencrypted);
-  copy-as-you-go member stream; one spool allowance per nest (reserve, stop without
-  recording a refusal, release)
+- [ ] 3.3 Kept-range member stream for `seekable_members=True` (D2): per-member "needs
+  no decoding" flag, kept ranges in one file (first 8 MiB in memory), parked decoders
+  (up to 4, LRU), seek points first; keep on demand for `open()`, from byte 0 for
+  `open_nested`
+- [ ] 3.3a `SpoolLimits.max_seek_bytes` (1 GiB, 0 = off), one allowance per nest
+  (reserve, stop without recording a refusal, release on close)
 - [ ] 3.4 Detection through the same source, so detected bytes are kept
 - [ ] 3.5 `scripts/api_surface.py` output updated
 
@@ -51,7 +62,8 @@
   the rulings
 - [ ] 4.2 `docs/recipes.md` nested recipe, `docs/security.md` and `docs/gotchas.md`
   `parent=` paragraphs, `open_archive` docstring pointer
-- [ ] 4.3 CHANGELOG `### Added` line
+- [ ] 4.3 CHANGELOG lines: `### Added` (`open_nested`, `max_seek_bytes`) and the
+  `seekable_members` behaviour change; `needs-minor` label
 - [ ] 4.4 Agent-API harness: `find_deep` reference with `open_nested`; rerun the nested
   task with docs-only agents
 

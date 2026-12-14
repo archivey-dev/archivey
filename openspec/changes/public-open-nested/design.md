@@ -90,7 +90,7 @@ class ArchiveReader:
 - Only on `ArchiveReader`: `ForwardArchiveReader` has no `open()` either (Q2).
 - The returned reader owns its source: closing it closes the member stream and removes
   any temporary file. One lifetime rule and one busy rule hold whatever source D2 picks
-  (in place, kept copy, or fallback), so caller code that works on one member works on
+  (in place, keeping, or out of room), so caller code that works on one member works on
   every member:
   - **Lifetime.** Closing the outer reader closes every reader `open_nested` returned
     from it; a later call on one raises `ArchiveyUsageError`. (On main, a `parent=`
@@ -101,70 +101,96 @@ class ArchiveReader:
     closes: without `concurrent_operations=True` on the outer reader, a second `open()`
     or `open_nested()` raises `ArchiveyUsageError`. Depth-first use (every agent's)
     never hits this.
-- `streaming=True` reads from the same source as `streaming=False` (D2), so the inner
-  reader sees what a file would show (no pipe-mode ZIP rules), at the same cost: an
-  inner ZIP still reads its directory at the end first, so its member is kept whole;
+- `streaming=True` reads from the same kind of stream as `streaming=False` (D2), so the
+  inner reader sees what a file would show (no pipe-mode ZIP rules), at the same cost:
+  an inner ZIP still reads its directory at the end first, so its member is kept whole;
   an inner TAR read in one pass decodes forward once. The docstring states the cost.
 
-### D2. Where the inner reader's bytes come from (Q1, ruled 12-14)
+### D2. Seekable member streams keep what they decode (Q1 and Q1b, ruled 12-14)
 
-davi (12-14): "I don't like spooling usually, but don't like redecompress either", and
-asked to avoid spooling when seeking inside the member is cheap. The recommendation is
-**copy as you go**, which davi chose on 12-14 (Q1 card):
+Rulings (davi, decision cards, 12-14): Q1 "copy as you go"; Q1b "fold in, Fable's
+shape": the mechanism is how every `seekable_members=True` stream serves a seek, not an
+`open_nested` special case, with its own `SpoolLimits` field. Background: davi said
+"I don't like spooling usually, but don't like redecompress either", and asked how
+"seeks cheaply" is defined and whether keeping decoded bytes defeats seek points; the
+independent Fable opinion is in the project thread "Weigh seekable_members spool
+options".
 
-- The inner reader reads the outer member in place, through a member stream that can
-  seek. When the member's bytes are the archive's bytes (stored and not encrypted, a
-  slice of a seekable source), nothing is written: seeking it costs no decoding.
-  Every member that has to be decoded takes the path below, deflate included, though
-  deflate keeps a seek index: measured, its reverse-order reads cost 10 times the copy.
-  A rule without a threshold does not change when a decoder gains or loses seek points
-  (davi asked 12-14 how "seeks cheaply" is defined; this is the answer proposed). The
-  reader knows this per member; the public `CostReceipt` cannot answer it, since it
-  describes the archive and `access_cost` says only whether reading member N decodes
-  earlier members.
-- Otherwise, every byte decoded from the member is also written, once, to a temporary
-  file that keeps decoded ranges (not only a prefix). Seek points and the file divide
-  the work (davi asked 12-14 whether the rule defeats seek points):
-  - A forward seek uses a seek point the file itself carries (xz block index, BGZF,
-    multi-frame zstd, bzip2 block starts) to skip without decoding; nothing is written
-    for the skipped bytes.
-  - A backward seek into a decoded range reads the file and decodes nothing.
-  - A backward seek outside every kept range uses the nearest seek point, or decodes
-    from the start when there is none.
-  Points archivey records while decoding (deflate checkpoints, decoder snapshots) only
-  ever serve backward seeks, so on a member stream that keeps a file they go unused
-  while the file has room; they still serve when `SpoolLimits.max_bytes` is 0 or full,
-  and for `open_stream`, which keeps no file. Nothing is decoded twice while there is
-  room, and the disk used is only what was decoded. An inner ZIP reads its central
-  directory at the end first; over a member with file-carried seek points it skips the
-  middle, otherwise the whole member is decoded and kept.
-- **Budget (one per nest).** The temporary files of a whole nest draw from one
-  allowance: the outermost reader's `SpoolLimits.max_bytes` (1 GiB default), kept
-  apart from each reader's own source-copy budget, so a nested copy never changes what
-  an outer RAR's `unrar` copy may use. Writes reserve before they write
-  (`SpoolBudget.try_reserve` of at most the room left), stop at the reservation without
-  recording a refusal, and give the reservation back when the file is removed.
-- **No room.** When a write finds no room (the member is larger than declared, or the
-  nest's files fill the allowance), the file stops growing and the stream serves
-  positions past it by decoding, so backward seeks past the kept part decode again
-  from the start, as a solid RAR pass decodes a file-copy source again when the limit
-  has no room. `open_nested` never raises for lack of spool room.
-- **Charges.** Decoded bytes count toward the outer reader's `max_decoded_bytes`, the
-  nest ratio and `max_nest_decoded_bytes` as any member read does: once per decode.
-  Bytes served from the file are not decoded and count nothing; bytes decoded again
-  after the file ran out of room count again, as every second decode does today.
+**One mechanism, two starting points.**
 
-Why: no disk when seeking is cheap, no second decode when it is not, and disk bounded
-by the existing allowance for the whole nest.
+- A seekable member stream whose bytes are the archive's bytes (stored and not
+  encrypted, a slice of a seekable source) is read in place and never writes: seeking
+  it costs no decoding. That is the whole definition of "cheap": any member that has
+  to be decoded uses the mechanism below, deflate included (measured: its seek index
+  still costs 10 times a kept copy on reverse-order reads). The rule has no threshold,
+  so it does not change when a decoder gains or loses seek points. The reader knows
+  it per member; the public `CostReceipt` cannot, since it describes the archive.
+- A stream from `open()` (`seekable_members=True`) keeps nothing until its first
+  backward seek that would decode bytes it already decoded; from then on it keeps
+  every range it decodes. A forward-only reader never writes: the fsspec filesystem
+  opens every archive with `seekable_members=True` (`src/archivey/fsspec.py:638`), so
+  keeping from the first byte would write every forward `cat` of a compressed member.
+- The stream `open_nested` reads keeps from the first byte: the inner reader's use is
+  random access by construction (an inner ZIP reads its end first).
 
-Alternatives (on the Q1 card): copy the whole member up front (simple, one decode, but
-spools before the caller reads anything and even when the caller reads one inner
-member); never spool, decode again on every backward seek (no disk; measured below at
-25 s and 62 s for reverse-order reads through bzip2 and LZMA, and 2 to 5 times one
-decode in order). Rejected without a card: requiring `seekable_members=True` on the
-outer reader (today's rule, which agents miss, with the same cost as never spooling);
-a config field for "spool or not" (no caller has asked to choose, and `SpoolLimits`
-already holds the bound).
+**Serving a seek.** The stream holds a set of kept ranges in one temporary file, a few
+parked decoders, and the seek points it knows.
+
+- A position inside a kept range is read from the file; nothing is decoded.
+- A position where a parked decoder stands, or a little ahead of one, continues that
+  decoder. When the reader seeks away, the live decoder is parked instead of dropped,
+  and a new one starts from the nearest seek point before the new position. No
+  decoder state is copied (bz2, lzma and zstd decoders cannot be). Parked decoders are
+  few (proposed: up to 4, least recently used dropped first) and each counts against
+  `max_decoder_memory` like any decoder.
+- Otherwise the stream starts a decoder at the nearest seek point before the position:
+  one the file carries (xz block index, BGZF, multi-frame zstd, bzip2 block starts),
+  or one recorded while decoding (deflate checkpoints, decoder snapshots). Bytes it
+  decodes that are already kept are not written again. Only with no point before the
+  position does it decode from the start of the member.
+- A forward seek past what is decoded uses a carried seek point to skip without
+  decoding, and nothing is written for the skipped bytes.
+
+Worked case (davi, 12-14): points every 1 MB; the reader reads 1.5-1.6 MB, goes
+elsewhere, then seeks to 1.7 MB. 1.0-1.6 MB is kept, and the decoder that stopped at
+1.6 MB was parked, so it continues to 1.7 MB and on; nothing is decoded twice. If that
+decoder had been dropped from the parked set, the stream restarts at the 1.0 MB point
+and decodes 1.0-1.6 MB again without writing it (bounded by the point spacing). The
+stream never decodes ahead to the next point before leaving a region: that is work
+the reader may never need, and where points are sparse it can reach the end of the
+member.
+
+**Budget.** A new field, `SpoolLimits.max_seek_bytes` (1 GiB default; `0` keeps
+nothing, so every seek works as today), apart from `max_bytes`, so turning one off
+does not refuse the other (a RAR source copy stays allowed). One allowance covers a
+whole nest: readers opened with `open_nested` or `parent=` draw from the outermost
+reader's. Writes reserve before they write (`SpoolBudget.try_reserve` of at most the
+room left), stop at the reservation without recording a refusal, and give the
+reservation back when a stream closes and its file is removed. With no room the file
+stops growing and seeks go through the parked decoders and seek points; nothing raises
+for lack of room. The first 8 MiB of each stream's kept bytes stay in memory, as RAR
+file-copy sources already do.
+
+**Charges.** Decoded bytes count toward `max_decoded_bytes`, the nest ratio and
+`max_nest_decoded_bytes` as any member read does: once per decode. Bytes read from the
+file count nothing; bytes decoded again (after a dropped parked decoder, or with no
+room) count again, as every second decode does today.
+
+**Reporting.** No diagnostic for normal keeping. `STREAM_REWIND_REDECOMPRESSES` keeps
+reporting a backward seek that decodes again, now only when nothing kept or parked
+covers it, and its message names `max_seek_bytes` when room was the reason.
+
+**Not in this change:** an accelerator index that already makes backward seeks cheap
+(rapidgzip) could skip keeping; the implementation decides per accelerator, with a
+measurement. A compressed TAR's random access decodes the archive stream, not one
+member, and is untouched.
+
+Alternatives considered: copy the whole member up front (spools before anything is
+read); never keep, decode again on backward seeks (measured below: 25 s and 62 s for
+reverse-order reads through bzip2 and LZMA); a separate keyword or a `seekable_members`
+enum (off / spool / seek points / auto): both put a handling choice on the keyword
+list, against the 11-28 keyword-vs-config rule, and the enum would break the bool;
+decoding ahead to the next point when leaving a region (above).
 
 ### D3. Detection
 
@@ -203,13 +229,13 @@ from inside, as `parent=` readers do today.
 
 ### D5. Limits
 
-`open_nested` changes no limit. The inner reader gets exactly what `open_archive(...,
+`open_nested` changes no limit (the new `max_seek_bytes` is D2's, for every seekable
+member stream). The inner reader gets exactly what `open_archive(...,
 parent=self)` gets: its own per-reader limits, the nest's three totals from the
 outermost config, the nine-archive chain. The `max_nest_decoded_bytes` overrun (a read
 that crosses the cap can pass it by what the outer levels decode to fill that read; on
 one thread a nest decodes at most about twice the cap) is the same with or without
-`open_nested`, and smaller with a copy, since the copy is filled in reads that clamp to
-the room left. Q4 asks whether to fix it first anyway.
+`open_nested`. Q4 asks whether to fix it first anyway.
 
 ### D6. Password (recommendation for Q3)
 
@@ -238,10 +264,14 @@ than a full decode each; bzip2 and LZMA decode again from the start.
 
 ## Risks / Trade-offs
 
-- Disk use without asking: only for members that cannot seek cheaply, only what was
-  decoded, bounded for the whole nest by the outermost `SpoolLimits.max_bytes`,
-  removed on close, and never a reason to raise. On `tmpfs` it is memory, as
-  `SpoolLimits` says already.
+- Disk use without asking, now for every `seekable_members=True` caller: only for
+  members that need decoding, only after a backward seek that would decode again (from
+  the first byte for `open_nested`), only what was decoded, first 8 MiB in memory,
+  bounded for the whole nest by the outermost `SpoolLimits.max_seek_bytes`, removed on
+  close, never a reason to raise. `max_seek_bytes=0` restores today's behaviour. On
+  `tmpfs` it is memory, as `SpoolLimits` says already. A behaviour change for existing
+  callers: a CHANGELOG line, `needs-minor`.
+- Parked decoders hold memory (each under `max_decoder_memory`); the count is capped.
 - Two methods named `open_nested` with different meanings (`ArchiveReader` for callers,
   `ReaderContext` for plugins). Q5.
 - A caller on a pass (`stream_members()`) still writes `open_archive(stream,
@@ -249,12 +279,13 @@ than a full decode each; bzip2 and LZMA decode again from the start.
 
 ## Open questions (davi rules, one at a time)
 
-- **Q1. RULED 12-14 (davi, decision card): copy as you go (D2).**
-- **Q1. Source of the inner reader's bytes.** A (recommended, D2): copy as you go,
-  nothing written when the member seeks cheaply. B: copy the whole member up front.
-  C: never spool, decode again on backward seeks. (Asked first on 12-14 as "copy up
-  front / seekable stream / require `seekable_members`"; withdrawn after davi's
-  comment and asked again with these three.)
+- **Q1. RULED 12-14 (davi, decision card): copy as you go (D2).** First asked as
+  "copy up front / seekable stream / require `seekable_members`", withdrawn after
+  davi's comment, asked again as "copy as you go / whole copy up front / never spool".
+- **Q1b. RULED 12-14 (davi, decision card): fold into `seekable_members=True`, Fable's
+  shape (D2):** spool on demand for `open()`, from the first byte for `open_nested`,
+  new `SpoolLimits.max_seek_bytes` (1 GiB, 0 = off), memory first. Parked decoders and
+  "cheap = needs no decoding" are this design's, written after the card.
 - **Q2. Nesting inside a `stream_members()` pass.** A (recommended): not in this
   change; `open_nested` is on `ArchiveReader` outside a pass, and the docs keep
   `open_archive(stream, parent=reader, pipe=True)` for a pass. B: `open_nested` also

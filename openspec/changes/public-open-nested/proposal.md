@@ -34,10 +34,14 @@ and 62 s to read in reverse order, against about 0.5 s through a temporary copy
   `member` and returns a reader that has joined this reader's nest, as
   `open_archive(..., parent=self)` does today. The returned reader owns what it reads
   from, so the caller closes one thing.
-- The outer reader needs no `seekable_members=True`. The member is read in place; when
-  it cannot seek back cheaply, its decoded bytes are kept in a temporary file as they
-  are decoded, so nothing is decoded twice (design.md D2, open question Q1). One spool
-  allowance per nest bounds the disk.
+- The outer reader needs no `seekable_members=True`. The member is read in place; a
+  member that needs decoding keeps what it decodes in a temporary file, so nothing is
+  decoded twice (design.md D2, Q1 ruled 12-14).
+- **Every `seekable_members=True` stream gets the same mechanism** (Q1b ruled 12-14):
+  it keeps nothing until its first backward seek that would decode again, then keeps
+  decoded ranges; seek points, a few parked decoders and the kept ranges serve seeks.
+  New field `SpoolLimits.max_seek_bytes` (1 GiB, 0 = today's behaviour), one allowance
+  per nest.
 - Detection sees the member's name, as it sees a file's name, so the inner archive is
   detected as it would be from the member extracted to a file.
 - Keywords mirror `open_archive`'s usage keywords (`format`, `streaming`,
@@ -52,7 +56,9 @@ and 62 s to read in reverse order, against about 0.5 s through a temporary copy
   `open_archive(parent=)` stays as it is: it is how a caller nests a stream archivey
   did not open (a pass stream, a download).
 
-Not breaking. New public name: one method (davi merges). Release note: **Added**.
+Not breaking in API; a behaviour change for `seekable_members=True` (may write temporary
+files), so `needs-minor`. New public names: one method, one config field (davi merges).
+Release note: **Added** plus the behaviour line.
 Target: 0.7.0.
 
 Out of scope: a nested open inside a `stream_members()` pass (Q2); the
