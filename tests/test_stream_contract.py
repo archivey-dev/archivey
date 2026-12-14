@@ -952,6 +952,9 @@ _RETRY_ONLY: dict[str, Factory] = {
     "BudgetDrawStream": _budget_draws,
     "_DecodedWindow": _decoded_window,
     "_SpanWindow": _span_window,
+    "_UnconfirmedZipCryptoStream-confirm": lambda inner: _UnconfirmedZipCryptoStream(
+        inner, payload_complete=lambda: True, confirmed_after=100
+    ),
 }
 
 
@@ -1213,3 +1216,22 @@ def test_a_forward_rar_source_read_to_the_end_that_raised_loses_no_bytes() -> No
     assert inner.failed
     assert source.tell() == 0
     assert source.read() == data
+
+
+def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
+    """A bounded read past the read-ahead head takes the head only once the read of
+    the rest returns, so a retry still starts with the head."""
+
+    class _FailsFirst(io.BytesIO):
+        failed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if not self.failed:
+                self.failed = True
+                raise OSError("transient")
+            return super().read(n)
+
+    stream = _ReadAheadStream(b"HEAD", _FailsFirst(DATA))
+    with pytest.raises(OSError, match="transient"):
+        stream.read(10)
+    assert stream.read(10) == b"HEAD" + DATA[:6]

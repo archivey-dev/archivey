@@ -1104,3 +1104,39 @@ def test_truncated_local_header_message_agrees(cut: int) -> None:
     with _Unseekable(raw) as pipe, pytest.raises(TruncatedError) as pipe_error:
         LocalHeaderWalk(pipe, find_start=False).next_entry()
     assert str(pipe_error.value) == str(file_error.value)
+
+
+class _FailsOnceFrom(_Unseekable):
+    """A pipe whose first read from offset ``at`` on fails once, taking nothing."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        if not self.failed and self._pos >= self._at:
+            self.failed = True
+            raise OSError("transient")
+        return super().readinto(b)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["sizes", "pipe"])
+def test_a_read_to_the_end_of_member_data_that_raised_loses_no_bytes(
+    pipe: bool,
+) -> None:
+    """``read()`` gathers the data in chunks; when a later chunk's read raises, the
+    earlier chunks are kept, so the retry returns every byte."""
+    raw = _write(pipe=pipe)
+    expected, _ = _DATA["big-stored.bin"]
+    start = raw.index(expected)
+    walk = LocalHeaderWalk(_FailsOnceFrom(raw, at=start + 200_000))
+    while (entry := walk.next_entry()) is not None:
+        if entry.header.name == b"big-stored.bin":
+            break
+        _decode(walk, entry)
+    assert entry is not None
+    data = walk.member_data(entry)
+    with pytest.raises(OSError, match="transient"):
+        data.read()
+    assert data.read() == expected
