@@ -1627,7 +1627,7 @@ def test_an_exact_size_read_after_a_rewind_needs_its_own_end() -> None:
 def test_an_exact_size_read_after_a_seek_is_not_a_checksum_proof() -> None:
     """Review K2: a seek before the exact read leaves ``verified`` at ``LENGTH``.
 
-    Mutation it fails against: dropping ``self._uninterrupted`` from the A7 clause."""
+    Mutation it fails against: dropping the ``uninterrupted`` test from ``StreamLevel.note_end``."""
     data = b"hello world" * 10
     with _bz2_member_stream(data, seekable=True) as stream:
         stream.seek(3)
@@ -1813,7 +1813,7 @@ def test_a_read_after_close_began_does_not_run_the_lazy_open() -> None:
 
 def test_close_syncs_member_level_when_stream_did_not_reach_eof() -> None:
     """``close()`` still syncs the member's level when the stream did not finish an
-    uninterrupted read to EOF (kills the ``_level_synced_final = True`` mutant)."""
+    uninterrupted read to EOF (kills the ``synced_final = True`` mutant)."""
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl, _Opened
     from archivey.internal.streams.verification import VerificationProofs, proofs_of
     from archivey.types import ArchiveMember, MemberType, Verification
@@ -1837,7 +1837,7 @@ def test_close_syncs_member_level_when_stream_did_not_reach_eof() -> None:
     inner = _PerFrameInner()
     member = ArchiveMember(type=MemberType.FILE, name="a.bin", size=6)
     stream = ArchiveStreamImpl(_Opened(inner), translate=lambda _e: None)
-    stream._level_member = member
+    stream._level.member = member
     assert stream.read(1) == b"a"
     stream._sync_member_level()
     assert member.verifiable is Verification.CHECKSUM
@@ -1874,7 +1874,7 @@ def test_close_syncs_member_level_when_key_doubt_clears_after_eof() -> None:
     inner = _KeyDoubtInner()
     member = ArchiveMember(type=MemberType.FILE, name="s.bin", size=6)
     stream = ArchiveStreamImpl(_Opened(inner), translate=lambda _e: None)
-    stream._level_member = member
+    stream._level.member = member
     assert stream.read() == b"secret"
     assert member.verified is Verification.UNLOCKED
     inner.doubt = False
@@ -1883,8 +1883,8 @@ def test_close_syncs_member_level_when_key_doubt_clears_after_eof() -> None:
 
 
 def test_close_runs_level_refresh_even_after_clean_eof_sync() -> None:
-    """``close()`` still calls ``_level_refresh`` even after a clean EOF sync set
-    ``_level_synced_final``."""
+    """``close()`` still calls the level refresh even after a clean EOF sync set
+    ``StreamLevel.synced_final``."""
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl, _Opened
     from archivey.types import ArchiveMember, MemberType
 
@@ -1896,10 +1896,10 @@ def test_close_runs_level_refresh_even_after_clean_eof_sync() -> None:
 
     member = ArchiveMember(type=MemberType.FILE, name="r.bin", size=4)
     stream = ArchiveStreamImpl(_Opened(io.BytesIO(b"data")), translate=lambda _e: None)
-    stream._level_member = member
-    stream._level_refresh = refresh
+    stream._level.member = member
+    stream._level.refresh = refresh
     assert stream.read() == b"data"
-    assert stream._level_synced_final
+    assert stream._level.synced_final
     before_close = refreshes
     stream.close()
     assert refreshes == before_close + 1
@@ -1941,7 +1941,7 @@ def _lazy_proving_stream(
         translate=lambda e: CorruptionError(str(e)) if isinstance(e, OSError) else None,
         lazy=True,
     )
-    stream._level_member = member
+    stream._level.member = member
     return stream, member
 
 
