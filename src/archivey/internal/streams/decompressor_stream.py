@@ -830,13 +830,21 @@ def emit_index_thinned(
     scan: str,
     *,
     units: str = "entries",
+    over_state_bytes: bool = False,
 ) -> None:
-    """Report that an index scan kept a spaced subset of its ``units``."""
+    """Report that an index scan kept a spaced subset of its ``units``: past the
+    count cap, or (``over_state_bytes``) past :data:`MAX_BLOCK_STATE_BYTES` of plugin
+    block states."""
+    over = (
+        f"passed {MAX_BLOCK_STATE_BYTES} bytes of block states"
+        if over_state_bytes
+        else f"has more than {MAX_SEEK_POINTS} {units}"
+    )
     resolve_collector(collector).emit(
         code=DiagnosticCode.SEEK_INDEX_DEGRADED,
         message=(
-            f"{codec_name} index has more than {MAX_SEEK_POINTS} {units}; kept a "
-            "spaced subset, so seeks may decode further"
+            f"{codec_name} index {over}; kept a spaced subset, so seeks may decode "
+            "further"
         ),
         context=SeekIndexContext(
             codec=codec_name, scan=scan, error_type=SEEK_TABLE_THINNED
@@ -931,24 +939,25 @@ class SpacedCollector(Generic[_T]):
         self.items: list[_T] = []
         self.spacing = 0
         self.thinned = False
+        # Whether the charge cap (not only the count cap) made it thin.
+        self.charge_thinned = False
 
     def add(self, item: _T) -> None:
         k = self._key(item)
         if self.items and k - self._key(self.items[-1]) < self.spacing:
             return
         self.items.append(item)
+        if self._charge is not None:
+            self._charged += self._charge(item)
         if len(self.items) > self._limit:
             self._thin(
                 max(self.spacing * 2, thinning_spacing(k - self._key(self.items[0])))
             )
-        if self._charge is None:
-            return
-        self._charged += self._charge(item)
-        while self._charged > self._charge_cap and len(self.items) > 1:
+        if self._charge is not None and self._charged > self._charge_cap:
             # Down to half the cap, as the table's _thin_charged does.
-            self._thin(max(self.spacing * 2, 1))
-            if self._charged <= self._charge_cap // 2:
-                break
+            self.charge_thinned = True
+            while self._charged > self._charge_cap // 2 and len(self.items) > 1:
+                self._thin(max(self.spacing * 2, 1))
 
     def _thin(self, spacing: int) -> None:
         self.thinned = True
