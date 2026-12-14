@@ -232,6 +232,7 @@ class ChildCodecs:
         self.lzo1x = SimpleNamespace(
             decompress=functools.partial(self.one_shot, "lzo1x")
         )
+        self.adc = SimpleNamespace(decompress=functools.partial(self.one_shot, "adc"))
         self.lzfse = SimpleNamespace(
             decompress=functools.partial(self.one_shot, "lzfse")
         )
@@ -255,7 +256,7 @@ class ChildCodecs:
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes:
-        """``kernel.decompress(block, ...)`` (``lzo1x``, ``lzfse`` or ``lzvn``) in a
+        """``kernel.decompress(block, ...)`` (``lzo1x``, ``adc``, ``lzfse`` or ``lzvn``) in a
         child of its own."""
         child = _start()
         try:

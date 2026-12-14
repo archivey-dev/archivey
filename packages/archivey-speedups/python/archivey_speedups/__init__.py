@@ -6,6 +6,8 @@
 - :mod:`archivey_speedups.lzx`: LZX as Microsoft cabinets store it, a decompressor like
   :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.lzo1x`: one-shot LZO1X blocks of a known output size.
+- :mod:`archivey_speedups.adc`: Apple Data Compression (old DMG images), one-shot to a
+  known output size.
 - :mod:`archivey_speedups.lzfse` and :mod:`archivey_speedups.lzvn`: Apple's LZFSE streams
   and raw LZVN (DMG images, HFS+ compressed files), one-shot to a known output size.
 - :mod:`archivey_speedups.zipcrypto`: traditional PKWARE ZIP encryption.
@@ -20,6 +22,7 @@ from types import MappingProxyType
 
 from archivey_speedups import (
     _speedups,
+    adc,
     bcj2,
     filters,
     lzfse,
@@ -46,6 +49,7 @@ __all__ = [
     "CorruptDataError",
     "TruncatedDataError",
     "UnsupportedDataError",
+    "adc",
     "bcj2",
     "crc16_arc",
     "filters",

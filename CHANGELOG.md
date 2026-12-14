@@ -18,6 +18,8 @@ line. How to write the entry: see
 - Listing a ZIP with many small files takes about 10% less time and about 20% less peak
   Python memory. A ZIP member's `hashes` is now a read-only mapping rather than a
   `dict`; copy it with `dict(member.hashes)` to change it.
+- With archivey-speedups installed, old DMG images' ADC runs decode in Rust; a plugin
+  asks for it as `speedup("adc")`.
 
 ## [0.6.1] - 2026-12-13
 

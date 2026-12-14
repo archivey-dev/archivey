@@ -1050,7 +1050,7 @@ make = context.speedup("lzw") or my_lzw.Decompressor
 decoder = make(max_width=16, block_mode=True)
 ```
 
-The names are `"crc16_arc"`, `"lzfse"`, `"lzo1x"`, `"lzvn"`, `"lzw"` and `"lzx"`;
+The names are `"adc"`, `"crc16_arc"`, `"lzfse"`, `"lzo1x"`, `"lzvn"`, `"lzw"` and `"lzx"`;
 `archivey.speedups` has the interface each one returns. A speedup gives the same bytes and
 raises the same errors as a correct Python decoder of the same interface, so the
 choice changes speed only. When a speedup runs in a decoder child, archivey gives

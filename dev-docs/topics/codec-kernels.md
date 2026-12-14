@@ -33,11 +33,11 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Ten kernels, nine switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
+- **Eleven kernels, ten switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
-  `kernels.lzx`, `kernels.bcj2`, `kernels.lzfse` and `kernels.lzvn`. Each takes the
-  call's excluded libraries (and, for a decoding kernel, whether the call is isolated)
-  and returns a namespace with the package module's names:
+  `kernels.lzx`, `kernels.bcj2`, `kernels.adc`, `kernels.lzfse` and `kernels.lzvn`. Each
+  takes the call's excluded libraries (and, for a decoding kernel, whether the call is
+  isolated) and returns a namespace with the package module's names:
   `kernels.lzx(...).Decompressor`, and so on.
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
@@ -118,14 +118,15 @@ The call sites:
 | `lzw` | `streams/codecs/unix_compress_codec.py` (through `CodecCall.speedup`, as a plugin asks) |
 | `lzx` | `backends/cab_reader.py` (its folder stream's frame loop) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
-| `lzfse`, `lzvn` | `streams/codecs/lzfse_decoder.py` (DMG runs, HFS+ compressed files) |
+| `adc`, `lzfse`, `lzvn` | `backends/udif.py` (DMG runs) and `backends/hfsplus.py` (HFS+ compressed files), through `kernels.one_shot_decoder_for` |
 
 LZO is the exception to "one code path". Its order is archivey-speedups, then
 compress-utils, then Python (design question 11), so its call site takes only the
 package from the switch, falls back to compress-utils itself, and calls the Python
 decoder last. It is also the one call site that records `library` as the backend
-that decoded the block. The LZFSE and LZVN call site reads `library` too, but only to
-call its Python decoder directly when the switch gives the twin.
+that decoded the block. The ADC, LZFSE and LZVN call sites read `library` too, through
+`kernels.one_shot_decoder`, but only to call the Python decoder directly when the
+switch gives the twin.
 
 ### 2.2 The Python twins (`kernels/python/`)
 
@@ -142,6 +143,7 @@ was, and the twin gives it the package's API.
 | `python.lzw` | re-exports `Decompressor` of `streams/codecs/unix_compress_decoder.py`, which moves with `.Z` |
 | `python.lzx` | `streams/codecs/lzx_decoder.py` (`LzxDecoder` in push mode) |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
+| `python.adc` | `streams/codecs/adc_decoder.py` |
 | `python.lzfse`, `python.lzvn` | `streams/codecs/lzfse_decoder.py` |
 
 A twin raises archivey's errors directly. It reads any buffer (`bytes`, `bytearray`,

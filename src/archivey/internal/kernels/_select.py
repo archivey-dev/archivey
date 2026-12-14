@@ -14,7 +14,7 @@ A kernel is used when all of these hold:
   one may differ from this archivey's Python twin, so it is skipped, logged once at
   DEBUG);
 - under ``ProcessIsolation.NATIVE_DECODERS``, which promises that no native decoder
-  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, LZFSE,
+  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, ADC, LZFSE,
   LZVN) runs in the decoder child (:mod:`archivey.internal.kernels.child`), and the
   Python twin decodes when no child can run it. BCJ2 is not run there yet, so its
   Python twin decodes it. CRC-16/ARC and ZipCrypto run in this process under every
@@ -44,6 +44,7 @@ from archivey.internal.streams.kept_errors import unraised
 from archivey.types import OptionalLibrary
 
 MIN_REVISIONS: dict[str, int] = {
+    "adc": 1,
     "arm64": 1,
     "bcj2": 1,
     "crc16_arc": 1,

@@ -171,13 +171,14 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
     return decompress
 
 
-# ── LZFSE and LZVN ────────────────────────────────────────────────────────────────────
+# ── ADC, LZFSE and LZVN
+# ────────────────────────────────────────────────────────────────────
 
-_APPLE_LABELS = {"lzfse": "LZFSE", "lzvn": "LZVN"}
+_APPLE_LABELS = {"adc": "ADC", "lzfse": "LZFSE", "lzvn": "LZVN"}
 
 
 def apple_lz_decompress(module: Kernels, kernel: str) -> BlockDecompress:
-    """The package's ``lzfse.decompress`` or ``lzvn.decompress`` (``kernel``), with
+    """The package's ``adc``, ``lzfse`` or ``lzvn`` ``decompress`` (``kernel``), with
     ``lzo1x.decompress``'s shape."""
     decompress = getattr(module, kernel).decompress
     label = _APPLE_LABELS[kernel]
