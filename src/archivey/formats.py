@@ -2203,9 +2203,10 @@ class CodecHandler(ABC):
     native_errors: ClassVar[tuple[str, ...]] = ()
     """The names of the exception types :attr:`native` raises on bad data
     (``"LZ4BlockError"``, ``"error"``), matched by name alone because the module that
-    raises one can differ by build. Each reaches :meth:`translate_exception` as a
-    :class:`NativeError`, whether the object ran in this process or in a child. A
-    builtin type may be listed (``"OSError"``)."""
+    raises one can differ by build. The name is the class's own ``__name__``: a class
+    nested in another (``Decoder.Error``) is listed as ``"Error"``. Each reaches
+    :meth:`translate_exception` as a :class:`NativeError`, whether the object ran in
+    this process or in a child. A builtin type may be listed (``"OSError"``)."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before
