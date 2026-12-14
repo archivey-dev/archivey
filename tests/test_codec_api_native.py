@@ -229,6 +229,9 @@ class LibError(Exception):
 
 
 class Obj:
+    class Error(Exception):
+        """Nested: its __qualname__ is "Obj.Error", its __name__ "Error"."""
+
     def __init__(self, mode=""):
         if mode == "panic":
             raise PanicException("boom at build")
@@ -241,6 +244,8 @@ class Obj:
     def decompress(self, data, max_length=-1):
         if data.startswith(b"P"):
             raise PanicException("boom")
+        if data.startswith(b"E"):
+            raise Obj.Error("bad block")
         return bytes(data)
 
     def reset(self):
@@ -326,7 +331,7 @@ def _call(isolation: str) -> CodecCall:
         frozenset(),
         isolation=isolation,
         native=NativeTarget(
-            f"{_FAKE}:Obj", "native_decoders", frozenset({"LibError"}), ()
+            f"{_FAKE}:Obj", "native_decoders", frozenset({"LibError", "Error"}), ()
         ),
     )
     return CodecCall(_speedups=speedups)
@@ -371,6 +376,22 @@ def test_the_constructors_errors_follow_the_same_rules(isolation: str) -> None:
         )
         with pytest.raises(CorruptionError, match="panicked"):
             call.native("panic")
+    finally:
+        speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_nested_error_class_is_matched_by_its_own_name(isolation: str) -> None:
+    """``native_errors`` names a class by its ``__name__``, here and in a child:
+    ``Obj.Error`` is listed as ``"Error"``."""
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        with pytest.raises(NativeError) as listed:
+            call.native().decompress(b"E")
+        assert (listed.value.type_name, listed.value.message) == ("Error", "bad block")
     finally:
         speedups_of(call).lease.release()
 
