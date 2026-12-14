@@ -160,6 +160,23 @@ def test_an_untranslated_error_from_the_hook_propagates(tmp_path: Path) -> None:
         _member(tmp_path, b"~" * 4 + _TEXT)
 
 
+def test_an_error_reading_the_header_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the hook's own errors say the header is damaged: a failure to read the
+    source is the source's, and the hook is not asked."""
+    from archivey.internal.backends import single_file_reader
+
+    def failing(self: object, length: int) -> bytes:
+        raise CorruptionError("the source failed")
+
+    monkeypatch.setattr(single_file_reader.SingleFileReader, "_peek_header", failing)
+    _MetaHandler.record = _A_RECORD
+    with pytest.raises(CorruptionError, match="the source failed"):
+        _member(tmp_path)
+    assert _MetaHandler.heads == []
+
+
 def test_a_name_needs_its_key() -> None:
     with pytest.raises(ValueError, match="name_key"):
         StoredMetadata(name=b"x")
@@ -175,6 +192,14 @@ def test_a_name_needs_its_key() -> None:
         ({"mode": -1}, "mode"),
         ({"mode": 2**32}, "mode"),
         ({"name": b"x", "name_key": "k", "extra": {"k": 1}}, "name_key"),
+        ({"size": 3.5}, "size"),
+        ({"size": True}, "size"),
+        ({"mode": 12.5}, "mode"),
+        ({"modified": "yesterday"}, "modified"),
+        ({"name": "x", "name_key": "k"}, "name"),
+        ({"name": b"x", "name_key": 1}, "name_key"),
+        ({"name": b"x", "name_key": "k", "name_encoding": 8}, "encoding"),
+        ({"extra": [("k", 1)]}, "extra"),
     ],
     ids=[
         "encoding",
@@ -184,6 +209,14 @@ def test_a_name_needs_its_key() -> None:
         "negative-mode",
         "huge-mode",
         "key-in-extra",
+        "float-size",
+        "bool-size",
+        "float-mode",
+        "text-modified",
+        "text-name",
+        "int-name-key",
+        "int-encoding",
+        "list-extra",
     ],
 )
 def test_a_record_refuses_values_a_member_cannot_hold(
