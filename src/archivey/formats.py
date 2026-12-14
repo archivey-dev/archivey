@@ -2257,7 +2257,10 @@ class CodecHandler(ABC):
     raises one can differ by build. The name is the class's own ``__name__``: a class
     nested in another (``Decoder.Error``) is listed as ``"Error"``. Each reaches
     :meth:`translate_exception` as a :class:`NativeError`, whether the object ran in
-    this process or in a child. A builtin type may be listed (``"OSError"``)."""
+    this process or in a child. A builtin type may be listed (``"OSError"``). A
+    ``UnicodeDecodeError`` over bytes (a library message that is not UTF-8) arrives as
+    ``RuntimeError`` with the message decoded, in both places, so list
+    ``"RuntimeError"`` for it."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before
