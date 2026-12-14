@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Callable
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from archivey.exceptions import ArchiveyError
@@ -79,11 +80,16 @@ class CoreHandlerCodec(StreamCodec):
             handler = self._handler = getattr(importlib.import_module(module), name)()
         return handler
 
-    @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
+    @cached_property
+    def _make_decompressor(self) -> Callable[[CodecParams, StreamConfig], Decompressor]:
+        # Resolve this after registry import, once for all frames.
         from archivey.internal.codec_adapter import handler_decompressor
 
-        return handler_decompressor(self.handler, params, config)
+        return partial(handler_decompressor, self.handler)
+
+    @override
+    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
+        return self._make_decompressor(params, config)
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
