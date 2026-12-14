@@ -411,6 +411,32 @@ def _optional_call(
     return CodecCall(probe_bound=probe_bound, _speedups=state)
 
 
+def test_each_decompressor_of_one_decode_has_a_lease_of_its_own() -> None:
+    """A file of many frames shares one call setup, but not one lease: closing one
+    frame's decompressor gives back its child only, never the next frame's."""
+    from archivey.internal.codec_adapter import HandlerCalls
+    from archivey.internal.config import StreamConfig
+    from archivey.internal.streams.codecs.base import CodecParams
+
+    calls = HandlerCalls(
+        _Bz2Handler(),
+        CodecParams(),
+        StreamConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS),
+        "nbz",
+    )
+    first = calls.decompressor()
+    second = calls.decompressor()
+    try:
+        first_child, second_child = _Bz2Handler.made[-2:]
+        first.close()
+        assert first_child._child._lease.process is None
+        assert second_child._child._lease.process is not None
+        assert second.decompress(bz2.compress(b"x")) == b"x"
+    finally:
+        second.close()
+    assert second_child._child._lease.process is None
+
+
 @_PLACES
 @pytest.mark.usefixtures("fake_native")
 def test_an_optional_object_gets_the_libraries_it_may_use(isolation: str) -> None:
@@ -720,3 +746,21 @@ def test_a_core_entry_reports_its_missing_speedups() -> None:
     excluded = frozenset({OptionalLibrary.LZ4})
     assert entry.missing_speedups(excluded, ArchiveyConfig()) == (LZ4_REQUIREMENT,)
     assert seen == [excluded]
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_after_a_panic_no_method_runs(isolation: str) -> None:
+    """``decompress``, a method of the in-process object's class, and the methods
+    that pass through to the object share one record of the panic."""
+    call = _call(isolation)
+    decoder = call.native()
+    try:
+        with pytest.raises(CorruptionError, match="panicked"):
+            decoder.decompress(b"P")
+        with pytest.raises(CorruptionError, match="panicked"):
+            decoder.reset()
+    finally:
+        from archivey.internal.kernels import speedups_of
+
+        speedups_of(call).lease.release()

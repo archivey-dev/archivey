@@ -11,6 +11,7 @@ LZ4 to its package (``openspec/changes/plugin-platform``).
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 
@@ -22,12 +23,19 @@ def lz4_native(kind: str) -> Any:
     A function, not a class: a frame's object is the library's, with no layer of
     ours around it, and a stream of many small frames builds one per frame."""
     if kind == "frame":
-        import lz4.frame
-
-        return lz4.frame.LZ4FrameDecompressor()
+        return _frame_decompressor()()
     if kind == "block":
         return Lz4Blocks()
     raise ValueError(f"lz4_native kind is 'frame' or 'block', not {kind}")
+
+
+@functools.cache
+def _frame_decompressor() -> Any:
+    """``lz4.frame.LZ4FrameDecompressor``, imported at first use and once: an import
+    statement costs more than building the object on Python 3.11, once per frame."""
+    import lz4.frame
+
+    return lz4.frame.LZ4FrameDecompressor
 
 
 class Lz4Blocks:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import weakref
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
@@ -162,6 +163,12 @@ class PluginCodec(StreamCodec):
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
         return handler_decompressor(self.handler, params, config, self.stream_name)
+
+    @override
+    def decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[BlockStart | None], Decompressor]:
+        return handler_decompressor_factory(self, self.handler, params, config)
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
@@ -466,13 +473,19 @@ class LeasedDecompressor:
     this object, so two decompressors that compare equal, or one that cannot be
     hashed, each give back their own."""
 
-    __slots__ = ("_lease", "_plugin")
+    __slots__ = ("_lease", "_plugin", "block_starts")
 
     holds_decoder_child = True
 
     def __init__(self, plugin: Decompressor, lease: KernelLease) -> None:
         self._plugin = plugin
         self._lease = lease
+        # Looked up for each new stream, by the restart-points check and by the
+        # stream: kept here, where a read skips ``__getattr__``. Left unset for a
+        # decompressor without it, so ``getattr`` with a default still says so.
+        block_starts = getattr(plugin, "block_starts", None)
+        if block_starts is not None:
+            self.block_starts = block_starts
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         return self._plugin.decompress(data, max_length)
@@ -539,6 +552,66 @@ def _native_target(handler_class: type[CodecHandler]) -> NativeTarget | None:
     return target
 
 
+class HandlerCalls:
+    """The decompressors ``handler`` makes for one decode of ``params`` under
+    ``config`` (``label``: the stream's name, for ``backends_used``): the caller's
+    policy and the :class:`CodecCall` they share are made
+    once, so a file of many small frames does not make them again for each. Each
+    decompressor gets a lease of its own, given back when the stream releases it.
+    """
+
+    __slots__ = ("_call", "_config", "_handler", "_params", "_policy")
+
+    def __init__(
+        self,
+        handler: CodecHandler,
+        params: CodecParams,
+        config: StreamConfig,
+        label: str,
+    ) -> None:
+        self._handler = handler
+        self._params = params
+        self._config = config
+        self._policy = CallSpeedups(
+            config.excluded_libraries,
+            usage=config.usage,
+            isolation=config.process_isolation.name,
+            native=_native_target(type(handler)),
+            label=label,
+        )
+        self._call = codec_call(params, config, self._policy)
+
+    def decompressor(self, restart: BlockStart | None = None) -> LeasedDecompressor:
+        """The handler's decompressor, at ``restart`` when that is set (else where
+        ``params`` says), holding the lease of the speedups it takes."""
+        speedups = self._policy.fresh()
+        if restart is None:
+            call = _with_speedups(self._call, speedups)
+        else:
+            call = codec_call(
+                replace(self._params, restart=restart), self._config, speedups
+            )
+        try:
+            decompressor = self._handler.decompressor(call)
+        except BaseException:
+            # A traceback can keep what the handler made alive: give it back now.
+            speedups.lease.release()
+            raise
+        # What the handler took through ``call.speedup()``, now or later, is given
+        # back when the stream releases this decompressor (``release_decoder``).
+        return LeasedDecompressor(decompressor, speedups.lease)
+
+
+def _with_speedups(call: CodecCall, speedups: CallSpeedups) -> CodecCall:
+    """A copy of ``call`` with ``speedups``: what ``dataclasses.replace`` gives, at a
+    fraction of the cost, since it runs no ``__init__`` (``CodecCall`` keeps its
+    fields and ``_speedups`` in the instance's ``__dict__``)."""
+    copy = object.__new__(CodecCall)
+    copy.__dict__.update(call.__dict__)
+    copy.__dict__["_speedups"] = speedups
+    return copy
+
+
 def handler_decompressor(
     handler: CodecHandler, params: CodecParams, config: StreamConfig, label: str
 ) -> Decompressor:
@@ -546,23 +619,22 @@ def handler_decompressor(
     the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
     own table (``codecs/core_handler.py``). ``label`` is the stream's name, what
     ``backends_used`` says a speed-up was used for."""
-    speedups = CallSpeedups(
-        config.excluded_libraries,
-        usage=config.usage,
-        isolation=config.process_isolation.name,
-        native=_native_target(type(handler)),
-        label=label,
+    return HandlerCalls(handler, params, config, label).decompressor()
+
+
+def handler_decompressor_factory(
+    codec: StreamCodec,
+    handler: CodecHandler,
+    params: CodecParams,
+    config: StreamConfig,
+) -> Callable[[BlockStart | None], Decompressor]:
+    """:meth:`StreamCodec.decompressor_factory` for a codec that decodes with
+    ``handler``: one :class:`HandlerCalls` for the decode, each decompressor
+    checked by :meth:`StreamCodec.checked_decompressor`."""
+    calls = HandlerCalls(handler, params, config, codec.stream_name)
+    return lambda restart: codec.checked_decompressor(
+        calls.decompressor(restart), config
     )
-    call = codec_call(params, config, speedups)
-    try:
-        decompressor = handler.decompressor(call)
-    except BaseException:
-        # A traceback can keep what the handler made alive: give it back now.
-        speedups.lease.release()
-        raise
-    # What the handler took through ``call.speedup()``, now or later, is given
-    # back when the stream releases this decompressor (``release_decoder``).
-    return LeasedDecompressor(decompressor, speedups.lease)
 
 
 def codec_call(
@@ -792,6 +864,7 @@ def register_plugin_codec(handler: type[CodecHandler]) -> None:
 __all__ = [
     "PluginCodec",
     "handler_decompressor",
+    "handler_decompressor_factory",
     "plugin_codec_class",
     "register_plugin_codec",
 ]
