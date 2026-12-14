@@ -5298,10 +5298,13 @@ class BaseArchiveReader(ArchiveReader):
                         f"member yielded by this reader, or look it up by name with "
                         f"reader.get(name)."
                     )
-            if self._reports_member_read(member):
+            # A ``replace()`` copy opens as the member it stands for
+            # (``_open_with_link_follow``): its read reports and errors name that one.
+            own = self._level_member(member)
+            if self._reports_member_read(own):
                 # Before anything opens: under a policy that raises, this member's
                 # open is refused and nothing was spawned for it.
-                self._report_member_read(member)
+                self._report_member_read(own)
             # Gate before spawn: ``_lazy_member_stream`` already registers first.
             # Reserve under the lock so two threads cannot both pass, then open,
             # then bind. A refused second open must not build a decompressor /
@@ -5312,10 +5315,6 @@ class BaseArchiveReader(ArchiveReader):
             # The solid run this open was judged against, once ``_note_solid_open``
             # holds it in flight; settled below, committed or dropped.
             judged: list[SolidRun] = []
-
-            # A ``replace()`` copy opens as the member it stands for
-            # (``_open_with_link_follow``), so compare with that one.
-            own = self._level_member(member)
 
             def before_open(target: ArchiveMember) -> None:
                 if target is not own and self._reports_member_read(target):
