@@ -1140,6 +1140,29 @@ class _OverReadingStream(io.RawIOBase):
         return data if n < 0 else data.ljust(n + 1, b"!")
 
 
+class _OverReadingBufferedStream(io.BufferedIOBase):
+    """The same bug in a plugin's own ``io.BufferedIOBase`` subclass: the base class
+    promises nothing about a ``read`` the plugin wrote itself."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        data = self._inner.read(n)
+        return data if n is None or n < 0 else data.ljust(n + 1, b"!")
+
+
+class _OverReadingBuffered(_BroadTranslator):
+    def open_member(
+        self, member: ArchiveMember, locator: tuple[int, int]
+    ) -> MemberData:
+        data = super().open_member(member, locator)
+        return data._replace(stream=_OverReadingBufferedStream(data.stream))
+
+
 class _OverReading(_BroadTranslator):
     def open_member(
         self, member: ArchiveMember, locator: tuple[int, int]
@@ -1154,8 +1177,9 @@ class _OverReading(_BroadTranslator):
         (_BareView, TypeError, "not MemberData"),
         (_UnhashedDigest, ValueError, "named 'weird'"),
         (_OverReading, ValueError, "bytes for read"),
+        (_OverReadingBuffered, ValueError, "bytes for read"),
     ],
-    ids=["not-member-data", "digest-without-hasher", "over-read"],
+    ids=["not-member-data", "digest-without-hasher", "over-read", "over-read-buffered"],
 )
 @pytest.mark.parametrize(
     "access", ["read", "seek_then_read", "stream_members", "extract_all"]
@@ -1290,6 +1314,7 @@ def _compressed_plugin(
     *,
     one_stream: bool = False,
     over_read: bool = False,
+    buffered: bool = False,
 ) -> type[IndexedFormatHandler]:
     """A TOYA plugin whose one member is stored compressed with ``method``; the
     member's data runs to the end of the file. ``over_read`` hands the codec an input
@@ -1302,7 +1327,8 @@ def _compressed_plugin(
             offset, _ = locator
             view: BinaryIO = self._source.view(offset)
             if over_read:
-                view = _OverReadingStream(view)  # type: ignore[assignment]
+                wrapper = _OverReadingBufferedStream if buffered else _OverReadingStream
+                view = wrapper(view)  # type: ignore[assignment]
             return MemberData(
                 self._context.decompress(
                     view,
@@ -1490,13 +1516,14 @@ def test_decompress_refuses_xz_when_the_policy_excludes_lzma2(
     ],
     ids=lambda m: m.name.lower(),
 )
+@pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
 def test_an_over_reading_input_to_decompress_is_a_plugin_bug(
-    clean_registry: None, tmp_path: Path, method: CompressionAlgorithm
+    clean_registry: None, tmp_path: Path, method: CompressionAlgorithm, buffered: bool
 ) -> None:
     """A plugin input that returns more than a read asked for is the plugin's bug on
     the codec path too: the codec's own translator (bzip2's truncation, deflate64's
     corruption) does not report it as damage."""
-    register_format(_compressed_plugin(method, over_read=True))
+    register_format(_compressed_plugin(method, over_read=True, buffered=buffered))
     with (
         open_archive(
             _compressed_archive(tmp_path, _compress(method, _PLAIN))
