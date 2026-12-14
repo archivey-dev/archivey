@@ -58,3 +58,5 @@
 
 - [ ] 5.1 `./scripts/check.sh`, `./scripts/test.sh --all-configs`
 - [ ] 5.2 `openspec validate --strict public-open-nested`
+- [ ] 5.3 `openspec archive public-open-nested --yes` in the implementation PR, as its last
+  task (CONTRIBUTING §Archiving an OpenSpec change)
