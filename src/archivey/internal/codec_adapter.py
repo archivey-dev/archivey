@@ -312,7 +312,7 @@ def handler_seek_points(
     caller (``DecompressorStream._scan_index``) puts it back afterwards."""
     inner.seek(0)
     blocks = _call_index_hook(handler, inner, collector, codec_name, None)
-    if blocks is None:
+    if blocks is _INDEX_FAILED:
         return [], None
     if not isinstance(blocks, Iterator):
         raise ArchiveyUsageError(
@@ -328,7 +328,7 @@ def handler_seek_points(
     held: SeekPoint | None = None
     while True:
         step = _call_index_hook(handler, inner, collector, codec_name, blocks)
-        if step is None:
+        if step is _INDEX_FAILED:
             return [], None
         if isinstance(step, _IndexEnd):
             size = step.size
@@ -396,6 +396,11 @@ class _IndexEnd:
         self.size = size
 
 
+# What ``_call_index_hook`` gives for a hook that failed with an error it reported:
+# not ``None``, which a hook may wrongly return or yield and must be refused.
+_INDEX_FAILED = object()
+
+
 def _call_index_hook(
     handler: CodecHandler,
     inner: BinaryIO,
@@ -404,7 +409,7 @@ def _call_index_hook(
     blocks: Iterator[Any] | None,
 ) -> Any:
     """``handler.seek_index(inner)`` when ``blocks`` is ``None``, else its next block
-    or an :class:`_IndexEnd`. ``None`` when the hook raised an ``ArchiveyError`` or an
+    or an :class:`_IndexEnd`. ``_INDEX_FAILED`` when the hook raised an ``ArchiveyError`` or an
     error its handler maps, reported as ``SEEK_INDEX_DEGRADED``: the index is dropped.
     Any other error propagates, as a bug in the hook."""
     try:
@@ -433,7 +438,7 @@ def _call_index_hook(
             ),
             logger=logs.streams,
         )
-        return None
+        return _INDEX_FAILED
 
 
 def _index_block_problem(block: object, last: tuple[int, int] | None) -> str | None:
