@@ -84,10 +84,17 @@ def _guarded(
     try:
         return function(*args, **kwargs)
     except Exception as exc:
-        if type(exc).__name__ in errors:
+        name, message = type(exc).__name__, str(exc)
+        if isinstance(exc, UnicodeDecodeError) and isinstance(exc.object, bytes):
+            # A library message that is not UTF-8: the child reports it as this
+            # RuntimeError (``decoder_worker.error_payload``), so this process does too.
+            name, message = "RuntimeError", exc.object.decode("utf-8", "replace")
+            if name not in errors:
+                raise RuntimeError(message) from exc
+        if name in errors:
             from archivey.formats import NativeError
 
-            raise NativeError(type(exc).__name__, str(exc)) from exc
+            raise NativeError(name, message) from exc
         raise
     except BaseException as exc:
         if type(exc).__name__ != "PanicException":
