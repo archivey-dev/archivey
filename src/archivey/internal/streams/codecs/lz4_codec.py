@@ -82,7 +82,7 @@ def _frame_has_checksum(head: bytes) -> bool | None:
     block. liblz4 checks both when set. A legacy stream carries no checksum; a
     skippable frame holds no content (``None``)."""
     if head[:4] == LZ4_FRAME_MAGIC:
-        return bool(head[4] & 0x14) if len(head) > 4 else None
+        return bool(head[4] & 0x14)
     if head[:4] == LEGACY_MAGIC:
         return False
     return None
