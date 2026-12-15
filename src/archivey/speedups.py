@@ -41,9 +41,10 @@ __all__ = [
     "SpeedupName",
 ]
 
-SpeedupName = Literal["crc16_arc", "lzfse", "lzo1x", "lzvn", "lzw", "lzx"]
+SpeedupName = Literal["adc", "crc16_arc", "lzfse", "lzo1x", "lzvn", "lzw", "lzx"]
 """The speedups a plugin can ask for, and what each one returns:
 
+- ``"adc"``: :class:`BlockDecompress`, Apple Data Compression (old DMG images).
 - ``"crc16_arc"``: :class:`Crc16`, CRC-16/ARC (LHA).
 - ``"lzfse"``, ``"lzvn"``: :class:`BlockDecompress`, Apple's LZFSE and raw LZVN (DMG).
 - ``"lzo1x"``: :class:`BlockDecompress`, one LZO1X block (lzop, SquashFS).

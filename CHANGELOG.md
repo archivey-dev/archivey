@@ -18,6 +18,10 @@ line. How to write the entry: see
 - A RAR5 member name whose bytes are not UTF-8 now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8, and no RAR writer stores other bytes.
+- **Breaking:** `ArchiveMember.member_state_final` turns `True` only once archivey has
+  finished resolving the member's metadata. Closing the reader, leaving a pass early, a
+  pass or read that fails, and a listing that ends on damage no longer make it `True`,
+  so such a member stays `False` for good. A `replace()` copy keeps its member's value.
 - An LHA member header that fails its checksum no longer ends the listing when the
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
@@ -25,6 +29,11 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+
+### Performance
+
+- With archivey-speedups installed, old DMG images' ADC runs decode in Rust; a plugin
+  asks for it as `speedup("adc")`.
 
 ## [0.6.2] - 2026-12-15
 
