@@ -1170,3 +1170,42 @@ def test_a_failed_read_keeps_the_bytes_a_codec_member_put_back(past: int) -> Non
     with pytest.raises(OSError, match="transient"):
         data.read()
     assert data.read() == expected
+
+
+class _FailsTwiceFrom(_FailsOnceFrom):
+    """:class:`_FailsOnceFrom` whose first two reads from ``at`` on fail."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data, at)
+        self.failures = 0
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        if self.failures < 2 and self._pos >= self._at:
+            self.failures += 1
+            raise OSError("transient")
+        return _Unseekable.readinto(self, b)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["sizes", "pipe"])
+def test_member_data_read_after_kept_bytes_were_returned_raises_the_held_error(
+    pipe: bool,
+) -> None:
+    """A sized read that returned kept bytes in place of an error holds the error
+    for the next read; that read does not read on past it."""
+    raw = _write(pipe=pipe)
+    expected, _ = _DATA["big-stored.bin"]
+    start = raw.index(expected)
+    walk = LocalHeaderWalk(_FailsTwiceFrom(raw, at=start + 200_000))
+    while (entry := walk.next_entry()) is not None:
+        if entry.header.name == b"big-stored.bin":
+            break
+        _decode(walk, entry)
+    assert entry is not None
+    data = walk.member_data(entry)
+    with pytest.raises(OSError, match="transient"):
+        data.read()
+    got = data.read(len(expected))
+    assert 0 < len(got) < len(expected)
+    with pytest.raises(OSError, match="transient"):
+        data.read(10)
+    assert got + data.read() == expected
