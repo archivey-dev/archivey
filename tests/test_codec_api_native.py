@@ -265,6 +265,12 @@ class Obj:
         """Take bytes that are not input: the tail stays as it was."""
         return None
 
+    def keep_last_two(self, data):
+        """Replace unused_data with the input's last two bytes, as lz4.frame
+        does for a new frame after reset()."""
+        self.unused_data = bytes(data[-2:])
+        return b""
+
     def close(self):
         import os
 
@@ -491,6 +497,25 @@ def test_bytes_that_are_not_input_are_not_taken_for_the_tail(isolation: str) -> 
         native.take_two(b"abcdef")
         native.set_dict(b"XYZW")
         assert native.unconsumed_tail == b"cdef"
+    finally:
+        speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_unused_data_that_replaced_the_last_is_not_rebuilt_from_it(
+    isolation: str,
+) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        native = call.native()
+        native.keep_last_two(b"zz")
+        native.keep_last_two(b"abcd")
+        assert native.unused_data == b"cd"
+        native.keep_last_two(b"xyzz")
+        assert native.unused_data == b"zz"
     finally:
         speedups_of(call).lease.release()
 
