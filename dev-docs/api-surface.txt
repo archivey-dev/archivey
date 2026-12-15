@@ -1322,12 +1322,14 @@ attribute archivey.formats.CodecHandler.extension_aliases = ()
 attribute archivey.formats.CodecHandler.holds_back_errors = False
 attribute archivey.formats.CodecHandler.install_hint = None
 attribute archivey.formats.CodecHandler.magic = ()
+attribute archivey.formats.CodecHandler.metadata_head = 0
 attribute archivey.formats.CodecHandler.native = None
 attribute archivey.formats.CodecHandler.native_errors = ()
 attribute archivey.formats.CodecHandler.native_isolation = 'native_decoders'
 attribute archivey.formats.CodecHandler.probe = None
 attribute archivey.formats.CodecHandler.requires = ()
 attribute archivey.formats.CodecHandler.restart_points = False
+method archivey.formats.CodecHandler.stored_metadata(self, head: bytes) -> StoredMetadata | None
 method archivey.formats.CodecHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.Decompressor(Protocol)
 init archivey.formats.Decompressor(*args, **kwargs)
@@ -1490,6 +1492,15 @@ method archivey.formats.SpanningCheck.cover(self, member: ArchiveMember, *, prov
 method archivey.formats.SpanningCheck.did_not_run(self, cause: BaseException | None) -> None
 method archivey.formats.SpanningCheck.failed(self, message: str) -> CorruptionError
 method archivey.formats.SpanningCheck.passed(self) -> None
+class archivey.formats.StoredMetadata()
+init archivey.formats.StoredMetadata(name: bytes | None = None, name_encoding: str | None = None, name_key: str | None = None, modified: datetime.datetime | None = None, mode: int | None = None, size: int | None = None, extra: Mapping[str, object] = <factory>) -> None
+field archivey.formats.StoredMetadata.extra: Mapping[str, object] = <factory>
+field archivey.formats.StoredMetadata.mode: int | None = None
+field archivey.formats.StoredMetadata.modified: datetime.datetime | None = None
+field archivey.formats.StoredMetadata.name: bytes | None = None
+field archivey.formats.StoredMetadata.name_encoding: str | None = None
+field archivey.formats.StoredMetadata.name_key: str | None = None
+field archivey.formats.StoredMetadata.size: int | None = None
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
