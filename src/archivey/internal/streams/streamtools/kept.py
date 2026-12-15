@@ -33,6 +33,12 @@ class KeptBytes:
         # instead: the next read raises it.
         self.error: Exception | None = None
 
+    @property
+    def owed(self) -> bool:
+        """Whether the next read owes kept bytes or a held error: it must then go
+        through :func:`read_keeping`, not read below directly (a fast path)."""
+        return bool(self.data) or self.error is not None
+
 
 def read_keeping(
     kept: KeptBytes, n: int, read: Callable[[int], bytes], step: int

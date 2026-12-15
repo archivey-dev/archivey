@@ -2459,7 +2459,7 @@ class _SpanWindow(ReadOnlyIOStream):
             raise ArchiveyUsageError(
                 "member data is no longer readable: the pass has moved on"
             )
-        if n >= 0 and not self._kept.data:
+        if n >= 0 and not self._kept.owed:
             return self._take(n)
         # A read with no size goes on after a short read, so that an error the walk's
         # stream holds for its next read (a ratio guard's refusal, after the bytes
@@ -2515,7 +2515,7 @@ class _DecodedWindow(ReadOnlyIOStream):
             raise ArchiveyUsageError(
                 "member data is no longer readable: the pass has moved on"
             )
-        if n >= 0 and not self._kept.data:
+        if n >= 0 and not self._kept.owed:
             data = self._decoded.read(n)
         else:
             data = read_keeping(self._kept, n, self._decoded.read, _SKIP_BY_READING)
