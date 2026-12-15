@@ -50,11 +50,11 @@ def _import(name: str) -> Any:
             # which is then skipped.
             warnings.simplefilter("ignore", RuntimeWarning)
             return importlib.import_module(name)
-    except ImportError:
-        return None
     except Exception as exc:  # noqa: BLE001 - any import failure means absent
-        # Found but broken (a bad wheel, a missing shared library): read as if it
-        # were absent, as ``LazyOptional.load`` does in core.
+        # Found but broken (a missing shared library raises ImportError, a bad wheel
+        # anything): read as if it were absent, as ``LazyOptional.load`` does in
+        # core. Only a package found on disk is imported here, so this is never a
+        # plain "not installed".
         _LOG.warning(
             "%r is installed but failed to import (%r); archivey reads as if it "
             "were absent.",
