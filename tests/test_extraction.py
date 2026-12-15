@@ -4246,6 +4246,26 @@ def test_a_probe_folder_left_behind_is_logged(
     )
 
 
+def test_the_path_probe_logs_its_folder_without_the_extended_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The probe by full paths (Windows) names a folder it could not remove as the
+    caller would write it, not with the ``\\\\?\\`` prefix ``long_path`` adds."""
+
+    def refuse(path: object, **_: object) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", "\\\\?\\" + str(path))
+
+    folder = tmp_path / "f"
+    folder.mkdir()
+    monkeypatch.setattr(extraction_module.os, "rmdir", refuse)
+    with caplog.at_level(logging.WARNING):
+        extraction_module._folder_joins_by_path(folder, "b", "B")
+    monkeypatch.undo()
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("Could not remove probe folder" in m for m in messages), messages
+    assert not any("\\\\?\\" in m for m in messages), messages
+
+
 @pytest.mark.skipif(
     os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="needs POSIX permissions that bind (not root)",

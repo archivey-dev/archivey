@@ -167,6 +167,8 @@ LOOP_AGENT_ROUNDS = 5
 REVIEW_WINDOW = 100
 #: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
 LABEL_WINDOW = 100
+#: Sorts after every ISO timestamp: when a label went on that is newer than anything.
+NOW_SENTINEL = "~"
 
 _FIELD = re.compile(r"(\w+)=(\S+)")
 _REVIEW_HEAD = re.compile(
@@ -420,10 +422,19 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
         label = f"ok:{model}"
         if window_full and oldest > at:
             continue
+        # The labels list is current; the timeline may lag behind it. A label off
+        # whose last visible event still puts it on was just taken off, and a label on
+        # with no visible event was just put on: neither is undone.
         if verdict == "approve":
-            if label not in labels and at > off.get(label, ""):
+            if (
+                label not in labels
+                and at > off.get(label, "")
+                and on.get(label, "") <= off.get(label, "")
+            ):
                 changes.append(("add", label))
-        elif label in labels and at > on.get(label, ""):
+        elif label in labels and at > (
+            on.get(label) or ("" if window_full else NOW_SENTINEL)
+        ):
             changes.append(("remove", label))
     return changes + ready_label_removals(pr) + recheck_label_additions(pr)
 
@@ -530,12 +541,16 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     )
     rounds = _cold_rounds(pr)
     tier = next((n for n in labels if n.startswith("risk: ")), "")
+    window_full = len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
     changes = []
     for model in COLD_REVIEWERS:
         label = ready_label(model)
         if label not in labels:
             continue
-        at = on.get(label, "")
+        # No event for a label that is on: with the window not full, the timeline has
+        # not caught up with a label put on seconds ago (2026-12-14: 2089, 2091, 2094,
+        # 2095 and 2097 lost theirs within a minute, three times), so it is the newest.
+        at = on.get(label) or ("" if window_full else NOW_SENTINEL)
         own = rounds.get(model, [])
         approved = _opus_approved_at(pr)
         if (
@@ -608,6 +623,9 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
             and min(ev.get("createdAt") or "" for ev in events) > approved
         )
         or off.get(label, "") > approved
+        # Taken off, but the timeline does not show the removal yet.
+        or _label_times(pr, "LabeledEvent").get(label, "")
+        > _label_times(pr, "UnlabeledEvent").get(label, "")
     ):
         return []
     return [("add", label)]
