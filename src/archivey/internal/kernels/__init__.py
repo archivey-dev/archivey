@@ -388,7 +388,8 @@ class KernelLease:
 
     It keeps weak references: an object the plugin drops is freed, and its child given
     back, as before. Every object made is kept, wherever it runs: :meth:`release` closes
-    it, which gives back a decoder child and does nothing to an object in this process.
+    it, which gives back a decoder child, and runs a native object's own ``close``
+    (``CodecCall.native``).
     The set is made at the first object, so a call site that makes none costs nothing;
     a lock shared by every lease makes it once when two threads make their first
     objects at once, so neither one's object is lost.
@@ -420,12 +421,21 @@ class KernelLease:
         return made
 
     def release(self) -> None:
-        """Close every object still alive, giving back its decoder child."""
+        """Close every object still alive, giving back its decoder child. One close
+        that raises (an interrupt included) does not stop the others: the first
+        error is raised once all have run."""
         if self._made is None:
             return
+        first: BaseException | None = None
         for made in list(self._made):
             self._made.discard(made)
-            made.close()
+            try:
+                made.close()
+            except BaseException as exc:  # noqa: BLE001 - raised after the loop
+                if first is None:
+                    first = exc
+        if first is not None:
+            raise first
 
 
 class CallSpeedups:

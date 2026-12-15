@@ -258,11 +258,20 @@ class Obj:
         self.unconsumed_tail = bytes(data[2:])
         return bytes(data[:2])
 
+    def set_dict(self, data):
+        """Take bytes that are not input: the tail stays as it was."""
+        return None
+
     def close(self):
         import os
 
+        if getattr(self, "fail_close", False):
+            raise LibError("close failed")
         with open(os.path.join(os.path.dirname(__file__), "closed"), "a") as marker:
             marker.write("x")
+
+    def failing_close(self):
+        self.fail_close = True
 '''
 
 
@@ -412,6 +421,53 @@ def test_the_input_suffix_is_the_last_calls_whatever_way_it_was_passed(
         assert native.unconsumed_tail == b"ef"
     finally:
         speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_bytes_that_are_not_input_are_not_taken_for_the_tail(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        native = call.native()
+        native.take_two(b"abcdef")
+        native.set_dict(b"XYZW")
+        assert native.unconsumed_tail == b"cdef"
+    finally:
+        speedups_of(call).lease.release()
+
+
+@pytest.mark.usefixtures("fake_native")
+def test_closing_after_an_interrupt_gives_the_child_back_and_raises_nothing() -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _call("NATIVE_DECODERS")
+    native = call.native()
+    native._child._abandon()  # what an interrupt part-way through a reply leaves
+    native.close()
+    assert native._child._lease.process is None
+    speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_close_that_fails_still_lets_the_lease_release_the_rest(
+    isolation: str, tmp_path: Any
+) -> None:
+    """Teardown runs every object's ``close`` and gives every child back; an error
+    from an object's own ``close`` is dropped there, as it would only replace the
+    error already in flight."""
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    first, second = call.native(), call.native()
+    first.failing_close()
+    speedups_of(call).lease.release()
+    assert (tmp_path / "closed").read_text() == "x"
+    if isolation == "NATIVE_DECODERS":
+        assert first._child._lease.process is None
+        assert second._child._lease.process is None
 
 
 @_PLACES
