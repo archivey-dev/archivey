@@ -394,6 +394,7 @@ one encrypted image.
 | What you see | Where | More |
 | --- | --- | --- |
 | A `.dmg` that opens as a zip or not at all | **format** | No `koly` block: a raw disk (UDRW) or another format renamed (§3) |
+| A `.dmg` from a stream opens as bzip2 or xz, or not at all | **archivey** | A seekable stream with no cheap size is not seeked to its end, so the `koly` block is not seen; pass `format="dmg"` |
 | `encrypted APFS volume` or `sealed APFS volume` | **archivey** | Native APFS encryption and sealed (system) volumes are not read |
 | `café.txt` composed on APFS, decomposed on HFS+ | **format** | Both store the name as written; HFS+ stores it decomposed |
 | `the disk image is encrypted: pass password= to read it` | **format** | An `hdiutil -encryption` image (§2.1.1); a wrong password is `Wrong password for the disk image` |
