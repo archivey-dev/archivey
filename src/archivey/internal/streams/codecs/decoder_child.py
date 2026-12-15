@@ -470,6 +470,16 @@ class DecoderChild:
             )
         return process
 
+    def takes_requests(self) -> bool:
+        """Whether :meth:`call` can still send a request (what :meth:`_check_usable`
+        checks), so teardown asks nothing of a child that died, was interrupted or
+        was given back."""
+        try:
+            self._check_usable()
+        except Exception:  # noqa: BLE001 - whatever it raises, the answer is no
+            return False
+        return True
+
     def _exchange(
         self, tag: int, arg: int, parts: tuple[bytes, ...]
     ) -> tuple[int, bytes, bytes]:
@@ -671,6 +681,10 @@ class DecoderChild:
         fit that rule is fetched with ``GET`` when it is read.
         """
         size = self._state.get("unused_data")
+        if isinstance(size, bytes):
+            # Not a suffix of this call's input: the child sent the bytes.
+            self._unused, self._unused_stale = size, False
+            return
         if not isinstance(size, int) or size == len(self._unused):
             return
         grown = size - len(self._unused)
@@ -691,6 +705,8 @@ class DecoderChild:
 
     def unconsumed_tail(self) -> bytes:
         size = self._state.get("unconsumed_tail")
+        if isinstance(size, bytes):
+            return size  # not a suffix of this call's input: the child sent it
         if not isinstance(size, int):
             # Stands in for the decoder lacking this attribute.
             raise AttributeError("unconsumed_tail")  # noqa: TRY004
