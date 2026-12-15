@@ -174,9 +174,10 @@ Not shipped.
   archivey.
 - **Source packages** hold the spec file and sources with relative names, and no
   `SOURCERPM` tag.
-- `tests/fixtures/rpm/` holds rpm 4.18.2 packages, one per payload compressor; the
-  stripped form was checked against a package rpm 4.18.2 wrote for a 4 GiB file (not
-  committed: its payload decodes to 4 GiB), and is built in the tests.
+- `tests/fixtures/rpm/` holds rpm 4.18.2 packages, one per payload compressor, and
+  `rpm6.rpm`, the same package as rpmbuild 6.0.1 writes it by default (v6, zstd). The
+  stripped form was also checked against a package rpm 4.18.2 wrote for a 4 GiB file
+  (not committed: its payload decodes to 4 GiB), and is built in the tests.
 
 ## 4. Threat surface
 
@@ -269,8 +270,9 @@ surface is memory a header can ask for:
 ```
 
 `tests/fixtures/rpm/make-rpms.sh` writes the fixtures again with rpmbuild (as root: the
-package has a device node). Stripped payloads, RPM 6 headers and damaged packages are
-built in the tests.
+package has a device node); with `RPM6_PREFIX` set to an rpm 6.0 install it writes
+`rpm6.rpm` alone. Other stripped payloads, RPM 6 headers and damaged packages are built
+in the tests.
 
 ## 9. References
 
