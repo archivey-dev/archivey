@@ -16,7 +16,7 @@ pub mod kernels;
 use std::borrow::Cow;
 
 use kernels::error::DecodeError;
-use kernels::{bcj2, crc16, filters, lzfse, lzo, lzw, lzx, state, zipcrypto};
+use kernels::{adc, bcj2, crc16, filters, lzfse, lzo, lzw, lzx, state, zipcrypto};
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyEOFError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -53,6 +53,7 @@ pyo3::create_exception!(
 /// error kinds or messages, or reported state change. A change to a signature,
 /// attribute name or error class takes a new key instead.
 const KERNELS: &[(&str, u32)] = &[
+    ("adc", 1),
     ("arm64", 1),
     ("bcj2", 1),
     ("crc16_arc", 1),
@@ -366,7 +367,7 @@ fn lzo1x_decompress<'py>(
     Ok(PyBytes::new(py, &out))
 }
 
-// ── LZFSE and LZVN ──────────────────────────────────────────────────────────────────
+// ── ADC, LZFSE and LZVN ─────────────────────────────────────────────────────────────
 
 /// The output limit of a one-shot block function given `out_size` (exact) or
 /// `max_size` (a bound): exactly one of the two.
@@ -400,6 +401,22 @@ fn one_shot<'py>(
         }
     }
     Ok(PyBytes::new(py, &out))
+}
+
+/// Decode one ADC run (old UDIF disk images), the whole input: exactly `out_size`
+/// bytes, or at most `max_size`. Neither allocates past it.
+#[pyfunction]
+#[pyo3(signature = (data, /, *, out_size = None, max_size = None))]
+fn adc_decompress<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    out_size: Option<OutSize>,
+    max_size: Option<MaxSize>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let out_size = out_size.map(|OutSize(n)| as_usize(n));
+    let max_size = max_size.map(|MaxSize(n)| as_usize(n));
+    let limit = one_size("adc.decompress", out_size, max_size)?;
+    one_shot(py, data, limit, out_size, adc::adc_decompress)
 }
 
 /// Decode a whole LZFSE stream (blocks up to `bvx$`, nothing after it): exactly
@@ -1841,6 +1858,7 @@ fn _speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(crc16_arc, m)?)?;
     m.add("lzo1x_decompress", wrap_pyfunction!(lzo1x_decompress, m)?)?;
+    m.add("adc_decompress", wrap_pyfunction!(adc_decompress, m)?)?;
     m.add("lzfse_decompress", wrap_pyfunction!(lzfse_decompress, m)?)?;
     m.add("lzvn_decompress", wrap_pyfunction!(lzvn_decompress, m)?)?;
     m.add("Arm64Decoder", py.get_type::<Arm64Decoder>())?;

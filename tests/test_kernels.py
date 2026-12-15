@@ -39,13 +39,19 @@ from archivey.config import ProcessIsolation
 from archivey.internal import kernels
 from archivey.internal.backends import lha_reader
 from archivey.internal.backends.zip import zipcrypto
-from archivey.internal.kernels import _select, child as kernel_child, rust
+from archivey.internal.kernels import (
+    _select,
+    child as kernel_child,
+    one_shot_decoder as decoder,
+    rust,
+)
 from archivey.internal.kernels.python import (
     filters as filters_twin,
     lzw as lzw_twin,
     zipcrypto as zipcrypto_twin,
 )
 from archivey.internal.streams.codecs import decoder_child, decoder_worker, deps
+from archivey.internal.streams.codecs.adc_decoder import adc_decompress
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import (
     _BLOCK as _BCJ2_BLOCK,
@@ -57,7 +63,6 @@ from archivey.internal.streams.codecs.decoder_child import (
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.internal.streams.codecs.lzfse_decoder import (
-    decoder,
     lzfse_decompress,
     lzvn_decompress,
 )
@@ -843,7 +848,7 @@ def test_other_exceptions_pass_unchanged() -> None:
         raise KeyboardInterrupt
 
 
-# ── LZFSE and LZVN ────────────────────────────────────────────────────────────────────
+# ── ADC, LZFSE and LZVN ───────────────────────────────────────────────────────────────
 
 
 def _fake_apple(
@@ -852,8 +857,8 @@ def _fake_apple(
     child: bool = False,
     **kernels: int,
 ):
-    """A fake package whose ``lzfse`` and ``lzvn`` run the Python decoders with the
-    kernel's ``max_size`` contract, recording each call as ``(kernel, max_size)``;
+    """A fake package whose ``adc``, ``lzfse`` and ``lzvn`` run the Python decoders with
+    the kernel's ``max_size`` contract, recording each call as ``(kernel, max_size)``;
     with ``panic`` set, each raises the fake panic instead. Under ``NATIVE_DECODERS``
     the fake also stands in for the decoder child's package when ``child`` is set;
     otherwise no child can run the package."""
@@ -875,6 +880,7 @@ def _fake_apple(
 
         return types.SimpleNamespace(decompress=decompress)
 
+    module.adc = kernel("adc", adc_decompress)
     module.lzfse = kernel("lzfse", lzfse_decompress)
     module.lzvn = kernel("lzvn", lzvn_decompress)
     return calls
@@ -913,6 +919,44 @@ def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
     assert decoder("lzfse", frozenset(), isolated=False) is lzfse_decompress
 
 
+def test_adc_uses_the_kernel_unless_switched_off_or_isolated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _fake_apple(monkeypatch, adc=1)
+    adc = decoder("adc", frozenset(), isolated=False)
+    run = bytes([0x80]) + b"a" + bytes([0x00, 0x00])
+    assert adc(run, 4) == b"aaaa"
+    assert calls == [("adc", 4)]
+    # The kernel's errors come back as the Python decoder's, with its message.
+    with pytest.raises(CorruptionError, match="decodes to more than 3 bytes"):
+        adc(run, 3)
+    with pytest.raises(TruncatedError, match="ends inside a match"):
+        adc(run[:-1], 4)
+    for excluded, isolated in ((EXCLUDED, False), (frozenset(), True)):
+        assert decoder("adc", excluded, isolated=isolated) is adc_decompress
+    calls = _fake_apple(monkeypatch, child=True, adc=1)
+    assert decoder("adc", frozenset(), isolated=True)(run, 4) == b"aaaa"
+    assert calls == [("adc", 4)]
+    _fake_apple(monkeypatch, adc=0)
+    assert decoder("adc", frozenset(), isolated=False) is adc_decompress
+
+
+def test_an_adc_image_reads_through_the_kernel_unless_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A UDCO image's ADC runs go through the ADC kernel, in the decoder child under
+    ``NATIVE_DECODERS``; switched off, the Python decoder reads the same bytes."""
+    path = DMG_FIXTURES / "hfs-UDCO.dmg"
+    expected = _read_all(path, OFF)
+    calls = _fake_apple(monkeypatch, adc=1)
+    assert _read_all(path) == expected
+    assert {name for name, _size in calls} == {"adc"}
+    calls = _fake_apple(monkeypatch, child=True, adc=1)
+    isolated = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    assert _read_all(path, isolated) == expected
+    assert {name for name, _size in calls} == {"adc"}
+
+
 def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -939,6 +983,7 @@ def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     ("name", "kernel", "match"),
     [
         ("hfs-ULFO.dmg", "lzfse", "lzfse run .* LZFSE decoder failed"),
+        ("hfs-UDCO.dmg", "adc", "adc run .* ADC decoder failed"),
         # compressed.txt is decmpfs type 8: LZVN chunks in its resource fork.
         ("hfs-UDRO.dmg", "lzvn", "compressed data of file .* LZVN decoder failed"),
     ],
@@ -1981,7 +2026,7 @@ ISOLATED_CONFIG = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECOD
 @pytest.fixture
 def child_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The kernel objects built in a decoder child, by their name in the package
-    (``"lzo1x"``, ``"lzfse"`` or ``"lzvn"`` for each one-shot decode)."""
+    (``"lzo1x"``, ``"adc"``, ``"lzfse"`` or ``"lzvn"`` for each one-shot decode)."""
     built: list[str] = []
     build, one_shot = kernel_child.ChildCodecs.build, kernel_child.ChildCodecs.one_shot
 
@@ -2105,6 +2150,15 @@ def test_dmg_in_the_child_reads_the_same(name: str, child_builds: list[str]) -> 
     assert _read_all(path, ISOLATED_CONFIG) == _read_all(path, OFF)
     assert "lzfse" in child_builds
     assert set(child_builds) <= {"lzfse", "lzvn"}
+
+
+@needs_speedups
+def test_adc_dmg_in_the_child_reads_the_same(child_builds: list[str]) -> None:
+    """ADC runs decode in the decoder child, to the same bytes as the Python
+    decoder."""
+    path = DMG_FIXTURES / "hfs-UDCO.dmg"
+    assert _read_all(path, ISOLATED_CONFIG) == _read_all(path, OFF)
+    assert set(child_builds) == {"adc"}
 
 
 @needs_speedups

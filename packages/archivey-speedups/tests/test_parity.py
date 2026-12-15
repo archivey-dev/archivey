@@ -38,6 +38,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.kernels import python as twins
 from archivey.internal.kernels.python import (
+    adc as adc_twin,
     bcj2 as bcj2_twin,
     filters as filters_twin,
     lzfse as lzfse_twin,
@@ -64,6 +65,7 @@ PYTHON = types.SimpleNamespace(
     bcj2=bcj2_twin,
     lzfse=lzfse_twin,
     lzvn=lzvn_twin,
+    adc=adc_twin,
 )
 RUST = archivey_speedups
 BOTH = pytest.mark.parametrize("codecs", [PYTHON, RUST], ids=["python", "rust"])
@@ -1242,6 +1244,91 @@ def test_lzvn_parity() -> None:
             ops += bytes([0x06]) + bytes(7)
         python, rust = lzvn_both(ops, rng.choice((0, 50, 4096)))
         assert python == rust, (case, ops.hex())
+
+
+def adc_both(data: bytes, limit: int) -> tuple[tuple[str, object], tuple[str, object]]:
+    return (
+        outcome(lambda: PYTHON.adc.decompress(data, max_size=limit)),
+        outcome(lambda: archivey_speedups.adc.decompress(data, max_size=limit)),
+    )
+
+
+def adc_commands(rng: random.Random, count: int) -> tuple[bytes, int]:
+    """A random ADC run of ``count`` commands, and the size it decodes to. Matches
+    reach back at most as far as the output so far, overlapping ones included; the
+    caller damages the run to reach the error paths."""
+    out = bytearray()
+    size = 0
+    for _ in range(count):
+        kind = rng.random()
+        if kind < 0.4 or size == 0:
+            n = rng.randint(1, 128)
+            out.append(0x80 | (n - 1))
+            out += rng.randbytes(n)
+            size += n
+        elif kind < 0.7:
+            n = rng.randint(3, 18)
+            dist = rng.randint(1, min(size, 1024))
+            out += bytes([((n - 3) << 2) | ((dist - 1) >> 8), (dist - 1) & 0xFF])
+            size += n
+        else:
+            n = rng.randint(4, 67)
+            dist = rng.randint(1, min(size, 65536))
+            out += bytes([0x40 | (n - 4)]) + (dist - 1).to_bytes(2, "big")
+            size += n
+    return bytes(out), size
+
+
+def test_adc_parity() -> None:
+    """ADC runs of random commands, at each limit around their size, cut and damaged,
+    and runs of random bytes."""
+    rng = random.Random(14)
+    for case in range(SEEDS * 2):
+        run, size = adc_commands(rng, rng.randint(1, 60))
+        for limit in (size, size - 1, size + 1, 0):
+            python, rust = adc_both(run, limit)
+            assert python == rust, (case, limit)
+        assert adc_both(run, size)[0] == ("ok", adc_both(run, size)[1][1])
+        python, rust = adc_both(damage(rng, run), size)
+        assert python == rust, case
+    for case in range(SEEDS * 4):
+        data = rng.randbytes(rng.randint(0, 40))
+        python, rust = adc_both(data, rng.choice((0, 50, 4096)))
+        assert python == rust, (case, data.hex())
+
+
+@pytest.mark.parametrize("sizes", [{"out_size": 3}, {"out_size": 4}, {"max_size": 3}])
+def test_adc_sizes_parity(sizes: dict[str, int]) -> None:
+    """``out_size`` holds the output to its exact size, on both sides."""
+    run = bytes([0x82]) + b"abc"
+    python = outcome(lambda: PYTHON.adc.decompress(run, **sizes))
+    rust = outcome(lambda: archivey_speedups.adc.decompress(run, **sizes))
+    assert python == rust
+
+
+@pytest.mark.parametrize("kernel", ["adc", "lzfse", "lzvn", "lzo1x"])
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        {"max_size": -1},
+        {"max_size": 1 << 64},
+        {"out_size": -1},
+        {"out_size": -1, "max_size": 1},
+        {"out_size": 1.5},
+        {"max_size": 1.5, "out_size": 1 << 64},
+    ],
+)
+def test_one_shot_size_arguments_parity(kernel: str, sizes: dict[str, int]) -> None:
+    """A size outside 0 to 2**64 - 1, or not an int, is refused alike on both sides,
+    before the input is read."""
+
+    def run(module: object) -> tuple[str, str]:
+        try:
+            return ("ok", repr(module.decompress(b"", **sizes)))  # type: ignore[attr-defined]
+        except (TypeError, ValueError) as exc:
+            return (type(exc).__name__, str(exc))
+
+    assert run(getattr(PYTHON, kernel)) == run(getattr(archivey_speedups, kernel))
 
 
 def test_lzfse_random_blocks_parity() -> None:

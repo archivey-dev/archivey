@@ -52,8 +52,10 @@ costs, but it never allows or refuses one: the options below do that.
     `is_current` set to `True` until the loop ends. Check `member.member_state_final` before you do
     something with a member that you can't take back, such as uploading it or recording it in a
     database. The end of the loop settles the listing, but a link target or size that nothing has
-    read yet can still be pending then, so check the flag after the loop too. `extract_all` already
-    waits.
+    read yet can still be pending then, so check the flag after the loop too. Leaving the loop
+    early, an error inside it, or closing the archive settles nothing: a member can stay `False`
+    for good. `extract_all` already waits. [Members that aren't final](#members-that-arent-final)
+    has an example.
 
 ```python
 import sys
@@ -79,6 +81,41 @@ member stream that nothing refers to any more never blocks the next call, on any
 finds the archive held, archivey runs a garbage collection and tries once more before it raises.
 They raise with [`concurrent_operations=True`](#several-members-at-once) too: a pass has the archive
 to itself. Streams from the pass never seek.
+
+### Members that aren't final
+
+`member.member_state_final` is `True` once archivey has finished working out the member's
+metadata: no field of it will change, and you can store it as it is. Only archivey finishing that
+work makes it `True`. A member can stay provisional for good if the work it waited on never
+finished: you left the loop before the end, the loop raised, the pass failed or hit a limit, or
+you closed the archive. Closing the archive doesn't fill in what it never read.
+
+```python
+with archivey.open_archive(sys.stdin.buffer, pipe=True) as archive:
+    pending = []
+    for member, stream in archive.stream_members():
+        data = stream.read() if stream is not None else None
+        pending.append((member, data))
+    # After the loop, most members are final. Check each one anyway.
+    for member, data in pending:
+        if member.member_state_final:
+            save_to_database(member, data)
+        else:
+            set_aside(member, data)  # metadata may be incomplete or wrong
+```
+
+Three things are worth telling apart:
+
+- **Is this member's metadata final?** `member.member_state_final`.
+- **Did the listing reach the end of the archive?** `archive.members_report().error` is `None`,
+  or a pass ended without raising. A listing that stopped on damage leaves every member it
+  listed provisional, because the part it lost could hold a later copy of the same name.
+- **Is the member's data intact?** `member.verified`, or `archive.verify_all()`.
+  `member_state_final` says nothing about the data: an ordinary ZIP member is final from the
+  listing, before anything reads it.
+
+A copy made with `member.replace(...)` keeps the value its member had when you copied it, and
+nothing settles the copy later. Copy a member after it is final if you want a final copy.
 
 ### Reading from a pipe
 

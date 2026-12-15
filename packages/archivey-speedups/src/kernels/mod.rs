@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adc;
 pub mod bcj2;
 pub mod crc16;
 pub mod error;
