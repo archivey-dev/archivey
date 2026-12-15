@@ -374,6 +374,61 @@ def _quiet() -> Iterator[None]:
     overwrite=OverwritePolicy.REPLACE,
     policy=ExtractionPolicy.STRICT,
 )
+# On a case-insensitive filesystem only: ``B`` lands on ``b``'s entry (both stay
+# EXTRACTED under TRUSTED), and the refused symlink then clears it for both.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "b", b"f0"),
+        ("file", "b", b"f1"),
+        ("file", "b", b"f2"),
+        ("file", "B", b"f3"),
+        ("sym", "B", "b"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.TRUSTED,
+)
+# On a case-insensitive filesystem only: the symlink clears the earlier file's entry
+# under another spelling and is then refused as a loop to itself. The earlier
+# member stayed EXTRACTED with nothing on disk.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "a", b"f0"),
+        ("file", "a", b"f1"),
+        ("file", "a", b"f2"),
+        ("file", "a", b"f3"),
+        ("file", "a", b"f4"),
+        ("sym", "A", "a"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.TRUSTED,
+)
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("file", "A", b"f0"),
+        ("sym", "a", "a"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.TRUSTED,
+)
+# On a case-insensitive filesystem only: the same for a directory the symlink's
+# spelling removes.
+@example(
+    specs=[
+        ("file", "src1", b"1"),
+        ("file", "src2", b"2"),
+        ("dir", "a/x", None),
+        ("file", "a", b"f1"),
+        ("sym", "A/X", "x"),
+    ],
+    overwrite=OverwritePolicy.REPLACE,
+    policy=ExtractionPolicy.TRUSTED,
+)
 def test_held_streamed_and_dry_runs_match_the_made_run(
     scratch: Path,
     specs: list[Spec],

@@ -18,6 +18,7 @@ import pytest
 
 from archivey.internal.streams.streamtools import (
     BinaryIOWrapper,
+    OverReadError,
     ReadableStream,
     check_read_size,
     check_seek_args,
@@ -84,7 +85,7 @@ def test_readinto_via_read_raises_on_overlong_read() -> None:
             return b"abcdef"
 
     buf = bytearray(4)
-    with pytest.raises(ValueError, match=r"read\(4\) returned 6 bytes"):
+    with pytest.raises(OverReadError, match=r"read\(4\) returned 6 bytes"):
         readinto_via_read(_OverRead(), buf)
 
 
@@ -265,13 +266,13 @@ def test_read_exact_refuses_none_after_a_short_chunk() -> None:
 
 def test_read_exact_refuses_an_over_read() -> None:
     """More than ``n`` bytes is a broken stream; the excess cannot be given back."""
-    with pytest.raises(ValueError, match="inner returned 9 bytes for read\\(4\\)"):
+    with pytest.raises(OverReadError, match="inner returned 9 bytes for read\\(4\\)"):
         read_exact(_Scripted([b"abcdefghi"]), 4)
 
 
 def test_read_exact_refuses_an_over_read_after_a_short_chunk() -> None:
     """The gathered total is checked too, not only the first read."""
-    with pytest.raises(ValueError, match="inner returned 13 bytes for read\\(6\\)"):
+    with pytest.raises(OverReadError, match="inner returned 13 bytes for read\\(6\\)"):
         read_exact(_Scripted([b"abcd", b"EFGHIJKLM"]), 6)
 
 

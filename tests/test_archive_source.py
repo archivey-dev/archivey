@@ -34,6 +34,7 @@ from archivey.internal.detection_workspace import DETECTION_LIMIT
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
+    OverReadError,
     ensure_bufferedio,
     is_seekable,
     read_arrived,
@@ -160,7 +161,7 @@ def test_over_returning_inner_raises() -> None:
             return b"abcdefghij"[: n + 5]
 
     wrapped = ArchiveSource.for_stream(_OverRead())  # type: ignore[arg-type]  # RawIOBase double
-    with pytest.raises(ValueError, match="inner returned 9 bytes for read\\(4\\)"):
+    with pytest.raises(OverReadError, match="inner returned 9 bytes for read\\(4\\)"):
         wrapped.read(4)
 
 
@@ -180,7 +181,7 @@ def test_over_returning_inner_after_a_short_read_raises() -> None:
 
     wrapped = ArchiveSource.for_stream(_ShortThenOverlong())  # type: ignore[arg-type]  # RawIOBase double
     # The follow-up asks for the missing 6 bytes and gets 9.
-    with pytest.raises(ValueError, match="inner returned 9 bytes for read\\(6\\)"):
+    with pytest.raises(OverReadError, match="inner returned 9 bytes for read\\(6\\)"):
         wrapped.read(10)
 
 
@@ -193,7 +194,7 @@ def test_over_returning_inner_with_a_fact_length_raises() -> None:
 
     wrapped = ArchiveSource.for_stream(_OverReadBuffer(b"abcdefghij"))
     assert wrapped._length is not None
-    with pytest.raises(ValueError, match="inner returned 9 bytes for read\\(4\\)"):
+    with pytest.raises(OverReadError, match="inner returned 9 bytes for read\\(4\\)"):
         wrapped.read(4)
 
 
@@ -229,7 +230,7 @@ def test_readinto_refuses_a_count_larger_than_the_buffer(
     wrapped = ArchiveSource.for_stream(_OverCountingReadinto(b"abcdefghij", extra=100))
     assert wrapped._length is not None
     with pytest.raises(
-        ValueError, match="inner returned 104 bytes for readinto\\(4\\)"
+        OverReadError, match="inner returned 104 bytes for readinto\\(4\\)"
     ):
         wrapped.readinto(bytearray(4))
 
@@ -242,7 +243,7 @@ def test_readinto_refuses_an_over_count_on_the_follow_up_fill(
     inner = _OverCountingReadinto(b"abcdefghij", extra=100, short_first=True)
     wrapped = ArchiveSource.for_stream(inner)
     with pytest.raises(
-        ValueError, match="inner returned 102 bytes for readinto\\(2\\)"
+        OverReadError, match="inner returned 102 bytes for readinto\\(2\\)"
     ):
         wrapped.readinto(bytearray(4))
 
@@ -666,7 +667,7 @@ def test_readinto_zero_then_an_over_long_read_is_refused() -> None:
     """The ``read`` that confirms a 0 is held to its size, as every read here is."""
     double = _ZeroThenArrives(b"ABCDEFGH", over_read=3)
     wrapped = ArchiveSource.for_stream(double)  # type: ignore[arg-type]  # BufferedIOBase double
-    with pytest.raises(ValueError, match="the excess is already consumed"):
+    with pytest.raises(OverReadError, match="the excess is already consumed"):
         wrapped.readinto(bytearray(4))
 
 
@@ -1413,7 +1414,7 @@ def test_read_arrived_refuses_an_over_read() -> None:
         def read(self, n: int = -1, /) -> bytes:
             return b"x" * (n + 1)
 
-    with pytest.raises(ValueError, match="inner returned 5 bytes for read"):
+    with pytest.raises(OverReadError, match="inner returned 5 bytes for read"):
         read_arrived(_OverReads(), 4)  # type: ignore[arg-type]  # test double
 
 

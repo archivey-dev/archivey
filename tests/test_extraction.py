@@ -1110,8 +1110,10 @@ def test_deferred_metadata_of_a_directory_removed_by_another_spelling_is_dropped
     ("policy", "removed_status"),
     [
         (ExtractionPolicy.STANDARD, ExtractionStatus.OVERWRITTEN),
-        # TRUSTED keys results on the exact name, so ``D/``'s result is not revised;
-        # its pending metadata is still dropped.
+        # TRUSTED keys results on the exact name and finds a case variant's directory
+        # by its identity, which inode 0 hides: ``D/``'s result is not revised. With
+        # real inodes it is (``test_a_refused_link_that_cleared_...``). Its pending
+        # metadata is still dropped.
         (ExtractionPolicy.TRUSTED, ExtractionStatus.EXTRACTED),
     ],
     ids=["standard", "trusted"],
@@ -3768,6 +3770,246 @@ def test_a_link_landing_under_another_form_keeps_its_file(
         assert last.path is not None and last.path.read_bytes() == b"data", streaming
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize(
+    "specs",
+    [
+        pytest.param([("file", "a", b"1"), ("sym", "A", "a")], id="owner"),
+        # Under TRUSTED ``B`` lands on ``b``'s entry and both stay EXTRACTED; the
+        # symlink takes ``B`` back, clears the entry and is refused.
+        pytest.param(
+            [("file", "b", b"1"), ("file", "B", b"2"), ("sym", "B", "b")],
+            id="tenant",
+        ),
+        # A directory this run wrote, removed by the variant as it was empty.
+        pytest.param([("dir", "a", None), ("sym", "A", "a")], id="directory"),
+        pytest.param(
+            [("dir", "a/x", None), ("file", "a", b"1"), ("sym", "A/X", "x")],
+            id="inner-directory",
+        ),
+        # A directory that landed over a case variant's file under TRUSTED: the
+        # file's result stays EXTRACTED while the directory holds the entry.
+        pytest.param(
+            [("file", "ab", b"1"), ("dir", "AB", None), ("sym", "Ab", "ab")],
+            id="directory-over-file",
+        ),
+        pytest.param(
+            [
+                ("file", "ab", b"1"),
+                ("file", "AB", b"2"),
+                ("dir", "ab", None),
+                ("sym", "Ab", "ab"),
+            ],
+            id="directory-over-tenant",
+        ),
+        pytest.param(
+            [("file", "a", b"1"), ("file", "A", b"2"), ("dir", "a", None)]
+            + [("sym", "A", "a")],
+            id="directory-over-own-name",
+        ),
+        # The tenant moves to the claim of each later copy that keeps the entry.
+        pytest.param(
+            [("file", "b", b"1")]
+            + [("file", "B", bytes([n])) for n in range(3)]
+            + [("sym", "B", "b")],
+            id="tenant-moved",
+        ),
+    ],
+)
+def test_a_refused_link_that_cleared_a_case_variant_reports_it_overwritten(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool, specs: list[tuple]
+) -> None:
+    """On a case-insensitive filesystem: ``a``, then ``sym A -> a`` under REPLACE.
+    ``A`` clears ``a``'s entry, and its link then names itself: refused as a loop.
+    ``a``'s file is gone, so its result must not stay EXTRACTED. The same holds for
+    an earlier member that shared the entry with a copy the link takes back."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
+    archive = _tar_bytes(specs)
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=policy,
+            on_problem="continue",
+        ).results
+    assert results[-1].status is ExtractionStatus.BLOCKED
+    for result in results:
+        if result.status is ExtractionStatus.EXTRACTED:
+            assert result.path is not None and os.path.lexists(result.path), result
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_case_variant_copy_taken_back_keeps_the_earlier_member_extracted(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """On a case-insensitive filesystem under REPLACE + TRUSTED: ``b``, ``B``, ``B``.
+    The second ``B`` takes the first one back and lands on the entry ``b`` shares,
+    which is still there: ``b`` stays EXTRACTED, as a case variant landing over it
+    leaves it."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where b and B are one entry")
+    archive = _tar_bytes(
+        [("file", "b", b"1"), ("file", "B", b"2"), ("file", "B", b"3")]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert results[0].path is not None and results[0].path.read_bytes() == b"3"
+
+
+def test_taking_back_copies_of_a_shared_entry_costs_linear_lookups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a case-insensitive filesystem under REPLACE + TRUSTED, streamed: T case
+    spellings of one name share its entry, and K more copies of the last spelling
+    each take the one before back. Settling the earlier spellings once per take-back
+    must not look each of them up again: the lookups grow linearly with T + K."""
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    if case_sensitive(probe):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
+
+    def lookups(count: int) -> int:
+        spellings = [
+            "".join(c.upper() if n >> i & 1 else c for i, c in enumerate("abcdefgh"))
+            for n in range(count)
+        ]
+        specs = [("file", name, b"x") for name in spellings]
+        specs += [("file", spellings[-1], b"y")] * count
+        dest = tmp_path / f"out{count}"
+        dest.mkdir()
+        calls = 0
+        real_lstat = os.lstat
+
+        def counting_lstat(*args: object, **kwargs: object) -> os.stat_result:
+            nonlocal calls
+            calls += 1
+            return real_lstat(*args, **kwargs)  # type: ignore[arg-type]
+
+        archive = _tar_bytes(specs)
+        with open_archive(io.BytesIO(archive), streaming=True) as reader:
+            monkeypatch.setattr(os, "lstat", counting_lstat)
+            try:
+                reader.extract_all(
+                    dest,
+                    overwrite=OverwritePolicy.REPLACE,
+                    policy=ExtractionPolicy.TRUSTED,
+                    on_problem="continue",
+                )
+            finally:
+                monkeypatch.setattr(os, "lstat", real_lstat)
+        return calls
+
+    small, large = lookups(40), lookups(160)
+    # Linear: about 4x for 4x the members; quadratic would be about 16x.
+    assert large < 8 * small, (small, large)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_file_whose_directory_is_taken_back_reports_it_overwritten(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """Under REPLACE + TRUSTED: ``a``, ``a/``, ``a/`` with the last one filtered out.
+    The first ``a/`` lands over ``a``, which stays EXTRACTED while the directory
+    holds its entry. The second ``a/`` takes the first one back, which removes it,
+    and then writes nothing: ``a`` has nothing on disk."""
+    archive = _tar_bytes([("file", "a", b"1"), ("dir", "a", None), ("dir", "a", None)])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            tmp_path / "out",
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+            filter=lambda m: None if m.member_id == 2 else m,
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.OVERWRITTEN,
+        ExtractionStatus.SUPERSEDED,
+    ]
+
+
+def test_removing_directories_costs_linear_lookups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under REPLACE + TRUSTED: n directories whose names differ only by where a soft
+    hyphen sits, then a file of each name, which removes its empty directory. The
+    names are separate directories on every filesystem, so each removal looks at its
+    own directory only: the lookups grow linearly with n."""
+
+    def lookups(count: int) -> int:
+        names = [
+            "".join(
+                c + ("\u00ad" if n >> i & 1 else "") for i, c in enumerate("abcdefgh")
+            )
+            for n in range(count)
+        ]
+        specs: list[tuple] = [("dir", name, None) for name in names]
+        specs += [("file", name, b"x") for name in names]
+        dest = tmp_path / f"out{count}"
+        calls = 0
+        real_lstat = os.lstat
+
+        def counting_lstat(*args: object, **kwargs: object) -> os.stat_result:
+            nonlocal calls
+            calls += 1
+            return real_lstat(*args, **kwargs)  # type: ignore[arg-type]
+
+        archive = _tar_bytes(specs)
+        with open_archive(io.BytesIO(archive), streaming=True) as reader:
+            monkeypatch.setattr(os, "lstat", counting_lstat)
+            try:
+                reader.extract_all(
+                    dest,
+                    overwrite=OverwritePolicy.REPLACE,
+                    policy=ExtractionPolicy.TRUSTED,
+                    on_problem="continue",
+                )
+            finally:
+                monkeypatch.setattr(os, "lstat", real_lstat)
+        return calls
+
+    small, large = lookups(40), lookups(160)
+    # Linear: about 4x for 4x the members; quadratic would be about 16x.
+    assert large < 8 * small, (small, large)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_same_key_file_replaced_under_trusted_is_settled_with_its_entry(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """Under REPLACE + TRUSTED, on any filesystem: ``/a`` is re-rooted to ``a``, the
+    member ``a`` lands over it under the same key, and ``sym a -> a`` clears the
+    entry and is refused as a loop. ``/a`` stayed EXTRACTED as the landing's tenant
+    only if the landing recorded it; it has nothing on disk."""
+    archive = _tar_bytes([("file", "/a", b"1"), ("file", "a", b"2"), ("sym", "a", "a")])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            tmp_path / "out",
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+        ).results
+    assert results[-1].status is ExtractionStatus.BLOCKED
+    for result in results:
+        if result.status is ExtractionStatus.EXTRACTED:
+            assert result.path is not None and os.path.lexists(result.path), result
+
+
 @pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
 def test_a_later_copy_landing_under_another_spelling_keeps_its_file(
     tmp_path: Path, policy: ExtractionPolicy
@@ -4002,6 +4244,26 @@ def test_a_probe_folder_left_behind_is_logged(
     assert any(
         "Could not remove probe folder" in r.getMessage() for r in caplog.records
     )
+
+
+def test_the_path_probe_logs_its_folder_without_the_extended_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The probe by full paths (Windows) names a folder it could not remove as the
+    caller would write it, not with the ``\\\\?\\`` prefix ``long_path`` adds."""
+
+    def refuse(path: object, **_: object) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", "\\\\?\\" + str(path))
+
+    folder = tmp_path / "f"
+    folder.mkdir()
+    monkeypatch.setattr(extraction_module.os, "rmdir", refuse)
+    with caplog.at_level(logging.WARNING):
+        extraction_module._folder_joins_by_path(folder, "b", "B")
+    monkeypatch.undo()
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("Could not remove probe folder" in m for m in messages), messages
+    assert not any("\\\\?\\" in m for m in messages), messages
 
 
 @pytest.mark.skipif(
@@ -5087,6 +5349,30 @@ def _zip_bytes(specs: list[tuple]) -> bytes:
                 else:
                     z.writestr(name, payload)
     return buf.getvalue()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("build", [_tar_bytes, _zip_bytes], ids=["tar", "zip"])
+def test_a_directory_taken_back_for_another_copy_keeps_the_file_it_landed_on(
+    tmp_path: Path, build, streaming: bool
+) -> None:
+    """Under REPLACE + TRUSTED: ``a``, ``a/``, ``a/``. The last ``a/`` lands over ``a``
+    in random access; a one-pass read writes the first ``a/`` and takes it back for
+    the second. Both give the same results: the take-back's removal is settled after
+    the second ``a/`` is written, which holds the entry again."""
+    archive = build([("file", "a", b"1"), ("dir", "a", None), ("dir", "a", None)])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            tmp_path / "out",
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
 
 
 @pytest.mark.parametrize("build", [_tar_bytes, _zip_bytes], ids=["tar", "zip"])
@@ -7298,6 +7584,42 @@ def test_anti_delete_releases_the_collision_claim(tmp_path: Path) -> None:
     assert not written.exists()
     assert written_paths == set()
     assert collision_map == {}  # the claim went with the content
+
+
+def test_an_anti_item_removing_a_directory_forgets_its_identity(
+    tmp_path: Path,
+) -> None:
+    """An anti-item that removes a run directory drops what was recorded under the
+    directory's identity, unrevised: a directory written later at a reused inode
+    must not inherit the removed one's result (``d/``, anti-item ``d``, ``e/``,
+    file ``e`` would otherwise revise ``d/`` once ``e/`` goes, on a filesystem that
+    hands the inode out again)."""
+    from archivey.internal.extraction import _RunState
+    from archivey.internal.placements import Placements
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    coordinator = ExtractionCoordinator(policy=ExtractionPolicy.TRUSTED)
+    member = ArchiveMember(type=MemberType.DIRECTORY, name="d")
+    coordinator._state = _RunState(
+        dest=dest,
+        dest_root=dest.resolve(),
+        tracker=BombTracker(None, None),
+        reader=cast("BaseArchiveReader", SimpleNamespace()),
+        links=LinkWatch(dest.resolve(), None),
+        written_paths=set(),
+        placements=Placements(),
+    )
+    coordinator._state.results.append(
+        ExtractionResult(member, dest / "d", ExtractionStatus.EXTRACTED, None)
+    )
+    coordinator._state.dirs_by_id[(1, 2)] = [0]
+    removed = cast("os.stat_result", SimpleNamespace(st_dev=1, st_ino=2))
+
+    coordinator._settle_removed_directory(removed, groups_only=True)
+
+    assert coordinator._state.dirs_by_id == {}
+    assert coordinator._state.results[0].status is ExtractionStatus.EXTRACTED
 
 
 def test_anti_no_op_leaves_an_unrelated_claim_alone(tmp_path: Path) -> None:
