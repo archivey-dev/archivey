@@ -756,18 +756,20 @@ def test_isolated_runs_the_native_packages_in_a_child(selected: str) -> None:
         state.lease.release()
 
 
+@pytest.mark.parametrize("error", ["ImportError", "RuntimeError"])
 @pytest.mark.parametrize("isolation", ["NONE", "NATIVE_DECODERS"])
 def test_a_package_that_cannot_be_imported_is_skipped(
     isolation: str,
+    error: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A package that is found but raises something other than ImportError at import
-    (a broken wheel, a missing shared library) is skipped and logged, as
-    ``LazyOptional.load`` does in core; it escaped the worker, and the stream failed
-    to open."""
-    (tmp_path / "cramjam.py").write_text('raise RuntimeError("broken cramjam")\n')
+    """A package that is found but fails to import, however (a missing shared library
+    raises ImportError, a broken wheel anything), is skipped and logged, as
+    ``LazyOptional.load`` does in core. Only found packages reach the import, so an
+    ImportError there never means "not installed"."""
+    (tmp_path / "cramjam.py").write_text(f'raise {error}("broken cramjam")\n')
     POOL.close_idle()
     try:
         # Children inherit PYTHONPATH when they start: the idle ones are closed
