@@ -478,9 +478,16 @@ _SUFFIXES = ("unused_data", "unconsumed_tail")
 _PREDICATES = ("is_finished", "can_accept_more_data")
 
 
-def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
+def _state(
+    codec: str, decoder: object, result: object, data: bytes | None = None
+) -> dict[str, object]:
     """The state dict of an ``OK`` reply: what the parent's proxy needs to answer
-    ``eof`` and the rest without a round trip, plus a ``result`` that is not bytes."""
+    ``eof`` and the rest without a round trip, plus a ``result`` that is not bytes.
+
+    ``data`` is the input the call was given. A package object's suffix that is not
+    the end of it (the call's first bytes were not its input, or it had none) is
+    sent as bytes, since the parent cannot cut it from its copy."""
+    native = codec.startswith(NATIVE_PREFIX)
     state: dict[str, object] = {}
     for name in _FLAGS:
         value = getattr(decoder, name, None)
@@ -492,7 +499,11 @@ def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
         for name in _SUFFIXES:
             value = getattr(decoder, name, False)
             if isinstance(value, bytes):
-                state[name] = len(value)
+                state[name] = (
+                    value
+                    if native and value and not (data and data.endswith(value))
+                    else len(value)
+                )
             elif value is None:  # lz4.frame keeps None until it has some
                 state[name] = None
     for name in _PREDICATES:
@@ -501,7 +512,7 @@ def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
             state[name] = bool(method())
     if result is not None and not isinstance(result, bytes):
         state["result"] = result
-    elif result is None and codec.startswith(NATIVE_PREFIX):
+    elif result is None and native:
         # A package object's method that returns ``None``: its stand-in returns
         # ``None`` too, not the empty output a reply without a result reads as.
         state["result_none"] = True
@@ -517,8 +528,14 @@ def _send(out: IO[bytes], tag: int, arg: int = 0, payload: bytes = b"") -> None:
     out.flush()
 
 
-def _reply(out: IO[bytes], codec: str, decoder: object, result: object = None) -> None:
-    state = marshal.dumps(_state(codec, decoder, result))
+def _reply(
+    out: IO[bytes],
+    codec: str,
+    decoder: object,
+    result: object = None,
+    data: bytes | None = None,
+) -> None:
+    state = marshal.dumps(_state(codec, decoder, result, data))
     output = result if isinstance(result, bytes) else b""
     out.write(FRAME.pack(OK, len(state), len(state) + len(output)))
     out.write(state)
@@ -567,13 +584,14 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
             elif tag == CALL:
                 method, args, kwargs, has_data = marshal.loads(payload[:arg])
                 function = getattr(decoder, method)
-                if has_data:
-                    args = (payload[arg:], *args)
+                data = payload[arg:] if has_data else None
+                if data is not None:
+                    args = (data, *args)
                 if codec.startswith(NATIVE_PREFIX):
                     result = _kernel_call(function, args, kwargs)
                 else:
                     result = function(*args, **kwargs)
-                _reply(stdout, codec, decoder, result)
+                _reply(stdout, codec, decoder, result, data)
             elif tag == GET:
                 value = getattr(decoder, payload.decode("ascii"), b"")
                 _reply(stdout, codec, decoder, bytes(value or b""))
