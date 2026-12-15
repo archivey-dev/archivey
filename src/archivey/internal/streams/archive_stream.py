@@ -64,7 +64,7 @@ from archivey.internal.streams.streamtools import (
     is_seekable,
     readinto_via_read,
 )
-from archivey.internal.streams.streamtools.binaryio import ask_cheap_size
+from archivey.internal.streams.streamtools.binaryio import OverReadError, ask_cheap_size
 from archivey.internal.streams.streamtools.locked import (
     CLOSE_DEFERRED,
     CLOSE_DONE,
@@ -397,6 +397,12 @@ class ArchiveStreamImpl(ArchiveStream):
     # (``kept_errors``). Every later read and seek raises it again (see ``_fail``),
     # caused by its first raise, where the damage was found.
     _verdict: KeptError | None = None
+    # An over-read this stream raised (``OverReadError``), kept for the stream's life:
+    # the excess has left the inner, so every byte it returns after is shifted, and a
+    # seek cannot be trusted to rebuild it (a layer below may count the lost bytes as
+    # never read and take a seek to 0 as a no-op). Every later read raises it again;
+    # reopening the member gives a fresh stream.
+    _over_read: KeptError | None = None
     # The caller's position as this layer counts it: where the last seek put it, plus
     # the bytes ``read`` / ``read_ahead`` returned since. Like ``_uninterrupted``, it
     # assumes the inner starts at 0.
@@ -1081,6 +1087,10 @@ class ArchiveStreamImpl(ArchiveStream):
         try:
             try:
                 self._raise_translated(e)
+            except OverReadError as raised:
+                if self._repeat_verdict:
+                    self._over_read = KeptError.of(raised)
+                raise
             except ArchiveyError as raised:
                 if raised_from_corruption(raised) and self._inner is not None:
                     # A digest mismatch found here, above the decoder: a decoder process
@@ -1212,6 +1222,8 @@ class ArchiveStreamImpl(ArchiveStream):
             raise _consumed_by_verify_error()
         if self._caller_stop is not None:
             self._caller_stop.raise_again()
+        if self._over_read is not None:
+            self._over_read.raise_again()
         verdict = self._verdict
         if verdict is not None and not self._verdict_rewound:
             self._raise_verdict()
@@ -1299,6 +1311,7 @@ class ArchiveStreamImpl(ArchiveStream):
             self._verifier is not None
             or self._verdict is not None
             or self._caller_stop is not None
+            or self._over_read is not None
         ):
             return self._read(n)
         try:
@@ -2525,6 +2538,12 @@ def _translation(
         return None
     if isinstance(e, ArchiveyError):
         stamp(e)
+        return None
+    if isinstance(e, OverReadError):
+        # A stream broke the read contract: a bug in the code behind it (a plugin's
+        # stream, the caller's source), never damage in the data. Raised as itself,
+        # before the per-library translator, whose ValueError mapping would call it
+        # corruption or truncation.
         return None
     translated_closed = as_closed_source_error(e, member_name)
     if translated_closed is not None:
