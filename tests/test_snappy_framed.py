@@ -781,16 +781,19 @@ def test_a_package_that_cannot_be_imported_is_skipped(
         # The parent caches find_spec per process: an earlier test may have found
         # no cramjam.
         monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
-        usage = ResourceUsageRecorder()
+        monkeypatch.setattr(native_codec, "_FAILED", {})
         with caplog.at_level(logging.WARNING, logger="archivey.streams"):
-            chunks, state = _chunks(isolation, usage=usage)
-        try:
-            assert isinstance(chunks, LocalChunks)
-            assert usage.backends() == ()
-        finally:
-            state.lease.release()
-        if isolation == "NONE":
-            assert "broken cramjam" in caplog.text
+            for _ in range(2):  # the second open is not offered cramjam
+                usage = ResourceUsageRecorder()
+                chunks, state = _chunks(isolation, usage=usage)
+                try:
+                    assert isinstance(chunks, LocalChunks)
+                    assert usage.backends() == ()
+                finally:
+                    state.lease.release()
+        # Warned here, in both places, once.
+        assert caplog.text.count("broken cramjam") == 1
+        assert "cramjam" in native_codec._FAILED
     finally:
         monkeypatch.undo()
         POOL.close_idle()

@@ -10,7 +10,6 @@ archivey.internal`` alone takes half a second there).
 from __future__ import annotations
 
 import importlib
-import logging
 import sys
 import warnings
 from collections.abc import Callable
@@ -19,10 +18,6 @@ from typing import Any
 # The packages for each job, in archivey's order of preference.
 DECODERS = ("compress_utils", "cramjam")
 CRCS = ("google_crc32c", "crc32c")
-
-# ``archivey.internal.logs.streams``, spelled here because this module imports
-# nothing from archivey.
-_LOG = logging.getLogger("archivey.streams")
 
 
 def compress_utils_has(module: Any, algorithm: str) -> bool:
@@ -38,7 +33,7 @@ def compress_utils_has(module: Any, algorithm: str) -> bool:
         return False
 
 
-def _import(name: str) -> Any:
+def _import(name: str, failed: dict[str, str]) -> Any:
     module = sys.modules.get(name)
     if module is not None:
         # Imported by an earlier stream: a stream of one chunk costs less than the
@@ -54,13 +49,9 @@ def _import(name: str) -> Any:
         # Found but broken (a missing shared library raises ImportError, a bad wheel
         # anything): read as if it were absent, as ``LazyOptional.load`` does in
         # core. Only a package found on disk is imported here, so this is never a
-        # plain "not installed".
-        _LOG.warning(
-            "%r is installed but failed to import (%r); archivey reads as if it "
-            "were absent.",
-            name,
-            exc,
-        )
+        # plain "not installed". ``libraries_failed`` hands it to archivey, which
+        # warns in the caller's process: a decoder child's log is not kept.
+        failed[name] = repr(exc)
         return None
 
 
@@ -118,24 +109,30 @@ class SnappyNative:
         self._decode: Callable[[bytes, int], bytes | None] | None = None
         self._crc: Callable[[bytes], int] | None = None
         used: list[str] = []
+        failed: dict[str, str] = {}
         for name in libraries:
             if name in DECODERS and self._decode is None:
-                module = _import(name)
+                module = _import(name, failed)
                 decode = None if module is None else _decoder(name, module)
                 if decode is not None:
                     self._decode = decode
                     used.append(name)
             elif name in CRCS and self._crc is None:
-                module = _import(name)
+                module = _import(name, failed)
                 crc = None if module is None else _crc32c(name, module)
                 if crc is not None:
                     self._crc = crc
                     used.append(name)
         self._used = used
+        self._failed = failed
 
     def libraries_used(self) -> list[str]:
         """The packages in use, at most one per job."""
         return self._used
+
+    def libraries_failed(self) -> dict[str, str]:
+        """The packages found but failed to import, to why."""
+        return self._failed
 
     def chunk(self, body: bytes, size: int) -> tuple[bytes, int] | None:
         """One data chunk's work, so its bytes cross a child's pipe once each way.

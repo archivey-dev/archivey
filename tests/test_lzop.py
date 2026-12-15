@@ -367,14 +367,15 @@ def test_an_lzop_compress_utils_that_raises_at_import_falls_back(
         monkeypatch.delitem(sys.modules, "compress_utils", raising=False)
         # The parent caches find_spec per process.
         monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
+        monkeypatch.setattr(native_codec, "_FAILED", {})
         config = ArchiveyConfig(process_isolation=isolation)
-        with (
-            caplog.at_level(logging.WARNING, logger="archivey.streams"),
-            open_stream(_DATA / "text.txt.lzo", config=config) as stream,
-        ):
-            assert stream.read() == _TEXT
-        if isolation == ProcessIsolation.NONE:
-            assert "libstdc++" in caplog.text
+        with caplog.at_level(logging.WARNING, logger="archivey.streams"):
+            for _ in range(2):  # the second open is not offered compress-utils
+                with open_stream(_DATA / "text.txt.lzo", config=config) as stream:
+                    assert stream.read() == _TEXT
+        # Warned here, in both places, once.
+        assert caplog.text.count("libstdc++") == 1
+        assert "compress_utils" in native_codec._FAILED
     finally:
         monkeypatch.undo()
         POOL.close_idle()
