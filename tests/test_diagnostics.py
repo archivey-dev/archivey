@@ -247,6 +247,23 @@ def test_deferring_raises_holds_until_the_outermost_block_asks() -> None:
         _emit_norm(collector, message="third")
 
 
+def test_a_deferring_block_reused_inside_another_leaves_the_outer_one_holding() -> None:
+    """Codex C1 (PR 2091): a block object entered once as the outermost block and
+    then again inside another block is nested the second time, so its exit leaves the
+    outer block's list in place and the next raise is still held."""
+    collector = DiagnosticCollector(policy=DiagnosticPolicy.STRICT)
+    reused = collector.deferring_raises()
+    with reused:
+        pass
+    with collector.deferring_raises() as outer:
+        with reused as inner:
+            assert inner() is None
+        _emit_norm(collector, message="after the nested exit")
+        held = outer()
+    assert isinstance(held, DiagnosticRaisedError)
+    assert str(held).startswith("after the nested exit")
+
+
 def test_deferring_raises_holds_a_callback_exception_but_not_an_interrupt() -> None:
     def boom(d: Diagnostic) -> None:
         raise RuntimeError("callback boom")
