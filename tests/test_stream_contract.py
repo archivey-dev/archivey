@@ -1391,3 +1391,55 @@ def test_a_sized_read_after_a_failed_read_to_the_end_returns_the_kept_bytes(
     assert stream.tell() == 300
     with pytest.raises(OSError, match="bad block"):
         stream.read(512)
+
+
+class _ChunkyFailsTwiceFrom(io.BytesIO):
+    """Returns at most 100 bytes a read; the first two reads from ``at`` on raise
+    ``OSError("transient")``, and later ones read on."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failures = 0
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self.tell() >= self._at and self.failures < 2:
+            self.failures += 1
+            raise OSError("transient")
+        if n is None or n < 0 or n > 100:
+            n = 100
+        return super().read(n)
+
+
+@pytest.mark.parametrize("window", ["span", "decoded"])
+def test_the_read_after_kept_bytes_were_returned_raises_the_held_error(
+    window: str,
+) -> None:
+    """A sized read that returned kept bytes in place of an error holds the error
+    for the next read, sized too; that read does not read on past it."""
+    from types import SimpleNamespace
+
+    from archivey.formats import ForwardStream
+    from archivey.internal.format_adapter import (
+        _Decoded,
+        _DecodedWindow,
+        _Span,
+        _SpanWindow,
+    )
+
+    inner = _ChunkyFailsTwiceFrom(DATA, at=300)
+    stream: io.IOBase
+    if window == "span":
+        forward = ForwardStream(inner.read, lambda _at, _n: None)
+        span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
+        stream = _SpanWindow(forward, span, "archive")
+    else:
+        stream = _DecodedWindow(
+            _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+        )
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.read(512) == DATA[:300]
+    with pytest.raises(OSError, match="transient"):
+        stream.read(10)
+    assert stream.read() == DATA[300:]
