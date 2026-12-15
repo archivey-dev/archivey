@@ -912,16 +912,18 @@ def test_a_bad_data_crc_fails_the_read() -> None:
 def test_a_bad_header_sum_is_refused(level: int) -> None:
     raw = bytearray(archive([Member(b"f", b"x", method="-lh0-", level=level)]))
     raw[1] ^= 1
-    with pytest.raises(CorruptionError, match="checksum"):
-        _open(bytes(raw))
+    # The size points at the end byte, which confirms it: the member is listed, and
+    # the listing ends in the error (tests/test_lha_damaged_header_resume.py).
+    with _open(bytes(raw)) as reader, pytest.raises(CorruptionError, match="checksum"):
+        reader.members()
 
 
 @pytest.mark.parametrize("level", [2, 3])
 def test_a_bad_header_crc_is_refused(level: int) -> None:
     raw = bytearray(archive([Member(b"f", b"x", method="-lh0-", level=level)]))
     raw[raw.index(b"f")] = ord("g")
-    with pytest.raises(CorruptionError, match="CRC"):
-        _open(bytes(raw))
+    with _open(bytes(raw)) as reader, pytest.raises(CorruptionError, match="CRC"):
+        reader.members()
 
 
 def test_a_bad_level_1_common_record_crc_is_refused() -> None:
@@ -930,8 +932,11 @@ def test_a_bad_level_1_common_record_crc_is_refused() -> None:
     member = Member(
         b"f", b"x", method="-lh0-", level=1, extra_records=[(0x00, b"\x01\x00")]
     )
-    with pytest.raises(CorruptionError, match="CRC"):
-        _open(archive([member]))
+    with (
+        _open(archive([member])) as reader,
+        pytest.raises(CorruptionError, match="CRC"),
+    ):
+        reader.members()
 
 
 def _resum(raw: bytearray) -> bytearray:

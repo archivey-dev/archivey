@@ -15,8 +15,9 @@ the review instructions and posts your result. Use `codex` below if you are Code
 `antigravity` if you are Antigravity.
 
 Your queue is the open pull requests labelled `cold-review: codex` (or
-`cold-review: antigravity`): the implementer puts that label on when a head is ready
-for your first read, the PR dashboard puts it back for your recheck once Opus has
+`cold-review: antigravity`): the PR dashboard puts `cold-review: codex` on when a head
+is ready for its first read (the implementer puts `cold-review: antigravity` on instead
+when the risk is mostly hostile input), puts it back for your recheck once Opus has
 approved the fixes of your findings, and posting your review takes it off. After three
 rounds of yours on one pull request, the maintainer decides; the script skips it.
 
