@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 
+from archivey.exceptions import PackageNotInstalledError
 from archivey.types import MissingComponent, OptionalLibrary
 
 NO_EXCLUSIONS: frozenset[OptionalLibrary] = frozenset()
@@ -40,3 +41,27 @@ def is_excluded_module(module: str, excluded: frozenset[OptionalLibrary]) -> boo
     when ``excluded`` holds ``lz4``. A plugin's ``requires`` names modules, not
     packages."""
     return any(module == lib or module.startswith(f"{lib}.") for lib in excluded)
+
+
+def library_missing(
+    name: str, purpose: str, excluded: frozenset[OptionalLibrary]
+) -> PackageNotInstalledError | None:
+    """``ReaderContext.require_library``: the refusal when the package imported as
+    ``name`` is turned off by ``excluded`` (then it is not imported) or does not
+    import, else ``None``. The hint is archivey's own for a package it knows, and
+    ``install <name>`` for another, as for a plugin's ``requires``. A dotted ``name``
+    counts as its top-level package's for the hint."""
+    # Imported here: the registry and the crypto module import this one.
+    from archivey.internal import registry
+    from archivey.internal.streams.crypto import CRYPTO_REQUIREMENT
+
+    known = {CRYPTO_REQUIREMENT.name: CRYPTO_REQUIREMENT}
+    # A sub-module (``cryptography.hazmat``) is its package's: the same hint and record.
+    component = known.get(name.partition(".")[0]) or MissingComponent(
+        name, f"install {name}"
+    )
+    if is_excluded_module(name, excluded):
+        component = as_excluded(component)
+    elif registry._optional(name) is not None:
+        return None
+    return PackageNotInstalledError(component.message(purpose), missing=(component,))

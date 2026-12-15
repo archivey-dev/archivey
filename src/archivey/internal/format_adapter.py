@@ -1943,7 +1943,7 @@ class _Primed(io.RawIOBase):
 
 
 class SpanningCheck:
-    """A check over the data of several members that a built-in reader runs itself,
+    """A check over the data of several members that the reader runs itself,
     such as a makeself payload's MD5, which covers every file of the TAR in it.
 
     The reader calls :meth:`cover` on each member the check covers before yielding
