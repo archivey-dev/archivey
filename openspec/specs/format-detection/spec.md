@@ -145,8 +145,11 @@ The system SHALL execute format detection with this algorithm:
    (today bzip2 and xz): that hit is one block of the image, and the replacement SHALL
    happen before an inner-TAR upgrade. The read SHALL be a cheap seek that restores the
    handle. A source that cannot seek cheaply SHALL skip it, except that a tail already
-   held in the detection prefix still matches. A source shorter than the block SHALL NOT
-   be read for it.
+   held in the detection prefix still matches. A seekable stream whose size is not
+   cheaply known (`source_byte_size` is `None`) is such a source: its end-seek could
+   decode a whole compressed payload, so a DMG read from one is named only with
+   `format=`. This is a known difference between sources, kept on purpose (maintainer
+   ruling, 2026-12-15). A source shorter than the block SHALL NOT be read for it.
 6. **Self-checking header** — a format with no magic whose first block proves itself,
    today a TAR header without `ustar` (a v7 tar): the first 512 bytes SHALL parse as a
    TAR header, so the stored checksum equals the unsigned or signed sum of the block with

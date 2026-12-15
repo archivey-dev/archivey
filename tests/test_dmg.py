@@ -9,6 +9,7 @@ HFSX, journals, several volumes, and the damage and limit cases no tool writes.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import random
@@ -26,6 +27,7 @@ import pytest
 from archivey import (
     ArchiveFormat,
     ArchiveyConfig,
+    ArchiveyError,
     CorruptionError,
     DiagnosticCode,
     EncryptionError,
@@ -43,6 +45,7 @@ from archivey.internal.backends.dmg_reader import volume_names
 from archivey.types import Verification
 from tests import dmg_build as d
 from tests.conftest import requires
+from tests.streams_util import ShortReadBytesIO
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "external" / "dmg_hdiutil"
 
@@ -699,6 +702,24 @@ def test_a_pipe_is_refused_with_the_reason() -> None:
 
     with pytest.raises(StreamNotSeekableError, match="run tables are at the end"):
         open_archive(Pipe(_image([d.Node("a", data=b"a")])), format=ArchiveFormat.DMG)
+
+
+def test_a_stream_of_unknown_size_needs_format_to_be_read_as_a_dmg() -> None:
+    # Detection finds a DMG by its last 512 bytes. A seekable stream archivey does not
+    # recognize has no size it can learn cheaply, and seeking to its end could decode
+    # a whole compressed payload, so detection does not look there: the image is not
+    # named a DMG. With format= it reads the same as from a file (maintainer ruling:
+    # document the limit, keep the behaviour). The image is larger than detection's
+    # prefix, which would otherwise hold its end.
+    data = random.Random(7).randbytes(200_000)
+    image = _image([d.Node("a", data=data)])
+    assert detect_format(io.BytesIO(image)).format is ArchiveFormat.DMG
+    source = ShortReadBytesIO(image, max_chunk=1 << 16)
+    with contextlib.suppress(ArchiveyError):
+        assert detect_format(source).format is not ArchiveFormat.DMG
+    source.seek(0)
+    with open_archive(source, format=ArchiveFormat.DMG) as reader:
+        assert [m.name for m in reader] == ["a"]
 
 
 def test_random_access_reads_inside_a_large_file() -> None:
