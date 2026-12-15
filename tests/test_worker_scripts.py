@@ -115,6 +115,25 @@ def test_a_native_worker_class_of_archiveys_own_loads_without_archivey() -> None
     assert "archivey.internal.streams.codecs.mozlz4_worker" in new
 
 
+def test_the_parent_imports_archiveys_own_worker_module_normally() -> None:
+    """In the parent, where ``archivey`` is imported, the worker module is imported
+    the usual way: one module object, attached to its package."""
+    worker = str(decoder_child.WORKER)
+    target = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
+    probe = textwrap.dedent(
+        f"""
+        import importlib.util
+        import archivey.internal.streams.codecs as codecs
+        d = importlib.util.spec_from_file_location("d", {worker!r})
+        dw = importlib.util.module_from_spec(d)
+        d.loader.exec_module(dw)
+        made = dw._load_native({target!r})
+        print(made.__module__, hasattr(codecs, "mozlz4_worker"))
+        """
+    )
+    assert _run(probe) == "archivey.internal.streams.codecs.mozlz4_worker True"
+
+
 def test_a_failed_worker_module_load_leaves_nothing_behind() -> None:
     """A child answers a failed ``OPEN`` and serves on, so a second load must see the
     real import error again, not a half-made module (``AttributeError``)."""
