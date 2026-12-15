@@ -444,9 +444,13 @@ def _state(
     """The state dict of an ``OK`` reply: what the parent's proxy needs to answer
     ``eof`` and the rest without a round trip, plus a ``result`` that is not bytes.
 
-    ``data`` is the input the call was given. A package object's suffix that is not
-    the end of it (the call's first bytes were not its input, or it had none) is
-    sent as bytes, since the parent cannot cut it from its copy."""
+    ``data`` is the input the call was given. A package object's
+    ``unconsumed_tail`` that is not the end of it (the call's first bytes were not
+    its input, or it had none) is sent as bytes, since the parent cannot cut it
+    from its copy. A package object's ``unused_data`` is always sent as bytes: the
+    parent rebuilds a length only as its old copy grown by the end of the input,
+    and a package may replace the value instead (lz4.frame after ``reset()``). It
+    is empty until a stream ends and short after, so the bytes cost little."""
     native = codec.startswith(NATIVE_PREFIX)
     state: dict[str, object] = {}
     for name in _FLAGS:
@@ -461,7 +465,11 @@ def _state(
             if isinstance(value, bytes):
                 state[name] = (
                     value
-                    if native and value and not (data and data.endswith(value))
+                    if native
+                    and (
+                        name == "unused_data"
+                        or (value and not (data and data.endswith(value)))
+                    )
                     else len(value)
                 )
             elif value is None:  # lz4.frame keeps None until it has some

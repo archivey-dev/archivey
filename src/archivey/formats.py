@@ -2135,7 +2135,10 @@ class CodecCall:
         archivey gives back the decoder child when the stream closes, or when
         ``decompressor()`` raises. It also calls the object's own ``close`` then,
         once, if it has one, did not panic and its child can still take a request;
-        an error from that ``close`` is logged and dropped. Raises
+        an error from that ``close`` is logged and dropped. The stand-in's own
+        ``close`` is that same call, so an error from the object's ``close`` never
+        reaches the codec: check the end of a stream through ``eof`` or a method.
+        Raises
         ``ResourceUnavailableError`` when the object must run in a child and none can
         start, and ``ArchiveyUsageError`` when the handler declares no
         :attr:`CodecHandler.native`."""
