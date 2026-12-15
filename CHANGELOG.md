@@ -15,6 +15,10 @@ line. How to write the entry: see
 
 ### Changed
 
+- **Breaking:** `ArchiveMember.member_state_final` turns `True` only once archivey has
+  finished resolving the member's metadata. Closing the reader, leaving a pass early, a
+  pass or read that fails, and a listing that ends on damage no longer make it `True`,
+  so such a member stays `False` for good. A `replace()` copy keeps its member's value.
 - An LHA member header that fails its checksum no longer ends the listing when the
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
