@@ -365,8 +365,6 @@ def _child_native(
 
 def _no_child(codec: str, reason: object) -> None:
     """Log why an optional speed-up falls back to Python, as core's kernels do."""
-    from archivey.internal import logs
-
     logs.streams.debug(
         "%s cannot run in a decoder process (%s), so the handler decodes in Python",
         codec,

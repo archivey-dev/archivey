@@ -716,21 +716,23 @@ def test_an_optional_object_is_none_when_its_child_fails_to_start(
     assert "cannot run in a decoder process (no interpreter)" in caplog.text
 
 
-def test_a_speedup_whose_package_fails_to_import_counts_as_missing(
+def test_a_speedup_whose_package_is_broken_is_found_without_running_it(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``find_spec`` of a dotted name imports its parent: a parent that raises
-    anything there (a broken install) leaves the format readable, as if missing."""
+    """Discovery does not import a dotted name's parent, so a parent that raises
+    (a broken install) is found, and nothing of it runs here: the object's own
+    ``try``/``except`` and ``libraries_failed()`` handle it where it is imported."""
     from archivey.internal import native_codec
 
     package = tmp_path / "archivey_test_brokenpkg"
     package.mkdir()
     (package / "__init__.py").write_text('raise RuntimeError("broken")\n')
+    (package / "fast.py").write_text("")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setattr(native_codec, "_INSTALLED", {})
-    assert not native_codec.module_installed("archivey_test_brokenpkg.fast")
-    call = _optional_call("NONE", ("archivey_test_brokenpkg.fast",))
-    assert call.native(optional=True) is None
+    assert native_codec.module_installed("archivey_test_brokenpkg.fast")
+    assert not native_codec.module_installed("archivey_test_brokenpkg.slow")
+    assert "archivey_test_brokenpkg" not in sys.modules
 
 
 def test_finding_a_dotted_speedup_runs_none_of_its_packages_code(
