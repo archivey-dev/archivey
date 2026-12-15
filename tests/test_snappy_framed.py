@@ -782,6 +782,14 @@ def test_a_package_that_cannot_be_imported_is_skipped(
         # no cramjam.
         monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
         monkeypatch.setattr(native_codec, "_FAILED", {})
+        offered: list[tuple[str, ...]] = []
+        real = native_codec.usable_speedups
+
+        def spy(names: tuple[str, ...], excluded: frozenset[str]) -> tuple[str, ...]:
+            offered.append(real(names, excluded))
+            return offered[-1]
+
+        monkeypatch.setattr(native_codec, "usable_speedups", spy)
         with caplog.at_level(logging.WARNING, logger="archivey.streams"):
             for _ in range(2):  # the second open is not offered cramjam
                 usage = ResourceUsageRecorder()
@@ -794,6 +802,7 @@ def test_a_package_that_cannot_be_imported_is_skipped(
         # Warned here, in both places, once.
         assert caplog.text.count("broken cramjam") == 1
         assert "cramjam" in native_codec._FAILED
+        assert offered == [("cramjam",), ()]
     finally:
         monkeypatch.undo()
         POOL.close_idle()
