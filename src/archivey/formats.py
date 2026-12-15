@@ -111,6 +111,7 @@ from archivey.speedups import (
     LzwFactory,
     LzxFactory,
     SpeedupName,
+    ZipLegacyFactory,
 )
 from archivey.terminal import quoted
 from archivey.types import (
@@ -1363,6 +1364,8 @@ class ReaderContext:
     @overload
     def speedup(self, name: Literal["lzx"]) -> LzxFactory | None: ...
     @overload
+    def speedup(self, name: Literal["zip_legacy"]) -> ZipLegacyFactory | None: ...
+    @overload
     def speedup(self, name: SpeedupName) -> object | None: ...
     def speedup(self, name: SpeedupName) -> object | None:
         """archivey-speedups' fast decoder ``name``, or ``None`` when it can't run here, so
@@ -2132,6 +2135,8 @@ class CodecCall:
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzx"]) -> LzxFactory | None: ...
+    @overload
+    def speedup(self, name: Literal["zip_legacy"]) -> ZipLegacyFactory | None: ...
     @overload
     def speedup(self, name: SpeedupName) -> object | None: ...
     def speedup(self, name: SpeedupName) -> object | None:

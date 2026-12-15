@@ -16,7 +16,7 @@ pub mod kernels;
 use std::borrow::Cow;
 
 use kernels::error::DecodeError;
-use kernels::{adc, bcj2, crc16, filters, lzfse, lzh, lzo, lzw, lzx, state, zipcrypto};
+use kernels::{adc, bcj2, crc16, filters, lzfse, lzh, lzo, lzw, lzx, state, zip_legacy, zipcrypto};
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyEOFError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -64,6 +64,7 @@ const KERNELS: &[(&str, u32)] = &[
     ("lzw", 1),
     ("lzx", 2),
     ("riscv", 1),
+    ("zip_legacy", 1),
     ("zipcrypto", 1),
 ];
 
@@ -1117,12 +1118,43 @@ fn lzx_error_again(err: &(u8, String)) -> PyErr {
 
 /// A member's declared size: a size past `u64` is never reached, so it reads as
 /// `u64::MAX`; one below 0 is refused.
+/// A ZIP member's general-purpose flags: any int, `None` inside when it is past 16
+/// bits or below 0 (the constructor refuses it with a `ValueError`).
+#[derive(Clone, Copy)]
+struct ZipFlags(Option<u16>);
+
+impl<'a, 'py> FromPyObject<'a, 'py> for ZipFlags {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        Ok(ZipFlags(
+            small_int(&obj)?.and_then(|f| u16::try_from(f).ok()),
+        ))
+    }
+}
+
+/// An int argument as an `i64`: `None` when it is an int out of that range, the
+/// extraction's error (a `TypeError`) when it is not an int.
+fn small_int(value: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
+    match value.extract::<i64>() {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if !value.is_instance_of::<PyInt>() => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
 fn member_size(size: &Bound<'_, PyAny>) -> PyResult<u64> {
+    size_arg(size)?.ok_or_else(|| PyValueError::new_err("a member size below 0"))
+}
+
+/// A member size as [`member_size`] reads it, with `None` for one below 0: the
+/// extraction's error (a `TypeError`) when it is not an int.
+fn size_arg(size: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
     match size.extract::<u64>() {
-        Ok(size) => Ok(size),
+        Ok(size) => Ok(Some(size)),
         Err(err) if !size.is_instance_of::<PyInt>() => Err(err),
-        Err(_) if size.lt(0)? => Err(PyValueError::new_err("a member size below 0")),
-        Err(_) => Ok(u64::MAX),
+        Err(_) if size.lt(0)? => Ok(None),
+        Err(_) => Ok(Some(u64::MAX)),
     }
 }
 
@@ -1212,6 +1244,88 @@ impl LzhDecompressor {
     #[getter]
     fn needs_input(&self) -> bool {
         self.failed.is_none() && self.inner.needs_input()
+    }
+}
+
+// ── ZIP legacy methods ──────────────────────────────────────────────────────────────
+
+/// One member of ZIP's Shrink (1), Reduce (2 to 5), Implode (6) or DCL Implode (10),
+/// with the interface of `lzma.LZMADecompressor` plus `end_input()`, as archivey's
+/// `Decompressor` protocol has it for a format with no end marker.
+#[pyclass(module = "archivey_speedups.zip_legacy", name = "Decompressor")]
+struct ZipLegacyDecompressor {
+    inner: zip_legacy::LegacyDecoder,
+}
+
+#[pymethods]
+impl ZipLegacyDecompressor {
+    #[new]
+    #[pyo3(signature = (method, size, flags = ZipFlags(Some(0))))]
+    fn new(
+        method: &Bound<'_, PyAny>,
+        size: Option<&Bound<'_, PyAny>>,
+        flags: ZipFlags,
+    ) -> PyResult<Self> {
+        // Every argument's type first (flags while the arguments are parsed), then each
+        // value, in the twin's order.
+        let method = small_int(method)?;
+        let size = size.map(size_arg).transpose()?;
+        let method = method
+            .and_then(|m| u32::try_from(m).ok())
+            .filter(|&m| zip_legacy::is_method(m))
+            .ok_or_else(|| PyValueError::new_err("no legacy ZIP method has that number"))?;
+        let size = match size {
+            Some(None) => return Err(PyValueError::new_err("a member size below 0")),
+            Some(Some(size)) => Some(size),
+            None => None,
+        };
+        let flags = flags
+            .0
+            .ok_or_else(|| PyValueError::new_err("ZIP's general-purpose flags are 16 bits"))?;
+        if size.is_none() && (2..=6).contains(&method) {
+            return Err(PyValueError::new_err(
+                "Reduce and Implode need the member's size",
+            ));
+        }
+        Ok(ZipLegacyDecompressor {
+            inner: zip_legacy::LegacyDecoder::new(method, size, u32::from(flags)),
+        })
+    }
+
+    #[pyo3(signature = (data, max_length = MaxLength(-1)))]
+    fn decompress<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let data = input(data)?;
+        let inner = &mut self.inner;
+        let out = py
+            .detach(|| inner.decompress(&data, max_length.0))
+            .map_err(to_py0)?;
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// The input ended: raise when the stream cannot end here.
+    fn end_input(&mut self, py: Python<'_>) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.detach(|| inner.end_input()).map_err(to_py0)
+    }
+
+    #[getter]
+    fn eof(&self) -> bool {
+        self.inner.eof()
+    }
+
+    #[getter]
+    fn unused_data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.unused_data())
+    }
+
+    #[getter]
+    fn needs_input(&self) -> bool {
+        self.inner.needs_input()
     }
 }
 
@@ -1968,6 +2082,10 @@ fn _speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LzwDecompressor", py.get_type::<LzwDecompressor>())?;
     m.add("LzxDecompressor", py.get_type::<LzxDecompressor>())?;
     m.add("LzhDecompressor", py.get_type::<LzhDecompressor>())?;
+    m.add(
+        "ZipLegacyDecompressor",
+        py.get_type::<ZipLegacyDecompressor>(),
+    )?;
     m.add("Bcj2Decompressor", py.get_type::<Bcj2Decompressor>())?;
     Ok(())
 }

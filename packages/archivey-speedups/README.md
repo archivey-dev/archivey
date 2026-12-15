@@ -20,6 +20,7 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | `lzx.Decompressor` | LZX folders in Microsoft cabinets | `kernels.python.lzx` |
 | `bcj2.Decompressor` | 7z BCJ2 (four-stream x86 filter) | `kernels.python.bcj2` |
 | `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4 | `kernels.python.lzh` |
+| `zip_legacy.Decompressor` | ZIP members stored with Shrink (1), Reduce (2 to 5), Implode (6) or PKWARE DCL Implode (10) | `kernels.python.zip_legacy` |
 | `adc.decompress` | ADC runs in old DMG images | `kernels.python.adc` |
 | `lzfse.decompress`, `lzvn.decompress` | LZFSE runs in DMG images, LZFSE and LZVN compressed files on HFS+ | `kernels.python.lzfse`, `kernels.python.lzvn` |
 

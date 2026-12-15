@@ -10,6 +10,9 @@ archivey-speedups has its own version and its own releases, tagged `speedups-vX.
   `-lhx-`, `-lk7-`, `-lzs-`, `-lz5-`) and ARJ's methods 1 to 3 (`"arj"`) and 4
   (`"arj4"`), with the `lzma.LZMADecompressor` interface plus `flush()`. Kernel
   revision `lzh` 2.
+- `zip_legacy.Decompressor(method, size, flags=0)`: ZIP's legacy methods Shrink (1),
+  Reduce (2 to 5), Implode (6) and PKWARE DCL Implode (10), with `decompress`,
+  `end_input`, `eof`, `unused_data` and `needs_input`. Kernel revision `zip_legacy` 1.
 
 ## 0.1.0 - 2026-12-10
 

@@ -14,4 +14,5 @@ pub mod lzo;
 pub mod lzw;
 pub mod lzx;
 pub mod state;
+pub mod zip_legacy;
 pub mod zipcrypto;

@@ -47,6 +47,8 @@ from archivey.speedups import (
     LzxDecompressor,
     LzxFactory,
     SpeedupName,
+    ZipLegacyDecompressor,
+    ZipLegacyFactory,
 )
 from archivey.types import OptionalLibrary
 
@@ -80,6 +82,9 @@ __all__ = [
     "ZipCrypto",
     "ZipCryptoDecryptor",
     "ZipCryptoFactory",
+    "ZipLegacy",
+    "ZipLegacyDecompressor",
+    "ZipLegacyFactory",
     "adc",
     "bcj2",
     "caused_by_panic",
@@ -96,6 +101,7 @@ __all__ = [
     "one_shot_decoder",
     "one_shot_decoder_for",
     "panic_of",
+    "zip_legacy",
     "zipcrypto",
 ]
 
@@ -232,6 +238,14 @@ class Lzh:
 
 
 @dataclass(frozen=True, slots=True)
+class ZipLegacy:
+    """``archivey_speedups.zip_legacy``."""
+
+    Decompressor: ZipLegacyFactory
+    library: OptionalLibrary | None
+
+
+@dataclass(frozen=True, slots=True)
 class Lzw:
     """``archivey_speedups.lzw``."""
 
@@ -334,6 +348,20 @@ def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzw:
     from archivey.internal.kernels import rust
 
     return Lzw(Decompressor=_bind(rust.LzwDecompressor, module), library=_CODECS)
+
+
+def zip_legacy(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> ZipLegacy:
+    """``zip_legacy`` (ZIP's Shrink, Reduce, Implode and DCL Implode)."""
+    module = decoding_kernels("zip_legacy", excluded, isolated=isolated)
+    if module is None:
+        from archivey.internal.kernels.python import zip_legacy as twin
+
+        return ZipLegacy(Decompressor=twin.Decompressor, library=None)
+    from archivey.internal.kernels import rust
+
+    return ZipLegacy(
+        Decompressor=_bind(rust.ZipLegacyDecompressor, module), library=_CODECS
+    )
 
 
 def lzh(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzh:
@@ -585,11 +613,13 @@ def for_plugin(
         apple = _apple_lz(name, excluded, isolated=isolated)
         return None if apple.library is None else apple.decompress
     if name == "lzh":
-        stream: Lzh | Lzw | Lzx = lzh(excluded, isolated=isolated)
+        stream: Lzh | Lzw | Lzx | ZipLegacy = lzh(excluded, isolated=isolated)
     elif name == "lzw":
         stream = lzw(excluded, isolated=isolated)
     elif name == "lzx":
         stream = lzx(excluded, isolated=isolated)
+    elif name == "zip_legacy":
+        stream = zip_legacy(excluded, isolated=isolated)
     else:
         from archivey.exceptions import ArchiveyUsageError
         from archivey.terminal import quoted
