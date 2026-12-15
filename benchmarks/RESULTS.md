@@ -53,9 +53,9 @@ uv run --extra all python -m benchmarks.harness --mode structural --scale ci
 uv run --extra all python -m benchmarks.harness --mode full --scale realistic
 ```
 
-## Release figures for 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
+## Release figures for 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
 
-The figures quoted in the CHANGELOG entries for 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1,
+The figures quoted in the CHANGELOG entries for 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1,
 0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml` dispatch on a GitHub
 `ubuntu-24.04` runner (4 vCPUs, Python 3.11): the harness's
 `--mode full --scale realistic --warmup` for each tree, alternating three rounds per
@@ -63,6 +63,35 @@ side. A cell is the fastest of the three rounds, for archivey and for its peer
 separately; ratio is archivey ÷ peer. The rows forcing an accelerator on are left out,
 because the default does not use one at this corpus size. The rows are the same cases as
 in [0.2.0 release figures](#020-release-figures-2026-10-21).
+
+### 0.6.2 against 0.6.1 (2026-12-15)
+
+Run 49430771939, the 0.6.2 release branch at `de524827` as the candidate and the
+`v0.6.1` tag (`d116e95d`) as the baseline, fastest of three runs each:
+
+| Case | archivey 0.6.1 | ratio 0.6.1 | archivey 0.6.2 | ratio 0.6.2 |
+| --- | ---: | ---: | ---: | ---: |
+| `gzip_read_all` | 35.2 ms | 1.06× | 34.7 ms | 1.07× |
+| `tar_read_all` | 8.1 ms | 2.50× | 7.9 ms | 2.64× |
+| `tarbz2_read_all_accel_off` | 119.8 ms | 1.14× | 122.7 ms | 1.18× |
+| `targz_read_all_accel_off` | 19.6 ms | 1.77× | 19.5 ms | 1.76× |
+| `zip_extract` | 37.3 ms | 2.26× | 37.4 ms | 2.27× |
+| `zip_read_all` | 19.6 ms | 2.05× | 19.9 ms | 2.08× |
+| `rar_many_open_list` | 26.0 ms | 2.29× | 26.0 ms | 2.29× |
+| `rar_nonsolid_open_list` | 7.8 ms | 2.67× | 7.5 ms | 2.61× |
+| `rar_open_list` | 1.2 ms | 10.99× | 1.2 ms | 11.04× |
+| `sevenzip_many_open_list` | 118.6 ms | 1.63× | 117.7 ms | 1.61× |
+| `sevenzip_nonsolid_open_list` | 17.8 ms | 1.57× | 17.8 ms | 1.58× |
+| `sevenzip_open_list` | 1.6 ms | 2.87× | 1.6 ms | 2.93× |
+| `tar_open_list` | 2.6 ms | 1.90× | 2.6 ms | 1.91× |
+| `zip_open_list` | 1.5 ms | 9.92× | 1.4 ms | 9.37× |
+
+The comparison flagged no case slower or faster. Every case's time moved by -6 to +3%,
+inside the flag band. The ratio of `tar_read_all` rose from 2.50× to 2.64× because
+tarfile, its peer, was faster on this run. This runner was faster than the 0.6.1 run's,
+so the absolute times are lower than in the 0.6.1 table for both versions. Outside the
+table, `z_text_read_all` measured 3.07 s for 0.6.1 and 3.10 s for 0.6.2, and
+`tarbz2_read_all_accel_on` 97.7 ms and 99.7 ms.
 
 ### 0.6.1 against 0.6.0 (2026-12-12)
 

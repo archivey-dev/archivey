@@ -642,6 +642,19 @@ def test_a_dos_name_uses_backslashes() -> None:
         assert [m.name for m in reader.members()] == ["dir/file"]
 
 
+def test_the_os_id_names_the_system_only_when_stored() -> None:
+    members = [
+        Member(b"dos", b"x", method="-lh0-", level=0),
+        Member(b"odd", b"x", method="-lh0-", level=1, os_id=b"Z"),
+    ]
+    with _open(archive(members)) as reader:
+        dos, odd = reader.members()
+    assert dos.create_system is None
+    assert "lha.os_id" not in dos.extra
+    assert odd.create_system is CreateSystem.UNKNOWN
+    assert odd.extra["lha.os_id"] == "Z"
+
+
 def test_a_dos_time() -> None:
     member = Member(b"f", b"x", method="-lh0-", level=0)
     with _open(archive([member])) as reader:
@@ -813,6 +826,46 @@ def test_the_end_byte_and_padding(end: bytes) -> None:
     with _open(archive(_members("-lh0-", 1), end=end)) as reader:
         reader.members()
         assert not reader.diagnostics.retained
+
+
+@pytest.mark.parametrize("raw", [b"\0", b"\0\0\x1a", b"\0" * 100])
+def test_an_archive_of_only_the_end_byte_is_empty(raw: bytes) -> None:
+    # lhasa and LHa for UNIX list nothing for it, and report no error.
+    with _open(raw) as reader:
+        assert reader.members() == []
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert DiagnosticCode.EMPTY_ARCHIVE in codes
+    assert DiagnosticCode.ARCHIVE_TRAILING_DATA not in codes
+
+
+def test_an_empty_archive_reports_data_after_its_end_byte() -> None:
+    with _open(b"\0\0junk") as reader:
+        assert reader.members() == []
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert DiagnosticCode.ARCHIVE_TRAILING_DATA in codes
+
+
+def test_a_first_header_that_reads_as_the_end_byte_is_refused() -> None:
+    # A level-2 header of 256 bytes that its writer did not pad: byte 0 is zero, but
+    # bytes 2 to 6 are a method, so it is a header, not an empty archive.
+    with pytest.raises(CorruptionError, match="zero low byte"):
+        _open(b"\x00\x01-lh0-" + b"A" * 300)
+
+
+def test_an_empty_file_is_truncated() -> None:
+    with pytest.raises(TruncatedError):
+        _open(b"")
+
+
+def test_an_lzh_file_of_only_the_end_byte_opens_by_its_extension(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "empty.lzh"
+    path.write_bytes(b"\0")
+    with open_archive(path) as reader:
+        assert reader.members() == []
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert DiagnosticCode.EMPTY_ARCHIVE in codes
 
 
 def test_a_missing_end_byte_is_reported() -> None:
@@ -990,8 +1043,9 @@ def test_the_fuzz_cut_with_an_unknown_size() -> None:
 
 
 def test_a_file_that_is_not_lha() -> None:
+    # Zeros are an empty archive (the end byte, then padding); text is not LHA.
     with pytest.raises(ArchiveyError):
-        _open(b"\0" * 64)
+        _open(b"x" * 64)
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -1054,6 +1108,19 @@ def test_decoder_a_table_that_overfills_its_code_space_is_damage() -> None:
     bits.write(0, 2)
     bits.write(0, 64)
     with pytest.raises(CorruptionError, match="overfills"):
+        _decode(bits.getvalue(), 1)
+
+
+def test_decoder_a_table_that_underfills_its_code_space_is_damage() -> None:
+    bits = BitWriter()
+    bits.write(1, 16)
+    bits.write(3, 5)  # temp table: lengths 1, 2, 0 fill three quarters of the space
+    for length in (1, 2, 0):
+        bits.write(length, 3)
+        # the 2-bit skip follows the third length
+    bits.write(0, 2)
+    bits.write(0, 64)
+    with pytest.raises(CorruptionError, match="does not fill"):
         _decode(bits.getvalue(), 1)
 
 

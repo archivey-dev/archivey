@@ -153,6 +153,7 @@ from archivey.internal.streams.streamtools import (
     HandleLock,
     LockedStream,
     OneReadEachStream,
+    OverReadError,
     ReadOnlyIOStream,
     SharedSource,
     SlicingStream,
@@ -206,19 +207,29 @@ def _bounded(stream: object, size: int | None) -> bool:
     return length is not None and length <= size
 
 
+_STDLIB_IO_MODULES = frozenset({"io", "_io", "_pyio"})
+
+
 # Cached by type: the ABC ``issubclass`` and the module-name check otherwise run on
 # every member open (about 190-250 ns, against 70 cached). A process meets few stream
 # types; past 64 the oldest is evicted and costs the plain check again.
 @functools.lru_cache(maxsize=64)
 def _type_reads_full(cls: type) -> bool:
-    return issubclass(cls, io.BufferedIOBase) or cls.__module__.startswith("archivey.")
+    # A buffered stream from the ``io`` module itself only: a plugin's own
+    # ``BufferedIOBase`` subclass inherits no promise about the ``read`` it wrote.
+    module = cls.__module__
+    return module.startswith("archivey.") or (
+        module in _STDLIB_IO_MODULES and issubclass(cls, io.BufferedIOBase)
+    )
 
 
 def _reads_full(stream: object) -> bool:
     """Whether ``stream.read(n)`` returns ``n`` bytes unless it ends, so a plugin's
     member stream needs no :class:`FullCountStream` in front of it.
 
-    A buffered stream does. So does every stream archivey made, a
+    A buffered stream of the ``io`` module does (``io.BufferedReader``,
+    ``io.BytesIO``); a plugin's own ``io.BufferedIOBase`` subclass is checked like any
+    other stream. So does every stream archivey made, a
     ``ReaderSource.view()`` or a ``ReaderContext.decompress()`` result: the stream layer
     keeps that rule, and a short read from one is its end. Anything else may be an
     ``io.RawIOBase`` that stops a read early (at a block boundary, say), and the
@@ -628,6 +639,9 @@ class _PluginAdapter(BaseArchiveReader):
 
         ``one_stream`` keeps the member decoder config's ``refuse_input_after_end``
         for a stream format too, and bzip2 and LZMA Alone end at their first stream."""
+        # Full-count here, where a plugin's stream enters the codec layer: STORED hands
+        # it straight through, and no codec below would refuse an over-read for it.
+        data = _full_count(data)
         whole_file = not one_stream
         self._refuse_codec_off_by_policy(method)
         is_stream = isinstance(method, (StreamFormat, PluginStream))
@@ -1357,8 +1371,13 @@ class _PluginAdapter(BaseArchiveReader):
         # A plugin that broke the interface is a plugin bug, not a fault in the
         # archive: not offered to the plugin's translator, which may map every
         # ValueError to corruption. Every interface check raises through
-        # ``_plugin_bug()``, wherever it runs.
-        if isinstance(exc, ArchiveyUsageError) or getattr(exc, _PLUGIN_BUG, False):
+        # ``_plugin_bug()``, wherever it runs. An over-read is one too (a stream
+        # returned more than ``read(n)`` asked for); the shared error boundaries
+        # already raise it as itself (``OverReadError``), and this arm keeps it from
+        # the plugin's translator on any other path.
+        if isinstance(exc, (ArchiveyUsageError, OverReadError)) or getattr(
+            exc, _PLUGIN_BUG, False
+        ):
             return None
         translated = (
             self._reader.translate_exception(exc) if self._reader_open else None

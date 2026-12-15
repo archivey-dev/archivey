@@ -110,7 +110,7 @@ from archivey.internal.streams.codecs.rapidgzip_worker import (
     read_exact_or_none,
 )
 from archivey.internal.streams.decompressor_stream import SeekPoint, truncated_message
-from archivey.internal.streams.streamtools import ReadOnlyIOStream
+from archivey.internal.streams.streamtools import OverReadError, ReadOnlyIOStream
 from archivey.internal.streams.streamtools.slice import RegionReport, file_region
 from archivey.types import OptionalLibrary
 
@@ -699,7 +699,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             if data is None:
                 data = b""
             if len(data) > arg:
-                fault = ValueError(
+                fault = OverReadError(
                     f"source read({arg}) returned {len(data)} bytes; the excess is "
                     "already consumed and cannot be delivered"
                 )

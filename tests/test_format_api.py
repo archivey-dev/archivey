@@ -66,6 +66,7 @@ from archivey.internal import format_args
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.registry import get_registry
+from archivey.internal.streams.streamtools import OverReadError
 from archivey.types import (
     CompressionAlgorithm,
     FormatSupport,
@@ -1125,15 +1126,64 @@ class _UnhashedDigest(_BroadTranslator):
         return data._replace(digests=(MemberDigest("weird", b"\0"),))
 
 
+class _OverReadingStream(io.RawIOBase):
+    """A plugin stream that breaks the read contract: one byte more than asked."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        data = self._inner.read(n)
+        return data if n < 0 else data.ljust(n + 1, b"!")
+
+
+class _OverReadingBufferedStream(io.BufferedIOBase):
+    """The same bug in a plugin's own ``io.BufferedIOBase`` subclass: the base class
+    promises nothing about a ``read`` the plugin wrote itself."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        data = self._inner.read(n)
+        return data if n is None or n < 0 else data.ljust(n + 1, b"!")
+
+
+class _OverReadingBuffered(_BroadTranslator):
+    def open_member(
+        self, member: ArchiveMember, locator: tuple[int, int]
+    ) -> MemberData:
+        data = super().open_member(member, locator)
+        return data._replace(stream=_OverReadingBufferedStream(data.stream))
+
+
+class _OverReading(_BroadTranslator):
+    def open_member(
+        self, member: ArchiveMember, locator: tuple[int, int]
+    ) -> MemberData:
+        data = super().open_member(member, locator)
+        return data._replace(stream=_OverReadingStream(data.stream))
+
+
 @pytest.mark.parametrize(
     ("reader", "error", "match"),
     [
         (_BareView, TypeError, "not MemberData"),
         (_UnhashedDigest, ValueError, "named 'weird'"),
+        (_OverReading, ValueError, "bytes for read"),
+        (_OverReadingBuffered, ValueError, "bytes for read"),
     ],
-    ids=["not-member-data", "digest-without-hasher"],
+    ids=["not-member-data", "digest-without-hasher", "over-read", "over-read-buffered"],
 )
-@pytest.mark.parametrize("access", ["read", "stream_members", "extract_all"])
+@pytest.mark.parametrize(
+    "access", ["read", "seek_then_read", "stream_members", "extract_all"]
+)
 def test_a_bad_open_member_is_not_reported_as_corruption_on_any_path(
     clean_registry: None,
     tmp_path: Path,
@@ -1148,11 +1198,20 @@ def test_a_bad_open_member_is_not_reported_as_corruption_on_any_path(
     plugin = _plugin_with("broken", reader=reader)
     data = build_toya(_ENTRIES)
     with (
-        open_archive(io.BytesIO(data), format=plugin.format) as archive,
+        open_archive(
+            io.BytesIO(data),
+            format=plugin.format,
+            seekable_members=access == "seek_then_read",
+        ) as archive,
         pytest.raises(error, match=match) as exc_info,
     ):
         if access == "read":
             archive.read("docs/a.txt")
+        elif access == "seek_then_read":
+            # A forward-only stream seeks by skipping, also on a respawn.
+            with archive.open("docs/a.txt") as stream:
+                stream.seek(2)
+                stream.read()
         elif access == "stream_members":
             for _, stream in archive.stream_members():
                 if stream is not None:
@@ -1160,6 +1219,57 @@ def test_a_bad_open_member_is_not_reported_as_corruption_on_any_path(
         else:
             archive.extract_all(tmp_path / "out", on_problem="continue")
     assert not isinstance(exc_info.value, CorruptionError)
+
+
+class _OverReadsOnce(io.RawIOBase):
+    """A plugin stream that over-reads once, by one real byte, then reads honestly:
+    every byte after the bad read is one byte ahead of where the caller stands."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        self._inner = inner
+        self._done = False
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        if n > 0 and not self._done:
+            self._done = True
+            return self._inner.read(n + 1)
+        return self._inner.read(n)
+
+
+class _OverReadingOnce(_BroadTranslator):
+    def open_member(
+        self, member: ArchiveMember, locator: tuple[int, int]
+    ) -> MemberData:
+        data = super().open_member(member, locator)
+        return data._replace(stream=_OverReadsOnce(data.stream))
+
+
+@pytest.mark.parametrize("seekable", [False, True], ids=["forward", "seekable"])
+def test_a_stream_that_over_read_once_serves_no_shifted_bytes(
+    clean_registry: None, seekable: bool
+) -> None:
+    """The excess has left the plugin's stream, so every later byte from it is shifted:
+    after the over-read, each read raises it again, as a damage verdict would, a seek
+    back included."""
+    plugin = _plugin_with("overonce", reader=_OverReadingOnce)
+    payload = bytes(range(256)) * 4
+    data = build_toya([("m.bin", MemberType.FILE, payload)])
+    with (
+        open_archive(
+            io.BytesIO(data), format=plugin.format, seekable_members=seekable
+        ) as archive,
+        archive.open("m.bin") as stream,
+    ):
+        for _ in range(3):
+            with pytest.raises(OverReadError):
+                stream.read(100)
+        if seekable:
+            stream.seek(0)
+            with pytest.raises(OverReadError):
+                stream.read(100)
 
 
 def test_a_none_yielded_part_way_is_not_the_end_of_the_listing(
@@ -1203,18 +1313,25 @@ def _compressed_plugin(
     translated: list[Exception] | None = None,
     *,
     one_stream: bool = False,
+    over_read: bool = False,
+    buffered: bool = False,
 ) -> type[IndexedFormatHandler]:
     """A TOYA plugin whose one member is stored compressed with ``method``; the
-    member's data runs to the end of the file."""
+    member's data runs to the end of the file. ``over_read`` hands the codec an input
+    that returns one byte more than each read asks for (a plugin bug)."""
 
     class CompressedReader(ToyReader):
         def open_member(
             self, member: ArchiveMember, locator: tuple[int, int]
         ) -> MemberData:
             offset, _ = locator
+            view: BinaryIO = self._source.view(offset)
+            if over_read:
+                wrapper = _OverReadingBufferedStream if buffered else _OverReadingStream
+                view = wrapper(view)  # type: ignore[assignment]
             return MemberData(
                 self._context.decompress(
-                    self._source.view(offset),
+                    view,
                     method,
                     size=member.size,
                     properties=properties,
@@ -1385,6 +1502,33 @@ def test_decompress_refuses_xz_when_the_policy_excludes_lzma2(
                 r"CompressionAlgorithm\.LZMA2, which it decodes with"
             ),
         ),
+    ):
+        reader.read("m.bin")
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        CompressionAlgorithm.STORED,
+        CompressionAlgorithm.DEFLATE,
+        CompressionAlgorithm.BZIP2,
+        pytest.param(CompressionAlgorithm.DEFLATE64, marks=requires("inflate64")),
+    ],
+    ids=lambda m: m.name.lower(),
+)
+@pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
+def test_an_over_reading_input_to_decompress_is_a_plugin_bug(
+    clean_registry: None, tmp_path: Path, method: CompressionAlgorithm, buffered: bool
+) -> None:
+    """A plugin input that returns more than a read asked for is the plugin's bug on
+    the codec path too: the codec's own translator (bzip2's truncation, deflate64's
+    corruption) does not report it as damage."""
+    register_format(_compressed_plugin(method, over_read=True, buffered=buffered))
+    with (
+        open_archive(
+            _compressed_archive(tmp_path, _compress(method, _PLAIN))
+        ) as reader,
+        pytest.raises(OverReadError),
     ):
         reader.read("m.bin")
 
