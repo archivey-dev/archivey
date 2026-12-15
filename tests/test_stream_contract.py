@@ -1497,3 +1497,63 @@ def test_the_read_after_kept_bytes_were_returned_raises_the_held_error(
     with pytest.raises(OSError, match="transient"):
         stream.read(10)
     assert stream.read() == DATA[300:]
+
+
+@pytest.mark.parametrize(
+    ("offset", "whence", "target"),
+    [
+        (-100, io.SEEK_END, 64 * 256 - 100),
+        (10, io.SEEK_CUR, 4106),
+        (50, io.SEEK_SET, 50),
+    ],
+    ids=["end", "cur", "set"],
+)
+def test_a_seek_after_an_interrupted_read_seeks_once(
+    offset: int, whence: int, target: int
+) -> None:
+    """A seek after a read that raised makes one seek of the reader: a relative one
+    counts from the caller's position, with no seek back first."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * 64
+    inner = _MovesThenFails(data, at=5000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
+    assert source.read(4096) == data[:4096]
+    with pytest.raises(KeyboardInterrupt):
+        source.read(4096)
+    seeks = inner.seeks
+    assert source.seek(offset, whence) == target
+    assert inner.seeks == seeks + 1
+    assert source.read(10) == data[target : target + 10]
+
+
+def test_a_held_error_keeps_no_returned_bytes_alive() -> None:
+    """The error a sized read holds in place of raising pins nothing it returned:
+    once the caller drops the bytes they are freed, with no cyclic GC, while the
+    error waits and after it was raised."""
+    import gc
+    import tracemalloc
+
+    from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
+
+    def fails(_n: int) -> bytes:
+        raise OSError("below")
+
+    size = 8 << 20
+    kept = KeptBytes()
+    was_enabled = gc.isenabled()
+    gc.disable()
+    tracemalloc.start()
+    try:
+        kept.data = bytes(size)
+        got = read_keeping(kept, 2 * size, fails, 4096)
+        assert len(got) == size
+        del got
+        assert tracemalloc.get_traced_memory()[0] < size // 2
+        with pytest.raises(OSError, match="below"):
+            read_keeping(kept, 10, fails, 4096)
+        assert tracemalloc.get_traced_memory()[0] < size // 2
+    finally:
+        tracemalloc.stop()
+        if was_enabled:
+            gc.enable()

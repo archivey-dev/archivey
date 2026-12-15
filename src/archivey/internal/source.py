@@ -1489,9 +1489,9 @@ class ArchiveSource(ReadOnlyIOStream):
             pos = self._pos
             if pos != self._seek_target:
                 self._reached = max(self._reached, pos)
-            if self._resync_due and whence != io.SEEK_SET:
-                # Relative to where the caller is, not where the failed read left it.
-                self._seek_back()
+            if whence == io.SEEK_CUR:
+                # From where the caller is, not where a failed read left the reader.
+                offset, whence = pos + offset, io.SEEK_SET
             self._pos = self._seek_target = self._stream().seek(offset, whence)
             self._resync_due = False
             return self._pos

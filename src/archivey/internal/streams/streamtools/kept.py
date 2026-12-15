@@ -57,7 +57,11 @@ def read_keeping(
     error = kept.error
     if error is not None:
         kept.error = None
-        raise error
+        try:
+            raise error
+        finally:
+            # Else the raise's traceback holds this frame and the frame the error.
+            del error
     held = kept.data
     if held:
         if 0 <= n <= len(held):
@@ -77,8 +81,10 @@ def read_keeping(
                 if not held:
                     raise
                 kept.error = exc
-                parts.clear()
-                return held
+                # The error's traceback keeps this frame: it must not hold the
+                # bytes returned, which the caller may drop before the next read.
+                del held
+                return parts.pop()
         else:
             while part := read(step):
                 parts.append(part)
