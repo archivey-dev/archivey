@@ -2118,9 +2118,12 @@ class CodecCall:
         field reads.
 
         archivey gives back the decoder child when the stream closes, or when
-        ``decompressor()`` raises. Raises ``ResourceUnavailableError`` when the object
-        must run in a child and none can start, and ``ArchiveyUsageError`` when the
-        handler declares no :attr:`CodecHandler.native`."""
+        ``decompressor()`` raises. It also calls the object's own ``close`` then,
+        once, if it has one, did not panic and its child can still take a request;
+        an error from that ``close`` is logged and dropped. Raises
+        ``ResourceUnavailableError`` when the object must run in a child and none can
+        start, and ``ArchiveyUsageError`` when the handler declares no
+        :attr:`CodecHandler.native`."""
         return _native_codec().build_native(self, args, kwargs)
 
     def check_decoder_memory(
