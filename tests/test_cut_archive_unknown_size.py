@@ -1,11 +1,13 @@
-"""A cut CAB or XAR reads the same whether or not the source's size is known.
+"""A cut CAB, XAR or SquashFS image reads the same whether or not the source's size is known.
 
-Both readers check a cut against the source's size. A seekable stream archivey does
+Each reader checks a cut against the source's size. A seekable stream archivey does
 not recognize (a socket wrapper, a user-written file object) has no size it can learn
 cheaply, so the check was skipped. A CAB folder whose data blocks start past the end
 then raised ``TruncatedError`` from a member read where a known-size source read the
 member as empty. An XAR member cut inside its data reached the codec, which reported
-``CorruptionError`` where a known-size source said ``TruncatedError``. And an offset
+``CorruptionError`` where a known-size source said ``TruncatedError``. A SquashFS
+superblock whose ``bytes_used`` ran past the end was refused from a file and listed
+clean from a stream of unknown size. And an offset
 past what any file can hold, which a known size clamps to an empty read, was sought
 and raised ``ValueError``. Found by the fuzz oracle that reads one input from a
 ``BytesIO`` and from a short-read source.
@@ -54,7 +56,11 @@ def _cuts(data: bytes) -> list[int]:
     )
 
 
-@pytest.mark.parametrize("make", [seeds.cab_seeds, seeds.xar_seeds], ids=["cab", "xar"])
+@pytest.mark.parametrize(
+    "make",
+    [seeds.cab_seeds, seeds.xar_seeds, seeds.squashfs_seeds],
+    ids=["cab", "xar", "squashfs"],
+)
 def test_cut_archive_reads_the_same_with_and_without_a_known_size(
     make: Callable[[], list[bytes]],
 ) -> None:
@@ -73,6 +79,26 @@ def test_cut_archive_reads_the_same_with_and_without_a_known_size(
                 assert known == unknown, f"cut at {cut} of {len(seed)}"
                 checked += 1
     assert checked > 50
+
+
+@pytest.mark.parametrize("extra", [1, 256, 2**63 - 1])
+def test_a_squashfs_image_claiming_more_bytes_reads_the_same(extra: int) -> None:
+    # The superblock's bytes_used names more bytes than the file holds, while every
+    # table and block sits inside it. A known size refused the image when it opened;
+    # an unknown one skipped the check and listed it clean. Found by the fuzz oracle.
+    checked = 0
+    for seed in seeds.squashfs_seeds():
+        if len(seed) < 96 or _outcomes(io.BytesIO(seed))[:1] == [
+            ("<open>", "UnsupportedFeatureError")
+        ]:
+            continue  # a tiny blob, or a compressor this install lacks
+        claimed = (len(seed) + extra).to_bytes(8, "little")
+        data = seed[:40] + claimed + seed[48:]
+        known = _outcomes(io.BytesIO(data))
+        assert known == [("<open>", "TruncatedError")]
+        assert _outcomes(ShortReadBytesIO(data, max_chunk=1 << 16)) == known
+        checked += 1
+    assert checked > 5
 
 
 @pytest.mark.parametrize("encoding", ["none", "gzip"])

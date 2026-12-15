@@ -1820,3 +1820,49 @@ def test_a_trimmed_name_finds_its_exact_spelling_before_a_case_variant(
         dry._bring(dry.scratch, "a.")
         monkeypatch.undo()
         assert os.listdir(dry.scratch) == ["a"]
+
+
+def test_a_scratch_left_behind_is_logged_without_the_extended_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cleanup walks the scratch tree in the long-path form (``\\\\?\\`` on
+    Windows); a removal it could not make is named as the caller would write it."""
+    root = tmp_path / "scratch"
+    root.mkdir()
+
+    def refuse(path: str, *args: object, **kwargs: object) -> None:
+        raise OSError(13, "Permission denied", "\\\\?\\" + str(path))
+
+    monkeypatch.setattr(dry_run_module.os, "rmdir", refuse)
+    with caplog.at_level(logging.WARNING):
+        dry_run_module.remove_scratch(root)
+    monkeypatch.undo()
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("Could not remove dry-run scratch directory" in m for m in messages)
+    assert not any("\\\\?\\" in m for m in messages), messages
+
+
+@pytest.mark.parametrize("call", ["listdir", "chmod"])
+def test_a_dest_the_dry_run_cannot_read_is_logged_without_the_extended_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    call: str,
+) -> None:
+    """The dry run lists dest and sets the scratch root's mode through the long-path
+    form (``\\\\?\\`` on Windows); an error it only logs names the path as the
+    caller would write it."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+
+    def refuse(path: str, *args: object, **kwargs: object) -> None:
+        raise OSError(13, "Permission denied", "\\\\?\\" + str(path))
+
+    with dry_run_module.scratch_for(dest) as dry:
+        monkeypatch.setattr(dry_run_module.os, call, refuse)
+        with caplog.at_level(logging.DEBUG, logger=dry_run_module.logger.name):
+            dry._listing(dry.scratch)
+        monkeypatch.undo()
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("Permission denied" in m for m in messages), messages
+    assert not any("\\\\?\\" in m for m in messages), messages
