@@ -36,7 +36,7 @@ import zlib
 from array import array
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable
-from typing import TYPE_CHECKING, BinaryIO, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, NoReturn
 
 from archivey.diagnostics import (
     ArchiveEofContext,
@@ -55,12 +55,6 @@ from archivey.internal import kernels
 from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.nesting import refusal_stamp_of
 from archivey.internal.overrides import override
-from archivey.internal.streams.codecs.adc_decoder import adc_decompress
-from archivey.internal.streams.codecs.lzfse_decoder import (
-    Decode,
-    decoder_for,
-    lzfse_decompress,
-)
 from archivey.terminal import quoted
 
 if TYPE_CHECKING:
@@ -123,10 +117,11 @@ _THROUGH_ARCHIVEY: dict[int, CompressionAlgorithm | StreamFormat] = {
     BZIP2: CompressionAlgorithm.BZIP2,
     XZ: CompressionAlgorithm.XZ,
 }
-# The in-house decoders, and the ``FormatPolicy`` method each one serves.
-_IN_HOUSE: dict[int, tuple[CompressionAlgorithm, Callable[[bytes, int], bytes]]] = {
-    ADC: (CompressionAlgorithm.ADC, adc_decompress),
-    LZFSE: (CompressionAlgorithm.LZFSE, lzfse_decompress),
+# The in-house decoders: the ``FormatPolicy`` method each one serves, and its kernel
+# (archivey-speedups' when the call allows it, else archivey's Python decoder).
+_IN_HOUSE: dict[int, tuple[CompressionAlgorithm, Literal["adc", "lzfse"]]] = {
+    ADC: (CompressionAlgorithm.ADC, "adc"),
+    LZFSE: (CompressionAlgorithm.LZFSE, "lzfse"),
 }
 
 # The property list is read whole at open: nothing about the image is known without
@@ -323,8 +318,9 @@ class UdifImage:
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         self._source = source
         self._context = context
-        # The LZFSE decoder, chosen at the first LZFSE run (:meth:`_decode_run`).
-        self._lzfse: Decode | None = None
+        # The ADC and LZFSE decoders, each chosen at its first run
+        # (:meth:`_decode_run`).
+        self._decoders: dict[int, kernels.OneShotDecode] = {}
         # Whether the source's offsets are a decrypted image's, which the run and
         # truncation messages name, not the file's.
         self._decrypted = isinstance(source, DecryptedImageSource)
@@ -765,12 +761,12 @@ class UdifImage:
                 self._charge_again(decoded)
         try:
             if in_house is not None:
-                decode = in_house[1]
-                if kind == LZFSE:
-                    if self._lzfse is None:
-                        # archivey-speedups' kernel when the call allows it.
-                        self._lzfse = decoder_for("lzfse", self._context.config)
-                    decode = self._lzfse
+                decode = self._decoders.get(kind)
+                if decode is None:
+                    decode = kernels.one_shot_decoder_for(
+                        in_house[1], self._context.config
+                    )
+                    self._decoders[kind] = decode
                 # Each refuses output past the limit itself.
                 data = decode(raw, decoded)
             else:

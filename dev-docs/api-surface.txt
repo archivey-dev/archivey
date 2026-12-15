@@ -1536,7 +1536,7 @@ method archivey.speedups.LzxDecompressor.set_output_size(self, output_size: int,
 property archivey.speedups.LzxDecompressor.total_out: int
 class archivey.speedups.LzxFactory(Protocol)
 init archivey.speedups.LzxFactory(*args, **kwargs)
-alias archivey.speedups.SpeedupName = Literal['crc16_arc', 'lzfse', 'lzo1x', 'lzvn', 'lzw', 'lzx']
+alias archivey.speedups.SpeedupName = Literal['adc', 'crc16_arc', 'lzfse', 'lzo1x', 'lzvn', 'lzw', 'lzx']
 module archivey.terminal
 function archivey.terminal.display_path(path: str | os.PathLike[str]) -> str
 function archivey.terminal.escape_control_chars(text: str) -> str

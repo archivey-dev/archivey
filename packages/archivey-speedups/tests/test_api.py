@@ -20,6 +20,7 @@ from archivey_speedups import (
     CorruptDataError,
     TruncatedDataError,
     UnsupportedDataError,
+    adc,
     bcj2,
     crc16_arc,
     filters,
@@ -42,6 +43,7 @@ def test_error_family() -> None:
 
 def test_kernels_table() -> None:
     assert KERNELS == {
+        "adc": 1,
         "arm64": 1,
         "bcj2": 1,
         "crc16_arc": 1,
@@ -116,6 +118,32 @@ def test_lzo_max_size_is_a_bound() -> None:
     for kwargs in ({}, {"out_size": 3, "max_size": 3}):
         with pytest.raises(TypeError, match="exactly one of out_size= and max_size="):
             lzo1x.decompress(_LZO_ABC, **kwargs)
+
+
+# ── ADC ────────────────────────────────────────────────────────────────────────────
+
+# A literal ``a``, then a 3-byte match at distance 1.
+_ADC_A4 = bytes([0x80]) + b"a" + bytes([0x00, 0x00])
+
+
+def test_adc_sizes() -> None:
+    """``out_size=`` is exact; ``max_size=`` is a bound; exactly one is given; the
+    run is the whole input."""
+    assert adc.decompress(_ADC_A4, out_size=4) == b"aaaa"
+    assert adc.decompress(bytearray(_ADC_A4), max_size=100) == b"aaaa"
+    assert adc.decompress(memoryview(_ADC_A4), max_size=4) == b"aaaa"
+    with pytest.raises(CorruptDataError, match="decodes to 4 bytes, not 5"):
+        adc.decompress(_ADC_A4, out_size=5)
+    for kwargs in ({"out_size": 3}, {"max_size": 3}):
+        with pytest.raises(CorruptDataError, match="more than 3 bytes"):
+            adc.decompress(_ADC_A4, **kwargs)
+    for kwargs in ({}, {"out_size": 4, "max_size": 4}):
+        with pytest.raises(TypeError, match="exactly one of out_size= and max_size="):
+            adc.decompress(_ADC_A4, **kwargs)
+    with pytest.raises(TruncatedDataError, match="ends inside a match"):
+        adc.decompress(_ADC_A4[:-1], max_size=4)
+    with pytest.raises(CorruptDataError, match="before the start of the run"):
+        adc.decompress(_ADC_A4[2:], max_size=4)
 
 
 # ── LZFSE and LZVN ─────────────────────────────────────────────────────────────────

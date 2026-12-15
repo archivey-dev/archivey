@@ -4,6 +4,7 @@ from typing import Final
 from _typeshed import ReadableBuffer as Buffer
 
 from archivey_speedups import (
+    adc as adc,
     bcj2 as bcj2,
     filters as filters,
     lzfse as lzfse,
