@@ -1471,3 +1471,35 @@ def test_a_seek_after_an_interrupted_read_seeks_once(
     assert source.seek(offset, whence) == target
     assert inner.seeks == seeks + 1
     assert source.read(10) == data[target : target + 10]
+
+
+def test_a_held_error_keeps_no_returned_bytes_alive() -> None:
+    """The error a sized read holds in place of raising pins nothing it returned:
+    once the caller drops the bytes they are freed, with no cyclic GC, while the
+    error waits and after it was raised."""
+    import gc
+    import tracemalloc
+
+    from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
+
+    def fails(_n: int) -> bytes:
+        raise OSError("below")
+
+    size = 8 << 20
+    kept = KeptBytes()
+    was_enabled = gc.isenabled()
+    gc.disable()
+    tracemalloc.start()
+    try:
+        kept.data = bytes(size)
+        got = read_keeping(kept, 2 * size, fails, 4096)
+        assert len(got) == size
+        del got
+        assert tracemalloc.get_traced_memory()[0] < size // 2
+        with pytest.raises(OSError, match="below"):
+            read_keeping(kept, 10, fails, 4096)
+        assert tracemalloc.get_traced_memory()[0] < size // 2
+    finally:
+        tracemalloc.stop()
+        if was_enabled:
+            gc.enable()
