@@ -39,11 +39,11 @@ class LzoNative:
             if module is None:
                 try:
                     module = importlib.import_module("compress_utils")
-                except ImportError:
-                    module = None
                 except Exception as exc:  # noqa: BLE001 - any failure means absent
-                    # Found but broken (a missing shared library): read as if it
-                    # were absent, as ``LazyOptional.load`` does in core.
+                    # Found but broken (a missing shared library raises ImportError
+                    # or OSError): read as if it were absent, as
+                    # ``LazyOptional.load`` does in core. Only a package found on
+                    # disk reaches here, so this is never a plain "not installed".
                     _LOG.warning(
                         "'compress_utils' is installed but failed to import (%r); "
                         "archivey reads as if it were absent.",

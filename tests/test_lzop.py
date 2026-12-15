@@ -344,18 +344,21 @@ def test_a_child_import_that_raises_os_error_falls_back(
 @pytest.mark.parametrize(
     "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
 )
+@pytest.mark.parametrize("error", ["ImportError", "OSError"])
 def test_an_lzop_compress_utils_that_raises_at_import_falls_back(
     isolation: ProcessIsolation,
+    error: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     no_speedups: None,
 ) -> None:
-    """A found compress-utils that raises something other than ImportError at import
-    (a broken shared library) escaped ``LzoNative``, and the ``.lzo`` file failed to
-    open; it is read as absent, and logged, as ``LazyOptional.load`` does."""
+    """A found compress-utils that fails to import, however (a missing shared library
+    raises ImportError or OSError), is read as absent and logged, as
+    ``LazyOptional.load`` does. Only a found package is imported there, so an
+    ImportError never means "not installed"."""
     (tmp_path / "compress_utils.py").write_text(
-        "raise OSError('libstdc++.so.6: cannot open shared object file')\n"
+        f"raise {error}('libstdc++.so.6: cannot open shared object file')\n"
     )
     POOL.close_idle()  # children inherit the environment when they start
     try:
