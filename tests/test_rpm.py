@@ -104,6 +104,9 @@ def _check_listing(members: list[archivey.ArchiveMember]) -> None:
     assert hi.mode == 0o755
     assert hi.uname == "root"
     assert hi.gname == "root"
+    # The header stores owner names only: there are no numeric owners to report.
+    assert hi.uid is None
+    assert hi.gid is None
     assert hi.modified is not None
     assert hi.modified.timestamp() == 1700000000
     assert hi.raw_name == b"/usr/bin/at-hi"
