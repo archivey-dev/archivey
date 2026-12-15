@@ -1477,8 +1477,9 @@ class _PluginAdapter(BaseArchiveReader):
         )
         # The codec the plugin set on the member (``decode_name_and_encoding``). A
         # member a nested built-in reader listed (a TAR inside a makeself or deb)
-        # carries that reader's report already (marked on the member, whatever the
-        # retention cap keeps), and a built-in reader whose raw_name can be another
+        # carries that reader's report already, or that reader's decision that none
+        # applies (marked on the member, whatever the retention cap keeps: a RAR5
+        # name), and a built-in reader whose raw_name can be another
         # encoding (ISO's Joliet and UDF) reports itself.
         codec = (
             None if self._plugin._reports_own_name_fallback else member.name_encoding

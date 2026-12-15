@@ -1722,10 +1722,12 @@ class ArchiveMember:
     takes this member from a nested reader still compares it by name
     (``_earlier_same_name``). Not part of the public contract."""
     _name_fallback_reported: bool = field(default=False, repr=False, compare=False)
-    """Set once a reader reported ``MEMBER_NAME_FALLBACK_ENCODING`` for this member, so
-    a listing that hands the member on (a TAR inside a makeself) adds no second report.
-    Kept apart from ``diagnostics``, which a zero retention cap leaves empty. Not part
-    of the public contract."""
+    """Set once a reader has settled what to report about this member's name: it
+    reported ``MEMBER_NAME_FALLBACK_ENCODING``, or it decided that none applies (a RAR5
+    name, to which ``fallback_encoding`` does not apply). A listing that hands the
+    member on (a TAR inside a makeself, a RAR inside a plugin) then adds no report of
+    its own. Kept apart from ``diagnostics``, which a zero retention cap leaves empty.
+    Not part of the public contract."""
     _size_unread: bool = field(default=False, repr=False, compare=False)
     """Set while ``size`` is ``None`` and a full read of the member would fill it in.
 
