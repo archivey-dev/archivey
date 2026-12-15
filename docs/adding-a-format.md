@@ -1319,7 +1319,7 @@ the decoder a `block_starts()` method (the `RestartableDecompressor` protocol):
   block may be reported before its output, but not past the output its stream ends with. archivey
   holds at most 64 blocks that output has not reached yet; a block reported while 64 are held is not
   kept on that pass. Past 262,144 blocks, or 16 MiB of states, archivey keeps a spaced subset and
-  reports `SEEK_INDEX_DEGRADED`. `state` is what a decoder needs to start at the block that the
+  reports `SEEK_TABLE_THINNED`. `state` is what a decoder needs to start at the block that the
   block's bytes do not hold, such as a block size from the file's header, or `None`. It is `None`, a
   `bool`, `int`, `float`, `str` or `bytes`, or a tuple of those, taking at most 256 bytes of memory,
   charged at least as CPython spends it: a `bytes` of up to 223, an ASCII `str` of up to 207 or
