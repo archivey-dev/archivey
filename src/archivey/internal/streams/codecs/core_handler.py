@@ -111,13 +111,13 @@ class CoreHandlerCodec(StreamCodec):
     def frame_check(self) -> FrameCheck | None:
         from archivey.internal.codec_adapter import handler_frame_check
 
-        return handler_frame_check(self.handler)
+        return handler_frame_check(self, self.handler)
 
     @override
     def stream_start(self, params: CodecParams) -> StreamStart:
         from archivey.internal.codec_adapter import handler_stream_start
 
-        return handler_stream_start(self.handler, params)
+        return handler_stream_start(self, self.handler, params)
 
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:

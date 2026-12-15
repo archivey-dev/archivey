@@ -342,3 +342,43 @@ def test_a_short_stream_that_ends_with_the_input_counts_as_unchecked() -> None:
         with open_stream(io.BytesIO(data)) as stream:
             assert stream.read() == b"abcx"
             assert stream.verified == Verification.LENGTH
+
+
+def test_an_unhashable_handler_decodes() -> None:
+    """A handler may be a mutable dataclass, whose instances have no hash."""
+    from dataclasses import dataclass
+
+    @dataclass
+    class Unhashable(FramesHandler):
+        note: str = ""
+
+    with registration_scope():
+        register_codec(Unhashable)
+        data = frame(b"one ") + skip(b"ignored") + frame(b"two")
+        with open_stream(io.BytesIO(data)) as stream:
+            assert stream.read() == b"one two"
+            assert stream.verified == Verification.CHECKSUM
+
+
+@pytest.mark.parametrize("source", ["bytesio", "trickle"])
+def test_the_judge_sees_only_bytes_of_its_own_frame(source: str) -> None:
+    """A frame shorter than ``head`` is never judged, even when the next frame's
+    bytes arrive in the same read."""
+    judged: list[bytes] = []
+
+    def spy(head: bytes) -> bool | None:
+        judged.append(head)
+        return _judge(head)
+
+    class Spied(FramesHandler):
+        frame_check = FrameCheck(head=8, judge=spy)
+
+    first, second = frame(b"one "), frame(b"two")
+    data = first + skip(b"") + second
+    raw = io.BytesIO(data) if source == "bytesio" else _Trickle(data)
+    with registration_scope():
+        register_codec(Spied)
+        with open_stream(raw) as stream:  # type: ignore[arg-type]  # a raw source
+            assert stream.read() == b"one two"
+    # Detection decodes the start once more, so a head may be judged twice.
+    assert set(judged) == {first[:8], second[:8]}
