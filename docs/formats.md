@@ -341,9 +341,11 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
 - **Source:** a disk image needs a file or another source that can seek, because its tables are at
   its end. From a pipe it isn't recognised, and with `format="dmg"` it raises
   `StreamNotSeekableError`. A seekable stream whose size archivey can't learn cheaply (a
-  user-written file object, a socket wrapper) isn't recognised either, because archivey doesn't
-  seek to the end of such a stream to look: pass `format="dmg"`, and it reads as it does from a
-  file.
+  user-written wrapper over a network or decoding stream) needs `format="dmg"` too, because
+  archivey doesn't seek to the end of such a stream to look. Without it, an image larger than
+  about 32 KiB isn't recognised, and an image whose data is compressed with bzip2 or xz opens as a
+  bzip2 or xz stream of its first block, whatever its size. With `format="dmg"` it reads as it
+  does from a file.
 - **Damage:** `verify_all()` checks each partition's CRC-32 as well as reading every file. On HFS+,
   damage in a volume's file list stops that volume's listing after the files before it. On APFS,
   only the files the damaged part held are left out. Either way, the other volumes are listed, and

@@ -147,9 +147,12 @@ The system SHALL execute format detection with this algorithm:
    handle. A source that cannot seek cheaply SHALL skip it, except that a tail already
    held in the detection prefix still matches. A seekable stream whose size is not
    cheaply known (`source_byte_size` is `None`) is such a source: its end-seek could
-   decode a whole compressed payload, so a DMG read from one is named only with
-   `format=`. This is a known difference between sources, kept on purpose (maintainer
-   ruling, 2026-12-15). A source shorter than the block SHALL NOT be read for it.
+   decode a whole compressed payload, so a DMG read from one is named DMG only with
+   `format=`. Without it, the near-magic hit the trailer would have preempted stands (a
+   bzip2- or xz-compressed image is named bzip2 or xz), or nothing matches. This is a
+   known difference between sources, kept on purpose (ruled by davitf in the project
+   thread, 2026-12-15; tracked internally). A source shorter than the block SHALL NOT be
+   read for it.
 6. **Self-checking header** — a format with no magic whose first block proves itself,
    today a TAR header without `ustar` (a v7 tar): the first 512 bytes SHALL parse as a
    TAR header, so the stored checksum equals the unsigned or signed sum of the block with
