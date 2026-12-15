@@ -29,6 +29,9 @@ line. How to write the entry: see
   `SEEK_INDEX_DEGRADED` now means only an index that could not be read or that a decode
   proved wrong, and `STRICT` still refuses it. A policy that raised on
   `SEEK_INDEX_DEGRADED` to catch thinning needs `SEEK_TABLE_THINNED` instead.
+- A file in a Debian package whose `md5sums` line holds something other than an MD5,
+  such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
+  read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
 
 ## [0.6.2] - 2026-12-15
 
