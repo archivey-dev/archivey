@@ -362,11 +362,13 @@ gzip, bzip2 and LZMA packages need nothing extra, and Zstandard[\*](#overview) o
 compressed TAR.
 
 - **Package fields:** `ArchiveInfo.extra` has `deb.package`, `deb.version` and
-  `deb.architecture` from the control file, once the listing or `stream_members()` has read it.
+  `deb.architecture`, each when the control file has that field, once the listing or
+  `stream_members()` has read it.
 - **Checksums:** each file that `DEBIAN/md5sums` lists gets its MD5 in `member.hashes`, checked
   when you read it to its end.
-- **The raw layout:** `format=ArchiveFormat.AR` lists the three ar members instead
-  (`debian-binary`, `control.tar.xz`, `data.tar.xz`), to read a tar whole.
+- **The raw layout:** `format=ArchiveFormat.AR` lists the ar members instead (`debian-binary`,
+  `control.tar.xz`, `data.tar.xz`, and a signature member when the package has one), to read a
+  tar whole.
 
 Archivey follows `dpkg-deb` on which members it reads, and refuses a package whose data files or
 links would land in `DEBIAN/` or let one extraction write through another's symlink. The [Debian

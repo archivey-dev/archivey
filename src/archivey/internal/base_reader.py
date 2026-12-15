@@ -255,6 +255,7 @@ from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
+    OverReadError,
     ReadableStream,
     is_seekable,
     read_exact,
@@ -1202,7 +1203,7 @@ class BaseArchiveReader(ArchiveReader):
         # The same teardown for a member stream's close that drops the last lease.
         self._state.teardown_now = WeakMethod(self._maybe_teardown)
         # Its scope stack tells whether a thread is inside a member-stream call.
-        self._state.scopes = self._diagnostics_collector.scope_local()
+        self._state.scopes = self._diagnostics_collector.thread_state()
         self._closed = False
         # Run once, right after teardown completes, on whichever path ran it: close(),
         # the last call out, or a pass's own end. Internal; each must not raise. The
@@ -1485,9 +1486,11 @@ class BaseArchiveReader(ArchiveReader):
 
         The single backend-side error boundary (the out-of-stream counterpart of
         ``ArchiveStreamImpl._fail``): an already-typed ``ArchiveyError`` is stamped and
-        re-raised as-is; a closed source (``as_closed_source_error``) raises a usage
-        error naming ``member_name``, as it does inside a member stream; a
-        raw exception the translator recognizes is stamped and raised chained to the
+        re-raised as-is; an over-read (``OverReadError``) is raised as itself,
+        unstamped, before the translator, because a stream broke the read contract,
+        which is never damage in the data; a closed source (``as_closed_source_error``)
+        raises a usage error naming ``member_name``, as it does inside a member stream;
+        a raw exception the translator recognizes is stamped and raised chained to the
         original; an unrecognized exception propagates unchanged (the catch-all-free
         rule in CONTRIBUTING). ``stamp_encryption=False`` skips member stamping for
         ``EncryptionError`` (ZIP's password errors carry their own message and must
@@ -1499,6 +1502,10 @@ class BaseArchiveReader(ArchiveReader):
             raise exc
         if isinstance(exc, ArchiveyError):
             self._stamp_error_context(exc, member_name)
+            raise exc
+        if isinstance(exc, OverReadError):
+            # A stream broke the read contract (``archive_stream._translation``):
+            # raised as itself, never offered to the translator.
             raise exc
         closed = as_closed_source_error(exc, member_name)
         if closed is not None:

@@ -20,11 +20,33 @@ line. How to write the entry: see
   pass or read that fails, and a listing that ends on damage no longer make it `True`,
   so such a member stays `False` for good. A `replace()` copy keeps its member's value.
 
+## [0.6.2] - 2026-12-15
+
+A patch release: faster ZIP listing, and fixes for extraction results on
+case-insensitive disks and for plugin streams that return too many bytes.
+
+### Fixed
+
+- On a case-insensitive disk (macOS, Windows), extracting with
+  `OverwritePolicy.REPLACE` and `ExtractionPolicy.TRUSTED` reports a member as
+  `OVERWRITTEN` when a later member whose name differs only in case removed its file
+  or folder and left nothing of it there, such as a symlink then refused as a loop.
+  Before, it still reported `EXTRACTED`.
+- Other bugs: a plugin's member stream, or a caller's own file object, that returns
+  more bytes than a read asked for raises `ValueError` instead of reporting the archive
+  as damaged; and on Windows, extraction warnings name folders without the `\\?\`
+  prefix.
+
 ### Performance
 
-- Listing a ZIP with many small files takes about 10% less time and about 20% less peak
-  Python memory. A ZIP member's `hashes` is now a read-only mapping rather than a
-  `dict`; copy it with `dict(member.hashes)` to change it.
+Against 0.6.1, timed beside it on the same runner on 2026-12-15 at commit `de524827`,
+no case's time moved by more than 6%, inside the noise of one benchmark run. archivey
+takes 1.1 to 2.6 times as long as the standard library or reference reader to read, and
+1.6 to 11.0 times as long to list; the ratios above 4 are archives that list in under 1.5 ms.
+Listing a ZIP of 25,000 small files takes about 9% fewer CPU instructions and about 19%
+less peak Python memory. A ZIP member's `hashes` is now a read-only mapping rather than
+a `dict`; copy it with `dict(member.hashes)` to change it.
+[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table.
 
 ## [0.6.1] - 2026-12-13
 
@@ -863,7 +885,8 @@ What goes in this file, from 0.2.0 on:
 `scripts/release/release.py start` writes the compare links below this comment.
 -->
 
-[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/archivey-dev/archivey/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/archivey-dev/archivey/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/archivey-dev/archivey/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/archivey-dev/archivey/compare/v0.5.0...v0.5.1

@@ -678,9 +678,9 @@ then updated in place from the directory entry at its offset: type (an entry who
 attributes alone mark it a directory was yielded as a `FILE`, with its stream, and becomes
 a `DIRECTORY` here; DR-25), name (a DOS host
 makes `\` a separator), mode, host, comment, times and owner ids from the directory's
-extra fields, and `is_current`, which follows the directory order. Member ids stay those the
-pass gave at the yield (an unlisted local entry's id is not reused), and the listing stays
-in data order. A local entry no directory entry points to is dropped and reported
+extra fields, and `is_current`, which follows the directory order. Member ids stay those
+the pass gave at the yield (an unlisted local entry's id is not reused), and the listing
+stays in data order. A local entry no directory entry points to is dropped and reported
 as `ARCHIVE_UNLISTED_DATA`. A reparse-flagged member whose data is not a reparse buffer
 stays a file. `max_members` is charged on the local headers as they are yielded and again
 on the directory's entries, whose text is weighed against `max_metadata_bytes` as it
