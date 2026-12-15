@@ -131,11 +131,49 @@ class _DiagnosticCodeType(EnumType):
         return cls._member_map_[name]
 
 
+class DiagnosticGroup(StrEnum):
+    """What a :class:`DiagnosticCode` tells the caller. Every code is in exactly one
+    group: ``code.group``.
+
+    To ask whether an archive is damaged or possibly incomplete, look for a code in
+    ``DAMAGE`` among the diagnostics::
+
+        damaged = any(
+            code.group is DiagnosticGroup.DAMAGE for code in reader.diagnostics.counts
+        )
+
+    A release may add codes to any group, and may move a code to another group only in a
+    minor release.
+    """
+
+    DAMAGE = "damage"
+    """The listing may be incomplete, or a member's data or fields may be wrong or
+    unchecked: the archive's bytes are damaged, contradict themselves, end early, hold
+    data the listing leaves out, or carry no checksum for a member's data."""
+    NAMES = "names"
+    """A member's name was changed, decoded by a guess, or holds characters that make it
+    display as another name."""
+    TOLERATED_SHAPE = "tolerated_shape"
+    """An unusual shape that a known writer produces and archivey reads as the format's
+    own tool does, such as a repeated name or a size past 4 GiB in a Mac ZIP."""
+    CALLER = "caller"
+    """About the calling code or its source, not the archive's bytes: an argument that
+    went unused, an access pattern that decompresses again, a stream abandoned before
+    its check, or a store that cannot pin a version."""
+    DETECTION = "detection"
+    """About how the format was found: an empty archive, a file name that disagrees with
+    the content, or a guess that could not be confirmed."""
+    SALVAGE = "salvage"
+    """Recorded only when the caller turned salvage on: what salvage found or skipped."""
+
+
 class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     """Stable machine codes for advisory events.
 
     The codes in :data:`ARCHIVE_INTEGRITY_CODES` report the archive's own bytes or
-    metadata as anomalous, and ``DiagnosticPolicy.STRICT`` raises them. A diagnostic's
+    metadata as anomalous, and ``DiagnosticPolicy.STRICT`` raises them. Each code's
+    ``group`` (:class:`DiagnosticGroup`) says what it tells the caller, such as
+    ``DAMAGE`` for an archive that is damaged or possibly incomplete. A diagnostic's
     ``context`` carries the details, such as the member and the field involved.
     """
 
@@ -271,8 +309,13 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     confirmed the password, and nothing stronger had confirmed it, so the bytes read
     may come from a wrong password."""
     SEEK_INDEX_DEGRADED = "seek_index_degraded"
-    """Building a stream's seek index failed, was skipped or was thinned, so a seek
-    may decompress more than usual."""
+    """A compressed stream's seek index is damaged: it could not be read, or a decode
+    proved it wrong. archivey stops using it and decodes from points it finds itself,
+    with every check as before, so a seek may decompress more than usual."""
+    SEEK_TABLE_THINNED = "seek_table_thinned"
+    """A compressed stream's seek index passed what archivey keeps (its entry cap, or
+    the total size of a plugin codec's block states), so it kept a spaced subset and a
+    seek may decompress further. The index is intact."""
     STREAM_REWIND_REDECOMPRESSES = "stream_rewind_redecompresses"
     """A backward seek decompressed at least 1 MiB again from an earlier point."""
     SOLID_OPEN_REDECOMPRESSES = "solid_open_redecompresses"
@@ -380,6 +423,11 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
     # the placement clause in ``openspec/specs/diagnostics``.
 
+    @property
+    def group(self) -> DiagnosticGroup:
+        """What the code tells the caller (:class:`DiagnosticGroup`)."""
+        return _CODE_GROUPS[self]
+
     if TYPE_CHECKING:
         # The names merged in 0.6.0, for type checkers; ``_MERGED_IN_0_6`` serves them
         # at run time, with a warning. They come after the members, so a type checker
@@ -461,6 +509,8 @@ DiagnosticCodeStr = Literal[
     "encrypted-member-unverified",
     "seek_index_degraded",
     "seek-index-degraded",
+    "seek_table_thinned",
+    "seek-table-thinned",
     "stream_rewind_redecompresses",
     "stream-rewind-redecompresses",
     "solid_open_redecompresses",
@@ -1169,13 +1219,12 @@ class EncryptedVerificationContext(_JsonSafeContext):
 
 @dataclass(frozen=True)
 class SeekIndexContext(_JsonSafeContext):
-    """Seek index build failed, was skipped, was thinned, or was dropped.
+    """A seek index could not be read, or a decode proved it wrong.
 
-    A failed or skipped build means the stream may redecompress on rewind. A thinned
-    table (more entries than the seek-table cap) still works, with points further
-    apart, so a seek may decode further than it would otherwise. An index that a decode
-    proved wrong is dropped: seeks resume only from points found by decoding, and the
-    size is the decoded one (a size query decodes to the end until a decode has).
+    An index that could not be read is not used, so the stream may decompress again
+    on a rewind. An index that a decode proved wrong is dropped: seeks resume only from
+    points found by decoding, and the size is the decoded one (a size query decodes to
+    the end until a decode has).
     """
 
     kind: Literal["seek_index"] = "seek_index"
@@ -1184,9 +1233,24 @@ class SeekIndexContext(_JsonSafeContext):
     member_id: int | None = None
     codec: str = ""
     scan: str = ""
-    # The failing exception's class name, "SeekTableThinned" for a thinned table, or
-    # "SeekIndexContradicted" (scan "decode_check") for an index a decode proved wrong.
+    # The failing exception's class name, or "SeekIndexContradicted" (scan
+    # "decode_check") for an index a decode proved wrong.
     error_type: str = ""
+
+
+@dataclass(frozen=True)
+class SeekTableThinnedContext(_JsonSafeContext):
+    """A seek table passed its entry cap or its total for plugin block states and kept
+    a spaced subset: it still works, with points further apart, so a seek may decode
+    further than it would otherwise."""
+
+    kind: Literal["seek_table_thinned"] = "seek_table_thinned"
+    archive_name: str | None = None
+    member_name: str | None = None
+    member_id: int | None = None
+    codec: str = ""
+    # Which index was thinned, such as "seek_table" or "bgzf_blocks".
+    scan: str = ""
 
 
 @dataclass(frozen=True)
@@ -1700,6 +1764,7 @@ DiagnosticContext = (
     | HeaderAmbiguityContext
     | EncryptedVerificationContext
     | SeekIndexContext
+    | SeekTableThinnedContext
     | StreamRewindContext
     | SolidReopenContext
     | SelectorUnmatchedContext
@@ -1751,6 +1816,7 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.MEMBER_HEADER_AMBIGUOUS: "header_ambiguity",
         DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED: "encrypted_verification",
         DiagnosticCode.SEEK_INDEX_DEGRADED: "seek_index",
+        DiagnosticCode.SEEK_TABLE_THINNED: "seek_table_thinned",
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES: "stream_rewind",
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: "solid_reopen",
         DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: "selector_unmatched",
@@ -1769,6 +1835,62 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.ARCHIVE_REGION_SKIPPED: "region_skipped",
         DiagnosticCode.SALVAGE_UNAVAILABLE: "salvage_unavailable",
         DiagnosticCode.MEMBER_NAME_UNKNOWN: "salvage_scan",
+    }
+)
+
+
+# Each code's group (``DiagnosticCode.group``). ``test_diagnostic_groups`` fails until a
+# new code has a row, so each one gets a deliberate choice.
+_CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
+    {
+        DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.ARCHIVE_TRAILING_DATA: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.ARCHIVE_UNLISTED_DATA: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.ARCHIVE_UNREAD_SESSION: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_HEADER_DAMAGED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_HEADER_AMBIGUOUS: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_NAME_ENCODING_MISMATCH: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_TIMESTAMP_INVALID: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_DATA_IGNORED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.DIGEST_UNVERIFIABLE: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.SCAN_ENTRY_VANISHED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.SEEK_INDEX_DEGRADED: DiagnosticGroup.DAMAGE,
+        DiagnosticCode.MEMBER_NAME_NORMALIZED: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_NAME_BIDI_CONTROL: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_NAME_ZERO_WIDTH_CHARACTER: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_NAME_INVISIBLE_CHARACTER: DiagnosticGroup.NAMES,
+        DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_LOCAL_CRC_USED: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.ARCHIVE_OFFSET_WRAPPED: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_SIZE_WRAPPED: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_TYPE_UNKNOWN: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_NAME_DUPLICATE: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.MEMBER_READERS_DISAGREE: DiagnosticGroup.TOLERATED_SHAPE,
+        DiagnosticCode.ENCODING_ARGUMENT_UNUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.PASSWORD_ARGUMENT_UNUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_PATH_REFUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.STREAM_REWIND_REDECOMPRESSES: DiagnosticGroup.CALLER,
+        DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: DiagnosticGroup.CALLER,
+        DiagnosticCode.SEEK_TABLE_THINNED: DiagnosticGroup.CALLER,
+        DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED: DiagnosticGroup.CALLER,
+        DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE: DiagnosticGroup.CALLER,
+        DiagnosticCode.PROBE_FORMAT_UNCONFIRMED: DiagnosticGroup.DETECTION,
+        DiagnosticCode.FORMAT_EXTENSION_CONFLICT: DiagnosticGroup.DETECTION,
+        DiagnosticCode.DETECTION_DECODER_LIMITED: DiagnosticGroup.DETECTION,
+        DiagnosticCode.EMPTY_ARCHIVE: DiagnosticGroup.DETECTION,
+        DiagnosticCode.MEMBER_FOUND_BY_SCAN: DiagnosticGroup.SALVAGE,
+        DiagnosticCode.MEMBER_NAME_UNKNOWN: DiagnosticGroup.SALVAGE,
+        DiagnosticCode.ARCHIVE_REGION_SKIPPED: DiagnosticGroup.SALVAGE,
+        DiagnosticCode.SALVAGE_UNAVAILABLE: DiagnosticGroup.SALVAGE,
     }
 )
 
@@ -1800,7 +1922,7 @@ ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
 )
 """Codes reporting the archive's own bytes or metadata as anomalous.
 
-The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-five codes are deliberately
+The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deliberately
 **out**, and the reasons are part of the contract rather than an oversight:
 
 - ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and ``diagnostics`` forbids
@@ -1813,6 +1935,10 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-five codes are delib
 - ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` — report the
   caller's access pattern rather than the archive, and are most useful as deliberately
   targeted tripwires.
+- ``SEEK_TABLE_THINNED`` — the index is intact and only a seek costs more: it passed
+  archivey's entry cap or its total for plugin block states, as a long ``.xz`` or
+  ``.zst`` with many blocks does. Its sibling ``SEEK_INDEX_DEGRADED`` is **in** the set:
+  there the index could not be read, or a decode proved it wrong.
 - ``ENCRYPTED_MEMBER_UNVERIFIED`` — fires only when the caller abandons a member stream
   before EOF (extraction reads every member to EOF and never fires it). In ``STRICT`` it
   would turn a peek at a ZipCrypto or RAR3/4 encrypted member into
@@ -1898,6 +2024,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
     {
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES,
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES,
+        DiagnosticCode.SEEK_TABLE_THINNED,
         DiagnosticCode.MEMBER_NAME_DUPLICATE,
         DiagnosticCode.MEMBER_READERS_DISAGREE,
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE,
@@ -1908,7 +2035,8 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
 
 ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` report the caller's
 access pattern, not the archive: the reason they are out of
-:data:`ARCHIVE_INTEGRITY_CODES` too (maintainer, 2026-10-23). ``MEMBER_NAME_DUPLICATE``
+:data:`ARCHIVE_INTEGRITY_CODES` too (maintainer, 2026-10-23). ``SEEK_TABLE_THINNED``
+reports only a seek's cost, on an intact index. ``MEMBER_NAME_DUPLICATE``
 and ``MEMBER_READERS_DISAGREE`` report shapes
 of ordinary archives that only matter to a caller comparing readers, who asks for them
 through the policy. ``SOURCE_CHANGE_UNDETECTABLE`` is recorded at every open of a
@@ -2566,6 +2694,7 @@ __all__ = [
     "DiagnosticCode",
     "DiagnosticCodeStr",
     "DiagnosticContext",
+    "DiagnosticGroup",
     "DiagnosticPolicy",
     "DiagnosticSummary",
     "DigestContext",
@@ -2594,6 +2723,7 @@ __all__ = [
     "SalvageUnavailableContext",
     "ScanRaceContext",
     "SeekIndexContext",
+    "SeekTableThinnedContext",
     "SelectorUnmatchedContext",
     "SizeWrapContext",
     "SolidReopenContext",

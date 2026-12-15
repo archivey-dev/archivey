@@ -13,8 +13,22 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `DiagnosticCode.group` says what each code tells you, from
+  `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
+  archive is damaged or possibly incomplete, such as a TAR cut between two members,
+  which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
+  leaves out names that only display oddly.
+
 ### Changed
 
+- **Breaking:** A compressed file's seek index thinned to the size archivey keeps is
+  reported as the new `SEEK_TABLE_THINNED`, logged at INFO, and
+  `DiagnosticPolicy.STRICT` no longer refuses it: the index is intact.
+  `SEEK_INDEX_DEGRADED` now means only an index that could not be read or that a decode
+  proved wrong, and `STRICT` still refuses it. A policy that raised on
+  `SEEK_INDEX_DEGRADED` to catch thinning needs `SEEK_TABLE_THINNED` instead.
 - **Breaking:** `ArchiveMember.member_state_final` turns `True` only once archivey has
   finished resolving the member's metadata. Closing the reader, leaving a pass early, a
   pass or read that fails, and a listing that ends on damage no longer make it `True`,
