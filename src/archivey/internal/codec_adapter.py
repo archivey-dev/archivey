@@ -188,11 +188,11 @@ class PluginCodec(StreamCodec):
 
     @override
     def frame_check(self) -> FrameCheck | None:
-        return handler_frame_check(self.handler)
+        return handler_frame_check(self, self.handler)
 
     @override
     def stream_start(self, params: CodecParams) -> StreamStart:
-        return handler_stream_start(self.handler, params)
+        return handler_stream_start(self, self.handler, params)
 
 
 def handler_missing_speedups(
@@ -215,10 +215,12 @@ def handler_missing_speedups(
     return tuple(missing)
 
 
-def handler_frame_check(handler: CodecHandler) -> FrameCheck | None:
+def handler_frame_check(owner: StreamCodec, handler: CodecHandler) -> FrameCheck | None:
     """The handler's public ``frame_check`` as the framed decoder's own record, made
-    once per handler: each stream that opens asks for it."""
-    made = _FRAME_CHECKS.get(handler)
+    once per codec entry (``owner``, which holds ``handler``): each stream that opens
+    asks for it. Kept on the entry, not keyed by the handler, which may be a mutable
+    dataclass with no hash."""
+    made: tuple[FrameCheck | None] | None = vars(owner).get("_made_frame_check")
     if made is None:
         check = handler.frame_check
         made = (
@@ -226,37 +228,28 @@ def handler_frame_check(handler: CodecHandler) -> FrameCheck | None:
             if check is None
             else (FrameCheck(head=check.head, judge=check.judge),)
         )
-        _FRAME_CHECKS[handler] = made
+        vars(owner)["_made_frame_check"] = made
     return made[0]
 
 
-def handler_stream_start(handler: CodecHandler, params: CodecParams) -> StreamStart:
+def handler_stream_start(
+    owner: StreamCodec, handler: CodecHandler, params: CodecParams
+) -> StreamStart:
     """How a further stream starts for a handler's codec: never for a coder that is one
     stream or a codec that is not ``concatenated``; else one of the handler's
     ``further_stream_magic``, or of its offset-0 magics when it gives none. Made once
-    per handler: each stream that opens asks for it."""
+    per codec entry (``owner``), as :func:`handler_frame_check`."""
     if params.single_stream or not handler.concatenated:
         return never_starts
-    start = _STREAM_STARTS.get(handler)
+    start: StreamStart | None = vars(owner).get("_made_stream_start")
     if start is None:
         further = handler.further_stream_magic
         if further is None:
             start = offset0_start(((m.offset, m.data) for m in handler.magic), True)
         else:
             start = offset0_start(((0, magic) for magic in further), True)
-        _STREAM_STARTS[handler] = start
+        vars(owner)["_made_stream_start"] = start
     return start
-
-
-# Per handler instance, which archivey makes once: a registered codec's at
-# registration, a core table entry's on its first decode. Weak, so a handler a
-# registration scope drops goes with it.
-_FRAME_CHECKS: weakref.WeakKeyDictionary[CodecHandler, tuple[FrameCheck | None]] = (
-    weakref.WeakKeyDictionary()
-)
-_STREAM_STARTS: weakref.WeakKeyDictionary[CodecHandler, StreamStart] = (
-    weakref.WeakKeyDictionary()
-)
 
 
 def handler_stream_index(
