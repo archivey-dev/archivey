@@ -243,7 +243,7 @@ that crosses the cap can pass it by what the outer levels decode to fill that re
 one thread a nest decodes at most about twice the cap) is the same with or without
 `open_nested`. Q4 asks whether to fix it first anyway.
 
-### D6. Password (recommendation for Q3)
+### D6. Password (Q3, ruled 12-15)
 
 `password=None` means none, as for `open_archive`. The outer reader's password is not
 tried on the inner archive: each wrong candidate costs a key derivation (up to 2^24
@@ -280,7 +280,7 @@ than a full decode each; bzip2 and LZMA decode again from the start.
 - Parked decoders hold memory: a stream's live and parked decoders together stay under
   `max_decoder_memory`, and their count is capped.
 - Two methods named `open_nested` with different meanings (`ArchiveReader` for callers,
-  `ReaderContext` for plugins). Q5.
+  `ReaderContext` for plugins). Accepted in Q5.
 - A caller on a pass (`stream_members()`) still writes `open_archive(stream,
   parent=reader, pipe=True)` by hand until Q2's option B, if chosen.
 
@@ -300,11 +300,11 @@ than a full decode each; bzip2 and LZMA decode again from the start.
   `ForwardArchiveReader` (7z, ISO and RAR without `unrar` 7 raise there). B gives one
   name for both, but on an `ArchiveReader` during a pass its return annotation would
   claim random access it does not have.
-- **Q3. Password.** A (recommended, D6): not inherited. B: when `password=None`, try
-  the outer reader's password candidates on the inner archive.
+- **Q3. RULED 12-15 (davi, project chat): not inherited (D6).** Rejected: when
+  `password=None`, try the outer reader's password candidates on the inner archive.
 - **Q4. The nest-cap overrun.** A (recommended, D5): ship `open_nested` with the
   documented bound; the reserve-before-read fix stays its own work item. B: fix the
   overrun first, so a public nested helper holds the cap to one byte.
-- **Q5. Name.** A (recommended): `open_nested`, the name the evaluation used and the
-  same idea as `ReaderContext.open_nested` (an archive inside this one), on a different
-  object. B: `open_inner_archive`, so the two never share a name.
+- **Q5. RULED 12-15 (davi, project chat): `open_nested`**, the name the evaluation used
+  and the same idea as `ReaderContext.open_nested` (an archive inside this one), on a
+  different object. Rejected: `open_inner_archive`.

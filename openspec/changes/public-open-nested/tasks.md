@@ -1,6 +1,6 @@
 ## 1. Rulings
 
-- [ ] 1.1 davi rules Q1-Q5 (Q1, Q1b ruled 12-14) (design.md §Open questions);
+- [ ] 1.1 davi rules Q1-Q5 (Q1, Q1b ruled 12-14; Q3, Q5 ruled 12-15) (design.md §Open questions);
   update design.md with each ruling and its date
 
 ## 2. Tests first (red)
