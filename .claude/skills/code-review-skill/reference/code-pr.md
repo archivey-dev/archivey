@@ -268,10 +268,9 @@ Specs are the best current description of the contract, not holy writ.
   or an option picked on a decision card), in paraphrase. A card choice may not be
   openable from GitHub; then check that the record names its place and date, and list
   the guarantee in the Snapshot line as "ruling not verified (card)" so the maintainer
-  confirms it before merge. A
-  guarantee whose only source is this PR (its text or its own OpenSpec change) or
-  behaviour seen in code is a pause-and-ask item (block 3), not a block 2 fix
-  (CONTRIBUTING §"Working with the specs")
+  confirms it before merge. A guarantee whose only source is this PR (its text or its
+  own OpenSpec change) or behaviour seen in code is a pause-and-ask item (block 3), not
+  a block 2 fix (CONTRIBUTING §"Working with the specs")
 - [ ] A spec that yields a worse outcome gets **revised**, not worked around — surface it
   instead of contorting the code to satisfy the letter of the doc
 - [ ] Open threat-model gaps (`dev-docs/threat-model.md` §5 "Open design gaps") are not
