@@ -49,6 +49,7 @@ the one that worked.
 
 from __future__ import annotations
 
+import datetime
 import io
 import re
 import struct
@@ -151,6 +152,7 @@ __all__ = [
     "SequentialFormatHandler",
     "SequentialReader",
     "SpanningCheck",
+    "StoredMetadata",
     "block_stream",
     "buffered_stream",
     "collision_key",
@@ -197,6 +199,86 @@ class MemberRecord(NamedTuple, Generic[LocatorT]):
     encrypted image): how sure that unlock was. ``CONFIRMED`` makes the member's
     ``verified`` ``UNLOCKED`` from the listing. ``None`` (the default) makes no claim:
     an encrypted member stays ``NONE`` until a read proves more."""
+
+
+@dataclass(frozen=True)
+class StoredMetadata:
+    """What a single-file format stores about the file it compressed, as
+    :meth:`CodecHandler.stored_metadata` reads it from the file's first bytes.
+    archivey puts it on the member; a field left ``None`` changes nothing.
+
+    The member's ``name`` stays the one archivey gives every single file, from the
+    source's own name, so a stored name cannot place the file elsewhere.
+    """
+
+    name: bytes | None = None
+    """The stored file name, as bytes: the member's ``raw_name``, and decoded, the
+    value of ``extra[name_key]``."""
+
+    name_encoding: str | None = None
+    """The text encoding the format declares for :attr:`name` (``"latin-1"``).
+    ``None``: UTF-8. Bytes the encoding cannot decode are kept as surrogates
+    (``surrogateescape``); a name it still cannot decode (an odd-length UTF-16 name)
+    is a damaged header, and the record adds nothing."""
+
+    name_key: str | None = None
+    """The ``extra`` key the decoded name goes under (``"lzop.original_filename"``).
+    Required with :attr:`name`."""
+
+    modified: datetime.datetime | None = None
+    """The stored modification time: the member's ``modified``."""
+
+    mode: int | None = None
+    """The stored permission bits (``stat.S_IMODE`` of a stored ``st_mode``): the
+    member's ``mode``."""
+
+    size: int | None = None
+    """The decoded size the header declares, when a read raises unless the data
+    decodes to exactly that size: the member's ``size``."""
+
+    extra: Mapping[str, object] = field(default_factory=dict)
+    """More values for the member's ``extra``, under the format's own keys."""
+
+    def __post_init__(self) -> None:
+        for label, value, kind in (
+            ("name", self.name, bytes),
+            ("name_encoding", self.name_encoding, str),
+            ("name_key", self.name_key, str),
+            ("modified", self.modified, datetime.datetime),
+            ("mode", self.mode, int),
+            ("size", self.size, int),
+        ):
+            if value is not None and (
+                not isinstance(value, kind) or isinstance(value, bool)
+            ):
+                raise ValueError(
+                    f"StoredMetadata's {label} must be {kind.__name__}, not "
+                    f"{type(value).__name__}"
+                )
+        if not isinstance(self.extra, Mapping):
+            raise ValueError(  # noqa: TRY004  # the record refuses with ValueError
+                f"StoredMetadata's extra must be a mapping, not "
+                f"{type(self.extra).__name__}"
+            )
+        if self.name is not None and self.name_key is None:
+            raise ValueError("StoredMetadata with a name needs its name_key")
+        if self.name_key is not None and self.name_key in self.extra:
+            raise ValueError("StoredMetadata's extra repeats its name_key")
+        if self.name_encoding is not None:
+            try:
+                # A trial decode also refuses codecs that are not text (rot13, hex).
+                b"a".decode(self.name_encoding, "ignore")
+            except LookupError:
+                raise ValueError(
+                    f"StoredMetadata's name_encoding is not a text encoding: "
+                    f"{self.name_encoding}"
+                ) from None
+        if self.size is not None and self.size < 0:
+            raise ValueError(f"StoredMetadata's size is negative: {self.size}")
+        if self.mode is not None and not 0 <= self.mode <= 0o7777:
+            raise ValueError(
+                f"StoredMetadata's mode holds more than permission bits: {self.mode:o}"
+            )
 
 
 class Hasher(Protocol):
@@ -2149,6 +2231,23 @@ class CodecHandler(ABC):
     archivey decodes that part again to find those bytes before it raises, unless
     ``ArchiveyConfig.recover_partial_data`` is ``OFF`` for a stream. A detection
     probe's decompressor need not hold back its errors."""
+
+    metadata_head: ClassVar[int] = 0
+    """How many of the file's first bytes :meth:`stored_metadata` reads: at least
+    the longest header it parses. ``0``: the format stores no metadata, and the
+    method is not called."""
+
+    def stored_metadata(self, head: bytes) -> StoredMetadata | None:
+        """What the file stores about the file it compressed, from ``head``: its first
+        :attr:`metadata_head` bytes, or all of them for a shorter file. archivey calls
+        it when it lists a single file of the format. Return ``None`` when there is
+        nothing to add. A damaged header adds nothing and is left to the read, which
+        raises for it: raise an ``ArchiveyError``, or an error
+        :meth:`translate_exception` maps. Any other error propagates, as a bug in the
+        hook. Each field of the record is checked when it is made, so a value a member
+        cannot hold fails here, in the handler, with ``ValueError``."""
+        del head
+        return None
 
     @abstractmethod
     def decompressor(self, call: CodecCall) -> Decompressor:

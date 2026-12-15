@@ -133,6 +133,11 @@ only its size is confirmed, by the intact header after it. The 4 MiB pipe limit 
 and also to a TAR file opened with `streaming=True`: there the error says to open it without
 `streaming=True`.
 
+LHA works the same way. When an LHA header fails its checksum, archivey takes the member's size
+from it and goes on if the header at that position is intact, or if the archive ends there. The
+damaged member is listed and records `MEMBER_HEADER_DAMAGED` on each read, and its data is still
+checked against its CRC-16.
+
 Where the format stores a checksum for each member, reading a member from start to end checks it,
 and the read that reaches the end raises if the data is damaged. If you stop early, nothing is
 checked. A loop that reads in chunks gets every byte that could be read before the error, but those
