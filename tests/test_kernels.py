@@ -66,7 +66,9 @@ from archivey.internal.streams.codecs.lzfse_decoder import (
     lzfse_decompress,
     lzvn_decompress,
 )
-from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder
+from archivey.internal.streams.codecs.lzh_decoder import (
+    decompressor as lzh_decompressor,
+)
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
 )
@@ -1040,7 +1042,7 @@ def _fake_lzh(
     class Decompressor:
         def __init__(self, method: str, size: int) -> None:
             built.append(method)
-            self._d = LzhDecoder(method, size)
+            self._d = lzh_decompressor(method, size)
 
         def _run(self, call):
             if panic:
@@ -1073,9 +1075,10 @@ def _fake_lzh(
 def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """LHA's -lh5- and -lh7- members and ARJ's method 1 to 3 members decode through
-    the LZH kernel; switched off, or isolated with no decoder child, the Python
-    decoder reads the same bytes. -lh1- and ARJ method 4 have decoders of their own."""
+    """LHA's -lh1-, -lh5- and -lh7- members and ARJ's method 1 to 4 members decode
+    through the LZH kernel; switched off, isolated with no decoder child, or with a
+    kernel older than revision 2 (no -lh1- or ARJ method 4), the Python decoder reads
+    the same bytes."""
     paths = [
         LHASA / "lha_os2_208_h3_lh5.lzh",
         LHASA / "lha_unix114i_h2_lh7.lzh",
@@ -1084,28 +1087,35 @@ def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
         ARJ_FIXTURES / "method4.arj",
     ]
     expected = {path: _read_all(path, OFF) for path in paths}
-    built = _fake_lzh(monkeypatch, lzh=1)
+    built = _fake_lzh(monkeypatch, lzh=2)
     for path in paths:
         assert _read_all(path) == expected[path], path
-    assert set(built) == {"-lh5-", "-lh7-", "arj"}
+    assert set(built) == {"-lh1-", "-lh5-", "-lh7-", "arj", "arj4"}
     built.clear()
     isolated = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
     for path in paths:
         assert _read_all(path, isolated) == expected[path], path
         assert _read_all(path, OFF) == expected[path], path
     assert built == []
-    built = _fake_lzh(monkeypatch, lzh=0)
-    assert _read_all(paths[0]) == expected[paths[0]]
-    assert built == []
+    for revision in (0, 1):
+        built = _fake_lzh(monkeypatch, lzh=revision)
+        assert _read_all(paths[2]) == expected[paths[2]]
+        assert built == []
 
 
 @pytest.mark.parametrize(
-    "path", [LHASA / "lha_os2_208_h3_lh5.lzh", ARJ_FIXTURES / "method1.arj"]
+    "path",
+    [
+        LHASA / "lha_os2_208_h3_lh5.lzh",
+        LHASA / "lharc113_lh1.lzh",
+        ARJ_FIXTURES / "method1.arj",
+        ARJ_FIXTURES / "method4.arj",
+    ],
 )
 def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
     monkeypatch: pytest.MonkeyPatch, path: Path
 ) -> None:
-    _fake_lzh(monkeypatch, panic=True, lzh=1)
+    _fake_lzh(monkeypatch, panic=True, lzh=2)
     with pytest.raises(CorruptionError) as info:
         _read_all(path)
     assert kernels.caused_by_panic(info.value)
@@ -2249,7 +2259,7 @@ def test_lha_and_arj_fixtures_read_the_same_through_the_lzh_kernel(
 ) -> None:
     """Every lhasa and ARJ fixture reads the same with the LZH kernel, in this
     process and in the decoder child, as with the Python decoder."""
-    paths = sorted(LHASA.glob("*.lzh")) + sorted(ARJ_FIXTURES.glob("*.arj"))
+    paths = sorted(LHASA.glob("*.lz[hs]")) + sorted(ARJ_FIXTURES.glob("*.arj"))
     assert len(paths) > 20
     for path in paths:
         try:

@@ -84,8 +84,8 @@ from archivey.internal.sfx import (
 from archivey.internal.streams.codecs.lharc_decoder import DECODERS as _OLD_DECODERS
 from archivey.internal.streams.codecs.lzh_decoder import (
     METHODS as _LZH_METHODS,
-    LzhDecoder,
     LzhReads,
+    decompressor,
 )
 from archivey.speedups import Crc16, LzhFactory
 from archivey.terminal import quoted
@@ -664,8 +664,8 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         # The same source, for the member views the header protocol does not offer.
         self._payload = source
         self._context = context
-        # The LZH decompressor class, looked up at the first LZH member: under
-        # NATIVE_DECODERS the first lookup may start a decoder child.
+        # The decompressor class, looked up at the first member that needs one:
+        # under NATIVE_DECODERS the first lookup may start a decoder child.
         self._lzh: LzhFactory | None = None
         self._keep_damaged = True
         # The first header is read at open, so a file that is not LHA fails there.
@@ -1010,12 +1010,9 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             return self._payload.view(locator.offset, locator.stored)
         if locator.method not in _DECODED:
             raise UnsupportedFeatureError(f"LHA method {locator.method} is not decoded")
-        make: LzhFactory | None = None
-        if locator.method in _LZH_METHODS:
-            if self._lzh is None:
-                self._lzh = self._context.speedup("lzh") or LzhDecoder
-            make = self._lzh
-        return _LzhStream(self._payload, locator, locator.size, make)
+        if self._lzh is None:
+            self._lzh = self._context.speedup("lzh") or decompressor
+        return _LzhStream(self._payload, locator, locator.size, self._lzh)
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
@@ -1034,17 +1031,12 @@ class _LzhStream(io.RawIOBase):
         source: ReaderSource,
         locator: _Location,
         size: int,
-        make: LzhFactory | None,
+        make: LzhFactory,
     ) -> None:
         self._view = source.view(locator.offset, locator.stored)
-        # ``make`` builds the decompressor of an LZH method; the oldest methods have
-        # decoders of their own.
-        if make is None:
-            self._decoder = _OLD_DECODERS[locator.method](size, self._more)
-        else:
-            decompressor = make(locator.method, size)
-            self._closer = decompressor.close
-            self._decoder = LzhReads(decompressor, self._more)
+        decoder = make(locator.method, size)
+        self._closer = decoder.close
+        self._decoder = LzhReads(decoder, self._more)
 
     def _more(self) -> bytes | None:
         assert self._view is not None

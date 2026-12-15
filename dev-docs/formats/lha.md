@@ -15,7 +15,7 @@ as a built-in, as CAB, XAR and ar are.
 | Source | A file or a stream that can seek, from its start or behind a self-extracting stub (§2.6). Not a pipe, for now: the listing seeks past each member's data to the next header |
 | Listing cost | Header by header, one read per header and a seek past the data |
 | Access cost | `DIRECT`: each member is its own stream |
-| Core dependencies | None. The LZH methods through `internal/streams/codecs/lzh_decoder.py` and `lharc_decoder.py`, archivey's own, in Python; `-lh4-` to `-lh7-`, `-lhx-` and `-lk7-` by archivey-speedups' `lzh` kernel when that package is installed (about 260 MB/s on `-lh5-` text; same bytes and errors) |
+| Core dependencies | None. Every method through `internal/streams/codecs/lzh_decoder.py` and `lharc_decoder.py`, archivey's own, in Python; with archivey-speedups, its `lzh` kernel (`speedup("lzh")`) decodes the same bytes in Rust (about 260 MB/s on `-lh5-` text) |
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | A CRC-16/ARC of each member's data, checked by the read; an 8-bit header sum (levels 0 and 1) or a header CRC-16 (the common record, levels 1 to 3), checked when the header is read |
@@ -203,9 +203,9 @@ passes when all hold:
 
 Rule 5 allows for a time zone, since a Mac time is local. Rules 3 and 5 are what keep an
 archived MacBinary file, which rarely matches both, whole. The check costs one decode
-of 128 bytes per `m` member at listing (`LzhReads.read_head` for the LZH methods), plus
-the decoder's window, filled with spaces before the first byte: 1 MiB for `-lhx-`, 128
-KiB or less for the other methods. A member that fails to decode there is left as it is,
+of 128 bytes per `m` member at listing (`LzhReads.read_head`), plus the decoder's
+window, filled with spaces before the first byte: 1 MiB for `-lhx-`, 128 KiB or less
+for the other methods. A member that fails to decode there is left as it is,
 and its read fails as before.
 
 ### 2.3 Read
@@ -257,11 +257,14 @@ the high part of each distance), and LArc's `-lzs-` (a 2 KiB ring, bit commands)
 `-lz5-` (a 4 KiB ring that starts with a fixed pattern, flag bytes). They follow lhasa's
 `lh1_decoder.c`, `lzs_decoder.c` and `lz5_decoder.c`. None of their codes can name a byte
 outside its window, so the only damage they see before the CRC is input that ends
-early. They share one pull-style input and output (`LhaBitDecoder` in
-`lzh_decoder.py`): past the input they read zeros, at most 32 bytes, and refuse output
-that needed them (`TruncatedError`). On lhasa's fixtures (the 18 092-byte GPL text,
-CPython 3.11), `-lzs-` and `-lz5-` decode about 4.7 MB/s and `-lh1-` about 1.8 MB/s,
-against 7 for `-lh5-` on the same text: `-lh1-` updates its tree after every symbol.
+early. They share `LzhDecoder`'s push interface, input and output (`LhaPushDecoder` in
+`lzh_decoder.py`): a command starts only with as much input at hand as the longest reads
+(42 bytes for `-lh1-`: a tree of 314 leaves is at most 313 deep, though the
+0x8000 count cap keeps the real tree near 22), and past the input they
+read zeros and refuse output that needed them (`TruncatedError`). On lhasa's fixtures
+(the 18 092-byte GPL text, CPython 3.11), `-lzs-` and `-lz5-` decode about 4.7 MB/s and
+`-lh1-` about 1.8 MB/s, against 7 for `-lh5-` on the same text: `-lh1-` updates its tree
+after every symbol. The `lzh` kernel decodes them at about 100 (`-lh1-`) and 300 MB/s.
 
 ### 2.6 Self-extracting archives
 

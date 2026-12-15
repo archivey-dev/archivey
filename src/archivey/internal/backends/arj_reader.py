@@ -72,8 +72,7 @@ from archivey.internal.sfx import (
     scan_miss_error,
     scan_reader_source,
 )
-from archivey.internal.streams.codecs.arj_fast_decoder import ArjFastDecoder
-from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder, LzhReads
+from archivey.internal.streams.codecs.lzh_decoder import LzhReads, decompressor
 from archivey.internal.timestamps import dos_to_datetime, unix32_to_datetime
 from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
@@ -378,9 +377,9 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         # The same source, for the member views the header protocol does not offer.
         self._payload = source
         self._context = context
-        # The LZH decompressor class (methods 1 to 3), looked up at the first member
-        # that needs it: under NATIVE_DECODERS the first lookup may start a decoder
-        # child.
+        # The LZH decompressor class (every method but 0), looked up at the first
+        # member that needs it: under NATIVE_DECODERS the first lookup may start a
+        # decoder child.
         self._lzh: LzhFactory | None = None
         main = self._read_header(0)
         if main is None or main.file_type != _TYPE_MAIN:
@@ -600,7 +599,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             self._payload,
             locator,
             member.size or 0,
-            self._lzh_factory(locator),
+            self._lzh_factory(),
             key,
             unconfirmed=quoted(member.name)
             if unlocked is PasswordConfirmVerdict.INCONCLUSIVE
@@ -707,7 +706,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                 self._payload,
                 locator,
                 member.size or 0,
-                self._lzh_factory(locator),
+                self._lzh_factory(),
                 key,
             )
             try:
@@ -726,12 +725,10 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             return password, PasswordConfirmVerdict.INCONCLUSIVE
         return password, PasswordConfirmVerdict.CONFIRMED
 
-    def _lzh_factory(self, locator: _Location) -> LzhFactory | None:
-        """The LZH decompressor class for a member of methods 1 to 3, else ``None``."""
-        if locator.method == _METHOD_FAST:
-            return None
+    def _lzh_factory(self) -> LzhFactory:
+        """The decompressor class of methods 1 to 4."""
         if self._lzh is None:
-            self._lzh = self._context.speedup("lzh") or LzhDecoder
+            self._lzh = self._context.speedup("lzh") or decompressor
         return self._lzh
 
     @override
@@ -755,7 +752,7 @@ class _ArjStream(io.RawIOBase):
         source: ReaderSource,
         locator: _Location,
         size: int,
-        lzh: LzhFactory | None,
+        lzh: LzhFactory,
         key: bytes | None = None,
         *,
         unconfirmed: str | None = None,
@@ -773,15 +770,11 @@ class _ArjStream(io.RawIOBase):
         self._stored = locator.stored
         self._unconfirmed = unconfirmed
         self._source_failed = False
-        # ``lzh`` builds the decompressor of methods 1 to 3; method 4 has a decoder
-        # of its own.
-        self._decoder: LzhReads | ArjFastDecoder
-        if lzh is None:
-            self._decoder = ArjFastDecoder(size, self._more)
-        else:
-            decompressor = lzh("arj", size)
-            self._closer = decompressor.close
-            self._decoder = LzhReads(decompressor, self._more)
+        # ``lzh`` builds the decompressor: ``"arj"`` for methods 1 to 3, ``"arj4"``
+        # for method 4.
+        decoder = lzh("arj4" if locator.method == _METHOD_FAST else "arj", size)
+        self._closer = decoder.close
+        self._decoder = LzhReads(decoder, self._more)
 
     def _more(self) -> bytes | None:
         assert self._view is not None

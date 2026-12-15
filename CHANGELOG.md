@@ -37,18 +37,18 @@ line. How to write the entry: see
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
   TAR and RAR.
-- A cut LHA (`-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`) or ARJ (methods 1 to 3) member
-  raises `TruncatedError` at the first command past its data, where it often raised
-  `CorruptionError` from the CRC. Valid members read the same.
+- A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
+  first command past its data, where it often raised `CorruptionError` from the CRC.
+  Valid members read the same.
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
 
 ### Performance
 
-- With archivey-speedups installed, LHA members (`-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`),
-  ARJ members of methods 1 to 3 and old DMG images' ADC runs decode in Rust; a plugin
-  asks for them as `speedup("lzh")` and `speedup("adc")`.
+- With archivey-speedups installed, LHA and ARJ members of every compressed method
+  archivey reads and old DMG images' ADC runs decode in Rust; a plugin asks for them as
+  `speedup("lzh")` and `speedup("adc")`.
 
 ## [0.6.2] - 2026-12-15
 

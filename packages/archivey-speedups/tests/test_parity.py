@@ -1437,6 +1437,69 @@ def test_lzh_parity_random_bytes(method: str) -> None:
         ), (case, stored.hex() if len(stored) < 40 else len(stored))
 
 
+# The older methods: one member each, in lhasa's test archives and arj_310's.
+REPO = Path(__file__).resolve().parents[3]
+LHARC_FIXTURES = {
+    "-lh1-": "lha_lhasa/lharc113_lh1.lzh",
+    "-lzs-": "lha_lhasa/generated_lzs.lzs",
+    "-lz5-": "lha_lhasa/larc333_lz5.lzs",
+    "arj4": "arj_310/method4.arj",
+}
+
+
+def lharc_stored(method: str) -> tuple[bytes, int]:
+    """The fixture member's stored bytes and size: the largest file member, found in
+    the archive by decoding its first bytes from each offset."""
+    from archivey import open_archive
+
+    path = REPO / "tests" / "fixtures" / "external" / LHARC_FIXTURES[method]
+    raw = path.read_bytes()
+    with open_archive(path) as reader:
+        member = max(reader.members(), key=lambda m: m.size or 0)
+        data = reader.read(member)
+    stored = member.compressed_size or 0
+    for start in range(len(raw) - stored + 1):
+        candidate = raw[start : start + stored]
+        if lzh_data(lzh_run(PYTHON, method, 64, candidate[:64], 0)) == data[:64]:
+            assert lzh_data(lzh_run(PYTHON, method, len(data), candidate, 0)) == data
+            return candidate, len(data)
+    raise AssertionError(method)
+
+
+@pytest.mark.parametrize("method", sorted(LHARC_FIXTURES))
+def test_lharc_parity_clean_cut_and_damaged(method: str) -> None:
+    """Each older method's fixture stream, whole, cut and damaged, in random runs: the
+    same output from each call, the same errors, the same ``eof`` and
+    ``needs_input``."""
+    stored, size = lharc_stored(method)
+    rng = random.Random(23)
+    for case in range(SEEDS // 3 + 1):
+        python = lzh_run(PYTHON, method, size, stored, case)
+        assert python == lzh_run(RUST, method, size, stored, case), case
+        for cut_size in (size + 1, max(0, size - 1), rng.randrange(size + 1)):
+            assert lzh_run(PYTHON, method, cut_size, stored, case) == lzh_run(
+                RUST, method, cut_size, stored, case
+            ), (case, cut_size)
+        bad = damage(rng, stored)
+        assert lzh_run(PYTHON, method, size, bad, case) == lzh_run(
+            RUST, method, size, bad, case
+        ), case
+
+
+@pytest.mark.parametrize("method", sorted(LHARC_FIXTURES))
+def test_lharc_parity_random_bytes(method: str) -> None:
+    """Random bytes as a stream: every bit string is a stream of these methods (ARJ
+    method 4 refuses a match before its output), so they decode to the end or past
+    the input; -lh1-'s tree is rebuilt once its root reaches 32 768."""
+    rng = random.Random(24)
+    for case in range(SEEDS):
+        stored = rng.randbytes(rng.choice((0, 3, 20, 300, 5000, 60_000)))
+        size = rng.choice((0, 1, 100, 70_000, 200_000))
+        assert lzh_run(PYTHON, method, size, stored, case) == lzh_run(
+            RUST, method, size, stored, case
+        ), (case, stored.hex() if len(stored) < 40 else len(stored))
+
+
 @BOTH
 def test_lzh_arguments(codecs: object) -> None:
     """An unknown method or a size below 0 is refused; ``decompress`` after

@@ -337,7 +337,7 @@ def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzw:
 
 
 def lzh(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzh:
-    """``lzh`` (LHA's static-Huffman methods, ARJ's methods 1 to 3)."""
+    """``lzh`` (every LHA and ARJ method archivey decodes)."""
     module = decoding_kernels("lzh", excluded, isolated=isolated)
     if module is None:
         from archivey.internal.kernels.python import lzh as twin

@@ -1,18 +1,22 @@
-//! LHA's static-Huffman LZ77 methods (`-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`) and ARJ's
-//! methods 1 to 3: a port of archivey's `LzhDecoder`
+//! LHA's and ARJ's methods: the static-Huffman LZ77 methods (`-lh4-` to `-lh7-`,
+//! `-lhx-`, `-lk7-`) and ARJ's methods 1 to 3, a port of archivey's `LzhDecoder`
 //! (`internal/streams/codecs/lzh_decoder.py`), which follows lhasa's
-//! `lh_new_decoder.c`. Same checks, same messages, and the same push rules, so the
-//! two decode the same bytes from the same calls:
+//! `lh_new_decoder.c`; and the older methods, LHarc's `-lh1-`, LArc's `-lzs-` and
+//! `-lz5-` (`lharc_decoder.py`, after lhasa) and ARJ's method 4 (`"arj4"`,
+//! `arj_fast_decoder.py`, after UNARJ). Same checks, same messages, and the same push
+//! rules, so the two decode the same bytes from the same calls:
 //!
 //! - before the input ends, a block header starts only with `HEADER_BITS` bits of
-//!   input at hand, and a command only with `COMMAND_BITS`, so neither runs out inside
+//!   input at hand, and a command only with as many as the method's longest reads
+//!   (`COMMAND_BITS` for the static-Huffman methods), so neither runs out inside
 //!   one;
 //! - after it ends, the stream reads as zero bytes, and a command or block that starts
 //!   past the real input, or a decode call that ends past it, raises `Truncated`;
 //! - decoding stops at the member's size; a call decodes until `want` bytes wait, and
 //!   the last command may decode a little further.
 //!
-//! Allocation: the window (2^window_bits bytes, at most 1 MiB for `-lhx-`) and the
+//! Allocation: the window (2^window_bits bytes, at most 1 MiB for `-lhx-`; 4 KiB for
+//! `-lh1-`, `-lzs-` and `-lz5-` rings, 26 KiB of history for ARJ method 4) and the
 //! output a call asks for; input is kept until the bit reader passes it.
 
 use crate::kernels::error::{corrupt, DecodeError, Result};
@@ -22,6 +26,17 @@ use crate::kernels::huffman::{build_table, Tree, MAX_CODE};
 pub const COMMAND_BITS: u64 = 72;
 /// Bits at hand before a block header starts: a header reads at most 14 010.
 pub const HEADER_BITS: u64 = 2048 * 8;
+/// Bits at hand before an `-lh1-` command: a tree of 314 leaves is at most 313 deep
+/// (the 0x8000 count cap keeps the real tree near 22, but 313 needs no proof), then
+/// the distance reads at most 8 + 6.
+const LH1_COMMAND_BITS: u64 = 336;
+/// `-lzs-`: a copy reads 1 + 15 bits.
+const LZS_COMMAND_BITS: u64 = 16;
+/// `-lz5-`: a flag byte, then a copy's two bytes.
+const LZ5_COMMAND_BITS: u64 = 24;
+/// ARJ method 4: the longest command reads 7 + 7 + 4 + 13.
+const ARJ4_COMMAND_BITS: u64 = 32;
+const ARJ4_DICTIONARY: usize = 26624;
 
 const TEMP_COUNT_BITS: u32 = 5;
 const TEMP_MAX: usize = (1 << TEMP_COUNT_BITS) - 1;
@@ -55,6 +70,201 @@ fn method(name: &str) -> Option<Method> {
     })
 }
 
+/// Whether `name` is a method this module decodes.
+pub fn is_method(name: &str) -> bool {
+    method(name).is_some() || matches!(name, "-lh1-" | "-lzs-" | "-lz5-" | "arj4")
+}
+
+// ── -lh1-'s adaptive Huffman tree (LZHUF) ───────────────────────────────────────────
+
+const LH1_CODES: usize = 314;
+const LH1_NODES: usize = 2 * LH1_CODES - 1; // 627
+const LH1_ROOT: usize = LH1_NODES - 1;
+const LH1_REORDER: u32 = 0x8000;
+const LH1_WINDOW: usize = 4096;
+
+/// The high part of a distance: the next 8 bits name it, and its length (3 to 8 bits),
+/// as in LZHUF's `d_code` and `d_len` tables.
+struct Lh1High {
+    high: [u8; 256],
+    bits: [u8; 64],
+}
+
+const LH1_HIGH: Lh1High = {
+    let mut t = Lh1High {
+        high: [0; 256],
+        bits: [0; 64],
+    };
+    let counts = [1usize, 3, 8, 12, 24, 16];
+    let mut code = 0;
+    let mut high = 0;
+    let mut n = 0;
+    while n < counts.len() {
+        let bits = n + 3;
+        let span = 1usize << (8 - bits);
+        let mut i = 0;
+        while i < counts[n] {
+            let mut k = 0;
+            while k < span {
+                t.high[code + k] = high as u8;
+                k += 1;
+            }
+            t.bits[high] = bits as u8;
+            code += span;
+            high += 1;
+            i += 1;
+        }
+        n += 1;
+    }
+    t
+};
+
+#[derive(Clone)]
+struct Lh1Tree {
+    freq: [u32; LH1_NODES + 1],
+    son: [u32; LH1_NODES],
+    parent: [u32; LH1_NODES + LH1_CODES],
+}
+
+impl Lh1Tree {
+    fn new() -> Self {
+        let (n, t) = (LH1_CODES, LH1_NODES);
+        let mut tree = Lh1Tree {
+            freq: [0; LH1_NODES + 1],
+            son: [0; LH1_NODES],
+            parent: [0; LH1_NODES + LH1_CODES],
+        };
+        for i in 0..n {
+            tree.freq[i] = 1;
+            tree.son[i] = (i + t) as u32;
+            tree.parent[i + t] = i as u32;
+        }
+        let mut i = 0;
+        for j in n..t {
+            tree.freq[j] = tree.freq[i] + tree.freq[i + 1];
+            tree.son[j] = i as u32;
+            tree.parent[i] = j as u32;
+            tree.parent[i + 1] = j as u32;
+            i += 2;
+        }
+        tree.freq[t] = 0xFFFF; // a sentinel past the last node
+        tree
+    }
+
+    /// Halve the counts and rebuild the tree, as LZHUF's `reconst`.
+    fn rebuild(&mut self) {
+        let (n, t) = (LH1_CODES, LH1_NODES);
+        let (freq, son, parent) = (&mut self.freq, &mut self.son, &mut self.parent);
+        let mut j = 0;
+        for i in 0..t {
+            if son[i] as usize >= t {
+                freq[j] = freq[i].div_ceil(2);
+                son[j] = son[i];
+                j += 1;
+            }
+        }
+        let mut i = 0;
+        for j in n..t {
+            let f = freq[i] + freq[i + 1];
+            // The counts stay sorted, so the walk stops at or above node 0.
+            let mut k = j - 1;
+            while k > 0 && f < freq[k] {
+                k -= 1;
+            }
+            if f >= freq[k] {
+                k += 1;
+            }
+            freq.copy_within(k..j, k + 1);
+            freq[k] = f;
+            son.copy_within(k..j, k + 1);
+            son[k] = i as u32;
+            i += 2;
+        }
+        for (i, &k) in son.iter().enumerate() {
+            let k = k as usize;
+            parent[k] = i as u32;
+            if k < t {
+                parent[k + 1] = i as u32;
+            }
+        }
+    }
+
+    fn update(&mut self, symbol: usize) {
+        if self.freq[LH1_ROOT] == LH1_REORDER {
+            self.rebuild();
+        }
+        let t = LH1_NODES as u32;
+        let (freq, son, parent) = (&mut self.freq, &mut self.son, &mut self.parent);
+        let mut c = parent[symbol + LH1_NODES] as usize;
+        loop {
+            freq[c] += 1;
+            let k = freq[c];
+            let mut swap = c + 1;
+            if k > freq[swap] {
+                // Move the node past every node of a lower count.
+                while k > freq[swap + 1] {
+                    swap += 1;
+                }
+                freq[c] = freq[swap];
+                freq[swap] = k;
+                let i = son[c];
+                parent[i as usize] = swap as u32;
+                if i < t {
+                    parent[i as usize + 1] = swap as u32;
+                }
+                let j = son[swap];
+                son[swap] = i;
+                parent[j as usize] = c as u32;
+                if j < t {
+                    parent[j as usize + 1] = c as u32;
+                }
+                son[c] = j;
+                c = swap;
+            }
+            c = parent[c] as usize;
+            if c == 0 {
+                break;
+            }
+        }
+    }
+}
+
+// ── -lzs- and -lz5- rings ────────────────────────────────────────────────────────────
+
+#[derive(Clone)]
+struct Ring {
+    bytes: Vec<u8>,
+    at: usize,
+    /// `-lz5-`'s flag byte and how many of its bits are left.
+    flags: u32,
+    flag_bits: u32,
+}
+
+/// `-lz5-`'s starting ring, as LArc fills it.
+fn lz5_ring() -> Vec<u8> {
+    let mut ring = Vec::with_capacity(4096);
+    for i in 0..=255u8 {
+        ring.extend(std::iter::repeat_n(i, 13));
+    }
+    ring.extend(0..=255u8);
+    ring.extend((0..=255u8).rev());
+    ring.extend(std::iter::repeat_n(0u8, 128));
+    ring.extend(std::iter::repeat_n(b' ', 110));
+    ring.extend(std::iter::repeat_n(0u8, 18));
+    ring
+}
+
+#[derive(Clone)]
+enum Family {
+    /// The static-Huffman methods, with `params`, `block_left`, `commands` and
+    /// `offsets`.
+    Static,
+    Lh1(Box<Lh1Tree>),
+    Lzs(Ring),
+    Lz5(Ring),
+    Arj4,
+}
+
 fn single(symbol: u32) -> Tree {
     Tree {
         table: vec![(symbol as i32) << 5],
@@ -69,8 +279,11 @@ fn empty() -> Tree {
 #[derive(Clone)]
 pub struct LzhDecoder {
     name: String,
+    family: Family,
     params: Method,
     ring: usize,
+    /// Output kept behind the output handed over.
+    history: usize,
     /// Output bytes not yet decoded.
     left: u64,
     /// The window as it stands before the first byte, then output not yet handed over
@@ -94,15 +307,51 @@ pub struct LzhDecoder {
 impl LzhDecoder {
     /// A decoder for `size` bytes of method `name`; `None` for a name no method has.
     pub fn new(name: &str, size: u64) -> Option<Self> {
-        let params = method(name)?;
-        let ring = 1usize << params.window_bits;
+        // The older methods have no tables: their `params` go unused.
+        let unused = Method {
+            window_bits: 0,
+            offset_bits: 0,
+            codes: 0,
+            lhark: false,
+        };
+        let ring = |bytes, at| Ring {
+            bytes,
+            at,
+            flags: 0,
+            flag_bits: 0,
+        };
+        let (family, params, label, history, prefill) = match name {
+            "-lh1-" => (
+                Family::Lh1(Box::new(Lh1Tree::new())),
+                unused,
+                name,
+                LH1_WINDOW,
+                LH1_WINDOW,
+            ),
+            "-lzs-" => (
+                Family::Lzs(ring(vec![b' '; 2048], 2048 - 17)),
+                unused,
+                name,
+                0,
+                0,
+            ),
+            "-lz5-" => (Family::Lz5(ring(lz5_ring(), 4096 - 18)), unused, name, 0, 0),
+            "arj4" => (Family::Arj4, unused, "ARJ method 4", ARJ4_DICTIONARY, 0),
+            _ => {
+                let params = method(name)?;
+                let window = 1usize << params.window_bits;
+                (Family::Static, params, name, window, window)
+            }
+        };
         Some(LzhDecoder {
-            name: name.to_string(),
+            name: label.to_string(),
+            family,
             params,
-            ring,
+            ring: 1usize << params.window_bits,
+            history,
             left: size,
-            out: vec![b' '; ring],
-            start: ring,
+            out: vec![b' '; prefill],
+            start: prefill,
             input: Vec::new(),
             cursor: 0,
             bits: 0,
@@ -157,12 +406,19 @@ impl LzhDecoder {
         if self.ended || self.left == 0 || self.held() != 0 {
             return false;
         }
-        let need = if self.block_left == 0 {
-            HEADER_BITS
-        } else {
-            COMMAND_BITS
-        };
-        self.available() < need
+        self.available() < self.need()
+    }
+
+    /// Bits of input the next step starts only with, before the input ends.
+    fn need(&self) -> u64 {
+        match self.family {
+            Family::Static if self.block_left == 0 => HEADER_BITS,
+            Family::Static => COMMAND_BITS,
+            Family::Lh1(_) => LH1_COMMAND_BITS,
+            Family::Lzs(_) => LZS_COMMAND_BITS,
+            Family::Lz5(_) => LZ5_COMMAND_BITS,
+            Family::Arj4 => ARJ4_COMMAND_BITS,
+        }
     }
 
     /// Decode until `want` bytes wait, then hand over at most `want`.
@@ -173,9 +429,9 @@ impl LzhDecoder {
         let n = want.min(self.held());
         let data = self.out[self.start..self.start + n].to_vec();
         self.start += n;
-        // Drop handed-over output beyond the window.
-        if self.start > self.ring + (1 << 18) {
-            let cut = self.start - self.ring;
+        // Drop handed-over output beyond the history.
+        if self.start > self.history + (1 << 18) {
+            let cut = self.start - self.history;
             self.out.drain(..cut);
             self.start -= cut;
         }
@@ -346,6 +602,9 @@ impl LzhDecoder {
     /// Decode until `want` bytes wait from `start`, the member ends, or the input
     /// given before its end may not reach through the next block header or command.
     fn decode(&mut self, want: usize) -> Result<()> {
+        if !matches!(self.family, Family::Static) {
+            return self.decode_older(want);
+        }
         let target = self.start.saturating_add(want);
         let codes = self.params.codes as u32;
         let lhark = self.params.lhark;
@@ -456,5 +715,197 @@ impl LzhDecoder {
             }
         }
         Ok(true)
+    }
+    // ── The older methods ────────────────────────────────────────────────────────────
+
+    /// Decode an older method's commands until `want` bytes wait from `start`, the
+    /// member ends, or the input given before its end may not reach through the next
+    /// command.
+    fn decode_older(&mut self, want: usize) -> Result<()> {
+        let target = self.start.saturating_add(want);
+        let before = self.out.len();
+        let member_end = before.saturating_add(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let stop = target.min(member_end);
+        let mut family = std::mem::replace(&mut self.family, Family::Arj4);
+        let result = match &mut family {
+            Family::Lh1(tree) => self.lh1_until(stop, tree),
+            Family::Lzs(ring) => self.lzs_until(stop, ring),
+            Family::Lz5(ring) => self.lz5_until(stop, ring),
+            Family::Arj4 => self.arj4_until(stop),
+            Family::Static => unreachable!("the static-Huffman methods decode in decode()"),
+        };
+        self.family = family;
+        result?;
+        let produced = (self.out.len() - before) as u64;
+        if produced > self.left {
+            // The last command ran past the member's end: cut what it wrote there.
+            self.out.truncate(member_end);
+            self.left = 0;
+        } else {
+            self.left -= produced;
+        }
+        // Refuse output that needed the zero bytes past the input.
+        self.check_overread()
+    }
+
+    /// Whether a command of at most `need` bits may start: `Ok(false)` before the end
+    /// of the input when the input given may not reach through it, `Truncated` after
+    /// it when the command starts past the input.
+    #[inline]
+    fn command_ready(&self, need: u64) -> Result<bool> {
+        if self.ended {
+            if self.consumed() > self.given {
+                return Err(self.truncated_error());
+            }
+        } else if self.available() < need {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    #[inline]
+    fn bit(&mut self) -> u32 {
+        self.refill(1);
+        self.nbits -= 1;
+        ((self.bits >> self.nbits) & 1) as u32
+    }
+
+    /// A match of `count` bytes `distance` back in the output (at most its length).
+    #[inline]
+    fn copy_match(&mut self, distance: usize, count: usize) {
+        let from = self.out.len() - distance;
+        if count <= distance {
+            self.out.extend_from_within(from..from + count);
+        } else {
+            // An overlapping match repeats the bytes at its source.
+            for k in 0..count {
+                let byte = self.out[from + k];
+                self.out.push(byte);
+            }
+        }
+    }
+
+    fn lh1_until(&mut self, stop: usize, tree: &mut Lh1Tree) -> Result<()> {
+        let t = LH1_NODES as u32;
+        while self.out.len() < stop {
+            if !self.command_ready(LH1_COMMAND_BITS)? {
+                break;
+            }
+            let mut c = tree.son[LH1_ROOT];
+            while c < t {
+                c = tree.son[(c + self.bit()) as usize];
+            }
+            let c = (c - t) as usize;
+            tree.update(c);
+            if c < 256 {
+                self.out.push(c as u8);
+                continue;
+            }
+            self.refill(14);
+            let high = LH1_HIGH.high[((self.bits >> (self.nbits - 8)) & 0xFF) as usize];
+            self.nbits -= u32::from(LH1_HIGH.bits[high as usize]) + 6;
+            let low = ((self.bits >> self.nbits) & 0x3F) as usize;
+            let distance = ((high as usize) << 6 | low) + 1;
+            self.copy_match(distance, c - 253);
+        }
+        Ok(())
+    }
+
+    fn lzs_until(&mut self, stop: usize, ring: &mut Ring) -> Result<()> {
+        const MASK: usize = 2048 - 1;
+        while self.out.len() < stop {
+            if !self.command_ready(LZS_COMMAND_BITS)? {
+                break;
+            }
+            if self.read(1) == 1 {
+                let byte = self.read(8) as u8;
+                self.out.push(byte);
+                ring.bytes[ring.at] = byte;
+                ring.at = (ring.at + 1) & MASK;
+                continue;
+            }
+            let command = self.read(15) as usize;
+            let pos = command >> 4;
+            for k in 0..(command & 15) + 2 {
+                let byte = ring.bytes[(pos + k) & MASK];
+                self.out.push(byte);
+                ring.bytes[ring.at] = byte;
+                ring.at = (ring.at + 1) & MASK;
+            }
+        }
+        Ok(())
+    }
+
+    fn lz5_until(&mut self, stop: usize, ring: &mut Ring) -> Result<()> {
+        const MASK: usize = 4096 - 1;
+        while self.out.len() < stop {
+            if !self.command_ready(LZ5_COMMAND_BITS)? {
+                break;
+            }
+            if ring.flag_bits == 0 {
+                ring.flags = self.read(8);
+                ring.flag_bits = 8;
+            }
+            let flag = ring.flags & 1;
+            ring.flags >>= 1;
+            ring.flag_bits -= 1;
+            if flag == 1 {
+                let byte = self.read(8) as u8;
+                self.out.push(byte);
+                ring.bytes[ring.at] = byte;
+                ring.at = (ring.at + 1) & MASK;
+                continue;
+            }
+            let low = self.read(8) as usize;
+            let high = self.read(8) as usize;
+            let pos = (high & 0xF0) << 4 | low;
+            for k in 0..(high & 15) + 3 {
+                let byte = ring.bytes[(pos + k) & MASK];
+                self.out.push(byte);
+                ring.bytes[ring.at] = byte;
+                ring.at = (ring.at + 1) & MASK;
+            }
+        }
+        Ok(())
+    }
+
+    /// An ARJ method 4 length or distance code: unary width bits from `first` to
+    /// `last`, then the value's bits.
+    fn arj4_code(&mut self, first: u32, last: u32) -> u32 {
+        let mut plus = 0;
+        let mut width = first;
+        while width < last {
+            if self.read(1) == 0 {
+                break;
+            }
+            plus += 1 << width;
+            width += 1;
+        }
+        self.read(width) + plus
+    }
+
+    fn arj4_until(&mut self, stop: usize) -> Result<()> {
+        while self.out.len() < stop {
+            if !self.command_ready(ARJ4_COMMAND_BITS)? {
+                break;
+            }
+            let length = self.arj4_code(0, 7);
+            if length == 0 {
+                let byte = self.read(8) as u8;
+                self.out.push(byte);
+                continue;
+            }
+            let count = (length - 1) as usize + THRESHOLD;
+            let distance = self.arj4_code(9, 13) as usize + 1;
+            if distance > self.out.len() {
+                return corrupt(format!(
+                    "ARJ method 4 match reaches {distance} bytes back, before the start of \
+                     the output ({} bytes)",
+                    self.out.len()
+                ));
+            }
+            self.copy_match(distance, count);
+        }
+        Ok(())
     }
 }
