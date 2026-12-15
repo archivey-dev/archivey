@@ -1,6 +1,6 @@
 # Windows findings for archivey
 
-Checked against `main` at `cdc47ce2` (`archivey 0.6.3.dev0`). The library was not changed.
+Checked against `main` at `cdc47ce2` (`archivey 0.6.3.dev0`), except case 8. Case 8 used `archivey 0.6.2` in a separate venv. The library was not changed.
 
 Machine settings touched, then put back:
 
@@ -13,8 +13,9 @@ Machine settings touched, then put back:
 | Item | Value |
 |---|---|
 | Windows | Server 2022 Datacenter, 21H2, build 20348, UBR 6019 (`10.0.20348.0`) |
-| Python under test | 3.11.18, 64-bit, MSC v.1944, from the repo venv (`uv`) |
-| Speedups venv | CPython 3.12.10, 64-bit, MSC v.1943, scratch venv, not the repo venv |
+| Python under test | 3.11.18, 64-bit, MSC v.1944, from the repo venv (`uv sync --group dev --extra all`) |
+| Dependency config | `[all]` (recommended and seekable) plus the dev group. `[all-lowest]` and `[core-only]` were not run. Every row except case 8 used this config |
+| Speedups venv | CPython 3.12.10, 64-bit, MSC v.1943, scratch venv, not the repo venv. It holds `archivey 0.6.2` and `archivey-speedups 0.1.0`. The three case-8 rows, including the missing `_speedups.pyd` row, used this venv |
 | Shell elevated | No |
 | Developer Mode | On at the start and at the end (registry value 1). Off only during the symlink probes below |
 | LongPathsEnabled | 1 at the start and at the end. 0 only during the long-path probes below |
@@ -92,9 +93,9 @@ A copy of that file with the Windows skip removed was run outside the repo. The 
 | 7 `close()` during a PPMd read | PASS | Returns in under 2 seconds with `ArchiveyUsageError`. No process left afterwards |
 | 7 unrar | NOT RUN | unrar is not installed |
 | 7 `.gz` with `NATIVE_DECODERS` | NOT RUN | The gzip decode finished before a Ctrl-C or `taskkill` could land mid-read |
-| 8 speedups wheel | PASS | `archivey_speedups-0.1.0-cp311-abi3-win_amd64.whl`. Bytes and damaged-copy errors match with the package on, off, and under `NATIVE_DECODERS` |
-| 8 `archivey --version -v` | OBSERVATION | Does not name `archivey-speedups`. The install page does not say that it does |
-| 8 missing `_speedups.pyd` | PASS | One warning, then a BCJ2 member still reads (64 bytes) |
+| 8 speedups wheel (archivey 0.6.2) | PASS | `archivey_speedups-0.1.0-cp311-abi3-win_amd64.whl`. Bytes and damaged-copy errors match with the package on, off, and under `NATIVE_DECODERS` |
+| 8 `archivey --version -v` (archivey 0.6.2) | OBSERVATION | Does not name `archivey-speedups`. The install page does not say that it does |
+| 8 missing `_speedups.pyd` (archivey 0.6.2) | PASS | One warning, then a BCJ2 member still reads (64 bytes) |
 | 8 `.Z`, local Rust build | NOT RUN | See the last section |
 | 9 ZIP NTFS times | PASS | Files and the directory get the member modification time and birth time (`st_ctime` on Python 3.11) |
 | 9 times the system accepts or refuses | PASS | `-1` and year 2040 are stored. Year 1500 and year 10000 still extract; the disk time stays the write time |
@@ -105,11 +106,21 @@ Ctrl-C was sent with a helper. The CLI was started with `CREATE_NEW_CONSOLE`. Th
 
 ## Findings
 
+Seven differences from the docs or from the code those cases name. This report does not change the library, so each one stays open.
+
+- **1** · 🟡 leftover directory · `src/archivey/internal/dry_run.py:142` · open
+- **2** · 🟡 leftover file · `src/archivey/internal/extraction.py:5434` · open
+- **3** · 🟡 wrong result · `src/archivey/internal/long_paths.py:61` · open
+- **4** · 🟡 result path · `src/archivey/internal/long_paths.py:63` · open
+- **5** · 🟡 wrong result · `src/archivey/types.py:2446` · open
+- **6** · 🔴 data loss · `src/archivey/internal/extraction.py:5339` · open
+- **7** · 🟡 spelling differs · `tests/test_link_parity_property.py:467` · open
+
 ### 1. A dry-run scratch tree past MAX_PATH is left in the temp directory
 
 - Severity: 🟡 a directory left behind
 - Environment: `LongPathsEnabled=0`. With the setting on, this case passes.
-- Expected: `docs/extracting.md` says only a killed process leaves a staging file, and a dry-run keeps nothing. `remove_scratch` in `src/archivey/internal/dry_run.py` is supposed to delete the scratch. `scratch_tree` is supposed to read a link it can see.
+- Expected: `docs/extracting.md:155` says the dry-run temporary folder is deleted before the call returns. `remove_scratch` (`src/archivey/internal/dry_run.py:142`) deletes that directory. `scratch_tree` (`dry_run.py:89`) reads each link at line 117 and returns `None` when that read fails (line 120).
 - Actual: `extract_all(..., dry_run=True)` reports the member `extracted` and logs `Could not remove dry-run scratch directory 'C:\Users\Docker\AppData\Local\Temp\archivey-dry-run-1f67uqpr': [WinError 3] The system cannot find the path specified: '...\d5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'`. The warning path has no `\\?\` prefix. The directory `archivey-dry-run-1f67uqpr` is still in `%TEMP%` afterwards (also `archivey-dry-run-glc3vbrp` on the second run). `scratch_tree` on a directory that holds one symlink whose full path is 266 characters returns `None`. With `LongPathsEnabled=1` the same call returns the target `target-text`.
 - Repro:
 
@@ -150,7 +161,7 @@ def test_dry_run_removes_a_scratch_past_max_path(tmp_path: Path) -> None:
 
 - Severity: 🟡 a file left behind
 - Environment: any. Reproduced with `LongPathsEnabled=1`.
-- Expected: `docs/extracting.md` says a `.archivey-tmp-*` file remains only when the process is killed. `_write_file_atomic` in `src/archivey/internal/extraction.py` applies the stored mode before `os.replace`, then unlinks the temp if the replace fails.
+- Expected: `docs/extracting.md:322` names a killed process as a cause of a leftover `.archivey-tmp-` file. It does not say that is the only cause. `_write_file_atomic` (`src/archivey/internal/extraction.py:5348`) applies the stored mode, then `os.replace`. If that fails, the handler at line 5434 unlinks the temp. That cleanup is what should remove the temp when the replace fails.
 - Actual: a member stored as mode `0o444` is chmod'd on the temp before the rename. The temp's mode is `0o100444`. When `os.replace` fails, the unlink fails too. The warning is `Could not remove '<dest>\.archivey-tmp-...', staged for 'file': [WinError 5] Access is denied`. The same leftover remains when the destination file is held open by another process (`open(..., "rb")`) and the member is extracted with `overwrite="replace"`. The original file's bytes are unchanged. The result error is `PermissionError`: `[WinError 5] Access is denied: '<temp>' -> '<file>'`. That is an `OSError`, which the extracting page allows for a failed write. The file left behind is the failure.
 - Repro:
 
@@ -195,7 +206,7 @@ def test_failed_readonly_landing_leaves_no_staging_file(tmp_path: Path, monkeypa
 
 - Severity: 🟡 wrong result
 - Environment: the `extended()` check fails with long paths on or off. The extract fails only with `LongPathsEnabled=0`. With the setting on, the same file extracts.
-- Expected: `docs/extracting.md`, "On Windows", says a tree deeper than 260 characters extracts in full whatever `LongPathsEnabled` says, because archivey uses the `\\?\` form. `extended()` in `src/archivey/internal/long_paths.py` decides that from `len(path)` against `_SHORT_LIMIT` (200).
+- Expected: `docs/extracting.md:334` says a tree deeper than 260 characters extracts in full whatever `LongPathsEnabled` says, because archivey uses the `\\?\` form. `extended()` (`src/archivey/internal/long_paths.py:53`) decides that from `len(path)` at lines 61 and 64 against `_SHORT_LIMIT` (line 35, value 200).
 - Actual: `extended(r"C:\<29 a's>\<115 camera emoji>.txt")` returns the path unchanged. Python `len` is 152. UTF-16 length is 267. Extracting `photos/` plus 115 camera emoji plus `.txt` into `C:\Users\Docker\w\emoji-out` (full path length 154, UTF-16 length 269) reports `failed` with `[WinError 3] The system cannot find the path specified: '<temp>' -> '<emoji path>'`. The file is absent. No staging file remains, because this temp was not read-only. An ASCII tree whose Python length is past 200 still extracts with the setting off, so the prefix is applied once `len(str)` crosses 200.
 - Repro:
 
@@ -249,8 +260,8 @@ def test_emoji_name_extracts_when_long_paths_are_off(tmp_path: Path) -> None:
 
 - Severity: 🟡 the report names a file the disk does not have
 - Environment: any. `LongPathsEnabled=1`.
-- Expected: the table in `docs/extracting.md` says `standard` keeps trailing dots and spaces. `trusted` writes the name as stored. An `extracted` result's path is the file that was written.
-- Actual: for a member `notes.` or `notes `, status `extracted`, the result path's last component is `notes.` or `notes `, and `os.listdir` of the destination is `['notes']`. The bytes are the member's bytes. Same for ZIP and TAR, `standard` and `trusted`. Windows dropped the trailing mark because the path was opened without the `\\?\` prefix. Strict rewrites both names to `notes` before the write, and the disk name matches that.
+- Expected: `docs/extracting.md:199` says `standard` and `trusted` write `notes. ` as is. An `extracted` result's path is the file that was written. `extended()` (`src/archivey/internal/long_paths.py:53`) builds the extended form from `ntpath.abspath` (line 63). The module docstring (lines 17–20) says that normalization strips a trailing dot or space on purpose, so the extended form names the file the short form would.
+- Actual: for a member `notes.` or `notes `, status `extracted`, the result path's last component is `notes.` or `notes `, and `os.listdir` of the destination is `['notes']`. The bytes are the member's bytes. Same for ZIP and TAR, `standard` and `trusted`. The trailing mark is gone because Win32 normalizes the path, and `extended()` keeps that normalization. Adding the `\\?\` prefix through that helper would not keep `notes.`. Strict rewrites both names to `notes` before the write, and the disk name matches that. Whether to change the docs, the result path, or the write is a later decision.
 - Repro:
 
 ```python
@@ -289,7 +300,7 @@ def test_trailing_mark_on_disk_matches_the_result(tmp_path: Path, policy: str, n
 
 - Severity: 🟡 wrong result
 - Environment: case-insensitive NTFS. Developer Mode does not matter.
-- Expected: `ExtractionStatus.OVERWRITTEN` says the earlier result changes when a later member replaces it, so two members never both report `extracted` at one path, as when two names differ only in case. `docs/extracting.md` says that under `trusted` both are written if the disk tells them apart, which NTFS normally does not.
+- Expected: `ExtractionStatus.OVERWRITTEN` (`src/archivey/types.py:2446`) says the earlier result changes when a later member replaces it, so two members never both report `extracted` at one path, as when two names differ only in case. `docs/extracting.md:215` says that under `trusted` both are written if the disk tells them apart, which NTFS normally does not.
 - Actual: ZIP or TAR members `README` then `readme`, `policy="trusted"`, `overwrite="replace"`. Both results are `extracted`. The directory contains one file, `readme`, with the second member's bytes. The same pair of `extracted` results happens for `notes` then `notes.`. Under `strict` and `standard` the first result is `overwritten` and the second is `extracted`.
 - Repro:
 
@@ -327,7 +338,7 @@ def test_trusted_replace_of_a_case_variant_marks_the_first_overwritten(tmp_path:
 
 - Severity: 🔴 the earlier member's file is gone and nothing is written in its place
 - Environment: case-insensitive NTFS. Happens with Developer Mode on and with it off.
-- Expected: a symlink that is not created fails that member. The file already written stays, unless a later member really replaces it. `docs/extracting.md` says that without Developer Mode or an elevated process the symlink fails with an `ExtractionError` and the rest extract.
+- Expected: a symlink that is not created fails that member. The file already written stays, unless a later member really replaces it. `docs/extracting.md:327` says that without Developer Mode or an elevated process the symlink fails with an `ExtractionError` and the rest extract. `_prepare_destination` (`src/archivey/internal/extraction.py:5251`) unlinks an existing file before it creates a symlink (line 5339). The comment at line 5267 says a symlink uses unlink-then-create, unlike a file, which is replaced in place.
 - Actual, Developer Mode on: TAR members file `a` = `ONE`, then symlink `A` -> `a`, `policy="trusted"`, `overwrite="replace"`. Results: `a` is `overwritten`, `A` is `blocked` with `Symlink target is part of a symlink loop (member='A', target='a')`. `os.listdir` of the destination is empty. The same empty destination happens for file `b`, file `B`, symlink `B` -> `b` (`b` overwritten, `B` superseded, `B` blocked) and for directory `a`, symlink `A` -> `a` (`a/` overwritten, `A` blocked).
 - Actual, Developer Mode off, process not elevated: the same file-then-symlink archive. `os.symlink` itself fails with WinError 1314. The symlink member fails with `This process does not hold a privilege the write needs; on Windows, creating a symlink needs Developer Mode or an elevated process`. The file result is `overwritten`. The destination is empty. A plain symlink to a different name fails with that message and the other members stay; the loss is the case-variant replace.
 - Repro:
@@ -368,7 +379,7 @@ def test_refused_case_variant_symlink_does_not_delete_the_file(tmp_path: Path) -
 
 - Severity: 🟡 the directory entry's case differs. The bytes match.
 - Environment: case-insensitive NTFS. The test module skips this platform, so CI does not run it here.
-- Expected: `tests/test_link_parity_property.py` says the streaming run and the random-access run leave the same tree. The module is skipped on Windows, so this is not a failed CI job. It is a difference the skip hides.
+- Expected: `tests/test_link_parity_property.py:12` says the streaming run and the random-access run leave the same tree. The comparison is the assert at line 467. The module is skipped on Windows (line 60), so this is not a failed CI job. It is a difference the skip hides.
 - Actual: there is no `@reproduce_failure` line and no archive blob. The explicit example, `overwrite=REPLACE`, `policy=STRICT`, specs:
 
 ```
