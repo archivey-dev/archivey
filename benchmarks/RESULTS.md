@@ -88,10 +88,10 @@ Run 49430771939, the 0.6.2 release branch at `de524827` as the candidate and the
 
 The comparison flagged no case slower or faster. Every case's time moved by -6 to +3%,
 inside the flag band. The ratio of `tar_read_all` rose from 2.50× to 2.64× because
-tarfile, its peer, was faster on this run. This runner was faster than the 0.6.1 run's, so the absolute times are
-lower than in the 0.6.1 table for both versions. Outside the table, `z_text_read_all`
-measured 3.07 s for 0.6.1 and 3.10 s for 0.6.2, and `tarbz2_read_all_accel_on` 97.7 ms
-and 99.7 ms.
+tarfile, its peer, was faster on this run. This runner was faster than the 0.6.1 run's,
+so the absolute times are lower than in the 0.6.1 table for both versions. Outside the
+table, `z_text_read_all` measured 3.07 s for 0.6.1 and 3.10 s for 0.6.2, and
+`tarbz2_read_all_accel_on` 97.7 ms and 99.7 ms.
 
 ### 0.6.1 against 0.6.0 (2026-12-12)
 
