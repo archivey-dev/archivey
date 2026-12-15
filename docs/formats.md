@@ -365,7 +365,8 @@ compressed TAR.
   `deb.architecture`, each when the control file has that field, once the listing or
   `stream_members()` has read it.
 - **Checksums:** each file that `DEBIAN/md5sums` lists gets its MD5 in `member.hashes`, checked
-  when you read it to its end.
+  when you read it to its end. A file whose `md5sums` line has something other than an MD5, such
+  as a SHA-256 digest, is read unchecked and reported as `DIGEST_UNVERIFIABLE`.
 - **The raw layout:** `format=ArchiveFormat.AR` lists the ar members instead (`debian-binary`,
   `control.tar.xz`, `data.tar.xz`, and a signature member when the package has one), to read a
   tar whole.

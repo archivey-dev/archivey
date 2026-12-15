@@ -1441,9 +1441,11 @@ method archivey.formats.ReaderContext.open_nested(self, data: BinaryIO | io.RawI
 method archivey.formats.ReaderContext.options(self, cls: type[OptionsT]) -> OptionsT
 method archivey.formats.ReaderContext.read_nested(self, span: MemberSpan) -> tuple[bytes, MemberSpan]
 method archivey.formats.ReaderContext.report(self, code: DiagnosticCode, message: str, details: DiagnosticContext, *, member: ArchiveMember | None = None) -> None
+method archivey.formats.ReaderContext.require_library(self, name: str, *, purpose: str) -> None
 method archivey.formats.ReaderContext.set_dos_time(self, member: ArchiveMember, field: TimeField, stamp: int, *, source: str) -> None
 method archivey.formats.ReaderContext.set_unix_time(self, member: ArchiveMember, field: TimeField, seconds: int, *, nanoseconds: int = 0, source: str) -> None
 method archivey.formats.ReaderContext.skip_decoded(self, read: Callable[[int], bytes], n: int) -> int
+method archivey.formats.ReaderContext.spanning_check(self, key: Hashable) -> SpanningCheck
 method archivey.formats.ReaderContext.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.ReaderSource()
 property archivey.formats.ReaderSource.path: Path | None
@@ -1476,6 +1478,12 @@ attribute archivey.formats.SequentialReader.data_on_demand = False
 attribute archivey.formats.SequentialReader.link_target_in_data = False
 method archivey.formats.SequentialReader.translate_exception(self, exc: Exception) -> ArchiveyError | None
 method archivey.formats.SequentialReader.walk(self, stream: ForwardStream) -> Iterator[MemberSpan] | Generator[MemberSpan | NeedsPassword[Any, Any], Any, None]
+class archivey.formats.SpanningCheck(Protocol)
+init archivey.formats.SpanningCheck(*args, **kwargs)
+method archivey.formats.SpanningCheck.cover(self, member: ArchiveMember, *, proves_data: bool = True) -> None
+method archivey.formats.SpanningCheck.did_not_run(self, cause: BaseException | None) -> None
+method archivey.formats.SpanningCheck.failed(self, message: str) -> CorruptionError
+method archivey.formats.SpanningCheck.passed(self) -> None
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str

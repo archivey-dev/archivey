@@ -254,6 +254,11 @@ checker knows each documented key's type. The format sections mention a key only
 for that format. The full list is on [`MemberExtra` and
 `ArchiveInfoExtra`](api.md#members-and-archive-details).
 
+Some `ArchiveInfo.extra` keys come from data further into the archive, which archivey doesn't
+read when it opens the file. `extra["deb.package"]` is one: it is in a compressed tar inside the
+package. Those keys are filled in as the archive is listed, so read `archive.info` after
+`archive.members()`, or after your loop over the members has finished.
+
 ## macOS sidecar files
 
 A ZIP or TAR made on a Mac often holds AppleDouble sidecars: a `._name` file with the extended

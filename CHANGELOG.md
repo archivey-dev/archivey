@@ -19,6 +19,9 @@ line. How to write the entry: see
   finished resolving the member's metadata. Closing the reader, leaving a pass early, a
   pass or read that fails, and a listing that ends on damage no longer make it `True`,
   so such a member stays `False` for good. A `replace()` copy keeps its member's value.
+- A file in a Debian package whose `md5sums` line holds something other than an MD5,
+  such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
+  read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
 
 ## [0.6.2] - 2026-12-15
 
