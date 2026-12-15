@@ -35,7 +35,7 @@ from archivey.internal.filters import (
     strip_absolute_root,
 )
 from archivey.internal.logs import extraction as logger
-from archivey.internal.long_paths import long_path, plain
+from archivey.internal.long_paths import long_path, plain, plain_os_error
 from archivey.internal.windows_reparse import entry_is_junction, is_junction
 from archivey.types import ArchiveMember, ExtractionPolicy, ExtractionResult, MemberType
 
@@ -161,6 +161,7 @@ def remove_scratch(root: Path) -> None:
         else:
             _remove_tree_by_path(top)
     except OSError as exc:
+        plain_os_error(exc)
         logger.warning(
             "Could not remove dry-run scratch directory %r: %s", str(root), exc
         )
@@ -795,6 +796,7 @@ class DryRun:
                 names = sorted(os.listdir(long_path(source)))
             except OSError as exc:
                 # The pass then meets none of what it holds.
+                plain_os_error(exc)
                 logger.debug("Dry run could not list %r: %s", str(source), exc)
             else:
                 trimmed: dict[str, str] = {}
@@ -827,6 +829,7 @@ class DryRun:
             try:
                 os.chmod(long_path(directory), _dir_copy_mode(st.st_mode))
             except OSError as exc:
+                plain_os_error(exc)
                 logger.debug("Dry run could not set the root's mode: %s", exc)
             return self.shown_dest
         copy = self._copies.get(directory)
@@ -865,6 +868,7 @@ class DryRun:
                 os.chmod(long_path(path), stat.S_IMODE(st.st_mode))
             made = os.lstat(long_path(path))
         except OSError as exc:
+            plain_os_error(exc)
             logger.debug("Dry run could not copy %r: %s", str(source), exc)
             with contextlib.suppress(OSError):
                 if os.path.isdir(long_path(path)) and not os.path.islink(
@@ -887,6 +891,7 @@ class DryRun:
                 target_is_directory=os.path.isdir(long_path(source)),
             )
         except OSError as exc:
+            plain_os_error(exc)
             logger.debug("Dry run copies symlink %r as a file: %s", str(source), exc)
             return False
         return True
