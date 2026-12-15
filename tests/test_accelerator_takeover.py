@@ -552,3 +552,24 @@ def test_an_eof_error_after_a_takeover_is_a_truncation(
                 pass
     finally:
         stream.close()
+
+
+def test_an_over_read_after_a_takeover_is_not_offered_to_the_translator() -> None:
+    """After the switch to the stdlib decoder, an over-read from the source is a bug in
+    that source, not damage: it is raised as itself, even by a translator that maps
+    every ``ValueError``."""
+    from types import SimpleNamespace
+
+    from archivey.internal.streams.codecs.stdlib_takeover import _TypedAfterSwitch
+    from archivey.internal.streams.streamtools import OverReadError
+
+    def maps_every_value_error(exc: Exception) -> CorruptionError | None:
+        return CorruptionError("mapped") if isinstance(exc, ValueError) else None
+
+    stream = SimpleNamespace(switched=True, _translate=maps_every_value_error)
+    over = OverReadError("read(4) returned 5 bytes")
+    with pytest.raises(OverReadError) as info, _TypedAfterSwitch(stream):  # type: ignore[arg-type]
+        raise over
+    assert info.value is over
+    with pytest.raises(CorruptionError), _TypedAfterSwitch(stream):  # type: ignore[arg-type]
+        raise ValueError("a decoder's own")
