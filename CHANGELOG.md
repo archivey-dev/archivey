@@ -22,8 +22,9 @@ case-insensitive disks and for plugin streams that return too many bytes.
 
 - On a case-insensitive disk (macOS, Windows), extracting with
   `OverwritePolicy.REPLACE` and `ExtractionPolicy.TRUSTED` reports a member as
-  `OVERWRITTEN` when a later member with a name that differs only in case removed it.
-  Before, it still reported `EXTRACTED` with nothing on disk.
+  `OVERWRITTEN` when a later member whose name differs only in case removed its file
+  or folder and left nothing of it there, such as a symlink then refused as a loop.
+  Before, it still reported `EXTRACTED`.
 - Other bugs: a plugin's member stream, or a caller's own file object, that returns
   more bytes than a read asked for raises `ValueError` instead of reporting the archive
   as damaged; and on Windows, extraction warnings name folders without the `\\?\`
@@ -32,9 +33,9 @@ case-insensitive disks and for plugin streams that return too many bytes.
 ### Performance
 
 Against 0.6.1, timed beside it on the same runner on 2026-12-15 at commit `de524827`,
-no case moved by more than 6%, inside the noise of one benchmark run. archivey takes 1.1
-to 2.6 times as long as the standard library or reference reader to read, and 1.6 to
-11.0 times as long to list; the ratios above 4 are archives that list in under 1.5 ms.
+no case's time moved by more than 6%, inside the noise of one benchmark run. archivey
+takes 1.1 to 2.6 times as long as the standard library or reference reader to read, and
+1.6 to 11.0 times as long to list; the ratios above 4 are archives that list in under 1.5 ms.
 Listing a ZIP of 25,000 small files takes about 9% fewer CPU instructions and about 19%
 less peak Python memory. A ZIP member's `hashes` is now a read-only mapping rather than
 a `dict`; copy it with `dict(member.hashes)` to change it.
