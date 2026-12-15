@@ -39,6 +39,7 @@ from archivey.internal.streams.decompressor_stream import (
 from archivey.internal.streams.resume import ResumeReachedStreamEnd, ask_resume_offset
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
+    OverReadError,
     is_seekable,
 )
 from archivey.internal.streams.streamtools.binaryio import decode_to
@@ -466,6 +467,9 @@ class _TypedAfterSwitch:
             or not stream.switched
             or stream._translate is None
             or from_callers_source(exc)
+            # A stream broke the read contract, never damage in the data
+            # (``archive_stream._translation``).
+            or isinstance(exc, OverReadError)
         ):
             return False
         typed = stream._translate(exc)
