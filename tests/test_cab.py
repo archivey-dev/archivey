@@ -33,7 +33,12 @@ from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.backends import cab_reader
 from archivey.internal.streams.codecs import deps, huffman_table, lzx_decoder
 from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
-from archivey.types import CompressionAlgorithm, ExtractionStatus, Verification
+from archivey.types import (
+    CompressionAlgorithm,
+    ExtractionStatus,
+    MemberType,
+    Verification,
+)
 from tests.cab_util import (
     FRAME,
     BitWriter,
@@ -294,6 +299,17 @@ def test_names_and_attributes() -> None:
         assert second.name == "café.txt"
         # _A_EXEC and _A_NAME_IS_UTF are cabinet-only: not Windows attributes.
         assert second.windows_attrs == 0x21
+
+
+def test_every_member_is_a_file_even_when_its_name_ends_in_a_separator() -> None:
+    # A cabinet has no directory entry: a record whose name ends in `\` is still a
+    # file, and the separator is normalized away, not read as a directory marker.
+    files = [CabFile("dir\\", b""), CabFile("other\\", b"data")]
+    with open_archive(io.BytesIO(_cab(CabFolder("none"), files))) as reader:
+        members = reader.members()
+        assert [m.name for m in members] == ["dir", "other"]
+        assert [m.type for m in members] == [MemberType.FILE, MemberType.FILE]
+        assert reader.read("other") == b"data"
 
 
 def test_detection() -> None:
@@ -1357,6 +1373,30 @@ def test_a_folder_that_opens_no_stream_does_not_count_in_the_order_replay() -> N
             "z2",
         ]
         assert reader.read("z2") == lzx[2].data
+
+
+@pytest.mark.parametrize(
+    ("between", "listed"),
+    [("stored", ["a", "b", "s"]), ("empty", ["a", "s", "b"])],
+)
+def test_a_stored_member_between_two_of_a_compressed_folder_counts(
+    between: str, listed: list[str]
+) -> None:
+    # A stored member opens a folder stream, which takes the kept one's place, so `b`
+    # would start the MSZIP folder again: the table is sorted. An empty member opens
+    # nothing, so the table keeps its order.
+    middle = b"stored bytes" if between == "stored" else b""
+    files = [
+        CabFile("a", TEXT[:9000], folder=0),
+        CabFile("b", TEXT[9000:18000], folder=0),
+        CabFile("s", middle, folder=1),
+    ]
+    raw = _with_table_order(
+        write_cab(files, [CabFolder("mszip"), CabFolder("none")]), [0, 2, 1]
+    )
+    with open_archive(io.BytesIO(raw)) as reader:
+        assert [m.name for m in reader.members()] == listed
+        assert reader.read("b") == TEXT[9000:18000]
 
 
 @pytest.mark.parametrize(
