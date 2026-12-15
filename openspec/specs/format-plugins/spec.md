@@ -621,6 +621,31 @@ usage record.
 | a pbzx stream under `NATIVE_DECODERS`, closed part-way | each chunk's child is given back at close |
 | a pbzx stream of five xz chunks under `NATIVE_DECODERS`, each decoder kept referenced | at most one child leased at a time |
 
+### Requirement: A codec reports what its header stores about the compressed file
+
+When a `CodecHandler` sets `metadata_head`, archivey SHALL call
+`stored_metadata(head)` when it lists a single file of the format, with the file's
+first `metadata_head` bytes, and SHALL put each field of the `StoredMetadata` it
+returns that is not `None` on the member: the stored name as `raw_name` and, decoded,
+as `extra[name_key]`; `modified`, `mode` and `size`; and the record's `extra`. The
+member's `name` SHALL stay the one archivey gives every single file, from the
+source's name. An `ArchiveyError` from the hook, or an error the handler's
+`translate_exception` maps, SHALL add nothing and leave the open to proceed; so SHALL
+a stored name that its `name_encoding` cannot decode; any other exception SHALL
+propagate. A `StoredMetadata` SHALL refuse with `ValueError`, when it
+is made, a name without a `name_key`, an unknown `name_encoding`, a negative `size`,
+a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
+
+#### Scenario: a stored name, time and mode
+
+| Case | Expected |
+| --- | --- |
+| `notes.txt.toym` whose record names `café.txt` under `toym.original_filename` | `name == "notes.txt"`, `raw_name == "café.txt".encode()`, `extra["toym.original_filename"] == "café.txt"` |
+| the hook raises an error `translate_exception` maps | the open succeeds; no field set |
+| the hook raises an error nothing maps | that error from `open_archive` |
+| a name `utf-16-le` cannot decode (odd length) | no field set; the open and the read succeed |
+| `StoredMetadata(mode=0o100644)` | `ValueError` |
+
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 
 `ReaderContext.speedup(name)` and `CodecCall.speedup(name)` SHALL return the named fast

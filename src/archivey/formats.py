@@ -49,11 +49,20 @@ the one that worked.
 
 from __future__ import annotations
 
+import datetime
 import io
+import re
 import struct
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import (
+    Callable,
+    Generator,
+    Hashable,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import (
@@ -79,6 +88,7 @@ from archivey.diagnostics import (
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
+    CorruptionError,
     ResourceLimitError,
     TruncatedError,
 )
@@ -143,6 +153,8 @@ __all__ = [
     "RestartableDecompressor",
     "SequentialFormatHandler",
     "SequentialReader",
+    "SpanningCheck",
+    "StoredMetadata",
     "block_stream",
     "buffered_stream",
     "collision_key",
@@ -152,6 +164,9 @@ __all__ = [
     "str_retained_bytes",
     "unix_member_type",
 ]
+
+# A module's import name, dotted or not: what ``ReaderContext.require_library`` takes.
+_IMPORT_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
 
 TimeField = Literal["modified", "accessed", "created"]
 """An ``ArchiveMember`` time field a reader sets with :meth:`ReaderContext.set_unix_time`
@@ -186,6 +201,86 @@ class MemberRecord(NamedTuple, Generic[LocatorT]):
     encrypted image): how sure that unlock was. ``CONFIRMED`` makes the member's
     ``verified`` ``UNLOCKED`` from the listing. ``None`` (the default) makes no claim:
     an encrypted member stays ``NONE`` until a read proves more."""
+
+
+@dataclass(frozen=True)
+class StoredMetadata:
+    """What a single-file format stores about the file it compressed, as
+    :meth:`CodecHandler.stored_metadata` reads it from the file's first bytes.
+    archivey puts it on the member; a field left ``None`` changes nothing.
+
+    The member's ``name`` stays the one archivey gives every single file, from the
+    source's own name, so a stored name cannot place the file elsewhere.
+    """
+
+    name: bytes | None = None
+    """The stored file name, as bytes: the member's ``raw_name``, and decoded, the
+    value of ``extra[name_key]``."""
+
+    name_encoding: str | None = None
+    """The text encoding the format declares for :attr:`name` (``"latin-1"``).
+    ``None``: UTF-8. Bytes the encoding cannot decode are kept as surrogates
+    (``surrogateescape``); a name it still cannot decode (an odd-length UTF-16 name)
+    is a damaged header, and the record adds nothing."""
+
+    name_key: str | None = None
+    """The ``extra`` key the decoded name goes under (``"lzop.original_filename"``).
+    Required with :attr:`name`."""
+
+    modified: datetime.datetime | None = None
+    """The stored modification time: the member's ``modified``."""
+
+    mode: int | None = None
+    """The stored permission bits (``stat.S_IMODE`` of a stored ``st_mode``): the
+    member's ``mode``."""
+
+    size: int | None = None
+    """The decoded size the header declares, when a read raises unless the data
+    decodes to exactly that size: the member's ``size``."""
+
+    extra: Mapping[str, object] = field(default_factory=dict)
+    """More values for the member's ``extra``, under the format's own keys."""
+
+    def __post_init__(self) -> None:
+        for label, value, kind in (
+            ("name", self.name, bytes),
+            ("name_encoding", self.name_encoding, str),
+            ("name_key", self.name_key, str),
+            ("modified", self.modified, datetime.datetime),
+            ("mode", self.mode, int),
+            ("size", self.size, int),
+        ):
+            if value is not None and (
+                not isinstance(value, kind) or isinstance(value, bool)
+            ):
+                raise ValueError(
+                    f"StoredMetadata's {label} must be {kind.__name__}, not "
+                    f"{type(value).__name__}"
+                )
+        if not isinstance(self.extra, Mapping):
+            raise ValueError(  # noqa: TRY004  # the record refuses with ValueError
+                f"StoredMetadata's extra must be a mapping, not "
+                f"{type(self.extra).__name__}"
+            )
+        if self.name is not None and self.name_key is None:
+            raise ValueError("StoredMetadata with a name needs its name_key")
+        if self.name_key is not None and self.name_key in self.extra:
+            raise ValueError("StoredMetadata's extra repeats its name_key")
+        if self.name_encoding is not None:
+            try:
+                # A trial decode also refuses codecs that are not text (rot13, hex).
+                b"a".decode(self.name_encoding, "ignore")
+            except LookupError:
+                raise ValueError(
+                    f"StoredMetadata's name_encoding is not a text encoding: "
+                    f"{self.name_encoding}"
+                ) from None
+        if self.size is not None and self.size < 0:
+            raise ValueError(f"StoredMetadata's size is negative: {self.size}")
+        if self.mode is not None and not 0 <= self.mode <= 0o7777:
+            raise ValueError(
+                f"StoredMetadata's mode holds more than permission bits: {self.mode:o}"
+            )
 
 
 class Hasher(Protocol):
@@ -849,31 +944,57 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     return cast(BinaryIO, taken)
 
 
-class _SpanningCheck(Protocol):
-    """A check over the data of several members, which a built-in reader runs itself
-    (a makeself payload's digests, a DMG partition's CRC-32s). The adapter's
-    ``SpanningCheck`` implements it."""
+class SpanningCheck(Protocol):
+    """A check over the data of several members that the reader runs itself, such as
+    a makeself payload's digest, which covers every file of the TAR inside it.
+    :meth:`ReaderContext.spanning_check` gives one.
 
-    def cover(self, member: ArchiveMember, *, proves_data: bool = True) -> None: ...
+    Call :meth:`cover` on each member the check covers before yielding it, then
+    :meth:`passed` or :meth:`failed` once the check ran, or :meth:`did_not_run` when it
+    cannot run. Until it passes, each file it proves has ``verifiable`` ``CHECKSUM``, as
+    for a member whose own checksum is stored; a pass raises those files' ``verified``
+    to ``CHECKSUM``, read or not, and a failure makes every covered file a failure of
+    ``verify_all()``. A walk that stops before the check runs leaves the covered files
+    as failures of ``verify_all()`` too.
+    """
 
-    def passed(self) -> None: ...
+    def cover(self, member: ArchiveMember, *, proves_data: bool = True) -> None:
+        """Count ``member`` as covered, if it is a file: other members have no data.
 
-    def failed(self, message: str) -> ArchiveyError: ...
+        ``proves_data=False`` is for a check over bytes the member's data is decoded
+        from by a key no check confirmed (an encrypted payload's digest over its
+        ciphertext): a failure still makes the member a failure of ``verify_all()``,
+        but a pass does not check its data, so it neither sets nor raises the
+        member's level."""
+        ...
 
-    def did_not_run(self, cause: BaseException | None) -> None: ...
+    def passed(self) -> None:
+        """The check matched: every covered file it proves is checked."""
+        ...
+
+    def failed(self, message: str) -> CorruptionError:
+        """The check did not match. Returns the error for the reader to raise; every
+        later ``verify_all()`` returns each covered file with it."""
+        ...
+
+    def did_not_run(self, cause: BaseException | None) -> None:
+        """The check could not run (``cause`` says why: a limit, a codec the policy
+        refuses), so nothing proves the covered files: every later ``verify_all()``
+        returns each one that has not reached ``CHECKSUM`` another way."""
+        ...
 
 
 class ReaderContext:
     """What an open archive needs from archivey. archivey builds it."""
 
-    # ``_spanning_check(key)`` returns the check for one spanning check of the
-    # archive. Internal, set by the adapter; not for plugins.
-    _spanning_check: Callable[[object], _SpanningCheck] | None = None
+    # ``_spanning_check(key)`` is what :meth:`spanning_check` calls. Internal, set by
+    # the adapter.
+    _spanning_check: Callable[[Hashable], SpanningCheck] | None = None
     # ``_spanning_pass(run)`` registers ``run``, for a check over several members
     # whose bytes no member read reaches (DMG's partition CRC-32s, which cover
     # filesystem metadata and free space too). ``verify_all()`` calls ``run()`` after
     # it has read the members, every call; ``run`` decodes what it needs itself,
-    # reports through its ``_spanning_check`` checks (``passed`` or ``failed``, whose
+    # reports through its ``spanning_check`` checks (``passed`` or ``failed``, whose
     # error ``verify_all()`` returns for every covered file) and keeps its result, so
     # a second call decodes nothing. Internal, set by the adapter; not for plugins.
     _spanning_pass: Callable[[Callable[[], None]], None] | None = None
@@ -1274,6 +1395,60 @@ class ReaderContext:
         """Give back the decoder children of the kernel objects :meth:`speedup` handed
         out. The adapter calls it when the reader closes."""
         self._kernel_lease.release()
+
+    def require_library(self, name: str, *, purpose: str) -> None:
+        """Check that the package imported as ``name`` can be used, before the reader
+        imports it for a feature some archives need (``"cryptography"`` for an
+        encrypted payload).
+
+        Raises :class:`~archivey.PackageNotInstalledError` when the package is not
+        installed, or when the caller's ``FormatPolicy`` turns it off
+        (``exclude_libraries=``, ``only_libraries=``); then it is not imported.
+        ``purpose`` says what the archive needs it for, in the error's message ("AES
+        decryption"). The install hint is archivey's own for ``cryptography`` and
+        ``install <name>`` for any other package. Name the module the reader imports
+        (``"cryptography.hazmat.primitives.ciphers"``), so that a package that installed
+        only in part is refused here too; a sub-module gets its package's hint. When
+        the package can be used, its top-level name is recorded in
+        ``ArchiveReader.backends_used`` with ``purpose``, and the reader imports it
+        itself. A format that cannot work at all without a package names it
+        in ``FormatHandler.requires`` instead.
+        """
+        from archivey.internal.excluded_libraries import library_missing
+
+        if not isinstance(name, str):
+            raise ArchiveyUsageError(
+                "require_library() takes a module's import name as a str, not "
+                + type(name).__name__
+            )
+        if not _IMPORT_NAME.fullmatch(name):
+            raise ArchiveyUsageError(
+                f"require_library() takes a module's import name, not {quoted(name)}"
+            )
+        missing = library_missing(name, purpose, self._config.formats._libraries_off)
+        if missing is not None:
+            missing.archive_name = self._archive_name
+            raise missing
+        if self._usage is not None:
+            # A sub-module (the one the reader imports) is recorded as its package.
+            self._usage.note_backend("library", name.partition(".")[0], purpose)
+
+    def spanning_check(self, key: Hashable) -> SpanningCheck:
+        """A check over the data of several members that the reader runs itself (a
+        payload's digest that covers every file in the payload). ``key`` names the
+        check within the archive (``("payload", 2)``): a walk archivey starts over
+        asks for the same key, and the outcome of the last walk stands.
+
+        Call it from ``walk()`` or ``iter_members()`` before yielding the first
+        member it covers. See :class:`SpanningCheck` for what each call does. A
+        context archivey did not build raises ``ArchiveyUsageError``.
+        """
+        new_check = self._spanning_check
+        if new_check is None:
+            raise ArchiveyUsageError(
+                "spanning_check() is for a reader that archivey opened"
+            )
+        return new_check(key)
 
     def check_decoder_memory(self, declared: int, *, what: str) -> None:
         """Refuse a decoder allocation the archive declares (an LZX window, a
@@ -2066,6 +2241,23 @@ class CodecHandler(ABC):
     archivey decodes that part again to find those bytes before it raises, unless
     ``ArchiveyConfig.recover_partial_data`` is ``OFF`` for a stream. A detection
     probe's decompressor need not hold back its errors."""
+
+    metadata_head: ClassVar[int] = 0
+    """How many of the file's first bytes :meth:`stored_metadata` reads: at least
+    the longest header it parses. ``0``: the format stores no metadata, and the
+    method is not called."""
+
+    def stored_metadata(self, head: bytes) -> StoredMetadata | None:
+        """What the file stores about the file it compressed, from ``head``: its first
+        :attr:`metadata_head` bytes, or all of them for a shorter file. archivey calls
+        it when it lists a single file of the format. Return ``None`` when there is
+        nothing to add. A damaged header adds nothing and is left to the read, which
+        raises for it: raise an ``ArchiveyError``, or an error
+        :meth:`translate_exception` maps. Any other error propagates, as a bug in the
+        hook. Each field of the record is checked when it is made, so a value a member
+        cannot hold fails here, in the handler, with ``ValueError``."""
+        del head
+        return None
 
     @abstractmethod
     def decompressor(self, call: CodecCall) -> Decompressor:
