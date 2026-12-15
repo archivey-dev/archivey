@@ -440,7 +440,7 @@ def test_plugin_block_states_in_the_seek_table_stay_within_a_bound(
     collector = DiagnosticCollector(on_diagnostic=seen.append)
     with _open(_PluginStateCodec(), _blocks(*parts), collector=collector) as stream:
         assert stream.read() == expected
-        degraded = [d for d in seen if d.code is DiagnosticCode.SEEK_INDEX_DEGRADED]
+        degraded = [d for d in seen if d.code is DiagnosticCode.SEEK_TABLE_THINNED]
         assert len(degraded) == 1
         assert "bytes of block states" in degraded[0].message
         charged = [p.state for p in stream._seek_points if p.state is not None]

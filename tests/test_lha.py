@@ -18,6 +18,7 @@ import archivey
 from archivey import (
     ArchiveFormat,
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
     MemberType,
@@ -26,11 +27,17 @@ from archivey import (
     detect_format,
     open_archive,
 )
+from archivey.config import ArchiveyConfig, FormatPolicy
 from archivey.cost import ListingCost
 from archivey.internal.backends import lha_reader
 from archivey.internal.streams.codecs.lharc_decoder import DECODERS
 from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder
-from archivey.types import CompressionAlgorithm, CreateSystem, Verification
+from archivey.types import (
+    CompressionAlgorithm,
+    CreateSystem,
+    OptionalLibrary,
+    Verification,
+)
 from tests.lha_util import (
     BitWriter,
     Member,
@@ -134,6 +141,28 @@ def test_a_large_member_reads_in_pieces() -> None:
         while chunk := stream.read(100_000):
             parts.append(chunk)
     assert b"".join(parts) == data
+
+
+def test_a_call_cut_short_by_another_exception_leaves_the_decoder_refusing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An exception other than a decode error (a KeyboardInterrupt, a signal
+    handler's) can stop a call with the decoder's state half written back; every
+    later call refuses instead of decoding from it."""
+    stored = compress(TEXT[:20000], "-lh5-")
+    decoder = LzhDecoder("-lh5-", 20000)
+    real = LzhDecoder._decode
+
+    def interrupted(self: LzhDecoder, want: int) -> None:
+        monkeypatch.setattr(LzhDecoder, "_decode", real)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(LzhDecoder, "_decode", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        decoder.decompress(stored)
+    for call in (lambda: decoder.decompress(b""), lambda: decoder.flush()):
+        with pytest.raises(ArchiveyUsageError, match="interrupted"):
+            call()
 
 
 @pytest.mark.parametrize("block_size", [1, 7, 1000])
@@ -448,12 +477,20 @@ def test_the_macbinary_probe_decodes_only_the_header(
         Member(b"f%d" % i, method=method, os_id=b"m", stored=stream, size=1 << 30)
         for i in range(3)
     ]
-    with open_archive(io.BytesIO(archive(members))) as reader:
+    # The Python decoder: archivey-speedups' kernel follows the same rules (its
+    # parity tests compare each call).
+    off = ArchiveyConfig(
+        formats=FormatPolicy(exclude_libraries={OptionalLibrary.ARCHIVEY_SPEEDUPS})
+    )
+    with open_archive(io.BytesIO(archive(members)), config=off) as reader:
         assert len(reader.members()) == 3
-    assert len(decoded) == 3
+    # A member's input is a few bytes, less than a block header waits for, so each
+    # decodes at flush(): one call that decodes nothing, then one that decodes.
+    assert len(decoded) == 6
     # In -lh5- and -lhx- a command writes at most 256 bytes, so the probe can pass 128
     # by that much (-lk7-'s commands write up to 514).
     assert max(decoded) <= 128 + 256
+    assert decoded.count(0) == 3
 
 
 def _cut_stream(cut: int) -> io.RawIOBase:
@@ -1035,8 +1072,8 @@ def test_damaged_lzh_raises_an_archivey_error(seed: int) -> None:
 
 
 def _decode(stored: bytes, size: int, method: str = "-lh5-") -> bytes:
-    chunks = iter([stored])
-    return LzhDecoder(method, size, lambda: next(chunks, None)).read(size)
+    decoder = LzhDecoder(method, size)
+    return decoder.decompress(stored) + decoder.flush()
 
 
 def test_decoder_a_match_past_the_window_is_damage() -> None:

@@ -13,11 +13,25 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `DiagnosticCode.group` says what each code tells you, from
+  `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
+  archive is damaged or possibly incomplete, such as a TAR cut between two members,
+  which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
+  leaves out names that only display oddly.
+
 ### Changed
 
 - A RAR5 member name whose bytes are not UTF-8 now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8, and no RAR writer stores other bytes.
+- **Breaking:** A compressed file's seek index thinned to the size archivey keeps is
+  reported as the new `SEEK_TABLE_THINNED`, logged at INFO, and
+  `DiagnosticPolicy.STRICT` no longer refuses it: the index is intact.
+  `SEEK_INDEX_DEGRADED` now means only an index that could not be read or that a decode
+  proved wrong, and `STRICT` still refuses it. A policy that raised on
+  `SEEK_INDEX_DEGRADED` to catch thinning needs `SEEK_TABLE_THINNED` instead.
 - **Breaking:** `ArchiveMember.member_state_final` turns `True` only once archivey has
   finished resolving the member's metadata. Closing the reader, leaving a pass early, a
   pass or read that fails, and a listing that ends on damage no longer make it `True`,
@@ -26,14 +40,18 @@ line. How to write the entry: see
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
   TAR and RAR.
+- A cut LHA (`-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`) or ARJ (methods 1 to 3) member
+  raises `TruncatedError` at the first command past its data, where it often raised
+  `CorruptionError` from the CRC. Valid members read the same.
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
 
 ### Performance
 
-- With archivey-speedups installed, old DMG images' ADC runs decode in Rust; a plugin
-  asks for it as `speedup("adc")`.
+- With archivey-speedups installed, LHA members (`-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`),
+  ARJ members of methods 1 to 3 and old DMG images' ADC runs decode in Rust; a plugin
+  asks for them as `speedup("lzh")` and `speedup("adc")`.
 
 ## [0.6.2] - 2026-12-15
 

@@ -5,6 +5,8 @@
   :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.lzx`: LZX as Microsoft cabinets store it, a decompressor like
   :class:`lzma.LZMADecompressor`.
+- :mod:`archivey_speedups.lzh`: LHA's static-Huffman methods and ARJ's methods 1 to 3, a
+  decompressor like :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.lzo1x`: one-shot LZO1X blocks of a known output size.
 - :mod:`archivey_speedups.adc`: Apple Data Compression (old DMG images), one-shot to a
   known output size.
@@ -26,6 +28,7 @@ from archivey_speedups import (
     bcj2,
     filters,
     lzfse,
+    lzh,
     lzo1x,
     lzvn,
     lzw,
@@ -54,6 +57,7 @@ __all__ = [
     "crc16_arc",
     "filters",
     "lzfse",
+    "lzh",
     "lzo1x",
     "lzvn",
     "lzw",

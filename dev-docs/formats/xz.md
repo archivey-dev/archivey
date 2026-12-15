@@ -199,9 +199,9 @@ The index parser follows liblzma: the index must fill its declared length exactl
 variable-length integers must be minimally encoded, its CRC-32 must match, and the header
 and footer must name the same check. Stream padding is found by scanning backwards in
 chunks that grow from 4 bytes to 64 KiB. If a stream's index cannot be read, the read
-continues without its seek points and `SEEK_INDEX_DEGRADED` is reported; a stream with more
-blocks than the seek table holds keeps a spaced subset and reports the same code
-([`single-file.md`](single-file.md) §2.3).
+continues without its seek points and `SEEK_INDEX_DEGRADED` is reported. A stream with
+more blocks than the seek table holds keeps a spaced subset and reports
+`SEEK_TABLE_THINNED` ([`single-file.md`](single-file.md) §2.3).
 
 **lzip.** `LzipDecompressorStream` is `DecompressorStream` over `LzipDecoder`. For each
 member it checks the version (1) and the dictionary exponent (12 to 29), synthesises an
