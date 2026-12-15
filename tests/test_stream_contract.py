@@ -1242,3 +1242,31 @@ def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
     assert source.read() == data
     assert seen
     assert seen[-1] == len(data)
+
+
+@pytest.mark.parametrize(
+    ("offset", "whence", "target"),
+    [
+        (-100, io.SEEK_END, 64 * 256 - 100),
+        (10, io.SEEK_CUR, 4106),
+        (50, io.SEEK_SET, 50),
+    ],
+    ids=["end", "cur", "set"],
+)
+def test_a_seek_after_an_interrupted_read_seeks_once(
+    offset: int, whence: int, target: int
+) -> None:
+    """A seek after a read that raised makes one seek of the reader: a relative one
+    counts from the caller's position, with no seek back first."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * 64
+    inner = _MovesThenFails(data, at=5000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
+    assert source.read(4096) == data[:4096]
+    with pytest.raises(KeyboardInterrupt):
+        source.read(4096)
+    seeks = inner.seeks
+    assert source.seek(offset, whence) == target
+    assert inner.seeks == seeks + 1
+    assert source.read(10) == data[target : target + 10]
