@@ -51,7 +51,11 @@ from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
     LOCAL_HEADER_SIZE,
 )
-from archivey.internal.backends.zip.extras import _ZIP_EXTRA_ZIP64, iter_extra_fields
+from archivey.internal.backends.zip.extras import (
+    _ZIP_EXTRA_ZIP64,
+    dos_fields,
+    iter_extra_fields,
+)
 from archivey.internal.backends.zip.methods import (
     _ZIP_MASK_ENCRYPTED,
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
@@ -840,15 +844,7 @@ class CentralEntry:
         The same arithmetic as ``zipfile.ZipInfo.date_time``: no range check, so a
         damaged stamp comes back as numbers ``datetime`` may refuse.
         """
-        d, t = self.dos_date, self.dos_time
-        return (
-            (d >> 9) + 1980,
-            (d >> 5) & 0xF,
-            d & 0x1F,
-            t >> 11,
-            (t >> 5) & 0x3F,
-            (t & 0x1F) * 2,
-        )
+        return dos_fields(self.dos_date, self.dos_time)
 
 
 #: Where the walk found the end record and the directory disagreeing. The reader turns

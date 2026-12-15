@@ -16,7 +16,8 @@ the review instructions and posts your result. Use `codex` below if you are Code
 
 Your queue is the open pull requests labelled `cold-review: codex` (or
 `cold-review: antigravity`): the implementer puts that label on when a head is ready
-for your first read or your recheck, and posting your review takes it off. After three
+for your first read, the PR dashboard puts it back for your recheck once Opus has
+approved the fixes of your findings, and posting your review takes it off. After three
 rounds of yours on one pull request, the maintainer decides; the script skips it.
 
 The conversation that reviewed a pull request also does its rechecks: after posting, it
@@ -82,8 +83,11 @@ Run every `batch_cold_review.py` command below from there.
 ## Watching for your recheck
 
 After you post, the implementer fixes your findings, Opus approves the fixes, and only
-then the implementer puts your label back (the PR dashboard takes off a recheck label
-put on before Opus approved the fixes, and `--status` does not call it ready). You do
+then your label comes back: the PR dashboard puts it on by itself on its next run (it
+takes off a recheck label put on before Opus approved the fixes, and `--status` does not
+call it ready). After a conditional approval the label waits until the conditional's fixes
+are pushed. `next: <model>` without the label means the dashboard has not run since
+that approval: wait for the label, do not review without it. You do
 that recheck in this same conversation where the app allows it (step 2), so it already
 has your first read. Otherwise, or if this conversation is gone, a new one does it by
 number (`$cold-review 1917`): the script hands it your earlier findings and the commit

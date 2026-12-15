@@ -76,6 +76,14 @@ def plain(path: str) -> str:
     return path
 
 
+def plain_os_error(exc: OSError) -> None:
+    """Name the paths in ``exc`` without the extended prefix, in place."""
+    for attr in ("filename", "filename2"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, str):
+            setattr(exc, attr, plain(value))
+
+
 def make_dirs(path: str | os.PathLike[str]) -> list[str]:
     """``os.makedirs(path, exist_ok=True)`` as a loop, each call through
     :func:`long_path`; returns the directories it made, nearest the root first, as
