@@ -34,7 +34,7 @@ from typing import BinaryIO, Self
 
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
-from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.binaryio import OverReadError, read_blocking
 
 _SKIP_CHUNK = 1 << 20  # 1 MiB
 
@@ -53,8 +53,8 @@ def skip_forward(
 
     Raises :class:`EOFError` if the stream ends before ``count`` bytes are consumed,
     :class:`BlockingIOError` if a non-blocking ``stream`` has nothing ready (a stall
-    is not the end), and :class:`ValueError` if a read returns more than it was asked
-    for, since the skip would then pass its target.
+    is not the end), and :class:`OverReadError` (a ``ValueError``) if a read returns
+    more than it was asked for, since the skip would then pass its target.
     """
     remaining = count
     while remaining > 0:
@@ -67,7 +67,7 @@ def skip_forward(
         if on_chunk is not None:
             on_chunk(len(chunk))
         if len(chunk) > ask:
-            raise ValueError(f"read({ask}) returned {len(chunk)} bytes: {stream!r}")
+            raise OverReadError(f"read({ask}) returned {len(chunk)} bytes: {stream!r}")
         remaining -= len(chunk)
 
 

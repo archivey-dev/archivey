@@ -15,6 +15,7 @@ from archivey import ArchiveStream
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     OneReadEachStream,
+    OverReadError,
     ReadOnlyIOStream,
     ensure_bufferedio,
 )
@@ -54,7 +55,7 @@ def test_readonly_readinto_raises_on_overlong_read() -> None:
             return b"abcdef"
 
     buf = bytearray(4)
-    with pytest.raises(ValueError, match=r"read\(4\) returned 6 bytes"):
+    with pytest.raises(OverReadError, match=r"read\(4\) returned 6 bytes"):
         _OverRead().readinto(buf)
 
 
