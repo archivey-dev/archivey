@@ -279,11 +279,14 @@ class FrameCheck:
     optional per frame (LZ4, whose frame header has a content-checksum flag), from
     :attr:`CodecHandler.frame_check`.
 
-    ``judge`` gets each frame's first ``head`` bytes; a frame that ends before that
-    is not judged, and counts as one without a check when it has content:
-    ``True`` when the frame carries a check its decoder verifies, ``False`` when it
-    carries none, ``None`` for a frame that holds no content (an LZ4 skippable
-    frame).
+    ``judge`` gets each frame's first ``head`` bytes, once the decoder shows they are
+    the frame's own: it still runs after taking them, or the frame ends at least
+    ``head`` bytes long. A frame that ends before that is not judged, and counts as
+    one without a check when it has content. The one exception is a frame shorter
+    than ``head`` that fills a whole read before its end: it is judged on bytes past
+    its end. ``judge`` returns ``True`` when the frame carries a check its decoder
+    verifies, ``False`` when it carries none, ``None`` for a frame that holds no
+    content (an LZ4 skippable frame).
     """
 
     head: int
