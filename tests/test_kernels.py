@@ -66,6 +66,7 @@ from archivey.internal.streams.codecs.lzfse_decoder import (
     lzfse_decompress,
     lzvn_decompress,
 )
+from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
 )
@@ -1018,6 +1019,96 @@ def test_opening_a_dmg_without_lzfse_runs_looks_up_no_kernel(
     assert not {"lzfse", "lzvn"} & set(looked_up)
     _read_all(DMG_FIXTURES / "hfs-ULFO.dmg")
     assert "lzfse" in looked_up
+
+
+# ── LZH ───────────────────────────────────────────────────────────────────────────────
+
+LHASA = Path(__file__).parent / "fixtures" / "external" / "lha_lhasa"
+ARJ_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "arj_310"
+
+
+def _fake_lzh(
+    monkeypatch: pytest.MonkeyPatch, *, panic: bool = False, **kernels: int
+) -> list[str]:
+    """A fake package whose ``lzh.Decompressor`` is the Python decoder raising the
+    package's errors, recording each method it is built for; with ``panic`` set, its
+    ``decompress`` raises the fake panic."""
+    module = _fake(monkeypatch, **kernels)
+    _child_kernels(monkeypatch, None)
+    built: list[str] = []
+
+    class Decompressor:
+        def __init__(self, method: str, size: int) -> None:
+            built.append(method)
+            self._d = LzhDecoder(method, size)
+
+        def _run(self, call):
+            if panic:
+                raise PanicException("index out of bounds")
+            try:
+                return call()
+            except TruncatedError as exc:
+                raise module.TruncatedDataError(exc.raw_message) from None
+            except CorruptionError as exc:
+                raise module.CorruptDataError(exc.raw_message) from None
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            return self._run(lambda: self._d.decompress(data, max_length))
+
+        def flush(self, max_length: int = -1) -> bytes:
+            return self._run(lambda: self._d.flush(max_length))
+
+        @property
+        def eof(self) -> bool:
+            return self._d.eof
+
+        @property
+        def needs_input(self) -> bool:
+            return self._d.needs_input
+
+    module.lzh = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LHA's -lh5- and -lh7- members and ARJ's method 1 to 3 members decode through
+    the LZH kernel; switched off, or isolated with no decoder child, the Python
+    decoder reads the same bytes. -lh1- and ARJ method 4 have decoders of their own."""
+    paths = [
+        LHASA / "lha_os2_208_h3_lh5.lzh",
+        LHASA / "lha_unix114i_h2_lh7.lzh",
+        LHASA / "lharc113_lh1.lzh",
+        ARJ_FIXTURES / "method1.arj",
+        ARJ_FIXTURES / "method4.arj",
+    ]
+    expected = {path: _read_all(path, OFF) for path in paths}
+    built = _fake_lzh(monkeypatch, lzh=1)
+    for path in paths:
+        assert _read_all(path) == expected[path], path
+    assert set(built) == {"-lh5-", "-lh7-", "arj"}
+    built.clear()
+    isolated = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    for path in paths:
+        assert _read_all(path, isolated) == expected[path], path
+        assert _read_all(path, OFF) == expected[path], path
+    assert built == []
+    built = _fake_lzh(monkeypatch, lzh=0)
+    assert _read_all(paths[0]) == expected[paths[0]]
+    assert built == []
+
+
+@pytest.mark.parametrize(
+    "path", [LHASA / "lha_os2_208_h3_lh5.lzh", ARJ_FIXTURES / "method1.arj"]
+)
+def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
+    monkeypatch: pytest.MonkeyPatch, path: Path
+) -> None:
+    _fake_lzh(monkeypatch, panic=True, lzh=1)
+    with pytest.raises(CorruptionError) as info:
+        _read_all(path)
+    assert kernels.caused_by_panic(info.value)
 
 
 # ── The real package ──────────────────────────────────────────────────────────────────
@@ -2150,6 +2241,28 @@ def test_dmg_in_the_child_reads_the_same(name: str, child_builds: list[str]) -> 
     assert _read_all(path, ISOLATED_CONFIG) == _read_all(path, OFF)
     assert "lzfse" in child_builds
     assert set(child_builds) <= {"lzfse", "lzvn"}
+
+
+@needs_speedups
+def test_lha_and_arj_fixtures_read_the_same_through_the_lzh_kernel(
+    child_builds: list[str],
+) -> None:
+    """Every lhasa and ARJ fixture reads the same with the LZH kernel, in this
+    process and in the decoder child, as with the Python decoder."""
+    paths = sorted(LHASA.glob("*.lzh")) + sorted(ARJ_FIXTURES.glob("*.arj"))
+    assert len(paths) > 20
+    for path in paths:
+        try:
+            expected: object = _read_all(path, OFF)
+        except ArchiveyError as exc:
+            expected = type(exc)
+        for config in (None, ISOLATED_CONFIG):
+            try:
+                got: object = _read_all(path, config)
+            except ArchiveyError as exc:
+                got = type(exc)
+            assert got == expected, (path.name, config)
+    assert "lzh.Decompressor" in child_builds
 
 
 @needs_speedups

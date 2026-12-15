@@ -42,6 +42,7 @@ from archivey.internal.kernels.python import (
     bcj2 as bcj2_twin,
     filters as filters_twin,
     lzfse as lzfse_twin,
+    lzh as lzh_twin,
     lzo1x as lzo1x_twin,
     lzvn as lzvn_twin,
     lzw as lzw_twin,
@@ -66,6 +67,7 @@ PYTHON = types.SimpleNamespace(
     lzfse=lzfse_twin,
     lzvn=lzvn_twin,
     adc=adc_twin,
+    lzh=lzh_twin,
 )
 RUST = archivey_speedups
 BOTH = pytest.mark.parametrize("codecs", [PYTHON, RUST], ids=["python", "rust"])
@@ -323,6 +325,20 @@ def test_a_bytes_subclass_is_read_as_its_buffer(codecs: object) -> None:
     assert codecs.zipcrypto.Decryptor(b"k").decrypt(data) == (
         PYTHON.zipcrypto.Decryptor(b"k").decrypt(b"abc")
     )
+
+
+@BOTH
+def test_lzh_reads_any_buffer_as_its_bytes(codecs: object) -> None:
+    """A ``bytes`` subclass is read as its buffer, and a strided view as its
+    bytes, not its ``__bytes__`` or its items."""
+    from tests.lha_util import compress
+
+    data = b"hello, hello, LZH " * 50
+    stored = compress(data, "-lh5-")
+    padded = bytes(b for c in stored for b in (c, 0))
+    for given in (_OtherBytes(stored), memoryview(padded)[::2]):
+        d = codecs.lzh.Decompressor("-lh5-", len(data))  # type: ignore[attr-defined]
+        assert d.decompress(given) + d.flush() == data
 
 
 @BOTH
@@ -1329,6 +1345,119 @@ def test_one_shot_size_arguments_parity(kernel: str, sizes: dict[str, int]) -> N
             return (type(exc).__name__, str(exc))
 
     assert run(getattr(PYTHON, kernel)) == run(getattr(archivey_speedups, kernel))
+
+
+# ── LZH ──────────────────────────────────────────────────────────────────────────────
+
+# The LZH methods, and the test writer's method whose streams each one reads: -lhx-
+# reads -lh7-'s layout in a larger window, ARJ's methods 1 to 3 read -lh6-'s.
+LZH_WRITERS = {
+    "-lh4-": "-lh4-",
+    "-lh5-": "-lh5-",
+    "-lh6-": "-lh6-",
+    "-lh7-": "-lh7-",
+    "-lhx-": "-lh7-",
+    "arj": "-lh6-",
+}
+
+
+def lzh_run(
+    codecs: object, method: str, size: int, stored: bytes, seed: int
+) -> list[object]:
+    """Every call's outcome, and ``eof`` and ``needs_input`` after it, as one decoder
+    of ``codecs`` takes ``stored`` in random runs with random ``max_length``, then
+    flushes."""
+    rng = random.Random(seed)
+    decoder = codecs.lzh.Decompressor(method, size)  # type: ignore[attr-defined]
+    trace: list[object] = []
+    pos = 0
+    for _ in range(100_000):
+        max_length = rng.choice((-1, 0, 1, 7, 128, 5000, 1 << 16))
+        if pos < len(stored) and rng.random() < 0.85:
+            n = rng.choice((1, 9, 100, 2047, 3000, 70000))
+            run = stored[pos : pos + n]
+            pos += len(run)
+            result = outcome(lambda: decoder.decompress(run, max_length))
+        elif pos < len(stored):
+            result = outcome(lambda: decoder.decompress(b"", max_length))
+        else:
+            result = outcome(lambda: decoder.flush(max_length))
+        trace.append(result)
+        if result[0] != "ok":
+            # The error again, from the next call.
+            trace.append(outcome(lambda: decoder.flush(max_length)))
+            return trace
+        trace.append((decoder.eof, decoder.needs_input))
+        if decoder.eof:
+            trace.append(outcome(lambda: decoder.decompress(b"x")))
+            return trace
+    raise AssertionError("the decoder did not finish")
+
+
+def lzh_data(trace: list[object]) -> bytes:
+    return b"".join(r[1] for r in trace if isinstance(r, tuple) and r and r[0] == "ok")
+
+
+def test_lzh_parity_clean_cut_and_damaged() -> None:
+    """Each method's streams, whole, cut and damaged, in random runs: the same output
+    from each call, the same errors, the same ``eof`` and ``needs_input``."""
+    from tests.lha_util import compress
+
+    rng = random.Random(21)
+    for case in range(SEEDS // 3 + 1):
+        method = rng.choice(sorted(LZH_WRITERS))
+        data = sample_data(rng, rng.choice((0, 1, 50, 3000, 40_000, 150_000)))
+        stored = compress(
+            data, LZH_WRITERS[method], block_size=rng.choice((1, 7, 300, 0xFFFF))
+        )
+        python = lzh_run(PYTHON, method, len(data), stored, case)
+        rust = lzh_run(RUST, method, len(data), stored, case)
+        assert python == rust, (case, method)
+        assert lzh_data(python) == data, (case, method)
+        for size in (len(data) + 1, max(0, len(data) - 1)):
+            assert lzh_run(PYTHON, method, size, stored, case) == lzh_run(
+                RUST, method, size, stored, case
+            ), (case, method, size)
+        bad = damage(rng, stored)
+        assert lzh_run(PYTHON, method, len(data), bad, case) == lzh_run(
+            RUST, method, len(data), bad, case
+        ), (case, method)
+
+
+@pytest.mark.parametrize("method", ["-lh5-", "-lh7-", "-lhx-", "-lk7-", "arj"])
+def test_lzh_parity_random_bytes(method: str) -> None:
+    """Random bytes as a stream: the header checks, the table builds, -lk7-'s length
+    and distance codes, and reads past the end of the input."""
+    rng = random.Random(22)
+    for case in range(SEEDS):
+        stored = rng.randbytes(rng.choice((0, 3, 20, 300, 5000)))
+        size = rng.choice((0, 1, 100, 70_000))
+        assert lzh_run(PYTHON, method, size, stored, case) == lzh_run(
+            RUST, method, size, stored, case
+        ), (case, stored.hex() if len(stored) < 40 else len(stored))
+
+
+@BOTH
+def test_lzh_arguments(codecs: object) -> None:
+    """An unknown method or a size below 0 is refused; ``decompress`` after
+    ``flush`` and after ``eof`` raises."""
+    lzh = codecs.lzh  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="no LZH method has that name"):
+        lzh.Decompressor("-lh9-", 1)
+    with pytest.raises(ValueError, match="a member size below 0"):
+        lzh.Decompressor("-lh5-", -1)
+    # A size past 64 bits (an LHA level-2 header can declare one) is never reached.
+    huge = lzh.Decompressor("-lh5-", 1 << 70)
+    assert huge.needs_input
+    assert not huge.eof
+    empty = lzh.Decompressor("-lh5-", 0)
+    assert empty.eof
+    assert not empty.needs_input
+    with pytest.raises(EOFError):
+        empty.decompress(b"")
+    assert empty.flush() == b""
+    with pytest.raises(ValueError, match=r"decompress\(\) after flush\(\)"):
+        empty.decompress(b"")
 
 
 def test_lzfse_random_blocks_parity() -> None:

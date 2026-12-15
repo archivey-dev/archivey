@@ -107,6 +107,7 @@ from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
     BlockDecompress,
     Crc16,
+    LzhFactory,
     LzwFactory,
     LzxFactory,
     SpeedupName,
@@ -1356,6 +1357,8 @@ class ReaderContext:
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
     @overload
+    def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
+    @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzx"]) -> LzxFactory | None: ...
@@ -2123,6 +2126,8 @@ class CodecCall:
     def speedup(
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
+    @overload
+    def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
     @overload

@@ -15,7 +15,7 @@ as a built-in, as CAB, XAR and ar are.
 | Source | A file or a stream that can seek, from its start or behind a self-extracting stub (§2.6). Not a pipe, for now: the listing seeks past each member's data to the next header |
 | Listing cost | Header by header, one read per header and a seek past the data |
 | Access cost | `DIRECT`: each member is its own stream |
-| Core dependencies | None. The LZH methods through `internal/streams/codecs/lzh_decoder.py` and `lharc_decoder.py`, archivey's own, in Python |
+| Core dependencies | None. The LZH methods through `internal/streams/codecs/lzh_decoder.py` and `lharc_decoder.py`, archivey's own, in Python; `-lh4-` to `-lh7-`, `-lhx-` and `-lk7-` by archivey-speedups' `lzh` kernel when that package is installed (about 260 MB/s on `-lh5-` text; same bytes and errors) |
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | A CRC-16/ARC of each member's data, checked by the read; an 8-bit header sum (levels 0 and 1) or a header CRC-16 (the common record, levels 1 to 3), checked when the header is read |
@@ -203,10 +203,10 @@ passes when all hold:
 
 Rule 5 allows for a time zone, since a Mac time is local. Rules 3 and 5 are what keep an
 archived MacBinary file, which rarely matches both, whole. The check costs one decode
-of 128 bytes per `m` member at listing (`LhaBitDecoder.read_head`), plus the decoder's
-window, filled with spaces before the first byte: 1 MiB for `-lhx-`, 128 KiB or less
-for the other methods. A member that fails to decode there is left as it is, and its
-read fails as before.
+of 128 bytes per `m` member at listing (`LzhReads.read_head` for the LZH methods), plus
+the decoder's window, filled with spaces before the first byte: 1 MiB for `-lhx-`, 128
+KiB or less for the other methods. A member that fails to decode there is left as it is,
+and its read fails as before.
 
 ### 2.3 Read
 
@@ -229,9 +229,17 @@ so the two agree on every stream lhasa reads; its docstring lists those choices 
 window starts as spaces, `-lh4-` uses `-lh5-`'s tables, a zero count is one symbol with
 no bits, a count over the table is cut, decoding stops at the member's size). Where lhasa
 decodes damage into bytes its CRC then refuses, the decoder raises `CorruptionError` at
-once, at the damage [Guarantees](#guarantees) lists. Past the end of the input it reads
-zero bytes, at most 32, and refuses output that needed them (`TruncatedError`): a
-stream a few bytes short can still decode into those zeros.
+once, at the damage [Guarantees](#guarantees) lists.
+
+The decoder is pushed its input (`decompress`, then `flush()` at the member's end, the
+`lzma.LZMADecompressor` interface), so the same reader drives it or the
+archivey-speedups kernel through `LzhReads`. Two rules keep the two in step call by
+call. Before `flush()`, a block header starts only with 2 KiB at hand (its longest form)
+and a command only with 72 bits, so neither ever runs out of input midway. After
+`flush()`, input past the end reads as zeros, and a block or command that starts past
+the real input, or a call that ends past it, raises `TruncatedError`. A cut member
+therefore raises at the first command past its data, where the old pull decoder read up
+to 32 zero bytes and the CRC often refused it first.
 
 Each table decodes through `huffman_table.py`'s two-level table, shared with LZX: a root
 of at most 10 bits and sub-tables under it. A block can carry up to 65 535 commands and
@@ -249,7 +257,7 @@ the high part of each distance), and LArc's `-lzs-` (a 2 KiB ring, bit commands)
 `-lz5-` (a 4 KiB ring that starts with a fixed pattern, flag bytes). They follow lhasa's
 `lh1_decoder.c`, `lzs_decoder.c` and `lz5_decoder.c`. None of their codes can name a byte
 outside its window, so the only damage they see before the CRC is input that ends
-early. They share `LzhDecoder`'s input and output (`LhaBitDecoder` in
+early. They share one pull-style input and output (`LhaBitDecoder` in
 `lzh_decoder.py`): past the input they read zeros, at most 32 bytes, and refuse output
 that needed them (`TruncatedError`). On lhasa's fixtures (the 18 092-byte GPL text,
 CPython 3.11), `-lzs-` and `-lz5-` decode about 4.7 MB/s and `-lh1-` about 1.8 MB/s,

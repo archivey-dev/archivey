@@ -6,6 +6,9 @@ archivey-speedups has its own version and its own releases, tagged `speedups-vX.
 
 - `adc.decompress`: Apple Data Compression (ADC) runs, as old DMG images store them,
   with an exact `out_size=` or a `max_size=` bound. Kernel revision `adc` 1.
+- `lzh.Decompressor(method, size)`: LHA's static-Huffman methods (`-lh4-` to `-lh7-`,
+  `-lhx-`, `-lk7-`) and ARJ's methods 1 to 3, with the `lzma.LZMADecompressor`
+  interface plus `flush()`. Kernel revision `lzh` 1.
 
 ## 0.1.0 - 2026-12-10
 

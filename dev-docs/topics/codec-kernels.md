@@ -33,11 +33,11 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Eleven kernels, ten switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
+- **Twelve kernels, eleven switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
-  `kernels.lzx`, `kernels.bcj2`, `kernels.adc`, `kernels.lzfse` and `kernels.lzvn`. Each
-  takes the call's excluded libraries (and, for a decoding kernel, whether the call is
-  isolated) and returns a namespace with the package module's names:
+  `kernels.lzx`, `kernels.lzh`, `kernels.bcj2`, `kernels.adc`, `kernels.lzfse` and
+  `kernels.lzvn`. Each takes the call's excluded libraries (and, for a decoding kernel,
+  whether the call is isolated) and returns a namespace with the package module's names:
   `kernels.lzx(...).Decompressor`, and so on.
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
@@ -117,6 +117,7 @@ The call sites:
 | `lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `lzw` | `streams/codecs/unix_compress_codec.py` (through `CodecCall.speedup`, as a plugin asks) |
 | `lzx` | `backends/cab_reader.py` (its folder stream's frame loop) |
+| `lzh` | `backends/lha_reader.py`, `backends/arj_reader.py` (through `ReaderContext.speedup`, driven by `lzh_decoder.LzhReads`) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
 | `adc`, `lzfse`, `lzvn` | `backends/udif.py` (DMG runs) and `backends/hfsplus.py` (HFS+ compressed files), through `kernels.one_shot_decoder_for` |
 
@@ -141,6 +142,7 @@ was, and the twin gives it the package's API.
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `python.lzw` | re-exports `Decompressor` of `streams/codecs/unix_compress_decoder.py`, which moves with `.Z` |
+| `python.lzh` | re-exports `LzhDecoder` of `streams/codecs/lzh_decoder.py` (push mode), which moves with LHA and ARJ |
 | `python.lzx` | `streams/codecs/lzx_decoder.py` (`LzxDecoder` in push mode) |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
 | `python.adc` | `streams/codecs/adc_decoder.py` |
