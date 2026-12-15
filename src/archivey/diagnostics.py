@@ -345,7 +345,8 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     """A member, or a file in another tree of an ISO image, takes a shape that real
     writers produce but readers make different trees of: some TAR header layouts, a
     hard link to a symlink, a name with a NUL in it, a ZIP directory entry named
-    without a final ``/``, or a file that only a tree archivey does not list holds.
+    without a final ``/``, or, in an ISO image, a file that only the Joliet, plain
+    ISO 9660 or UDF tree holds, not the tree archivey lists.
     ``ReaderDisagreementContext.shape`` names which, and its docstring says what
     archivey does with each. Another reader may write another tree or refuse the
     archive. Advisory: the archive is read as before."""
@@ -1474,8 +1475,9 @@ class UnexpectedNameDuplicateContext(_JsonSafeContext):
 
 @dataclass(frozen=True)
 class ReaderDisagreementContext(_JsonSafeContext):
-    """A member takes a shape that real writers produce and readers read differently.
-    archivey reads it as the format's own tool does.
+    """A member, or a file in another tree of an ISO image, takes a shape that real
+    writers produce and readers read differently. Each bullet below says what archivey
+    does with its shape.
 
     ``shape`` names it:
 
@@ -1486,8 +1488,8 @@ class ReaderDisagreementContext(_JsonSafeContext):
       its header's field or a PAX ``linkpath``. The link name is not used, as GNU tar
       ignores it; a reader that goes by the link name makes a link.
     - ``"star_prefix"``: a ustar header with star's ``tar\\0`` mark whose prefix runs
-      past star's 131 bytes. GNU tar joins the whole field to the name; star reads the
-      bytes after 131 as times.
+      past star's 131 bytes. archivey joins the whole field to the name, as GNU tar
+      does; star reads the bytes after 131 as times.
     - ``"gnu_prefix_bytes"``: an old GNU header with bytes where ustar keeps the
       prefix, which GNU tar uses for times in incremental archives. They are not part
       of the name; a reader that joins the prefix for every magic names the member
@@ -1877,8 +1879,9 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-five codes are delib
   read.
 - ``MEMBER_NAME_DUPLICATE`` and ``MEMBER_READERS_DISAGREE`` — shapes real archives
   have (``tar -r`` appends, cabal sdists, v7 directories, star and GNU incremental
-  headers), which archivey reads as the format's own tool does. ``STRICT`` would refuse
-  archives that tool extracts. They are for a caller who checks an archive that
+  headers, a ZIP directory without its ``/``, a file only Joliet lists), which archivey
+  reads the way some real tool reads them. ``STRICT`` would refuse archives such a tool
+  extracts. They are for a caller who checks an archive that
   another tool will extract: ``DiagnosticPolicy(raise_on=...)`` with them, or
   ``DiagnosticPolicy.PEDANTIC``, refuses what other readers may read otherwise.
   Their sibling ``MEMBER_NAME_DUPLICATE_UNEXPECTED`` is **in** the set: it reports a
