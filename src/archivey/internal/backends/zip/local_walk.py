@@ -561,7 +561,7 @@ class MemberData(ReadOnlyIOStream):
         self._checkClosed()
         if self._settled:
             raise ValueError("member data read after settle()")
-        if n >= 0 and not self._unread.data:
+        if n >= 0 and not self._unread.owed:
             return self._read_some(n)
         # A read to the end keeps what it took before a later read raised, and
         # returns it first, so the retry does not start past it.

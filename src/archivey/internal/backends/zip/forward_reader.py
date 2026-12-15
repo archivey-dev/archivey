@@ -1977,7 +1977,7 @@ class _PassStream(ReadOnlyIOStream):
             )
         if n is None:
             n = -1
-        if n >= 0 and not self._unread.data:
+        if n >= 0 and not self._unread.owed:
             return data.read(n)
         # A read to the end keeps what it took before a later read raised, and
         # returns it first, so the retry does not start past it.
