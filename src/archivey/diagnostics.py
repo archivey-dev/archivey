@@ -1935,10 +1935,10 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
 - ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` — report the
   caller's access pattern rather than the archive, and are most useful as deliberately
   targeted tripwires.
-- ``SEEK_TABLE_THINNED`` — the index is intact and only a seek costs more: a long
-  ``.xz`` or ``.zst`` with many blocks has more entries than archivey keeps. Its
-  sibling ``SEEK_INDEX_DEGRADED`` is **in** the set: there the index could not be
-  read, or a decode proved it wrong.
+- ``SEEK_TABLE_THINNED`` — the index is intact and only a seek costs more: it passed
+  archivey's entry cap or its total for plugin block states, as a long ``.xz`` or
+  ``.zst`` with many blocks does. Its sibling ``SEEK_INDEX_DEGRADED`` is **in** the set:
+  there the index could not be read, or a decode proved it wrong.
 - ``ENCRYPTED_MEMBER_UNVERIFIED`` — fires only when the caller abandons a member stream
   before EOF (extraction reads every member to EOF and never fires it). In ``STRICT`` it
   would turn a peek at a ZipCrypto or RAR3/4 encrypted member into

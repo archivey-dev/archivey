@@ -546,29 +546,29 @@ unencrypted archive; `EXPLICIT_FORMAT_LISTED_EMPTY` because `format=` is an over
 and an override that halts the caller is not an override;
 `STREAM_REWIND_REDECOMPRESSES` and `SOLID_OPEN_REDECOMPRESSES` because they report the
 caller's access pattern rather than the archive, and are most useful as deliberately
-targeted tripwires; `SEEK_TABLE_THINNED` because a seek index with more entries than the
-seek-table cap is intact and only makes a seek decode further, so `STRICT` would refuse
-a long `.xz` or `.zst` of many blocks over a cost (its sibling `SEEK_INDEX_DEGRADED`, an
-index that could not be read or that a decode proved wrong, is **in** the set;
-maintainer, 2026-12-14); `ENCRYPTED_MEMBER_UNVERIFIED` because the trigger is the caller
-abandoning the stream before EOF (extract never fires it), and putting it in `STRICT`
-would turn a ZipCrypto peek into `DiagnosticRaisedError` (revisit when `stream.verified`
-lands and this code is retired); and `PROBE_FORMAT_UNCONFIRMED` because a probe-only
-identification is an advisory about what the file *is* (its bytes did pass that format's
-content check), not a finding about the archive's own bytes, and the code only ever
-accompanies a read that has already failed with a typed error, so `STRICT` would have
-nothing further to stop (the emit keeps that typed error through `escalate_as` when a
-policy does resolve the code to RAISE, so the exclusion is not what protects it);
-`MEMBER_SPECIAL_FILE_HAS_DATA` because a documented writer option produces the shape it
-reports (Info-ZIP's `zip -FI` stores a named pipe's content under the FIFO mode) and
-every official extractor writes the bytes out, so the member is well-formed and `STRICT`
-refusing it would hide data rather than damage; `MEMBER_NAME_FALLBACK_ENCODING`
-because a name in a legacy code page is how DOS and Windows tools and older Unix locales
-wrote archives, undeclared rather than damaged, so `STRICT` would refuse every such ZIP
-and TAR; `MEMBER_NAME_INVISIBLE_CHARACTER` because a zero-width joiner is part of
-ordinary emoji sequences and a non-joiner of Persian and Indic spelling, so `STRICT`
-would refuse archives of legitimately named files; `ARCHIVE_OFFSET_WRAPPED` because
-macOS Archive Utility writes a ZIP past 4 GiB
+targeted tripwires; `SEEK_TABLE_THINNED` because a seek index past archivey's entry cap
+or its total for plugin block states is intact and only makes a seek decode further, so
+`STRICT` would refuse a long `.xz` or `.zst` of many blocks over a cost (its sibling
+`SEEK_INDEX_DEGRADED`, an index that could not be read or that a decode proved wrong, is
+**in** the set; maintainer, 2026-12-14); `ENCRYPTED_MEMBER_UNVERIFIED` because the
+trigger is the caller abandoning the stream before EOF (extract never fires it), and
+putting it in `STRICT` would turn a ZipCrypto peek into `DiagnosticRaisedError` (revisit
+when `stream.verified` lands and this code is retired); and `PROBE_FORMAT_UNCONFIRMED`
+because a probe-only identification is an advisory about what the file *is* (its bytes
+did pass that format's content check), not a finding about the archive's own bytes, and
+the code only ever accompanies a read that has already failed with a typed error, so
+`STRICT` would have nothing further to stop (the emit keeps that typed error through
+`escalate_as` when a policy does resolve the code to RAISE, so the exclusion is not what
+protects it); `MEMBER_SPECIAL_FILE_HAS_DATA` because a documented writer option produces
+the shape it reports (Info-ZIP's `zip -FI` stores a named pipe's content under the FIFO
+mode) and every official extractor writes the bytes out, so the member is well-formed
+and `STRICT` refusing it would hide data rather than damage;
+`MEMBER_NAME_FALLBACK_ENCODING` because a name in a legacy code page is how DOS and
+Windows tools and older Unix locales wrote archives, undeclared rather than damaged, so
+`STRICT` would refuse every such ZIP and TAR; `MEMBER_NAME_INVISIBLE_CHARACTER` because
+a zero-width joiner is part of ordinary emoji sequences and a non-joiner of Persian and
+Indic spelling, so `STRICT` would refuse archives of legitimately named files;
+`ARCHIVE_OFFSET_WRAPPED` because macOS Archive Utility writes a ZIP past 4 GiB
 with its offsets cut to 32 bits by default and reads it back, and each correction is
 kept only when a local header with the member's name is there, with the CRC-32 still
 checked, so `STRICT` would refuse an ordinary Mac archive; `MEMBER_SIZE_WRAPPED` for the
