@@ -1318,9 +1318,12 @@ class ReaderContext:
         (``exclude_libraries=``, ``only_libraries=``); then it is not imported.
         ``purpose`` says what the archive needs it for, in the error's message ("AES
         decryption"). The install hint is archivey's own for ``cryptography`` and
-        ``install <name>`` for any other package. When the package can be used, it is
-        recorded in ``ArchiveReader.backends_used`` with ``purpose``, and the reader
-        imports it itself. A format that cannot work at all without a package names it
+        ``install <name>`` for any other package. Name the module the reader imports
+        (``"cryptography.hazmat.primitives.ciphers"``), so that a package that installed
+        only in part is refused here too; a sub-module gets its package's hint. When
+        the package can be used, its top-level name is recorded in
+        ``ArchiveReader.backends_used`` with ``purpose``, and the reader imports it
+        itself. A format that cannot work at all without a package names it
         in ``FormatHandler.requires`` instead.
         """
         from archivey.internal.excluded_libraries import library_missing
@@ -1339,7 +1342,8 @@ class ReaderContext:
             missing.archive_name = self._archive_name
             raise missing
         if self._usage is not None:
-            self._usage.note_backend("library", name, purpose)
+            # A sub-module (the one the reader imports) is recorded as its package.
+            self._usage.note_backend("library", name.partition(".")[0], purpose)
 
     def spanning_check(self, key: Hashable) -> SpanningCheck:
         """A check over the data of several members that the reader runs itself (a

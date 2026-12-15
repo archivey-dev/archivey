@@ -844,7 +844,22 @@ def test_without_cryptography_the_package_is_named(
     monkeypatch.setattr(
         registry,
         "_optional",
-        lambda name: None if name == "cryptography" else found(name),
+        lambda name: None if name.startswith("cryptography") else found(name),
+    )
+    with pytest.raises(PackageNotInstalledError, match="cryptography"):
+        open_archive(DATA / "openssl-2.7.1.run", password="secret")
+
+
+def test_a_cryptography_without_its_cipher_module_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    ciphers = "cryptography.hazmat.primitives.ciphers"
+    found = registry._optional
+    monkeypatch.setitem(sys.modules, ciphers, None)  # its import fails
+    monkeypatch.setattr(
+        registry, "_optional", lambda name: None if name == ciphers else found(name)
     )
     with pytest.raises(PackageNotInstalledError, match="cryptography"):
         open_archive(DATA / "openssl-2.7.1.run", password="secret")

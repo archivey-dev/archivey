@@ -328,7 +328,9 @@ class MakeselfReader(SequentialReader):
                 f"makeself payload {index + 1}: the file ends inside its first "
                 "encrypted bytes"
             )
-        self._context.require_library("cryptography", purpose="AES decryption")
+        self._context.require_library(
+            "cryptography.hazmat.primitives.ciphers", purpose="AES decryption"
+        )
         charge = self._context.charge_key_derivation
 
         def check(password: bytes) -> tuple[_Key | None, PasswordConfirmVerdict]:

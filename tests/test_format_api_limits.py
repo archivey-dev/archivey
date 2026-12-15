@@ -199,6 +199,12 @@ def test_an_installed_library_passes_and_is_recorded() -> None:
     assert usage.backends() == (BackendUse("library", "json", "the index"),)
 
 
+def test_a_sub_module_is_recorded_as_its_package() -> None:
+    usage = ResourceUsageRecorder()
+    _context(usage=usage).require_library("json.decoder", purpose="the index")
+    assert usage.backends() == (BackendUse("library", "json", "the index"),)
+
+
 def test_a_missing_library_is_refused_with_the_install_hint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
