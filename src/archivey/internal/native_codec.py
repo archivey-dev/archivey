@@ -15,7 +15,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
@@ -169,6 +169,9 @@ def _note_libraries_used(
     that method. A name it was not passed (one a policy turned off, or the letters
     of a bare string) is not noted. A detection probe's decode notes nothing, as
     core's do not."""
+    failed = getattr(built, "libraries_failed", None)
+    if failed is not None:
+        _note_failed_imports(failed(), allowed)
     method = getattr(built, "libraries_used", None)
     if method is None:
         used = allowed
@@ -186,12 +189,39 @@ def usable_speedups(
     names: tuple[str, ...], excluded: frozenset[OptionalLibrary]
 ) -> tuple[str, ...]:
     """Those of ``names`` that are installed and that ``excluded`` leaves on, found
-    without importing them: a library a decoder child runs need not load here."""
+    without importing them: a library a decoder child runs need not load here. One
+    an object reported it failed to import (:func:`_note_failed_imports`) is left
+    out."""
     return tuple(
         name
         for name in names
-        if not is_excluded_module(name, excluded) and module_installed(name)
+        if name not in _FAILED
+        and not is_excluded_module(name, excluded)
+        and module_installed(name)
     )
+
+
+# The speed-ups an optional object found installed but failed to import, with why:
+# kept for the process, as ``deps.LazyOptional`` keeps a failed import, so each is
+# warned about once and not offered again.
+_FAILED: dict[str, str] = {}
+
+
+def _note_failed_imports(failed: object, allowed: tuple[str, ...]) -> None:
+    """Record and warn about the libraries an object's ``libraries_failed()`` names,
+    here in the caller's process: a decoder child's own log goes nowhere. Only names
+    the object was passed count."""
+    if not isinstance(failed, Mapping):
+        return
+    for name, reason in failed.items():
+        if name in allowed and name not in _FAILED:
+            _FAILED[name] = str(reason)
+            logs.streams.warning(
+                "%r is installed but failed to import (%s); archivey reads as if it "
+                "were absent.",
+                name,
+                reason,
+            )
 
 
 # What :func:`module_installed` found for a module not yet imported, kept for the
