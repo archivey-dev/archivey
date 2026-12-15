@@ -641,9 +641,12 @@ A `concatenated` `CodecHandler` MAY set `further_stream_magic`, a non-empty tupl
 non-empty `bytes`; archivey SHALL then start a further stream at bytes that begin with
 any of them, instead of the offset-0 magics of `magic`, and SHALL raise
 `CorruptionError` for bytes one byte off any of them. A handler MAY set `frame_check`
-to a `FrameCheck(head, judge)`; archivey SHALL call `judge` with each frame's first
-`head` bytes and SHALL count a read at `Verification.CHECKSUM` only when every frame
-it judged `True`, ignoring frames judged `None`. Registration SHALL refuse with
+to a `FrameCheck(head, judge)`; archivey SHALL call `judge` with a frame's first
+`head` bytes once they are known to be that frame's own, and SHALL NOT call it for a
+frame shorter than `head`, except one that fills a whole read before its end. A frame
+shorter than `head` that has content SHALL count as one without a check. archivey SHALL
+count a read at `Verification.CHECKSUM` only when every frame with content was judged
+`True`; frames judged `None` are ignored. Registration SHALL refuse with
 `ArchiveyUsageError` a `further_stream_magic` that is not such a tuple, a `frame_check`
 that is not a `FrameCheck` with a positive `int` `head` and a callable `judge`, and a
 handler with both `frame_check` and `checks_content`. A `StreamChecksumError` from
@@ -659,6 +662,7 @@ The built-in LZ4 codec SHALL use these declarations.
 | a further magic one byte off | `CorruptionError` |
 | two checked frames, or with a skip frame between | `CHECKSUM` |
 | one frame unchecked | `LENGTH` |
+| a checked frame shorter than `head`, between checked frames | `LENGTH`, under any read size |
 | a bad declaration | `ArchiveyUsageError` at registration |
 
 ### Requirement: A codec gives seek points a decode has not reached
