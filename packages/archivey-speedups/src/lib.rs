@@ -16,12 +16,12 @@ pub mod kernels;
 use std::borrow::Cow;
 
 use kernels::error::DecodeError;
-use kernels::{adc, bcj2, crc16, filters, lzfse, lzo, lzw, lzx, state, zipcrypto};
+use kernels::{adc, bcj2, crc16, filters, lzfse, lzh, lzo, lzw, lzx, state, zipcrypto};
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyEOFError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::critical_section::with_critical_section;
-use pyo3::types::{PyByteArray, PyBytes, PyDict, PyMemoryView};
+use pyo3::types::{PyByteArray, PyBytes, PyDict, PyInt, PyMemoryView};
 use pyo3::{PyTraverseError, PyVisit};
 
 pyo3::create_exception!(
@@ -58,6 +58,7 @@ const KERNELS: &[(&str, u32)] = &[
     ("bcj2", 1),
     ("crc16_arc", 1),
     ("lzfse", 1),
+    ("lzh", 1),
     ("lzo1x", 1),
     ("lzvn", 1),
     ("lzw", 1),
@@ -1114,6 +1115,102 @@ fn lzx_error_again(err: &(u8, String)) -> PyErr {
     })
 }
 
+/// A member's declared size: a size past `u64` is never reached, so it reads as
+/// `u64::MAX`; one below 0 is refused.
+fn member_size(size: &Bound<'_, PyAny>) -> PyResult<u64> {
+    match size.extract::<u64>() {
+        Ok(size) => Ok(size),
+        Err(err) if !size.is_instance_of::<PyInt>() => Err(err),
+        Err(_) if size.lt(0)? => Err(PyValueError::new_err("a member size below 0")),
+        Err(_) => Ok(u64::MAX),
+    }
+}
+
+// ── LZH ─────────────────────────────────────────────────────────────────────────────
+
+/// One LZH member: LHA's `-lh4-` to `-lh7-`, `-lhx-` and `-lk7-`, or ARJ's methods 1
+/// to 3 (`"arj"`), with the interface of `lzma.LZMADecompressor` plus `flush()`.
+#[pyclass(module = "archivey_speedups.lzh", name = "Decompressor")]
+struct LzhDecompressor {
+    inner: lzh::LzhDecoder,
+    /// After a decode error: the error, raised again by every later call.
+    failed: Option<DecodeError>,
+}
+
+impl LzhDecompressor {
+    fn run<'py>(&mut self, py: Python<'py>, max_length: i64) -> PyResult<Bound<'py, PyBytes>> {
+        let want = usize::try_from(max_length).unwrap_or(usize::MAX);
+        let inner = &mut self.inner;
+        match py.detach(|| inner.output(want)) {
+            Ok(out) => Ok(PyBytes::new(py, &out)),
+            Err(e) => {
+                self.failed = Some(e.clone());
+                Err(to_py0(e))
+            }
+        }
+    }
+}
+
+#[pymethods]
+impl LzhDecompressor {
+    #[new]
+    fn new(method: &str, size: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let size = member_size(size)?;
+        let inner = lzh::LzhDecoder::new(method, size)
+            .ok_or_else(|| PyValueError::new_err("no LZH method has that name"))?;
+        Ok(LzhDecompressor {
+            inner,
+            failed: None,
+        })
+    }
+
+    #[pyo3(signature = (data, max_length = MaxLength(-1)))]
+    fn decompress<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if let Some(e) = &self.failed {
+            return Err(to_py0(e.clone()));
+        }
+        if self.inner.ended() {
+            return Err(PyValueError::new_err("decompress() after flush()"));
+        }
+        if self.inner.eof() {
+            return Err(PyEOFError::new_err("End of stream already reached"));
+        }
+        let data = input(data)?;
+        self.inner.give(&data);
+        self.run(py, max_length.0)
+    }
+
+    /// Mark the end of the input and return the rest of the output, at most
+    /// `max_length` bytes a call.
+    #[pyo3(signature = (max_length = MaxLength(-1)))]
+    fn flush<'py>(
+        &mut self,
+        py: Python<'py>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if let Some(e) = &self.failed {
+            return Err(to_py0(e.clone()));
+        }
+        self.inner.end_input();
+        self.run(py, max_length.0)
+    }
+
+    #[getter]
+    fn eof(&self) -> bool {
+        self.inner.eof()
+    }
+
+    #[getter]
+    fn needs_input(&self) -> bool {
+        self.failed.is_none() && self.inner.needs_input()
+    }
+}
+
 /// LZX as Microsoft cabinets store it, with the `lzma.LZMADecompressor` interface.
 ///
 /// Output comes in frames of 32 KiB, the last one shorter, returned in `max_length`
@@ -1866,6 +1963,7 @@ fn _speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ZipCryptoDecryptor", py.get_type::<ZipCryptoDecryptor>())?;
     m.add("LzwDecompressor", py.get_type::<LzwDecompressor>())?;
     m.add("LzxDecompressor", py.get_type::<LzxDecompressor>())?;
+    m.add("LzhDecompressor", py.get_type::<LzhDecompressor>())?;
     m.add("Bcj2Decompressor", py.get_type::<Bcj2Decompressor>())?;
     Ok(())
 }

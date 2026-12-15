@@ -34,11 +34,12 @@ underfills its code space, or a match distance past the window.
 from __future__ import annotations
 
 import typing
+from collections import deque
 from collections.abc import Callable
 from itertools import compress
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
-from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.exceptions import ArchiveyUsageError, CorruptionError, TruncatedError
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -174,10 +175,19 @@ _COMMAND_COUNT_BITS = 9
 _THRESHOLD = 3
 # Output is handed over in pieces of about this size; the window stays behind them.
 _CHUNK = 1 << 16
-# Zero bytes the decoder may append past the input; a command reads at most 68 bits.
+# Zero bytes the pull decoders of lharc_decoder may append past the input; a command
+# reads at most 68 bits.
 _MAX_PADDING = 32
-# Bits made available before each command, enough for the longest one.
-_COMMAND_BITS = 72
+# Bits made available before each command, enough for the longest one (68 bits).
+COMMAND_BITS = 72
+# Bits a block header may read, with a command's look-ahead: 16 for the command count,
+# 5 + 31 * 13 + 2 for the code-length table, 9 + 510 * 25 for the command table, and
+# 6 + 63 * 13 for the offset table come to 14 010 bits. Before flush() a block header
+# starts only with this much input at hand, so it never runs out inside one.
+HEADER_BITS = 2048 * 8
+# Zero bytes read past the end of the input at a time.
+_ZEROS = bytes(32)
+_UNLIMITED = 1 << 62
 # An unused table entry: decoding it is damage.
 _NO_SYMBOL = 0xFFFF
 
@@ -296,19 +306,164 @@ class LhaBitDecoder:
         return data
 
 
-class LzhDecoder(LhaBitDecoder):
-    """Decodes one ``-lh4-`` to ``-lh7-``, ``-lhx-`` or ``-lk7-`` stream."""
+class LzhDecoder:
+    """Decodes one ``-lh4-`` to ``-lh7-``, ``-lhx-`` or ``-lk7-`` member, or an ARJ
+    method 1 to 3 member (``"arj"``), of ``size`` bytes, with the interface of
+    ``lzma.LZMADecompressor`` plus ``flush()``: the Python twin of
+    ``archivey_speedups.lzh.Decompressor``, which decodes the same bytes with the same
+    errors from the same calls.
 
-    def __init__(
-        self, method: str, size: int, more: Callable[[], bytes | None]
-    ) -> None:
-        params = METHODS[method]
+    :meth:`decompress` queues its input and decodes as far as the input surely goes:
+    a block header starts only with :data:`HEADER_BITS` bits at hand, and a command
+    only with :data:`COMMAND_BITS`. :meth:`flush` marks the end of the input; past it
+    the stream reads as zero bytes, and a decode that used them raises
+    ``TruncatedError`` at the next command or block. Decoding stops at ``size`` bytes,
+    and input after them is ignored. ``max_length`` bounds what one call returns and
+    how far it decodes (the last command may decode a little further, and the next
+    call returns that first). A decode error raises from the call that finds it and
+    from every later call.
+    """
+
+    def __init__(self, method: str, size: int) -> None:
+        params = METHODS.get(method)
+        if params is None:
+            raise ValueError("no LZH method has that name")
+        if size < 0:
+            raise ValueError("a member size below 0")
+        self._method = method
         self._params = params
         self._ring = 1 << params.window_bits
-        super().__init__(method, size, more, self._ring)
+        self._left = size  # output bytes not yet decoded
+        # The window as it stands before the first byte (filled with spaces), then
+        # output not yet handed over from ``_start``. Repeating a one-byte bytearray
+        # fills it in place: a listing builds a decoder for each MacLHA member, and
+        # -lhx-'s window is 1 MiB.
+        self._history = self._ring
+        self._out = bytearray(b" ") * self._ring
+        self._start = self._ring
+        # Input: queued runs, the run being read from ``_pos``, and a bit buffer of
+        # ``_nbits`` bits. ``_loaded`` counts the bits moved into the bit buffer
+        # (zero padding included), ``_given`` the bits of input given.
+        self._queue: deque[bytes] = deque()
+        self._buf = b""
+        self._pos = 0
+        self._bits = 0
+        self._nbits = 0
+        self._loaded = 0
+        self._given = 0
+        self._ended = False
+        self._error: CorruptionError | ArchiveyUsageError | None = None
         self._block_left = 0
         self._commands: Tree = _EMPTY
         self._offsets: Tree = _EMPTY
+
+    # ── The decompressor interface ───────────────────────────────────────────────────
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        if self._error is not None:
+            raise self._error
+        if self._ended:
+            raise ValueError("decompress() after flush()")
+        if self.eof:
+            raise EOFError("End of stream already reached")
+        # The buffer's bytes, as the kernel reads them: never ``__bytes__`` or a
+        # view's items.
+        run = data if type(data) is bytes else memoryview(data).tobytes()
+        if run:
+            self._queue.append(run)
+            self._given += 8 * len(run)
+        return self._output(max_length)
+
+    def flush(self, max_length: int = -1) -> bytes:
+        """Mark the end of the input, and return the rest of the output, at most
+        ``max_length`` bytes a call."""
+        if self._error is not None:
+            raise self._error
+        self._ended = True
+        return self._output(max_length)
+
+    def close(self) -> None:
+        """Nothing to give back: the twin runs in this process."""
+
+    @property
+    def eof(self) -> bool:
+        """All ``size`` bytes are decoded and returned."""
+        return self._left == 0 and len(self._out) == self._start
+
+    @property
+    def needs_input(self) -> bool:
+        """No output waits, and the input at hand does not reach through the next
+        block header or command."""
+        if self._error is not None or self._ended or self._left == 0:
+            return False
+        if len(self._out) != self._start:
+            return False
+        need = HEADER_BITS if self._block_left == 0 else COMMAND_BITS
+        return self._given - self._loaded + self._nbits < need
+
+    def _output(self, max_length: int) -> bytes:
+        want = max_length if max_length >= 0 else _UNLIMITED
+        out = self._out
+        try:
+            if len(out) - self._start < want and self._left > 0:
+                self._decode(want)
+        except (CorruptionError, TruncatedError) as exc:
+            self._error = exc
+            raise
+        except BaseException:
+            # Another exception (a KeyboardInterrupt, a signal handler's) stopped the
+            # decode with its state half written back: later calls refuse.
+            self._error = ArchiveyUsageError(
+                f"the {self._method} decoder was interrupted inside a call and cannot"
+                " go on"
+            )
+            raise
+        data = bytes(out[self._start : self._start + want])
+        self._start += len(data)
+        # Drop handed-over output beyond the history.
+        if self._start > self._history + 4 * _CHUNK:
+            cut = self._start - self._history
+            del out[:cut]
+            self._start -= cut
+        return data
+
+    # ── Input ────────────────────────────────────────────────────────────────────────
+
+    def _truncated(self) -> TruncatedError:
+        return TruncatedError(
+            f"the {self._method} stream ends before the member's data"
+        )
+
+    def _refill(self, need: int = 24) -> None:
+        """Make at least ``need`` bits available from the input, or as many as the
+        input given has before :meth:`flush`. Past the end of the input come zero
+        bytes; :meth:`_check_overread` refuses output that needed them."""
+        buf, pos = self._buf, self._pos
+        bits, nbits = self._bits, self._nbits
+        loaded = self._loaded
+        while nbits < need:
+            if pos >= len(buf):
+                if self._queue:
+                    buf, pos = self._queue.popleft(), 0
+                    continue
+                if not self._ended:
+                    break
+                buf, pos = _ZEROS, 0
+            take = min(len(buf) - pos, 32)
+            bits = (bits << (8 * take)) | int.from_bytes(buf[pos : pos + take], "big")
+            nbits += 8 * take
+            loaded += 8 * take
+            pos += take
+        self._buf, self._pos = buf, pos
+        self._bits, self._nbits = bits & ((1 << nbits) - 1), nbits
+        self._loaded = loaded
+
+    def _check_overread(self) -> None:
+        """Refuse output that needed the zero bytes past the input."""
+        if self._loaded - self._nbits > self._given:
+            raise self._truncated()
 
     def _read(self, n: int) -> int:
         if n == 0:
@@ -413,9 +568,10 @@ class LzhDecoder(LhaBitDecoder):
 
     # ── Commands ─────────────────────────────────────────────────────────────────────
 
-    @override
     def _decode(self, want: int) -> None:
-        """Decode until ``want`` bytes wait from ``_start``, or the member ends."""
+        """Decode until ``want`` bytes wait from ``_start``, the member ends, or the
+        input given before :meth:`flush` may not reach through the next block header
+        or command."""
         out = self._out
         ring = self._ring
         codes = self._params.codes
@@ -424,6 +580,11 @@ class LzhDecoder(LhaBitDecoder):
         target = self._start + want
         while len(out) < target and self._left > 0:
             if self._block_left == 0:
+                if (
+                    not self._ended
+                    and self._given - self._loaded + self._nbits < HEADER_BITS
+                ):
+                    break
                 self._start_block()
                 self._check_overread()
                 continue
@@ -438,11 +599,24 @@ class LzhDecoder(LhaBitDecoder):
             stop = before + budget
             left = self._block_left
             bits, nbits = self._bits, self._nbits
+            # Below ``floor`` bits a command first checks its input: whether the
+            # input given reaches through it (before flush()), or whether the
+            # decode has used the zero bytes past the end (after it, when the bit
+            # buffer holds some: ``floor`` then counts them).
+            floor = COMMAND_BITS + max(0, self._loaded - self._given)
+            stalled = False
             while left and len(out) < stop:
-                if nbits < _COMMAND_BITS:
+                if nbits < floor:
                     self._bits, self._nbits = bits, nbits
-                    self._refill(_COMMAND_BITS)
+                    if self._ended:
+                        if self._loaded - nbits > self._given:
+                            raise self._truncated()
+                    elif self._given - self._loaded + nbits < COMMAND_BITS:
+                        stalled = True
+                        break
+                    self._refill(COMMAND_BITS)
                     bits, nbits = self._bits, self._nbits
+                    floor = COMMAND_BITS + max(0, self._loaded - self._given)
                 left -= 1
                 if c_root:
                     entry = c_table[(bits >> (nbits - c_root)) & c_mask]
@@ -519,4 +693,80 @@ class LzhDecoder(LhaBitDecoder):
             self._bits, self._nbits = bits, nbits
             self._block_left = left
             self._left -= len(out) - before
-        self._finish()
+            if stalled:
+                break
+        # Cut what the last command wrote past the member's end, then refuse output
+        # that needed the zero bytes past the input.
+        if self._left < 0:
+            del out[len(out) + self._left :]
+            self._left = 0
+        self._check_overread()
+
+
+class Decompressor(Protocol):
+    """What :class:`LzhReads` drives: :class:`LzhDecoder`, or the
+    ``archivey.speedups.LzhDecompressor`` a reader asked for."""
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes: ...
+
+    def flush(self, max_length: int = -1) -> bytes: ...
+
+    @property
+    def eof(self) -> bool: ...
+
+    @property
+    def needs_input(self) -> bool: ...
+
+
+class LzhReads:
+    """``read(n)`` and ``read_head(n)`` over a decompressor fed from ``more``, which
+    returns the next run of the member's stored bytes, or ``None`` at their end.
+
+    :meth:`read` decodes a whole chunk at a time for speed and keeps what it does not
+    return; :meth:`read_head` decodes only what its bytes need, for a probe that reads
+    a header and stops (the MacBinary check in a listing would otherwise pay for a
+    chunk on every member)."""
+
+    def __init__(
+        self, decompressor: Decompressor, more: Callable[[], bytes | None]
+    ) -> None:
+        self._d = decompressor
+        self._more = more
+        self._ended = False
+        self._held = b""
+
+    def read_head(self, n: int) -> bytes:
+        return self._take(n, n)
+
+    def read(self, n: int) -> bytes:
+        return self._take(n, max(n, _CHUNK))
+
+    def _take(self, n: int, decode: int) -> bytes:
+        if n <= 0:
+            return b""
+        if not self._held:
+            self._held = self._next(decode)
+        data, self._held = self._held[:n], self._held[n:]
+        return data
+
+    def _next(self, want: int) -> bytes:
+        """At most ``want`` bytes of output; ``b""`` only at the member's end."""
+        d = self._d
+        while not d.eof:
+            if self._ended:
+                return d.flush(want)
+            if not d.needs_input:
+                out = d.decompress(b"", want)
+                if out:
+                    return out
+                continue
+            data = self._more()
+            if data is None:
+                self._ended = True
+            elif data:
+                out = d.decompress(data, want)
+                if out:
+                    return out
+        return b""

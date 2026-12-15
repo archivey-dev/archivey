@@ -8,6 +8,7 @@ from archivey_speedups import (
     bcj2 as bcj2,
     filters as filters,
     lzfse as lzfse,
+    lzh as lzh,
     lzo1x as lzo1x,
     lzvn as lzvn,
     lzw as lzw,

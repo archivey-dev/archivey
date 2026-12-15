@@ -275,6 +275,38 @@ class LzwDecompressor(_Guarded):
         return self._k.total_out
 
 
+# ── LZH ───────────────────────────────────────────────────────────────────────────────
+
+
+class LzhDecompressor(_Guarded):
+    """``lzh.Decompressor``."""
+
+    __slots__ = ()
+    _label = "LZH"
+
+    # Its kernel object may be in a decoder child (``release_decoder``).
+    holds_decoder_child = True
+
+    def __init__(self, module: Kernels, method: str, size: int) -> None:
+        super().__init__(module, lambda: module.lzh.Decompressor(method, size))
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        return self._run(lambda: self._k.decompress(data, max_length))
+
+    def flush(self, max_length: int = -1) -> bytes:
+        return self._run(lambda: self._k.flush(max_length))
+
+    @property
+    def eof(self) -> bool:
+        return self._k.eof
+
+    @property
+    def needs_input(self) -> bool:
+        return self._k.needs_input
+
+
 # ── LZX ───────────────────────────────────────────────────────────────────────────────
 
 
