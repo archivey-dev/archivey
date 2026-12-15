@@ -47,6 +47,7 @@ from archivey.internal.kernels.python import (
     lzvn as lzvn_twin,
     lzw as lzw_twin,
     lzx as lzx_twin,
+    zip_legacy as zip_legacy_twin,
     zipcrypto as zipcrypto_twin,
 )
 from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
@@ -68,6 +69,7 @@ PYTHON = types.SimpleNamespace(
     lzvn=lzvn_twin,
     adc=adc_twin,
     lzh=lzh_twin,
+    zip_legacy=zip_legacy_twin,
 )
 RUST = archivey_speedups
 BOTH = pytest.mark.parametrize("codecs", [PYTHON, RUST], ids=["python", "rust"])
@@ -325,6 +327,21 @@ def test_a_bytes_subclass_is_read_as_its_buffer(codecs: object) -> None:
     assert codecs.zipcrypto.Decryptor(b"k").decrypt(data) == (
         PYTHON.zipcrypto.Decryptor(b"k").decrypt(b"abc")
     )
+
+
+@BOTH
+def test_zip_legacy_reads_any_buffer_as_its_bytes(codecs: object) -> None:
+    """A ``bytes`` subclass is read as its buffer, and a strided view as its
+    bytes, before the stream's end and after it, in ``unused_data``."""
+    data = b"hello, hello, DCL " * 50
+    (stored,) = [s for m, _, s in zip_legacy_streams(random.Random(5), data) if m == 10]
+    padded = bytes(b for c in stored + b"tail" for b in (c, 0))
+    for given in (_OtherBytes(stored + b"tail"), memoryview(padded)[::2]):
+        d = codecs.zip_legacy.Decompressor(10, None)  # type: ignore[attr-defined]
+        assert d.decompress(given) == data
+        assert d.eof
+        assert d.decompress(given) == b""
+        assert d.unused_data == b"tail" + stored + b"tail"
 
 
 @BOTH
@@ -1498,6 +1515,167 @@ def test_lharc_parity_random_bytes(method: str) -> None:
         assert lzh_run(PYTHON, method, size, stored, case) == lzh_run(
             RUST, method, size, stored, case
         ), (case, stored.hex() if len(stored) < 40 else len(stored))
+
+
+# ── ZIP legacy methods ────────────────────────────────────────────────────────────────
+
+
+def zip_legacy_run(
+    codecs: object, method: int, size: int | None, flags: int, stored: bytes, seed: int
+) -> list[object]:
+    """Every call's outcome, then ``eof``, ``needs_input`` and ``unused_data``, as one
+    decoder of ``codecs`` takes ``stored`` in random runs with random ``max_length``,
+    then ``end_input()`` once it needs input with none left, and drains."""
+    rng = random.Random(seed)
+    decoder = codecs.zip_legacy.Decompressor(method, size, flags)  # type: ignore[attr-defined]
+    trace: list[object] = []
+    pos = 0
+    ended = False
+    for _ in range(100_000):
+        max_length = rng.choice((-1, 0, 1, 7, 128, 5000, 1 << 16))
+        if pos < len(stored) and rng.random() < 0.85:
+            n = rng.choice((1, 2, 9, 100, 3000, 70000))
+            run = stored[pos : pos + n]
+            pos += len(run)
+            result = outcome(lambda: decoder.decompress(run, max_length))
+        elif pos < len(stored) or ended or not decoder.needs_input:
+            result = outcome(lambda: decoder.decompress(b"", max_length))
+        else:
+            ended = True
+            result = outcome(decoder.end_input)
+        trace.append(result)
+        trace.append((decoder.eof, decoder.needs_input, decoder.unused_data))
+        if result[0] != "ok":
+            # The error again, from the next call.
+            trace.append(outcome(lambda: decoder.decompress(b"", max_length)))
+            return trace
+        if decoder.eof and pos >= len(stored):
+            trace.append(outcome(lambda: decoder.decompress(b"tail", max_length)))
+            trace.append(decoder.unused_data)
+            return trace
+        if ended and result == ("ok", b"") and decoder.needs_input:
+            return trace  # truncated without an error: the caller's size check
+    raise AssertionError("the decoder did not finish")
+
+
+def zip_legacy_data(trace: list[object]) -> bytes:
+    return b"".join(
+        r[1]
+        for r in trace
+        if isinstance(r, tuple)
+        and len(r) == 2
+        and r[0] == "ok"
+        and isinstance(r[1], bytes)
+    )
+
+
+def zip_legacy_streams(rng: random.Random, data: bytes) -> list[tuple[int, int, bytes]]:
+    """``(method, flags, stored)`` for each legacy method, from the test encoders."""
+    from tests.zip_legacy_build import dcl_implode, implode, reduce, shrink
+
+    large, literal = rng.random() < 0.5, rng.random() < 0.5
+    flags = (2 if large else 0) | (4 if literal else 0)
+    factor = rng.randint(1, 4)
+    return [
+        (1, 0, shrink(data, clear=rng.random() < 0.8)[0]),
+        (1 + factor, 0, reduce(data, factor=factor)[0]),
+        (6, flags, implode(data, large_window=large, literal_tree=literal)[0]),
+        (
+            10,
+            0,
+            dcl_implode(data, coded=rng.random() < 0.5, window_bits=rng.randint(4, 6))[
+                0
+            ],
+        ),
+    ]
+
+
+def test_zip_legacy_parity_clean_cut_and_damaged() -> None:
+    """Each method's streams, whole, cut, with the wrong size and damaged, in random
+    runs: the same output from each call, the same errors, the same ``eof``,
+    ``needs_input`` and ``unused_data``."""
+    rng = random.Random(25)
+    for case in range(SEEDS // 6 + 1):
+        data = sample_data(rng, rng.choice((0, 1, 50, 3000, 20_000)))
+        for method, flags, stored in zip_legacy_streams(rng, data):
+            sizes: list[int | None] = [len(data), len(data) + 1, max(0, len(data) - 1)]
+            if method in (1, 10):
+                sizes.append(None)
+            for size in sizes:
+                python = zip_legacy_run(PYTHON, method, size, flags, stored, case)
+                rust = zip_legacy_run(RUST, method, size, flags, stored, case)
+                assert python == rust, (case, method, size)
+            assert (
+                zip_legacy_data(
+                    zip_legacy_run(PYTHON, method, len(data), flags, stored, case)
+                )
+                == data
+            ), (case, method)
+            for bad in (damage(rng, stored), stored[: rng.randrange(len(stored) + 1)]):
+                assert zip_legacy_run(
+                    PYTHON, method, len(data), flags, bad, case
+                ) == zip_legacy_run(RUST, method, len(data), flags, bad, case), (
+                    case,
+                    method,
+                )
+
+
+@pytest.mark.parametrize("method", [1, 2, 3, 4, 5, 6, 10])
+def test_zip_legacy_parity_random_bytes(method: int) -> None:
+    """Random bytes as a stream: the header and tree checks, the follower indexes,
+    Shrink's control codes and table, and reads past the end of the input."""
+    rng = random.Random(26)
+    for case in range(SEEDS):
+        stored = rng.randbytes(rng.choice((0, 1, 3, 20, 300, 5000)))
+        if method == 10 and stored and rng.random() < 0.7:
+            # A valid header, so the symbols are reached.
+            stored = bytes([rng.randint(0, 1), rng.randint(4, 6)]) + stored
+        size: int | None = rng.choice((0, 1, 100, 70_000))
+        if method in (1, 10) and rng.random() < 0.3:
+            size = None
+        flags = rng.choice((0, 2, 4, 6))
+        assert zip_legacy_run(PYTHON, method, size, flags, stored, case) == (
+            zip_legacy_run(RUST, method, size, flags, stored, case)
+        ), (case, stored.hex() if len(stored) < 40 else len(stored), size, flags)
+
+
+@BOTH
+def test_zip_legacy_arguments(codecs: object) -> None:
+    """An unknown method, a size below 0, flags past 16 bits, or no size for Reduce or
+    Implode is refused, and a number that is not an int is a ``TypeError``."""
+    make = codecs.zip_legacy.Decompressor  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="no legacy ZIP method has that number"):
+        make(7, 1)
+    with pytest.raises(ValueError, match="a member size below 0"):
+        make(1, -1)
+    for method in (2, 6):
+        with pytest.raises(ValueError, match="need the member's size"):
+            make(method, None)
+    huge = make(1, 1 << 70)  # a size past 64 bits is never reached
+    assert huge.needs_input
+    for method in (-1, 1 << 70):
+        with pytest.raises(ValueError, match="no legacy ZIP method has that number"):
+            make(method, 1)
+    for flags in (-1, 1 << 16, 1 << 70):
+        with pytest.raises(ValueError, match="general-purpose flags are 16 bits"):
+            make(6, 1, flags)
+    for bad in ((1.0, 1, 0), (1, 1.0, 0), (6, 1, 2.0)):
+        with pytest.raises(TypeError):
+            make(*bad)
+    # Two bad arguments: every type before any value, then method, size, flags.
+    for args, error, match in (
+        ((99, "x"), TypeError, "integer"),
+        ((1, "x", 0x10000), TypeError, "integer"),
+        ((1.0, 1, "x"), TypeError, "str"),
+        ((99, -1, 0x10000), ValueError, "method has that number"),
+        ((1, -1, 0x10000), ValueError, "size below 0"),
+        ((2, None, 0x10000), ValueError, "flags are 16 bits"),
+    ):
+        with pytest.raises(error, match=match):
+            make(*args)
+    empty = make(10, None)
+    assert empty.needs_input
+    assert not empty.eof
 
 
 @BOTH

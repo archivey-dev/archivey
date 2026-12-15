@@ -54,8 +54,9 @@ line. How to write the entry: see
 ### Performance
 
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
-  archivey reads and old DMG images' ADC runs decode in Rust; a plugin asks for them as
-  `speedup("lzh")` and `speedup("adc")`.
+  archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
+  old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
+  `speedup("zip_legacy")` and `speedup("adc")`.
 
 ## [0.6.2] - 2026-12-15
 

@@ -967,6 +967,13 @@ example stream in `blast.c`; `tests/zip_legacy_build.py` has test-only encoders 
 rest. Both decode at about 1 MB/s on text (Implode about 3), which is enough for the
 small files these old writers made.
 
+With archivey-speedups installed, all four methods decode in its `zip_legacy` kernel, a
+Rust port of these decoders with the same output, errors and `unused_data` (its parity
+tests in `packages/archivey-speedups/tests/test_parity.py`). Reading a text archive, it
+runs Shrink at about 17 MB/s, Reduce 38, Implode 53 and DCL Implode 57. The Rust
+Shrink walks the parents of a code into a reused buffer instead of keeping the
+linked-string cache.
+
 The 7z handbook (§ coders, *Input after the stream*) has how each codec finds
 its end, and what it cannot see; `inflate64` drops input after a Deflate64 stream's end
 and has no `unused_data`, so `Deflate64Decoder` holds back the last byte it is given,
