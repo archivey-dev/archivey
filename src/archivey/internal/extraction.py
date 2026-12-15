@@ -2714,11 +2714,11 @@ class ExtractionCoordinator:
             # earlier member's content, so that member's result must stop reporting
             # it EXTRACTED. Under TRUSTED no prior claim is routed: retiring the
             # owner's claim makes it an orphan, whose result and tenants
-            # ``_settle_orphans`` revises once the entry is found gone (``sym A -> a``
-            # removes an empty directory ``a`` and is then refused as a loop to itself).
-            # One that failed before (``KEPT``) leaves the entry, its result and its
-            # claim as they were. This member's own result is recorded by the caller's
-            # handler.
+            # ``_settle_orphans`` revises once the entry is found gone (``b``, ``B``,
+            # ``sym B -> b``: the copy ``B`` takes back is ``b``'s entry, removed before
+            # the link is refused as a loop). One that failed before (``KEPT``) leaves
+            # the entry, its result and its claim as they were. This member's own
+            # result is recorded by the caller's handler.
             if self._current.old_entry in (_OldEntry.REMOVED, _OldEntry.REPLACED):
                 self._mark_overwritten(prior or self._replaced_kept_partial())
                 if self._retire_owner():

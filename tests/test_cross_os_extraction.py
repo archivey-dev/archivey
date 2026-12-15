@@ -2091,3 +2091,56 @@ def test_a_refused_landing_on_a_parked_copy_is_not_a_clash(
             overwrite=OverwritePolicy.ERROR,
         )
     assert landings == 1
+
+
+def test_a_directory_link_replacing_a_file_lands_by_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Windows route, a directory link under REPLACE over the caller's file
+    ``a``: ``os.replace`` cannot move a directory link onto a name there, so the file
+    is removed once the link is made, and the link renamed into place."""
+    calls = _record_symlinks(monkeypatch)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "a").write_bytes(b"caller")
+    report = open_and_extract(
+        io.BytesIO(_tar([("dir", "d", None), ("sym", "a", "d")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+    )
+    assert [r.status for r in report] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.readlink(dest / "a") == "d"
+    assert [(target, kind) for target, _name, kind in calls] == [("d", True)]
+    assert sorted(os.listdir(dest)) == ["a", "d"]
+
+
+def test_a_directory_link_whose_rename_fails_marks_the_file_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same route, with the rename into place failing: the file ``README`` the
+    link replaces was removed first, so its member stops reporting EXTRACTED, and the
+    temporary link is not left behind."""
+    _record_symlinks(monkeypatch)
+    real_rename = os.rename
+
+    def rename(src: str, dst: str) -> None:
+        if os.path.basename(str(dst)) == "README":
+            raise PermissionError(errno.EACCES, "Access is denied", str(dst))
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(
+            _tar([("file", "README", b"A"), ("dir", "d", None), ("sym", "readme", "d")])
+        ),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    first, directory, link = report.results
+    assert link.status is ExtractionStatus.FAILED
+    assert directory.status is ExtractionStatus.EXTRACTED
+    assert first.status is ExtractionStatus.OVERWRITTEN
+    assert first.path is None
+    assert sorted(os.listdir(dest)) == ["d"]
