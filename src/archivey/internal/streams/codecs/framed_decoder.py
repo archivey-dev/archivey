@@ -320,10 +320,12 @@ class FramedDecoder(BaseDecoder):
         starts_a_stream = start is None or not isinstance(start.state, BlockState)
         self._head_pending = frame_check is not None and starts_a_stream
         self._judging = self._head_pending
-        # The current stream's verdict once its head is in: ``None`` before that or
-        # when the check cannot tell. ``True`` waits for the stream's end, where its
-        # length shows the head was all its own (``_end_stream_check``); ``False`` is
-        # noted as soon as the stream outlives the bytes it was judged on (``feed``).
+        # The head is judged only once its bytes are known to be the stream's own:
+        # when the stream has taken all its input and still runs (``feed``), or at its
+        # end when it is at least ``head`` long (``_end_stream_check``). A stream
+        # shorter than that is never judged. ``_verdict`` is then the judge's answer,
+        # ``None`` when it cannot tell; ``False`` is noted at once, ``True`` at the end.
+        self._judged = False
         self._verdict: bool | None = None
         self._magic = magic
         self._index = index
@@ -411,14 +413,19 @@ class FramedDecoder(BaseDecoder):
         )
 
     def _take_head(self, data: bytes) -> None:
-        """Collect the current stream's first bytes and judge its check once they are
-        all in."""
+        """Collect the current stream's first bytes, up to the check's head. They are
+        judged later, once they are known to be all the stream's own."""
         check = self._frame_check
         assert check is not None
         self._head += data[: check.head - len(self._head)]
-        if len(self._head) < check.head:
-            return
-        self._head_pending = False
+        if len(self._head) >= check.head:
+            self._head_pending = False
+
+    def _judge_head(self) -> None:
+        """Judge the collected head: the caller knows it is the stream's own."""
+        check = self._frame_check
+        assert check is not None
+        self._judged = True
         self._verdict = check.judge(self._head)
 
     def _end_stream_check(self, output_end: int, unused: bytes) -> None:
@@ -434,9 +441,12 @@ class FramedDecoder(BaseDecoder):
         if length < check.head:
             if output_end > self._stream_dec:
                 self.frame_checks.note(False)
-        elif self._verdict is not None:
-            self.frame_checks.note(self._verdict)
-        self._head_pending = self._judging = False
+        else:
+            if not self._judged:
+                self._judge_head()
+            if self._verdict is not None:
+                self.frame_checks.note(self._verdict)
+        self._head_pending = self._judging = self._judged = False
         self._verdict = None
 
     def _next_stream(self, data: bytes) -> bytes:
@@ -488,6 +498,7 @@ class FramedDecoder(BaseDecoder):
             if self._frame_check is not None:
                 self._head = b""
                 self._head_pending = self._judging = True
+                self._judged = False
             return rest
         self._past_end(rest)
         self._done = True
@@ -543,12 +554,22 @@ class FramedDecoder(BaseDecoder):
                 if self._head_pending and data:
                     self._take_head(data)
                 produced = self._decomp.decompress(data, limit)
-                if self._verdict is False and not self._decomp.eof:
-                    # The stream outlived the bytes it was judged on, so they were its
-                    # own. Noted now, not at its end: a lower level is never wrong,
-                    # should a seek drop this decoder first.
-                    assert self.frame_checks is not None
-                    self.frame_checks.note(False)
+                ended = self._decomp.eof
+                if (
+                    not ended
+                    and self._judging
+                    and not self._judged
+                    and not self._head_pending
+                    and (produced or self._decomp.needs_input)
+                ):
+                    # The stream still runs after taking every byte fed, or after a
+                    # read it filled: its head is its own. ``False`` is noted now, not
+                    # at its end: a lower level is never wrong, should a seek drop this
+                    # decoder first.
+                    self._judge_head()
+                    if self._verdict is False:
+                        assert self.frame_checks is not None
+                        self.frame_checks.note(False)
             except Exception as exc:
                 # Bytes decoded before an error are handed back, not lost with it
                 # (spec ``compressed-streams``): the next feed raises. That covers a
@@ -569,7 +590,7 @@ class FramedDecoder(BaseDecoder):
                 got += len(produced)
             points += self._block_points(self._produced + got)
             data = b""
-            if self._decomp.eof:
+            if ended:
                 # lz4 reports no leftover as None rather than b"".
                 data = self._decomp.unused_data or b""
                 self._end_stream_check(self._produced + got, data)
