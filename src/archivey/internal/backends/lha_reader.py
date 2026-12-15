@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 from archivey.diagnostics import (
     ArchiveEofContext,
     DiagnosticCode,
+    MemberHeaderDamageContext,
     MemberTimestampContext,
 )
 from archivey.exceptions import (
@@ -268,6 +269,9 @@ class _Location(NamedTuple):
     fork: int | None = None
     """The fork a MacBinary wrapper holds, the bytes the member reads as; ``None``
     when the member has no wrapper."""
+    damaged_header: int | None = None
+    """The file offset of the member's header when that header failed its own check
+    and the walk went on past it; ``None`` for a header that checked."""
 
 
 class _Header:
@@ -276,6 +280,7 @@ class _Header:
     __slots__ = (
         "comment",
         "crc",
+        "damage",
         "directory",
         "dos_time",
         "end",
@@ -321,6 +326,9 @@ class _Header:
         """Where the common header's CRC field is in the raw header, and its value."""
         self.end = 0
         """Where the member's stored bytes start."""
+        self.damage: str | None = None
+        """Why the header failed its own check (its 8-bit sum or its CRC-16), when
+        the reader keeps such a header; ``None`` for a header that checked."""
 
 
 def _os9_mode(perms: int) -> int:
@@ -365,6 +373,10 @@ class _Headers:
         # Whether a source of unknown size is asked for a member's last byte. The
         # self-extracting scan's peek does not: a byte past the peek says nothing.
         self._probe_cut = probe_cut
+        # Whether a header that fails only its sum or CRC is returned, marked, rather
+        # than refused. The listing keeps one and checks where its size points; the
+        # self-extracting scan's validator refuses it.
+        self._keep_damaged = False
 
     # ── Headers ──────────────────────────────────────────────────────────────────────
 
@@ -414,6 +426,9 @@ class _Headers:
                 and not self._source.read_at(end - 1, 1)
             )
         if cut:
+            if header.damage is not None:
+                # The size is the damaged header's: the damage is the likelier cause.
+                raise CorruptionError(header.damage)
             raise TruncatedError(
                 "the LHA archive ends inside the data of the member at offset "
                 f"{self._at(offset)}"
@@ -437,11 +452,9 @@ class _Headers:
                 f"{self._at(offset)} is {length} bytes long"
             )
         raw = base + self._read(offset + _BASE, length + 2 - _BASE, "a member header")
-        if sum(raw[2:]) & 0xFF != raw[1]:
-            raise CorruptionError(
-                f"the member header at offset {self._at(offset)} fails its checksum"
-            )
         header = _Header(offset, level, _method(raw[2:7]))
+        if sum(raw[2:]) & 0xFF != raw[1]:
+            self._damaged(header, "checksum")
         header.stored, header.size, header.dos_time = struct.unpack_from("<III", raw, 7)
         name_length = raw[21]
         if (_LEVEL_0_MIN if level == 0 else _LEVEL_1_MIN) + name_length > length:
@@ -625,9 +638,18 @@ class _Headers:
     def _check_header_crc(self, header: _Header, raw: bytes, at: int) -> None:
         stored = int.from_bytes(raw[at : at + 2], "little")
         if self._crc16(raw[:at] + b"\0\0" + raw[at + 2 :], 0) != stored:
-            raise CorruptionError(
-                f"the member header at offset {self._at(header.offset)} fails its CRC"
-            )
+            self._damaged(header, "CRC")
+
+    def _damaged(self, header: _Header, check: str) -> None:
+        """Mark ``header`` as failing its ``check``, or refuse it when the reader
+        keeps no damaged header."""
+        message = (
+            f"the member header at offset {self._at(header.offset)} fails its {check}"
+        )
+        if not self._keep_damaged:
+            raise CorruptionError(message)
+        if header.damage is None:
+            header.damage = message
 
 
 class LhaReader(_Headers, IndexedReader[_Location]):
@@ -645,6 +667,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         # The decompressor class, looked up at the first member that needs one:
         # under NATIVE_DECODERS the first lookup may start a decoder child.
         self._lzh: LzhFactory | None = None
+        self._keep_damaged = True
         # The first header is read at open, so a file that is not LHA fails there.
         # An archive that starts with the end byte is empty, as lhasa and LHa for
         # UNIX read it; a file with no bytes has not even that.
@@ -665,10 +688,25 @@ class LhaReader(_Headers, IndexedReader[_Location]):
     def iter_members(self) -> Iterator[MemberRecord[_Location]]:
         header = self._first
         end = 0
+        # The first header that failed its own check, and where the walk went on.
+        went_on: tuple[str, int] | None = None
         while header is not None:
+            damaged_at = None
+            if header.damage is not None:
+                after = header.end + header.stored
+                if not self._confirms(after):
+                    raise CorruptionError(header.damage)
+                damaged_at = self._at(header.offset)
+                if went_on is None:
+                    went_on = (header.damage, self._at(after))
             member = self._member(header)
             locator = _Location(
-                header.end, header.stored, header.method, header.crc, header.size
+                header.end,
+                header.stored,
+                header.method,
+                header.crc,
+                header.size,
+                damaged_header=damaged_at,
             )
             if header.os_id == _OS_MACOS and member.type is MemberType.FILE:
                 locator = self._macbinary(member, header, locator)
@@ -676,6 +714,30 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             end = header.end + header.stored
             header = self._read_header(end)
         self._check_end(end)
+        if went_on is not None:
+            damage, after = went_on
+            raise CorruptionError(
+                f"{damage}; the listing went on at offset {after}, where its size "
+                "points, since a header that checks or the archive's end is there"
+            )
+
+    def _confirms(self, offset: int) -> bool:
+        """Whether a damaged header's size, pointing at ``offset``, is confirmed:
+        a header that passes its own check is there, or the end byte with nothing
+        but padding after it to the end of the file."""
+        first = self._source.read_at(offset, 1)
+        if not first:
+            return False
+        if first == b"\0":
+            tail = self._source.read_at(offset + 1, _TAIL_SCAN + 1)
+            return len(tail) <= _TAIL_SCAN and not tail.strip(_PADDING)
+        self._keep_damaged = False
+        try:
+            return self._read_header(offset) is not None
+        except ArchiveyError:
+            return False
+        finally:
+            self._keep_damaged = True
 
     def _check_end(self, end: int) -> None:
         """Report a missing end byte, or data after it."""
@@ -879,6 +941,22 @@ class LhaReader(_Headers, IndexedReader[_Location]):
 
     @override
     def open_member(self, member: ArchiveMember, locator: _Location) -> MemberData:
+        if locator.damaged_header is not None:
+            self._context.report(
+                DiagnosticCode.MEMBER_HEADER_DAMAGED,
+                f"LHA member {quoted(member.name)} is listed from a header that "
+                f"failed its own check (at offset {locator.damaged_header}); the "
+                "header or end byte its size points at confirmed the size, and the data is "
+                "still checked against the CRC-16 the header stores, but its name, "
+                "type, mode, owner and times are checked by nothing and may be wrong.",
+                MemberHeaderDamageContext(
+                    member_name=member.name,
+                    format="LHA",
+                    volume_index=None,
+                    header_offset=locator.damaged_header,
+                ),
+                member=member,
+            )
         method = locator.method
         span = ((locator.offset, locator.offset + locator.stored),)
         if method not in _DECODED:
