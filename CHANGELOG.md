@@ -44,6 +44,13 @@ line. How to write the entry: see
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
 
+### Fixed
+
+- With `OverwritePolicy.REPLACE`, a symlink member no longer deletes the file or symlink
+  it would replace and then fail. Its checks run before anything is removed, so a link
+  refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
+  not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+
 ### Performance
 
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
