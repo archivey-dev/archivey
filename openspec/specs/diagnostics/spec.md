@@ -868,14 +868,14 @@ outside `_INFO_LOG_CODES`.
 
 When a member walk lists a member from a header that failed its own check and resumes
 past it on a position the format's checks confirm (`format-rar`,
-`format-tar`), every read, open,
-stream or extraction of that member SHALL emit `MEMBER_HEADER_DAMAGED` before any of its
-bytes are returned. Listing the member SHALL NOT emit it, so that a policy that raises
-on the code refuses that member's read and no other: the listing, the other members and
-the `CorruptionError` that ends the pass are unchanged. Its default delivery SHALL be a
-warning. The message SHALL say which fields nothing checked (the name, type, mode, times
-and flags) and what still checks the member: its own digest where the format has one
-(RAR), or only the header its size pointed at where it has none (TAR, `format-tar`). The code is
+`format-tar`, and LHA's handbook page), every read, open, stream or extraction of that
+member SHALL emit `MEMBER_HEADER_DAMAGED` before any of its bytes are returned. Listing
+the member SHALL NOT emit it, so that a policy that raises on the code refuses that
+member's read and no other: the listing, the other members and the `CorruptionError`
+that ends the pass are unchanged. Its default delivery SHALL be a warning. The message
+SHALL say which fields nothing checked (the name, type, mode, times and flags) and what
+still checks the member: its own digest where the format has one (RAR, LHA), or only the
+header its size pointed at where it has none (TAR, `format-tar`). The code is
 format-neutral, for every walk that lists a member from a damaged header the same way.
 
 #### Scenario: member header damaged

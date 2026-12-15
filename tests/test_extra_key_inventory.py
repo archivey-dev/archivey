@@ -61,7 +61,14 @@ _CONST_KEYS = {
 # (`synthetic.header_len`), tests/test_data_model.py (open-bag example) and
 # tests/test_format_api.py (a plugin's own `ArchiveInfo` key, `solid.blocks`).
 _TEST_ONLY_EXTRA_KEYS = frozenset(
-    {"synthetic.header_len", "third.party", "solid.blocks"}
+    {
+        "synthetic.header_len",
+        "third.party",
+        "solid.blocks",
+        # A plugin codec's own keys (``StoredMetadata``, test_codec_api_metadata.py).
+        "toym.level",
+        "toym.original_filename",
+    }
 )
 
 _CTOR_KIND = {"MemberExtra": "member", "ArchiveInfoExtra": "info"}

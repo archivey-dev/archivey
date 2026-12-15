@@ -27,10 +27,12 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.base import (
     Codec,
     CodecParams,
+    MetadataContext,
     StreamCodec,
 )
 from archivey.types import (
     ArchiveFormat,
+    ArchiveMember,
     ContainerFormat,
     MagicSignature,
     StreamFormat,
@@ -67,6 +69,12 @@ class CoreHandlerCodec(StreamCodec):
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
         return self.handler.translate_exception(exc)
+
+    @override
+    def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
+        from archivey.internal.codec_adapter import apply_stored_metadata
+
+        apply_stored_metadata(self.handler, ctx, member)
 
 
 def core_handler_codec(
