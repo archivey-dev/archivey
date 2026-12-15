@@ -112,8 +112,9 @@ SWEEP_LABEL = "second-model: sweep"
 #: Replaces `SWEEP_LABEL` once the sweep has read the pull request (on its hub), so
 #: an open pull request keeps the exemption and a label query lists only owed reads.
 SWEPT_LABEL = "second-model: swept"
-#: The label the implementer puts on a pull request when its head is ready for that
-#: model's cold round (`dev-docs/review-loop.md`, "Second-model reviews");
+#: The label the PR dashboard puts on (the implementer, for Antigravity's first read)
+#: when a pull request's head is ready for that model's cold round
+#: (`dev-docs/review-loop.md`, "Second-model reviews");
 #: `batch_cold_review.py` picks only pull requests that carry it.
 READY_LABEL = "cold-review: {model}"
 #: The models that read from `READY_LABEL`.
@@ -132,8 +133,8 @@ NEXT_PREFIX = "next: "
 NEXT_STEPS = {
     "opus": "An Opus round of the review loop: queued, or the implementer adds `review`",
     "proof": "The proof pass: running, or the implementer adds `proof`",
-    "cold-review": "A second model's first read: the implementer puts a "
-    "`cold-review:` label on",
+    "cold-review": "A second model's first read: the dashboard queues Codex, unless a "
+    "person took a ready label off or the label window is full",
     "codex": "Codex's cold read or recheck (`cold-review: codex`)",
     "antigravity": "Antigravity's cold read or recheck (`cold-review: antigravity`)",
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
@@ -436,7 +437,12 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
             on.get(label) or ("" if window_full else NOW_SENTINEL)
         ):
             changes.append(("remove", label))
-    return changes + ready_label_removals(pr) + recheck_label_additions(pr)
+    return (
+        changes
+        + ready_label_removals(pr)
+        + recheck_label_additions(pr)
+        + first_read_label_additions(pr)
+    )
 
 
 def _cold_rounds(pr: dict) -> dict[str, list[tuple[str, str]]]:
@@ -591,8 +597,7 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     The dashboard's own removals (a commit made after its label) do not count, so the
     label goes back on for the new head. When the label events fill `LABEL_WINDOW` and
     the oldest is newer than the approval, a person's removal may be out of sight, and
-    nothing goes on. The first read is not added here, since which model reads first is
-    the implementer's choice."""
+    nothing goes on. The first read's label comes from `first_read_label_additions`."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     if (
         "risk: deep" not in labels
@@ -629,6 +634,43 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     ):
         return []
     return [("add", label)]
+
+
+#: The model the dashboard queues a first read for. The implementer who wants
+#: Antigravity instead (a pull request whose risk is mostly hostile input, which Codex
+#: leaves out) puts `cold-review: antigravity` on first, or swaps the label.
+FIRST_READ_MODEL = "codex"
+
+
+def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
+    """The first read's `READY_LABEL` to put on, so the queue fills by itself: on a head
+    `ready_label_removals` would keep it on (deep, `ok:opus`, a settled proof pass with
+    no open thread at its head, no sweep, waiver or second model's `ok:`), no `review`
+    label, no second model's review yet, and no ready label on. It puts on
+    `FIRST_READ_MODEL`'s.
+
+    A ready label a person ever took off on this pull request means someone chose:
+    nothing goes on. So does a label taken off whose removal the timeline does not show
+    yet (its last visible event still puts it on). "Ever" cannot be proven once the
+    label events fill `LABEL_WINDOW`, so then nothing goes on either, and the
+    implementer puts the label on (the pull request still shows `next: cold-review`)."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    ready = {ready_label(m) for m in COLD_REVIEWERS}
+    if (
+        "risk: deep" not in labels
+        or "review" in labels
+        or labels & ready
+        or _latest_cold_review(pr) is not None
+        or _first_read_unready(pr, labels)
+        or len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
+    ):
+        return []
+    on = _label_times(pr, "LabeledEvent")
+    off_all = _label_times(pr, "UnlabeledEvent")
+    off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    if any(off_person.get(r) or on.get(r, "") > off_all.get(r, "") for r in ready):
+        return []
+    return [("add", ready_label(FIRST_READ_MODEL))]
 
 
 def apply_label_changes(pr: dict, changes: list[tuple[str, str]]) -> None:
