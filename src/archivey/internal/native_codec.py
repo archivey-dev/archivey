@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
+from archivey.internal import logs
 from archivey.internal.excluded_libraries import is_excluded_module
 from archivey.internal.kernels import speedups_of
 from archivey.internal.overrides import override
@@ -408,8 +409,12 @@ class ChildNative:
             return
         self._closed = True
         try:
-            if "close" in self._methods and self._panicked is None:
-                self._child.call("close", None)
+            if (
+                "close" in self._methods
+                and self._panicked is None
+                and self._child.takes_requests()
+            ):
+                _teardown_close(lambda: self._child.call("close", None))
         finally:
             self._child.close()
 
@@ -475,11 +480,14 @@ class InProcessNative:
         self._closed = True
         close = getattr(self._target, "close", None)
         if callable(close) and not self._panic:
-            try:
-                close()
-            except BaseException as exc:
-                _reraise_guarded(exc, self._errors, self._panic.append)
-                raise
+            _teardown_close(lambda: self._guarded_close(close))
+
+    def _guarded_close(self, close: Callable[[], object]) -> None:
+        try:
+            close()
+        except BaseException as exc:
+            _reraise_guarded(exc, self._errors, self._panic.append)
+            raise
 
 
 class InProcessDecompressor(InProcessNative):
@@ -499,3 +507,13 @@ class InProcessDecompressor(InProcessNative):
         except BaseException as exc:
             _reraise_guarded(exc, self._errors, self._panic.append)
             raise
+
+
+def _teardown_close(close: Callable[[], object]) -> None:
+    """Run a native object's own ``close`` at teardown. An error from it is logged
+    and dropped: it would only replace the error already in flight, and the object
+    is not used again. An interrupt goes through."""
+    try:
+        close()
+    except Exception as exc:  # noqa: BLE001 - teardown; see the docstring
+        logs.streams.debug("a native object's close raised %r; ignored", exc)
