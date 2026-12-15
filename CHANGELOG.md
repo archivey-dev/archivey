@@ -15,6 +15,10 @@ line. How to write the entry: see
 
 ### Changed
 
+- An LHA member header that fails its checksum no longer ends the listing when the
+  header or end byte its size points at confirms it: the member is listed, each read of
+  it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
+  TAR and RAR.
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
