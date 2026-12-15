@@ -1307,7 +1307,10 @@ skips the ones that fail, or that lack what it needs. Give it a `libraries_used(
 method that returns the ones it imported and uses: archivey lists those in
 `backends_used`, and `call.native(optional=True)` returns `None` when it uses none (a
 library can import and still be unusable, such as a build without the algorithm).
-Without the method, every library passed is listed:
+Without the method, every library passed is listed. A `libraries_failed()` method may
+also return a dict of each one that failed to import, to why: archivey warns about each
+once, in your caller's process (a decoder child's own log is not kept), and stops
+passing it for the rest of the process:
 
 ```python
 class FastHandler(CodecHandler):
@@ -1327,10 +1330,12 @@ class FastBlocks:
     def __init__(self, libraries):
         self.decode_block = None
         self.used = []
+        self.failed = {}
         for name in libraries:
             try:
                 module = importlib.import_module(name)
-            except Exception:  # found but broken: skip it
+            except Exception as exc:  # found but broken: skip it, say why
+                self.failed[name] = repr(exc)
                 continue
             decode_block = getattr(module, "decode_block", None)
             if not callable(decode_block):
@@ -1341,6 +1346,9 @@ class FastBlocks:
 
     def libraries_used(self):
         return self.used
+
+    def libraries_failed(self):
+        return self.failed
 ```
 
 ### Reporting what the header stores

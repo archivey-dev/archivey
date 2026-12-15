@@ -330,6 +330,24 @@ class Fast:
         return d.eof, d.needs_input, d.unused_data
 
 
+class Broken:
+    """A speed-up whose libraries in ``broken`` fail to import, and that says so."""
+
+    def __init__(self, broken=(), libraries=()):
+        self.passed = list(libraries)
+        self._failed = {n: f"ImportError('{n} is broken')" for n in self.passed if n in broken}
+        self._used = [n for n in self.passed if n not in broken]
+
+    def libs(self):
+        return self.passed
+
+    def libraries_used(self):
+        return self._used
+
+    def libraries_failed(self):
+        return self._failed
+
+
 class Picky(Opt):
     """A speed-up object that uses the first library it may, or none for tag "none"."""
 
@@ -829,6 +847,30 @@ def test_an_object_whose_libraries_used_raises_is_closed(
     finally:
         speedups_of(call).lease.release()
     assert len(closed) == 1
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_library_that_failed_to_import_is_warned_about_once_and_not_offered_again(
+    isolation: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a child, the object's own log is lost: archivey warns here instead, once
+    per process, and no later object is offered the library."""
+    from archivey.internal.kernels import speedups_of
+
+    monkeypatch.setattr(native_codec, "_FAILED", {})
+    passed = []
+    with caplog.at_level(logging.WARNING, logger="archivey.streams"):
+        for _ in range(2):
+            call = _optional_call(isolation, ("zlib", "bz2"), target="Broken")
+            try:
+                passed.append(call.native(broken=("zlib",), optional=True).libs())
+            finally:
+                speedups_of(call).lease.release()
+    assert passed == [["zlib", "bz2"], ["bz2"]]
+    warned = [r.getMessage() for r in caplog.records if "zlib" in r.getMessage()]
+    assert len(warned) == 1
+    assert "zlib is broken" in warned[0]
 
 
 @pytest.mark.usefixtures("fake_native")
