@@ -188,7 +188,10 @@ Each idea carries a status:
   decodes faster.
 - **Lazy `ArchiveMember` derivation.** *Needs design.* The one known lever for faster ZIP
   open-and-list (`benchmarks/RESULTS.md`), and for the per-member memory that
-  `max_members` has to account for (about 1 KB per 7z member).
+  `max_members` has to account for (about 1 KB per 7z member). Measure the target
+  workload first (time to first page, one lookup, hashing everything) with
+  `benchmarks/archive_workloads.py`; the 2026-12 numbers are in
+  [`investigations/zip-listing-sharing-2026-12.md`](investigations/zip-listing-sharing-2026-12.md).
 - **Parallel extraction.** *Open idea.* Extract independent members, or independent
   solid blocks of a 7z, in parallel. The concurrent member stream seam exists; any speed
   claim needs measurement. Pairs with independent file handles per view (below) and with

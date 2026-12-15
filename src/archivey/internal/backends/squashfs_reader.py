@@ -182,9 +182,8 @@ def _read_superblock(source: ReaderSource) -> _Superblock:
     """The image's superblock, refused unless it is a SquashFS 4.0 one that fits.
 
     Checks only what the rest of the reader relies on before it reads a table: the
-    version, the block size, that the image holds the bytes it declares (when its size
-    is known), and that the inode, directory and id tables start inside them, the
-    inode table first.
+    version, the block size, that the image holds the bytes it declares, and that the
+    inode, directory and id tables start inside them, the inode table first.
     """
     raw = source.read_at(0, _SUPERBLOCK.size)
     if raw[:4] == _SWAPPED_MAGIC:
@@ -206,10 +205,18 @@ def _read_superblock(source: ReaderSource) -> _Superblock:
         raise CorruptionError(
             f"SquashFS block size {sb.block_size} (log {sb.block_log}) is not valid"
         )
-    if source.size is not None and sb.bytes_used > source.size:
+    # Unknown size: probe the last declared byte, so a seekable stream whose length
+    # archivey cannot learn refuses the image a file does (the Linux kernel refuses
+    # to mount it too).
+    if source.size is not None:
+        if sb.bytes_used > source.size:
+            raise TruncatedError(
+                f"the SquashFS image declares {sb.bytes_used} bytes, but only "
+                f"{source.size} are present"
+            )
+    elif not source.read_at(max(sb.bytes_used - 1, 0), 1):
         raise TruncatedError(
-            f"the SquashFS image declares {sb.bytes_used} bytes, but only "
-            f"{source.size} are present"
+            f"the SquashFS image declares {sb.bytes_used} bytes, but ends before that"
         )
     for name, start in (
         ("inode", sb.inode_table),

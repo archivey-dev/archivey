@@ -4,9 +4,11 @@ fail-fast, multi-volume rejection) and the ZIP slice of access-mode-and-cost."""
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import io
 import os
+import pickle
 import random
 import stat
 import struct
@@ -221,6 +223,102 @@ def test_file_member_exposes_stored_crc32(simple_zip: Path) -> None:
         assert member.hashes[HashAlgorithm.CRC32] == crc32_digest(
             zlib.crc32(b"hello world")
         )
+
+
+def test_listing_defers_crc_conversion(
+    simple_zip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from archivey.internal.backends.zip import reader as zip_reader
+
+    converted = []
+
+    def record(crc: int) -> bytes:
+        converted.append(crc)
+        return crc32_digest(crc)
+
+    monkeypatch.setattr(zip_reader, "crc32_digest", record)
+    with open_archive(simple_zip) as reader:
+        members = reader.members()
+        assert not converted
+        member = next(m for m in members if m.name == "hello.txt")
+        assert list(member.hashes) == [HashAlgorithm.CRC32]
+        assert not converted
+        value = member.hashes[HashAlgorithm.CRC32]
+        assert converted == [zlib.crc32(b"hello world")]
+        assert value == crc32_digest(converted[0])
+
+
+def test_zip_metadata_shared_only_where_identical(tmp_path: Path) -> None:
+    # One host, mode and timestamp, but a different type or CRC on each member.
+    path = tmp_path / "shared.zip"
+    with zipfile.ZipFile(path, "w") as writer:
+        for name, payload in (("a", b"first"), ("b", b"second"), ("dir/", b"")):
+            info = zipfile.ZipInfo(name, (2020, 1, 2, 3, 4, 6))
+            info.create_system = 3
+            info.external_attr = 0o644 << 16
+            writer.writestr(info, payload)
+
+    with open_archive(path) as archive:
+        first, second, directory = archive.members()
+    assert directory.type is MemberType.DIRECTORY
+    assert not directory.hashes
+    for member, data in ((first, b"first"), (second, b"second")):
+        assert member.type is MemberType.FILE
+        assert member.modified == datetime(2020, 1, 2, 3, 4, 6)
+        assert member.mode == 0o644
+        expected = {HashAlgorithm.CRC32: crc32_digest(zlib.crc32(data))}
+        assert dict(member.hashes) == expected
+        assert member.hashes == expected
+        assert repr(member.hashes) == repr(expected)
+        assert member.hashes.get(HashAlgorithm.MD5) is None
+        with pytest.raises(KeyError):
+            member.hashes[HashAlgorithm.MD5]
+
+
+def test_zip_typing_cache_keeps_directory_and_data_apart(tmp_path: Path) -> None:
+    # Pairs that share host, attributes and stamp, and differ only in a trailing
+    # separator or in having data. A cache key without either fact types the
+    # second entry of a pair like the first.
+    path = tmp_path / "typing.zip"
+    entries = (
+        ("empty", 0o100644, b""),
+        ("empty-dir/", 0o100644, b""),
+        ("fifo-with-data", 0o010644, b"piped"),
+        ("fifo-empty", 0o010644, b""),
+    )
+    with zipfile.ZipFile(path, "w") as writer:
+        for name, mode, payload in entries:
+            info = zipfile.ZipInfo(name, (2020, 1, 2, 3, 4, 6))
+            info.create_system = 3
+            info.external_attr = mode << 16
+            writer.writestr(info, payload)
+
+    with open_archive(path) as archive:
+        types = {m.name.rstrip("/"): m.type for m in archive.members()}
+    assert types == {
+        "empty": MemberType.FILE,
+        "empty-dir": MemberType.DIRECTORY,
+        "fifo-with-data": MemberType.FILE,
+        "fifo-empty": MemberType.OTHER,
+    }
+
+
+def test_zip_hashes_copy_as_plain_dict(simple_zip: Path) -> None:
+    # Like ``_ReadOnlyDict``: a copy, a deep copy or a pickle round trip of a
+    # member gives the caller a plain ``dict`` and names no internal class.
+    with open_archive(simple_zip) as reader:
+        member = next(m for m in reader.members() if m.name == "hello.txt")
+    expected = {HashAlgorithm.CRC32: crc32_digest(zlib.crc32(b"hello world"))}
+    for copied in (
+        copy.copy(member.hashes),
+        copy.deepcopy(member.hashes),
+        copy.deepcopy(member).hashes,
+        pickle.loads(pickle.dumps(member)).hashes,
+        dataclasses.asdict(member)["hashes"],
+    ):
+        assert type(copied) is dict
+        assert copied == expected
+    assert b"_ZipHashes" not in pickle.dumps(member.hashes)
 
 
 def test_directory_member_has_no_crc32(tmp_path: Path) -> None:
@@ -3357,3 +3455,84 @@ def test_the_payload_closer_forwards_the_codec_stream_probes() -> None:
     assert decode_to(closer, 4) == 4
     assert source_byte_size(closer) == 10
     assert asked == ["decode_to", "try_get_size"]
+
+
+class _OverReadingSource(io.RawIOBase):
+    """A caller's file object that, once ``broken`` is set, returns one byte more
+    than each read asks for: a bug in the caller's code, not damage in the archive."""
+
+    def __init__(self, data: bytes) -> None:
+        self._inner = io.BytesIO(data)
+        self.broken = False
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._inner.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._inner.tell()
+
+    def read(self, n: int = -1, /) -> bytes:
+        data = self._inner.read(n)
+        return data.ljust(n + 1, b"!") if self.broken and n >= 0 else data
+
+
+def test_a_callers_source_that_over_reads_is_not_reported_as_corruption() -> None:
+    """ZIP maps a ``ValueError`` from its data to corruption; a source that breaks
+    the read contract raises ``OverReadError`` as itself instead."""
+    from archivey.internal.streams.streamtools import OverReadError
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("a.txt", os.urandom(20_000))
+    source = _OverReadingSource(buffer.getvalue())
+    with open_archive(source) as archive:
+        archive.members()
+        source.broken = True
+        with pytest.raises(OverReadError):
+            archive.read("a.txt")
+
+
+class _OverReadsOncePipe(io.RawIOBase):
+    """A caller's pipe that over-reads once, by one real byte, past ``after`` bytes."""
+
+    def __init__(self, data: bytes, after: int) -> None:
+        self._inner = io.BytesIO(data)
+        self._after = after
+        self._done = False
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        if n > 0 and not self._done and self._inner.tell() >= self._after:
+            self._done = True
+            return self._inner.read(n + 1)
+        return self._inner.read(n)
+
+
+def test_a_pipe_that_over_read_once_serves_no_shifted_bytes() -> None:
+    """After a caller's pipe over-reads, the member stream raises the over-read on
+    every later read rather than serve bytes shifted by the lost one."""
+    from archivey.internal.streams.streamtools import OverReadError
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("a.bin", os.urandom(1_000_000))
+        zf.writestr("b.bin", b"b")
+    source = _OverReadsOncePipe(buffer.getvalue(), after=200_000)
+    with open_archive(source, pipe=True) as archive:
+        for _, stream in archive.stream_members():
+            assert stream is not None
+            with pytest.raises(OverReadError):
+                while stream.read(200_000):
+                    pass
+            for _ in range(2):
+                with pytest.raises(OverReadError):
+                    stream.read(200_000)
+            break

@@ -183,17 +183,21 @@ raw LZMA1/LZMA2 remain container-only.
 
 ### Requirement: AES decryption is one wrapped pipeline stage
 
-The system SHALL use `cryptography` from `[recommended]` through an internal wrapper
-only. AES decryption SHALL be a stream stage composed before decompression, such
-as AES then LZMA2 for an encrypted 7z folder. Format parsers MUST use the wrapper
-instead of importing `cryptography` directly.
+Core SHALL use `cryptography` from `[recommended]` only through an internal wrapper.
+In core, AES decryption SHALL be a stream stage composed before decompression, such
+as AES then LZMA2 for an encrypted 7z folder. Core format parsers MUST use the wrapper
+instead of importing `cryptography` directly. A reader ported onto public names (one
+that leaves core in the plugin split) cannot reach the wrapper: it SHALL check for the
+package with `ReaderContext.require_library("cryptography", purpose=...)` and then
+import it itself (plugin-platform ruling R29).
 
 #### Scenario: crypto matrix
 
 | Case | Expected |
 | --- | --- |
 | AES-encrypted 7z folder over LZMA2 with `cryptography` installed | Pipeline applies AES decrypt stage, then LZMA2 |
-| Any format parser needs AES | Uses internal crypto abstraction |
+| Any core format parser needs AES | Uses internal crypto abstraction |
+| A reader on public names needs AES | Calls `require_library("cryptography", ...)`, then imports `cryptography` itself |
 
 ### Requirement: Missing optional backends raise PackageNotInstalledError
 

@@ -323,6 +323,37 @@ def test_the_version_member_must_come_first() -> None:
         open_archive(io.BytesIO(raw), format=DEB)
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [_deb(before=((b"x", b"y"),)), _deb(version_name=b"other")],
+    ids=["a-member-first", "another-first-name"],
+)
+def test_without_format_a_file_not_starting_with_the_version_member_reads_as_ar(
+    raw: bytes,
+) -> None:
+    """Detection knows a package by its first member's name, so the refusal in
+    test_the_version_member_must_come_first needs ``format=``."""
+    assert detect_format(io.BytesIO(raw)).format == ArchiveFormat.AR
+    with open_archive(io.BytesIO(raw)) as reader:
+        assert reader.info.format == ArchiveFormat.AR
+        assert "data.tar.xz" in [m.name for m in reader.members()]
+    with pytest.raises(CorruptionError, match="debian-binary"):
+        open_archive(io.BytesIO(raw), format=DEB)
+
+
+def test_the_raw_ar_view_lists_every_ar_member() -> None:
+    raw = _deb(between=((b"_gpgorigin", b"sig"),), after=((b"trailing", b"t"),))
+    with open_archive(io.BytesIO(raw), format=ArchiveFormat.AR) as reader:
+        names = [m.name for m in reader.members()]
+    assert names == [
+        "debian-binary",
+        "control.tar",
+        "_gpgorigin",
+        "data.tar.xz",
+        "trailing",
+    ]
+
+
 def test_the_control_tar_must_come_before_the_data_tar() -> None:
     raw = _ar((b"debian-binary", b"2.0\n"), (b"data.tar", _tar([("a", b"a")])))
     with pytest.raises(CorruptionError, match="no control.tar"):
@@ -467,6 +498,35 @@ def test_a_control_directory_at_a_control_symlinks_path_is_refused() -> None:
     ):
         reader.members()
     assert caught.value.member_name == "DEBIAN/s/"
+
+
+@pytest.mark.parametrize(
+    ("first", "delivered"),
+    [
+        pytest.param(("./s/", None), "DEBIAN/s/", id="over-a-directory"),
+        pytest.param(("./s@symlink", b"x"), "DEBIAN/s", id="over-a-symlink"),
+    ],
+)
+def test_a_control_symlink_sharing_its_path_is_refused(
+    first: tuple[str, bytes | None], delivered: str
+) -> None:
+    """The control tar's side of test_a_data_symlink_sharing_its_path_is_refused: which
+    of two entries at one path extraction keeps depends on the overwrite policy."""
+    control = [("./", None), ("./control", CONTROL), first, ("./s@symlink", b"y")]
+    seen = []
+    with (
+        pytest.raises(
+            CorruptionError,
+            match="symlink at the path of a directory or of another symlink",
+        ) as caught,
+        open_archive(io.BytesIO(_deb(control=control))) as reader,
+    ):
+        for member, _stream in reader.stream_members():
+            seen.append(member.name)
+    assert caught.value.member_name == "DEBIAN/s"
+    # The earlier entry is delivered; the symlink that shares its path is not.
+    assert seen[-1] == delivered
+    assert seen.count("DEBIAN/s") <= 1
 
 
 def test_a_control_member_with_dotdot_inside_debian_is_listed() -> None:
@@ -1210,6 +1270,13 @@ def test_the_package_fields_appear_once_the_control_tar_is_read() -> None:
         assert reader.info.format_version == "2.0"
         reader.members()
         assert reader.info.extra["deb.package"] == "tiny"
+
+
+def test_a_package_field_the_control_file_lacks_gets_no_key() -> None:
+    raw = _deb(control=[("./control", b"Package: test\n")])
+    with open_archive(_source(raw, True), pipe=True) as reader:
+        reader.members_report()
+        assert dict(reader.info.extra) == {"deb.package": "test"}
 
 
 def test_md5_is_checked_where_fips_refuses_it_for_security(
