@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import io
 import re
+import struct
 import tarfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,7 @@ from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticGroup,
 )
+from archivey.exceptions import CorruptionError
 
 
 @pytest.mark.parametrize("code", list(DiagnosticCode), ids=str)
@@ -101,6 +104,28 @@ def test_the_check_flags_the_cut_after_a_streaming_pass(cut_tar: Path) -> None:
             if stream is not None:
                 stream.read()
         assert any(
+            code.group is DiagnosticGroup.DAMAGE for code in reader.diagnostics.counts
+        )
+
+
+def test_a_bad_checksum_raises_from_the_streaming_read(tmp_path: Path) -> None:
+    # The page says a member whose data fails its check raises from its read in a
+    # stream_members() pass rather than leaving a diagnostic, so the pass's error
+    # counts as damage too.
+    path = tmp_path / "a.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.txt", b"damaged\n" * 4000)
+    raw = bytearray(path.read_bytes())
+    for at in (raw.index(b"PK\x03\x04") + 14, raw.index(b"PK\x01\x02") + 16):
+        (crc,) = struct.unpack_from("<I", raw, at)
+        struct.pack_into("<I", raw, at, crc ^ 0xFFFFFFFF)
+    path.write_bytes(bytes(raw))
+    with archivey.open_archive(path, streaming=True) as reader:
+        with pytest.raises(CorruptionError):
+            for _member, stream in reader.stream_members():
+                if stream is not None:
+                    stream.read()
+        assert not any(
             code.group is DiagnosticGroup.DAMAGE for code in reader.diagnostics.counts
         )
 

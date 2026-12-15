@@ -313,8 +313,9 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     proved it wrong. archivey stops using it and decodes from points it finds itself,
     with every check as before, so a seek may decompress more than usual."""
     SEEK_TABLE_THINNED = "seek_table_thinned"
-    """A compressed stream's seek index had more entries than archivey keeps, so it
-    kept a spaced subset and a seek may decompress further. The index is intact."""
+    """A compressed stream's seek index passed what archivey keeps (its entry cap, or
+    the total size of a plugin codec's block states), so it kept a spaced subset and a
+    seek may decompress further. The index is intact."""
     STREAM_REWIND_REDECOMPRESSES = "stream_rewind_redecompresses"
     """A backward seek decompressed at least 1 MiB again from an earlier point."""
     SOLID_OPEN_REDECOMPRESSES = "solid_open_redecompresses"
@@ -1239,9 +1240,9 @@ class SeekIndexContext(_JsonSafeContext):
 
 @dataclass(frozen=True)
 class SeekTableThinnedContext(_JsonSafeContext):
-    """A seek table had more entries than the cap and kept a spaced subset: it still
-    works, with points further apart, so a seek may decode further than it would
-    otherwise."""
+    """A seek table passed its entry cap or its total for plugin block states and kept
+    a spaced subset: it still works, with points further apart, so a seek may decode
+    further than it would otherwise."""
 
     kind: Literal["seek_table_thinned"] = "seek_table_thinned"
     archive_name: str | None = None

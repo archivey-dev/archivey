@@ -673,7 +673,7 @@ that adds it; a code MAY move to another group only in a minor release.
 | Case | Expected |
 | --- | --- |
 | A code with no row in `_CODE_GROUPS` | `code.group` raises; the test suite fails |
-| TAR cut between two members, `verify_all()`, any code in `reader.diagnostics.counts` has `group is DAMAGE` | True, listed first or not, and after a `stream_members()` pass to the end |
+| TAR cut between two members, `verify_all()`, any code in `reader.diagnostics.counts` has `group is DAMAGE` | True, listed first or not; the `reader.diagnostics` check is also True after a `stream_members()` pass to the end |
 | Whole TAR with a bidi-control name, same check | False; `MEMBER_NAME_BIDI_CONTROL` is collected and `STRICT` refuses it |
 | `ARCHIVE_INTEGRITY_CODES - {codes in DAMAGE}` | The three `NAMES` codes above |
 

@@ -383,9 +383,11 @@ if not report.ok or damaged:
     ...  # damaged, or possibly incomplete
 ```
 
-This gives the same answer whether you listed the archive before `verify_all()` or not, and after
-a `stream_members()` pass that ran to the end in place of `verify_all()`. A name that displays as
-a different one is in `DiagnosticGroup.NAMES` instead: the archive isn't damaged, though
+This gives the same answer whether you listed the archive before `verify_all()` or not. After a
+`stream_members()` pass that ran to the end in place of `verify_all()`, the same check on
+`reader.diagnostics` flags the cut TAR, but a member whose data fails its check raises from its read
+rather than leaving a diagnostic, so treat an error from the pass as damage too. A name that
+displays as a different one is in `DiagnosticGroup.NAMES` instead: the archive isn't damaged, though
 `DiagnosticPolicy.STRICT` refuses it. The [reference][archivey.diagnostics.DiagnosticGroup] lists
 the groups.
 
@@ -433,8 +435,9 @@ the archive:
 - `STREAM_REWIND_REDECOMPRESSES` and `SOLID_OPEN_REDECOMPRESSES` report how your code reads the
   archive: seeking back in a compressed stream, or opening members of a solid 7z or RAR archive out
   of order, so the same data is decompressed again.
-- `SEEK_TABLE_THINNED` says a compressed file's seek index had more entries than archivey keeps,
-  so a seek may decompress further. The index is intact.
+- `SEEK_TABLE_THINNED` says a compressed file's seek index grew past what archivey keeps, in
+  entries or in a plugin codec's block states, so a seek may decompress further. The index is
+  intact.
 - `MEMBER_NAME_DUPLICATE` and `MEMBER_READERS_DISAGREE` report shapes that ordinary archives have
   and that other tools read differently, such as two members with one name. They matter when you
   compare archivey with another reader.
