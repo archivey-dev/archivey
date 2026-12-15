@@ -33,14 +33,15 @@ posted stay, and running the same command again later skips them, because every 
 carries a `MARKER` naming the model and the commit it read.
 
 `--auto` and `--next` pick the pull requests that carry the model's `READY_LABEL`
-(`cold-review: codex`, `cold-review: antigravity`), which the implementer puts on when
-the head is ready for that model's round (`address-review-findings` §7). As guards
-(`select_reason`): open and not a draft, `risk: deep`, `ok:opus` on, the latest Opus
-round approving and newer than the model's last review (for a recheck, the label put on
-after that approval), the proof pass done, no second model's `ok:` label
-yet, no `second-model: waived` or sweep label, nothing that says the code is still
-moving (`review` label, `needs-decision`), and fewer than `MAX_ROUNDS` rounds by this
-model. Oldest first, so a stack's base goes before its children.
+(`cold-review: codex`, `cold-review: antigravity`), which the PR dashboard puts on (the
+implementer, for Antigravity's first read) when the head is ready for that model's round
+(`address-review-findings` §7). As guards (`select_reason`): open and not a draft,
+`risk: deep`, `ok:opus` on, the latest Opus round approving and newer than the model's
+last review (for a recheck, the label put on after that approval), the proof pass done,
+no second model's `ok:` label yet, no `second-model: waived` or sweep label, nothing
+that says the code is still moving (`review` label, `needs-decision`), and fewer than
+`MAX_ROUNDS` rounds by this model. Oldest first, so a stack's base goes before its
+children.
 
 Stdlib only; GitHub is reached through ``gh api`` (REST). The pure parts are tested by
 `scripts/tests/test_batch_cold_review.py`.
@@ -89,10 +90,11 @@ _OPUS_APPROVING_ROUND = re.compile(r"^## Round \d+ · ✅[^\n]*\n+\*\*Claude Cod
 _OPUS_ROUND = re.compile(r"^## Round \d+ · [^\n]*\n+\*\*Claude Code\*\*")
 #: A model's first cold read and the two rechecks `dev-docs/review-loop.md` allows.
 MAX_ROUNDS = 3
-#: The label the implementer puts on when a pull request's head is ready for this
-#: model's round (`address-review-findings` §7). `--auto` picks only pull requests that
-#: carry it; posting the review takes it off, and the PR dashboard takes it off after a
-#: push, after the model's review, or once its `MAX_ROUNDS` are spent.
+#: The label the PR dashboard puts on (the implementer, for Antigravity's first read)
+#: when a pull request's head is ready for this model's round (`address-review-findings`
+#: §7). `--auto` picks only pull requests that carry it; posting the review takes it
+#: off, and the PR dashboard takes it off after a push, after the model's review, or
+#: once its `MAX_ROUNDS` are spent.
 READY_LABEL = "cold-review: {model}"
 
 
