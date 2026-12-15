@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Changed
+
+- A file in a Debian package whose `md5sums` line holds something other than an MD5,
+  such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
+  read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+
 ## [0.6.2] - 2026-12-15
 
 A patch release: faster ZIP listing, and fixes for extraction results on
