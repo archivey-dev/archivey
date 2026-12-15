@@ -80,7 +80,11 @@
 - [ ] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
   LHA, ARJ)
 - [ ] 0.7 `ReaderContext.require_library(name, purpose=)` in place of a crypto facade
-  (R29), and `ReaderContext.spanning_check(key)` public (R30): makeself, then DMG
+  (R29), and `ReaderContext.spanning_check(key)` public (R30): makeself, then DMG.
+  makeself is done: both calls public, its module on the list of 0.1, `cryptography`
+  imported by the reader itself after `require_library`, and a cut-short last
+  block (`ValueError` from `finalize`) mapped to `TruncatedError` there. DMG waits
+  for its own port
 - [x] 0.8 Nested-archive helpers folded into `ReaderContext.open_nested`; the path
   helpers public (deb, pkg). Done as `open_nested(under=, keep_out=)` and
   `read_nested`, with `collision_key` and `extracted_segments` public for pkg's

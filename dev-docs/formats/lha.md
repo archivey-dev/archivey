@@ -20,13 +20,82 @@ as a built-in, as CAB, XAR and ar are.
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | A CRC-16/ARC of each member's data, checked by the read; an 8-bit header sum (levels 0 and 1) or a header CRC-16 (the common record, levels 1 to 3), checked when the header is read |
 | Refuses | Methods it does not decode, when read; a header level past 3; a pipe, with `StreamNotSeekableError` |
-| Spec | `openspec/specs/format-lha/spec.md` |
+| Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
 Not here, though a reader might look for it: PMarc's `-pm1-` and `-pm2-`
 methods are not decoded; MacLHA's resource fork, when the member has a data fork too, is
 dropped as lhasa drops it; multi-volume archives (a `0x39` record) are
 not joined; OS/2 extended attributes and MorphOS LhA's comment record (`0x71`) are not
 read, as lhasa does not read them.
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows and the exact rules a row links to by name:
+[Writer quirks](#writer-quirks) and [MacBinary rules](#macbinary-rules). A link to a
+section for its reasoning does not make that section binding, so the rest of §2
+describes how the reader behaves today and may change, as does anything else on this
+page. Rows also promised in the public docs (`docs/formats.md`, LHA, and its pipe and
+self-extracting sections) change only together with that page. Behaviour every reader
+shares (the reader API, `format=` spellings, detection and its self-extractor scan,
+`fallback_encoding`, limits, extraction rules) is not repeated here: in particular, a
+forced `format=ArchiveFormat.LHA` opens the archive detection finds, by the detection
+rules, not by a rule of this page. The tests in the file §3 names explore each row's
+cases.
+
+**Reading an archive**
+
+| Guarantee | Why |
+| --- | --- |
+| Header levels 0 to 3 are read. The listing has one member per header, in the order the headers sit in the file, up to the end byte or the end of the file | These are the levels LHA writers produce, level 3 last (LHA for OS/2). The format has no index, so the file's order is the only order a member has (§1) |
+| Stored members (`-lh0-`, `-lz4-`, `-pm0-`) are read, and `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` are decoded, with no optional dependency | No Python library archivey could rely on reads LHA (`lhafile` decodes only `-lh0-` and `-lh5-` to `-lh7-`, and a 64-bit size record makes it allocate gigabytes), so archivey has its own decoders (§2.4, §2.5) and needs none. These methods cover every member of lhasa's and libarchive's LHA test archives except PMarc's |
+| A member of any other method (`-lh2-`, `-lh3-`, `-pm1-`, `-pm2-`, or an id archivey does not know) is listed like any other member, and reading it raises `UnsupportedFeatureError` | Why these are left out: `-lh2-` and `-lh3-` are experimental methods from LHA 2's development, which lhasa does not decode and no archive in the test corpora uses; PMarc's `-pm1-` and `-pm2-` are CP/M-era methods, rare in the corpora (7 of the 224 archives lhasa reads) and about 1 300 lines of decoder in lhasa, so they wait until someone asks. Listing such a member and refusing its read lets the caller see the whole archive and tell "needs another tool" from damage (DR-4) |
+| Opening with `pipe=True` raises `StreamNotSeekableError` at the open | Not a limit of the format: each header gives its member's stored size, as a TAR header does, so a forward reader could work. The reader was written against the indexed reader API, whose listing seeks past each member's data, and a forward reader (the sequential API that deb uses) was left until someone asks for it. Until then the error is the documented one, and the public docs tell callers to copy the source to a file or `io.BytesIO`. Reading from a pipe later would relax this row, not break a caller |
+| The reported costs follow the shared cost model. Today: `REQUIRES_SCANNING` listing (one header at a time) and `DIRECT` access (each member is its own stream, opened in any order) | Callers choose between a pass and lookups by these values. Each member is compressed on its own (§1), so reaching one never decodes another |
+
+**Names and metadata**
+
+| Guarantee | Why |
+| --- | --- |
+| A member's name is its directory record and its name joined with `/`. `0xFF` and `\` separate parts. `\` is found after the name is decoded, so a `fallback_encoding="cp932"` character whose second byte is `0x5C` stays whole | DOS writers separate parts with `\`, and the directory record with `0xFF`. The public docs tell callers to read Japanese archives with `cp932`, and splitting the bytes first would cut those names |
+| `modified` is the Unix mtime, in UTC, when the header stores one, and the DOS time, naive, when it does not. A Windows timestamps record (`0x41`) adds `created` and `accessed` | A DOS time is local time with no zone, so it stays naive, as in every format that stores one (DR-5). A Unix time counts from a fixed instant in UTC, so it stays aware |
+| `mode`, `uid`, `gid`, `uname` and `gname` are set when the header stores them. `create_system` is the system the OS id names: `UNKNOWN` for an id archivey does not map, `None` when the header has no OS id | Callers restore or show ownership and permissions from the fields every format fills, not from LHA records (DR-5) |
+| `extra["lha.method"]` and `extra["lha.header_level"]` are set on every member, and `extra["lha.os_id"]` when the header has an OS id | The method says why a member cannot be read; the raw OS id keeps what `create_system` cannot name. The keys are documented in `MemberExtra` |
+| A comment record (`0x3F`), or an Amiga file note after a NUL in a level 0 or 1 name, is `member.comment`. The name ends at the NUL | Callers find the note where every format puts a member's comment (DR-5), and a level 0 or 1 name does not carry the note as part of it |
+| A `-lhd-` member is a `DIRECTORY`, or a `SYMLINK` when its mode says symlink, with the target after the first `\|` of its stored name. A symlink with no `\|` is listed with no target and `SYMLINK_TARGET_UNAVAILABLE` | The type comes from the field the format uses for it (DR-25). A missing target is reported, never guessed (DR-1) |
+| Where writers disagree on what a header means, it is read as lhasa reads it. [Writer quirks](#writer-quirks) has the exact cases | lhasa (Debian's `lha`) is the reader this page takes as the reference for the format (§1). Following it where the writers split means an archive lhasa reads, archivey reads the same |
+
+**Checksums and damage**
+
+| Guarantee | Why |
+| --- | --- |
+| A member read to its end has its data checked against the stored CRC-16. A mismatch raises `CorruptionError`, at the point the shared rules for a failed check give. A match sets `verified` to `Verification.CHECKSUM` | Bytes that differ from the archive's record must not pass as the member (DR-1) |
+| A header that fails its 8-bit sum (levels 0 and 1) or its common-record CRC-16, has a level past 3, or has a name or extended header that runs past it, raises `CorruptionError` when the listing reaches it | A header that does not hold together cannot say where the member's data is, so no member is made from it (DR-1) |
+| A level-3 header over 1 MiB, or level-1 extended headers over 1 MiB together or longer than the member's stored size, raises `CorruptionError` before they are read | A damaged size field must not decide how much memory a header read takes. The cap is far above what a real header needs (DR-9) |
+| A member whose data runs past the end of the source raises `TruncatedError` when the listing reaches it | The cut is found where it is, so a caller can fetch the file again (DR-4), and the members before it are delivered (DR-2) |
+| A decoded member stops with `CorruptionError` at damage the decoder can see in the stream: a code length over 16 bits, a code table that over- or underfills its code space, a symbol past its table, a match from before the start of the window. A stream that ends before its data does raises `TruncatedError` when read | The CRC-16 is checked only at the end of the member, so refusing damage where it is found keeps bytes decoded from it from reaching the caller first (DR-1). The split between cut and damaged is the resume hint (DR-4) |
+
+**The end of the archive**
+
+| Guarantee | Why |
+| --- | --- |
+| An archive with no end byte after its last member lists every member and reports `ARCHIVE_EOF_MARKER_MISSING` with `expected_marker="end_of_archive_byte"` | The member data is whole, so the missing marker is damage outside it: a diagnostic, refused only under strict (DR-3) |
+| An archive that is only the end byte, with or without padding after it, is a valid empty archive: it lists no members and reports `EMPTY_ARCHIVE`, whether forced `format=` or the `.lzh` or `.lha` extension chose LHA. A file with no bytes raises `TruncatedError`. A file whose first byte is zero but whose bytes 2 to 6 are a method (a level-2 header whose size has a zero low byte, left unpadded) raises `CorruptionError` | No writer seen keeps one (LHa for UNIX deletes an archive it would leave this way), but lhasa and LHa for UNIX both list it as empty, with no error (DR-6), and an empty archive is legitimate in every format. A file with no bytes has not even the end byte, and an empty ZIP, TAR or 7z file raises `TruncatedError` too (DR-5). Bytes that name a method are a header, so reading them as no members would hide one (DR-1) |
+| `0x00` and `0x1A` bytes after the end byte are padding and report nothing | Zero padding is silent (DR-3), and `0x1A`, the CP/M and DOS end-of-file byte, is what tools of that time padded a file to a record with (DR-6) |
+
+**MacLHA members**
+
+| Guarantee | Why |
+| --- | --- |
+| A member that passes the [MacBinary rules](#macbinary-rules) reads as its data fork, or as its resource fork when the data fork is empty. `size` is that fork's length, and `extra["lha.mac_type"]` and `extra["lha.mac_creator"]` are the Finder type and creator. Any other member reads whole | The public docs promise MacLHA files read as lhasa reads them: a Mac file's contents, not a MacBinary wrapper a modern system cannot use |
+| For such a member, the CRC-16 is still checked over every decoded byte, the dropped ones too. The whole decoded size counts against `max_ratio` before the member is opened | The CRC covers bytes the caller never sees, and damage there is still damage (DR-1). The dropped bytes cost the same to decode as the ones returned (DR-9) |
+
+**Self-extracting archives**
+
+| Guarantee | Why |
+| --- | --- |
+| An archive behind a DOS, Windows, Amiga, Atari ST or X68000 self-extractor is read, from its first header | The public docs list these stubs. The program is never run, and the caller gets the archive it carries |
+| When a stub holds a smaller archive of its own (Amiga LhASFX keeps its usage text so), and a later archive ends the file, the later one is read. When the stub's archive is the only one, it is read, with what follows it reported as `ARCHIVE_TRAILING_DATA` | The archive a caller handed over is the one that ends the file. A stub's own archive is still an archive, and the trailing bytes are reported as for any format (DR-3) |
 
 ## 1. Shape
 
@@ -44,7 +113,8 @@ header notes in jca02266's LHa for UNIX:
 - **Level 2**: a 2-byte size of the whole header, a Unix mtime in place of the DOS time,
   the CRC-16, the OS id and the extended headers, all inside the header. OS-9/68k LHA
   writes two bytes more than its size counts. A writer pads a header whose size has a
-  zero low byte by one byte, so that it does not read as the end marker.
+  zero low byte by one zero byte, so that it does not read as the end marker, and counts
+  the pad in the size: the reader needs nothing special for it.
 - **Level 3** (LHA for OS/2): level 2 with a 4 in the size field, a 4-byte header size and
   4-byte extended header sizes.
 
@@ -73,58 +143,69 @@ are found by the magic.
 ### 2.2 Open and list
 
 `LhaReader.__init__` reads the first header, so a file that is not LHA fails at open; a
-file that starts with the end byte is `CorruptionError` ("has no members"). Then
-`iter_members` reads each header, yields the member and reads the next header after the
-member's data, until a zero byte or the end of the file.
+file that starts with the end byte opens with no first header, unless bytes 2 to 6 name
+a method (the row on empty archives in [Guarantees](#guarantees)). Then `iter_members`
+reads each header, yields the member and reads the next header after the member's data,
+until a zero byte or the end of the file.
 
-A header is checked as it is read: level 0 and 1 against their 8-bit sum, any level with
-a common record against its CRC-16 (computed over the whole header, the CRC field
-zeroed). A name past the header, an extended header past the header, a level-3 header
-over 1 MiB, level-1 extended headers over 1 MiB or longer than the stored size, or a level past 3 is
-`CorruptionError`. A member whose data runs past the file is `TruncatedError` at listing.
+Each header is checked as it is read, with the checks [Guarantees](#guarantees) lists
+under Checksums and damage. The common record's CRC-16 is computed over the whole
+header with the CRC field zeroed. Whether a member's data runs past the file is known
+from the source's size, or, when it cannot be had cheaply, by reading the member's last
+byte.
 
-As lhasa does: a level-1 `-lh7-` member with OS id `' '` is LHARK's, read as `-lk7-`; an
-Amiga `-lh0-` member with no name and size 0 is a directory, named by its directory
-record; OS-9/68k's mode field and OS-9's permissions become a Unix mode (the owner's
-`rwx` from OS-9's owner bits, group and others from its public bits, `0x80` a directory).
+#### Writer quirks
 
-Names: the directory record and the name join with `/`, `0xFF` separators become `/`,
-then the name is decoded and `\` becomes `/` (after decoding, so a cp932 second byte of
-`0x5C` stays whole). Before level 2, a NUL in the name starts an Amiga file note, which
-becomes `member.comment`. A `-lhd-` member whose mode is a symlink is a `SYMLINK`, its
-stored name `name|target` (`raw_name` keeps the bytes before the `|`); one with no `|`
-is listed with
-`SYMLINK_TARGET_UNAVAILABLE`.
+**This subsection is part of the guarantee** "where writers disagree, a header is read
+as lhasa reads it" ([Guarantees](#guarantees)): each numbered case is a promise, and a
+change to one needs the decision a Guarantees row needs. This is the one place that
+lists them.
 
-Times: the Unix mtime when the header has one (level 2 and 3, the `0x54` record, the
-level-0 Unix area), in UTC; else the DOS time, naive. The `0x41` record adds `created`
-and `accessed`. An invalid DOS time is `None` with `MEMBER_TIMESTAMP_INVALID`.
+1. A level-1 `-lh7-` member with OS id `' '` is LHARK's, and is read as `-lk7-`.
+2. An Amiga `-lh0-` member with no name and size 0 is a directory, named by its
+   directory record.
+3. An OS-9/68k level-2 header is two bytes longer than its size field says.
+4. OS-9/68k's mode field and OS-9's permissions (the `0xCC` record, or level 0's 22-byte
+   area) become a Unix mode: the owner's `rwx` from OS-9's owner bits, group and others
+   from its public bits, `0x80` a directory.
 
-The end: no zero byte after the last member reports `ARCHIVE_EOF_MARKER_MISSING`
-(`expected_marker="end_of_archive_byte"`); a byte other than `0x00` or `0x1A` in the
-64 KiB after the end byte reports `ARCHIVE_TRAILING_DATA`.
+Names: the parts join and split as the names row in Guarantees says. A symlink's
+`raw_name` keeps the stored bytes before the `|`. The invalid DOS time of a header is
+`None` with `MEMBER_TIMESTAMP_INVALID`, as in every format.
 
-`extra` holds `lha.method`, `lha.header_level` and, when the header has one,
-`lha.os_id`; `create_system` maps the OS id (`M` FAT, `2` OS/2, `U` Unix, `A` Amiga, `m`
-Macintosh, `w` VFAT, `W` NTFS, `C` CP/M, `a` Atari ST, `' '` LHARK on DOS; others
-`UNKNOWN`).
+The end: after the end byte, the reader looks at the next 64 KiB for bytes other than
+padding, and reports them as `ARCHIVE_TRAILING_DATA`.
 
-MacBinary: MacLHA (OS id `m`) stores a Mac file as a MacBinary file, a 128-byte header
-(name, Finder type and creator, fork lengths, Mac times) and then the data and resource
-forks, padded to 128 bytes. The header has no magic, so the listing follows lhasa's
-`macbinary.c`: for a `FILE` member with OS id `m` and a size of 128 or more, it decodes
-the first 128 bytes and accepts them only when the version and reserved bytes are zero,
-the name is the member's own name (its last part, zero-padded to 63 bytes), the fork
-lengths plus 128, rounded up to 128, are the member's size, and the modification time is
-within 14 hours (a time zone) of the header's (a DOS time is read as UTC here). A
-member that passes reads as its data fork, or its resource fork when the data fork is
-empty: `size` is that fork's length, and `lha.mac_type` and `lha.mac_creator` (4 bytes
-each) join `extra`. A member that fails reads whole, so an archived MacBinary file, which
-rarely matches the name and the time, keeps its wrapper. Level 0 has no OS id, so its
-members keep their wrapper, as in lhasa. The check costs one decode of 128 bytes per
-such member at listing (`LhaBitDecoder.read_head`), plus the decoder's window, filled
-with spaces before the first byte: 1 MiB for `-lhx-`, 128 KiB or less for the other
-methods. A member that fails to decode is left as it is, and its read fails as before.
+`create_system` maps the OS id: `M` FAT, `2` OS/2, `U` Unix, `A` Amiga, `m` Macintosh,
+`w` VFAT, `W` NTFS, `C` CP/M, `a` Atari ST, `' '` LHARK on DOS; others `UNKNOWN`.
+
+#### MacBinary rules
+
+MacLHA (OS id `m`) stores a Mac file as a MacBinary file, a 128-byte header (name,
+Finder type and creator, fork lengths, Mac times) and then the data and resource forks,
+padded to 128 bytes. The header has no magic, so the listing follows lhasa's
+`macbinary.c` to tell one from a file that only starts like one.
+
+**This subsection is part of the guarantee** on MacLHA members
+([Guarantees](#guarantees)): each numbered rule is a promise, and a change to one needs
+the decision a Guarantees row needs. This is the one place that lists them. A member
+passes when all hold:
+
+1. It is a `FILE` with OS id `m`, so a level-0 member, which has no OS id, never passes.
+2. Its size is 128 bytes or more, and in its first 128 decoded bytes the version and
+   reserved bytes are zero.
+3. The name there is the member's own name: the last part of it, zero-padded to 63
+   bytes.
+4. The fork lengths plus 128, rounded up to a multiple of 128, are the member's size.
+5. The modification time there is within 14 hours of the header's, a DOS time being
+   read as UTC for this comparison.
+
+Rule 5 allows for a time zone, since a Mac time is local. Rules 3 and 5 are what keep an
+archived MacBinary file, which rarely matches both, whole. The check costs one decode
+of 128 bytes per `m` member at listing (`LhaBitDecoder.read_head`), plus the decoder's
+window, filled with spaces before the first byte: 1 MiB for `-lhx-`, 128 KiB or less
+for the other methods. A member that fails to decode there is left as it is, and its
+read fails as before.
 
 ### 2.3 Read
 
@@ -147,10 +228,9 @@ so the two agree on every stream lhasa reads; its docstring lists those choices 
 window starts as spaces, `-lh4-` uses `-lh5-`'s tables, a zero count is one symbol with
 no bits, a count over the table is cut, decoding stops at the member's size). Where lhasa
 decodes damage into bytes its CRC then refuses, the decoder raises `CorruptionError` at
-once: a code length over 16 bits, a table that over- or underfills its code space, a
-symbol past its table, a match from further back than the window. Past the end of the
-input it reads zero bytes, at most 32, and refuses output that needed them
-(`TruncatedError`).
+once, at the damage [Guarantees](#guarantees) lists. Past the end of the input it reads
+zero bytes, at most 32, and refuses output that needed them (`TruncatedError`): a
+stream a few bytes short can still decode into those zeros.
 
 Each table decodes through `huffman_table.py`'s two-level table, shared with LZX: a root
 of at most 10 bits and sub-tables under it. A block can carry up to 65 535 commands and

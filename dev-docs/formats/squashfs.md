@@ -165,14 +165,17 @@ Names are archive-controlled bytes like any format's and go through the same ext
 rules ([`threat-model.md`](../threat-model.md)). The format-specific surface is sizes and
 offsets the image declares:
 
-- Every size is checked against what the format allows before it is used: a superblock
-  that declares more bytes than the source holds, a metadata block longer than 8 KiB, a
-  data block longer than the block size or shorter than the file needs, a fragment past
-  the fragment table, a symlink target longer than the kernel allows (65535 bytes), and
-  an entry name longer than the kernel and unsquashfs allow (256 bytes) are
-  `CorruptionError`. A compressed block is decoded to its stream's end, so a stored size
-  that cuts the stream, even only its check value, is `CorruptionError`: the image holds
-  the whole stored block, so the image is not cut. A cut image names the structure the cut falls in.
+- A superblock that declares more bytes than the source holds is `TruncatedError`,
+  whether or not the source's size is known: with no size, the reader reads the last
+  declared byte.
+- Every other size is checked against what the format allows before it is used: a
+  metadata block longer than 8 KiB, a data block longer than the block size or shorter
+  than the file needs, a fragment past the fragment table, a symlink target longer than
+  the kernel allows (65535 bytes), and an entry name longer than the kernel and
+  unsquashfs allow (256 bytes) are `CorruptionError`. A compressed block is decoded to
+  its stream's end, so a stored size that cuts the stream, even only its check value, is
+  `CorruptionError`: the image holds the whole stored block, so the image is not cut. A
+  cut image names the structure the cut falls in.
 - A name with a `/`, and an entry whose inode has another type, are `CorruptionError`.
 - The directory walk is a loop, not a recursion, and refuses a directory reached twice,
   so a directory listed inside itself does not walk forever.

@@ -170,8 +170,50 @@ print(row_counts)
 a stream of its contents. The function passed to it chooses the members, and the others are skipped
 without being handed to you. Each stream works only until the loop moves on. With `pipe=True` in
 place of `streaming=True`, the same loop also reads from an HTTP response, as in [Extract while
-downloading](#extract-while-downloading). [Read everything in one
+downloading](#extract-while-downloading), but a ZIP member's type can still change after the loop
+hands it to you: the next recipe checks it after the loop. [Read everything in one
 pass](index.md#read-everything-in-one-pass) explains the loop.
+
+### Hash an archive from a pipe
+
+```python
+import hashlib
+import sys
+
+import archivey
+
+hashes = {}
+with archivey.open_archive(sys.stdin.buffer, pipe=True) as archive:
+    for member, stream in archive.stream_members():
+        if stream is None:
+            continue
+        digest = hashlib.sha256()
+        while chunk := stream.read(2**20):
+            digest.update(chunk)
+        hashes[id(member)] = digest.hexdigest()
+    report = archive.members_report()
+    report.raise_for_failure()
+
+for member in report.members:
+    if member.is_file and member.is_current:
+        digest = hashes.get(id(member))
+        if digest is None:
+            print("not hashed:", member.name, file=sys.stderr)
+            continue
+        print(digest, member.name)
+```
+
+The loop hashes every member that has a stream, and the listing after it decides which hashes to
+keep. A ZIP from a pipe gives you each member with what the short header in front of it says, so a
+symlink looks like a file until the loop reaches the index at the end of the archive
+([Reading from a pipe](reading.md#reading-from-a-pipe)). `members_report()` after the loop returns
+the settled listing, and the same member objects the loop gave you, now updated. Checking
+`is_file` there skips the symlinks, and `is_current` skips an earlier copy of a name that a later
+member replaces. A member the index doesn't list is left out of `report.members` too, so its hash
+is never printed. A crafted ZIP can also hand over a member as a directory, with no data, and then
+list it as a file in the index: the script names it on stderr instead of printing a hash.
+`raise_for_failure()` raises if the archive was cut off or damaged, so the
+script doesn't print a partial list as if it were the whole archive.
 
 ## Checking uploaded archives
 
