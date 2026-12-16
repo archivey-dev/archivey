@@ -375,7 +375,7 @@ def test_an_lzop_compress_utils_that_raises_at_import_falls_back(
                     assert stream.read() == _TEXT
         # Warned here, in both places, once.
         assert caplog.text.count("libstdc++") == 1
-        assert "compress_utils" in native_codec._FAILED
+        assert [name for name, _ in native_codec._FAILED] == ["compress_utils"]
     finally:
         monkeypatch.undo()
         POOL.close_idle()
