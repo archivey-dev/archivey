@@ -57,6 +57,7 @@ except ImportError:  # pragma: no cover - [core-only] leg
 from archivey import ExtractionPolicy, open_archive
 from archivey.types import OverwritePolicy
 
+
 def _can_symlink() -> bool:
     """Whether this process can make a symlink: on Windows that takes Developer Mode
     or an elevated process (CI runners have both)."""

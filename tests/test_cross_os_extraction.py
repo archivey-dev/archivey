@@ -2091,3 +2091,31 @@ def test_a_refused_landing_on_a_parked_copy_is_not_a_clash(
             overwrite=OverwritePolicy.ERROR,
         )
     assert landings == 1
+
+
+# --- A hard link onto its source's name under another spelling ----------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS takes the spelling a replace gives")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``hard A -> a`` lands on ``a``'s own entry. A Windows path finds ``a`` as
+    ``A``, so the link was taken as already there: the disk kept ``a`` while the
+    result named ``A``, and a run that wrote ``A`` fresh left ``A`` (Windows report,
+    finding 7)."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "a", b"x"), ("hard", "A", "a")])),
+        dest,
+        streaming=streaming,
+        overwrite=OverwritePolicy.REPLACE,
+        policy=policy,
+    )
+    link = report.results[1]
+    assert link.status is ExtractionStatus.EXTRACTED
+    assert link.path is not None
+    assert os.listdir(dest) == [link.path.name]
+    assert (dest / link.path.name).read_bytes() == b"x"
