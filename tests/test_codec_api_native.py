@@ -638,3 +638,30 @@ def test_a_method_kept_past_its_object_keeps_it_open(
         assert (tmp_path / "closed").read_text() == "x"
     finally:
         speedups_of(call).lease.release()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_an_object_dropped_after_a_panic_is_collected(isolation: str) -> None:
+    """The kept panic is its message, not the raised error: the error's traceback
+    holds the method's frame, and with it the stand-in, which its finalizer would
+    then keep alive (and a child leased)."""
+    import gc
+    import weakref
+
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        native = call.native()
+        child = getattr(native, "_child", None)
+        with pytest.raises(CorruptionError, match="panicked"):
+            native.decompress(b"P")
+        ref = weakref.ref(native)
+        del native
+        gc.collect()
+        assert ref() is None
+        if child is not None:
+            assert child._lease.process is None
+    finally:
+        speedups_of(call).lease.release()
