@@ -232,9 +232,11 @@ def _symlink_problem(
     changes, so on POSIX the walk follows it as the link it will be
     (``resolve_as_replaced``): one that passes through it, even to step back out with
     ``..`` (``sym a -> a/../b``), or through the symlink it replaces, goes round and is
-    refused as a loop. Windows resolves links itself, so there each name of the target
-    (``a``, ``a/..``, ``a/../b``) is resolved in turn, and one that reaches the entry
-    as the resolved path or a folder above it is the loop; a walk that reaches it
+    refused as a loop. Windows resolves links itself, and drops ``..`` from a target
+    by text before it follows anything, so its own walk would not go round there.
+    Instead each name of the target (``a``, ``a/..``, ``a/../b``) is resolved in turn,
+    and one that reaches the entry as the resolved path or a folder above it is
+    refused as a loop, so that the result matches POSIX. A walk that reaches the entry
     inside another link's target, or through the symlink it replaces, is left to the
     check made once the link has landed.
     """
