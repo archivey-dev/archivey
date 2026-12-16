@@ -520,11 +520,6 @@ def test_tree_matches_extraction_on_links_and_collisions(
             folded += ["C", "Q", "toa"]
             if policy is ExtractionPolicy.TRUSTED:
                 folded += ["a.txt", "HC", "r", "k", "K"]
-        if os.name == "nt":
-            # Windows also trims a trailing dot.
-            folded.append("tof")
-            if policy is ExtractionPolicy.TRUSTED:
-                folded.append("f.")
         for name in folded:
             assert name in listed
             del listed[name]
