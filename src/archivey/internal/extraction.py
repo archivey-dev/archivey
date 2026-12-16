@@ -102,6 +102,7 @@ from archivey.internal.filters import (
     disk_spelled,
     is_rooted_link_target,
     policy_transform,
+    resolve_as_replaced,
     resolve_or_raise_on_loop,
 )
 from archivey.internal.link_watch import LinkWatch
@@ -228,26 +229,61 @@ def _symlink_problem(
     ``replacing=True`` asks it before the link exists, while ``link_path`` still holds
     the file or symlink the link is to replace (``_write_symlink``), so that a refusal
     removes nothing. The walk starts in the same folder either way; only that entry
-    changes. A walk that reaches it would reach the link itself once it lands, and go
-    round, so it is refused as a loop: ``sym A -> a`` over ``a``'s entry on a
-    case-insensitive filesystem, or ``sym a -> a/x`` over a file ``a``. A file can
-    only be the resolved path or one of the folders above it, which are looked at up
-    to ``dest_root``. An existing symlink the walk follows is not on that path, so
-    replacing one is left to the check made once the link has landed.
+    changes, so on POSIX the walk follows it as the link it will be
+    (``resolve_as_replaced``): one that passes through it, even to step back out with
+    ``..`` (``sym a -> a/../b``), or through the symlink it replaces, goes round and is
+    refused as a loop. Windows resolves links itself, so there each name of the target
+    (``a``, ``a/..``, ``a/../b``) is resolved in turn, and one that reaches the entry
+    as the resolved path or a folder above it is the loop; a walk that reaches it
+    inside another link's target, or through the symlink it replaces, is left to the
+    check made once the link has landed.
     """
+    joined = link_path.parent / target
     try:
-        resolved = resolve_or_raise_on_loop(link_path.parent / target)
+        if replacing and not _WINDOWS:
+            resolved = resolve_as_replaced(joined, _replaced_by(link_path), target)
+        else:
+            resolved = resolve_or_raise_on_loop(joined)
     except OSError as exc:
         return SYMLINK_LOOPS if exc.errno == errno.ELOOP else SYMLINK_ESCAPES
     if resolved != dest_root and not resolved.is_relative_to(dest_root):
         return SYMLINK_ESCAPES
-    if replacing:
-        for reached in (resolved, *resolved.parents):
-            if reached == dest_root or not reached.is_relative_to(dest_root):
-                break
-            if _is_entry_at(reached, link_path):
-                return SYMLINK_LOOPS
+    if replacing and _WINDOWS:
+        names = [part for part in re.split(r"[\\/]", target) if part]
+        for count in range(1, len(names) + 1):
+            try:
+                reached = resolve_or_raise_on_loop(
+                    link_path.parent.joinpath(*names[:count])
+                )
+            except OSError:
+                continue
+            for place in (reached, *reached.parents):
+                if place == dest_root or not place.is_relative_to(dest_root):
+                    break
+                if _is_entry_at(place, link_path):
+                    return SYMLINK_LOOPS
     return None
+
+
+def _replaced_by(link_path: Path) -> Callable[[str, os.stat_result], bool]:
+    """Whether a name a walk looks at, with its ``lstat``, is the entry at
+    ``link_path`` (``_is_entry_at``), for ``resolve_as_replaced``. Only a name with
+    that entry's ``(st_dev, st_ino)`` is asked further; with none to compare (gone, or
+    inode 0), nothing is."""
+    try:
+        st = os.lstat(long_path(link_path))
+    except OSError:
+        return lambda _name, _st: False
+    identity = (st.st_dev, st.st_ino)
+
+    def replaced(name: str, found: os.stat_result) -> bool:
+        return (
+            bool(found.st_ino)
+            and (found.st_dev, found.st_ino) == identity
+            and _is_entry_at(Path(name), link_path)
+        )
+
+    return replaced
 
 
 def _typed_os_error(
@@ -3990,7 +4026,8 @@ class ExtractionCoordinator:
         # may lead out (``is_rooted_link_target``); the parent check keeps every write
         # through it inside the destination.
         # A link that replaced an entry was checked before it did, so this finds a
-        # problem there only when the walk followed the symlink it replaced.
+        # problem there only on Windows, where that check cannot follow every walk
+        # (``_symlink_problem``).
         problem = (
             _symlink_problem(dest_path, on_disk, self._state.dest_root)
             if checked

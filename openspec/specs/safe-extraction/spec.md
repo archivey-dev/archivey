@@ -785,7 +785,8 @@ SYMLINK replacement of a file or a symlink SHALL leave the existing entry in pla
 until the new link has passed the escape re-validation and been created. The check is
 made from the link's folder before the entry is removed, and a walk that reaches the
 entry being replaced is refused as a loop, as it would reach the link itself once it
-lands (`sym A -> a` over the file `a` on a case-insensitive filesystem). The link is
+lands (`sym A -> a` over the file `a` on a case-insensitive filesystem, or
+`sym a -> a/../b` over the file `a`, whose walk passes through `a` before `..`). The link is
 then created under a temporary name beside the destination, so a platform that refuses
 to create it (Windows without the symlink privilege) fails the member with the entry
 intact, and moved onto the destination: by `os.replace()`, or on Windows, for a

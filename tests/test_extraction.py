@@ -3847,13 +3847,16 @@ def test_a_refused_link_that_cleared_a_case_variant_reports_it_overwritten(
 
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("policy", list(ExtractionPolicy))
-@pytest.mark.parametrize("target", ["a", "./a", "a/x"])
+@pytest.mark.parametrize(
+    "target", ["a", "./a", "a/x", "a/../b", "a/..", "a/../a/../b", "./a/../c"]
+)
 def test_a_link_refused_as_a_loop_leaves_the_file_it_would_replace(
     tmp_path: Path, policy: ExtractionPolicy, streaming: bool, target: str
 ) -> None:
     """The caller's file ``a``, then ``sym a -> a`` under REPLACE. Landed, the link
     would name itself, so it is refused as a loop. The check comes before the file
-    is removed, so the caller's file is still there."""
+    is removed, so the caller's file is still there. A walk that passes through
+    ``a`` and steps back out with ``..`` reaches the link all the same."""
     dest = tmp_path / "out"
     dest.mkdir()
     (dest / "a").write_bytes(b"caller")
@@ -3869,6 +3872,31 @@ def test_a_link_refused_as_a_loop_leaves_the_file_it_would_replace(
     assert not (dest / "a").is_symlink()
     assert (dest / "a").read_bytes() == b"caller"
     assert sorted(os.listdir(dest)) == ["a"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows resolves links itself, so only the check after landing sees this",
+)
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_link_refused_through_the_symlink_it_replaces_keeps_that_symlink(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The caller's ``d/`` and symlink ``a -> d``, then ``sym a -> a/x`` under
+    REPLACE. Through the old symlink the target resolves to ``d/x``, but landed, the
+    walk would follow the new link into itself: refused before the old symlink is
+    replaced."""
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    os.symlink("d", dest / "a")
+    archive = _tar_bytes([("sym", "a", "a/x")])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, overwrite=OverwritePolicy.REPLACE, on_problem="continue"
+        ).results
+    assert [r.status for r in results] == [ExtractionStatus.BLOCKED]
+    assert os.readlink(dest / "a") == "d"
+    assert sorted(os.listdir(dest)) == ["a", "d"]
 
 
 @pytest.mark.parametrize("streaming", [False, True])
