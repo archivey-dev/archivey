@@ -426,14 +426,18 @@ def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     or space when it writes the file, so the path the run records, checks and reports
     is the one the disk holds (``notes.`` lands as ``notes``, and its result says so).
     ``STRICT`` has already rewritten such a name; under ``STANDARD`` and ``TRUSTED``
-    this is the only place it changes. A link target is left as stored: Win32 trims
-    it the same way when the link is followed.
+    this is the only place it changes. A symlink's target is trimmed the same way:
+    the kernel follows a link on the NT path, which keeps the dot, so ``l -> notes.``
+    would name a file the disk does not hold. A hard link's target is a member name,
+    found by the member, not by path, and is left alone.
     """
     name = disk_spelling(member.name)
-    if _TRIMS_NAMES:
-        name = trimmed_as_win32(name)
     target = member.link_target
     disk_target = disk_spelling(target) if target is not None else None
+    if _TRIMS_NAMES:
+        name = trimmed_as_win32(name)
+        if disk_target is not None and member.type == MemberType.SYMLINK:
+            disk_target = trimmed_as_win32(disk_target)
     if name == member.name and disk_target == target:
         return member
     return member.replace(name=name, link_target=disk_target)

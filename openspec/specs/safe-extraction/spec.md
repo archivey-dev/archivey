@@ -1851,7 +1851,10 @@ rejected under `STRICT` and `STANDARD` (Win32 would merge `a/.../b` into `a/b`).
 `STANDARD` and `TRUSTED` SHALL otherwise keep the trailing dot/space faithful (written if
 the OS allows). On Windows, where Win32 trims it when the file is written, the run SHALL
 record, check and report the trimmed name the disk holds (`notes.` lands and is reported
-as `notes`; Windows report #2121, finding 4).
+as `notes`; Windows report #2121, finding 4), and SHALL trim a symlink's target the same
+way, since the kernel follows a link without trimming it. The OS trims the name, not
+the name policy, so it records no `NameRewrite` and `AbortOn.NAME_SANITIZED` does not
+stop on it.
 
 **Names other readers take differently (STRICT).** Under `STRICT`, a member name holding
 a `\`, a control character 0x01–0x1F, a byte that is not UTF-8 (a surrogateescape char

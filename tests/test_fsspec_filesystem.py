@@ -1628,3 +1628,29 @@ def test_close_under_open_streams_makes_their_reads_raise(memfs: Any) -> None:
     for f in (first, second):
         with pytest.raises(ValueError, match="closed file"):
             f.read(1)
+
+
+def test_the_tree_drops_a_trailing_dot_as_windows_extraction_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows the tree holds ``notes``, as extraction writes it there, and a
+    symlink to ``notes.`` reaches it. Win32 trimming is switched on here, so this
+    runs on every OS."""
+    import archivey.internal.filters as filters_module
+
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", True)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        info = tarfile.TarInfo("notes.")
+        info.size = 1
+        tf.addfile(info, io.BytesIO(b"a"))
+        link = tarfile.TarInfo("l")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "notes."
+        tf.addfile(link)
+    path = tmp_path / "a.tar"
+    path.write_bytes(buf.getvalue())
+    with ArchiveyFileSystem(str(path), policy="standard") as fs:
+        assert sorted(fs.ls("", detail=False)) == ["l", "notes"]
+        assert fs.cat_file("notes") == b"a"
+        assert fs.cat_file("l") == b"a"

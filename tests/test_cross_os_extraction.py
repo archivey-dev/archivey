@@ -984,11 +984,33 @@ def test_a_trailing_dot_or_space_is_reported_as_the_disk_holds_it(
         assert (dest / expected).read_bytes() == b"dot"
 
 
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+def test_a_symlink_to_a_trailing_dot_name_reaches_the_trimmed_file(
+    tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    """The symlink's target is trimmed as its name is, so ``l -> notes.`` reaches
+    ``notes``."""
+    if os.name == "nt":
+        pytest.skip("the Windows test below runs this against the real disk")
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=policy,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.readlink(dest / "l") == "notes"
+    assert (dest / "l").read_bytes() == b"dot"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the disk trims the name on Windows only")
 @pytest.mark.parametrize(
     "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
 )
-@pytest.mark.parametrize("name", ["notes.", "notes "])
+@pytest.mark.parametrize("name", ["notes.", "notes ", "dir./notes. "])
 def test_a_trailing_dot_or_space_on_windows_matches_the_disk(
     tmp_path: Path, policy: ExtractionPolicy, name: str
 ) -> None:
@@ -1000,7 +1022,29 @@ def test_a_trailing_dot_or_space_on_windows_matches_the_disk(
     result = report.results[0]
     assert result.status is ExtractionStatus.EXTRACTED
     assert result.path is not None
-    assert os.listdir(dest) == [result.path.name]
+    on_disk = [p for p in dest.rglob("*") if p.is_file()]
+    assert [p.relative_to(dest) for p in on_disk] == [result.path.relative_to(dest)]
+    assert [p.name for p in on_disk[0].parent.iterdir()] == [result.path.name]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the disk trims the name on Windows only")
+def test_a_symlink_to_a_trailing_dot_name_on_windows_reaches_the_file(
+    tmp_path: Path,
+) -> None:
+    """Against the real disk: the kernel follows the link without trimming it."""
+    probe = tmp_path / "probe"
+    try:
+        probe.symlink_to("x")
+    except OSError:
+        pytest.skip("this process cannot make symlinks")
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=ExtractionPolicy.STANDARD,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert (dest / "l").read_bytes() == b"dot"
 
 
 # --- Paths past MAX_PATH ------------------------------------------------------------

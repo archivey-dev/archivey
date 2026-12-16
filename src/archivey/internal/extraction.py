@@ -634,8 +634,10 @@ def _report_stored_spelling(
     it was before that spelling, so one skip does not print two names for one member.
     Each of the name and the link target moves back when the two members spell it
     differently. Two callers: after ``disk_spelled``, which writes a lone surrogate as
-    its UTF-8 bytes (under ``STRICT`` and ``STANDARD`` the name policy has already
-    escaped the name, so there only the link target changes back); and after the name
+    its UTF-8 bytes on POSIX (under ``STRICT`` and ``STANDARD`` the name policy has
+    already escaped the name, so there only the link target changes back) and drops a
+    trailing dot or space from the name and a symlink's target on Windows (under
+    ``STANDARD`` and ``TRUSTED``, so both can change back); and after the name
     policy's rewrite, where the name, the target or both can change back.
     """
     if exc.member_name == on_disk.name:
