@@ -382,3 +382,53 @@ def test_the_judge_sees_only_bytes_of_its_own_frame(source: str) -> None:
             assert stream.read() == b"one two"
     # Detection decodes the start once more, so a head may be judged twice.
     assert set(judged) == {first[:8], second[:8]}
+
+
+class _LateEofDecompressor(FramesDecompressor):
+    """Hands a frame's output back first and reports its end on the next call, with
+    the bytes after the frame still held, as a decoder may."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._ended = False
+
+    @property
+    def needs_input(self) -> bool:
+        return not self._ended and not self.eof
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        if self._ended:
+            self.eof = True
+            return b""
+        out = super().decompress(data, max_length)
+        if self.eof:
+            self.eof, self._ended = False, True
+        return out
+
+
+def test_the_judge_waits_for_a_late_end_of_frame() -> None:
+    """A decoder that has output but has not yet reported its frame's end may still
+    hold the next frame's bytes: the head is judged only once the frame still runs
+    after taking them, or has ended."""
+    judged: list[bytes] = []
+
+    def spy(head: bytes) -> bool | None:
+        judged.append(head)
+        return _judge(head)
+
+    class Late(FramesHandler):
+        frame_check = FrameCheck(head=8, judge=spy)
+
+        def decompressor(self, call: CodecCall) -> FramesDecompressor:
+            del call
+            return _LateEofDecompressor()
+
+    first, second = frame(b"x", checked=False), frame(b"two two")
+    assert len(first) == 6
+    with registration_scope():
+        register_codec(Late)
+        with open_stream(io.BytesIO(first + second)) as stream:
+            assert stream.read() == b"xtwo two"
+            assert stream.verified == Verification.LENGTH
+    assert first + second[:2] not in judged
+    assert set(judged) == {second[:8]}
