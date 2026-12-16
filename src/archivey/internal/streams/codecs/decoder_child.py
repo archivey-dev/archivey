@@ -645,6 +645,19 @@ class DecoderChild:
         self._note_unused()
         return out
 
+    def call_once(self, method: str) -> None:
+        """Run ``method``, with no arguments, on the child's decoder at teardown: sent
+        once and never re-run in a fresh child, as teardown may have side effects. A
+        child whose reply is an error, or that went away, is not reused."""
+        header = marshal.dumps((method, (), {}, False))
+        try:
+            reply, _state, output = self._exchange(CALL, len(header), (header,))
+        except _Died as died:
+            raise self._death_from(died) from None
+        if reply != OK:
+            self._lease.reusable = False
+            raise rebuild_error(output, self._known, native=self._native_errors)
+
     def get(self, name: str) -> bytes:
         """The child decoder's ``name`` attribute, as bytes."""
         return self._request(GET, 0, name.encode("ascii"))

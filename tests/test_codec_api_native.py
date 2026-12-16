@@ -275,9 +275,17 @@ class Obj:
             raise LibError("close failed")
         with open(os.path.join(os.path.dirname(__file__), "closed"), "a") as marker:
             marker.write("x")
+        if getattr(self, "fail_after_mark", False):
+            raise LibError("close failed after its side effect")
 
     def failing_close(self):
         self.fail_close = True
+
+    def failing_close_after_mark(self):
+        self.fail_after_mark = True
+
+    def probe(self):
+        return True
 '''
 
 
@@ -524,3 +532,44 @@ def test_a_method_that_returns_none_returns_none(isolation: str) -> None:
         assert call.native().reset() is None
     finally:
         speedups_of(call).lease.release()
+
+
+@pytest.mark.usefixtures("fake_native")
+def test_a_failing_close_in_a_reused_child_runs_once(tmp_path: Any) -> None:
+    """Teardown is not re-run in a fresh child: a close with a side effect that
+    then fails has its side effect once, and the child is not reused."""
+    from archivey.internal.kernels import speedups_of
+
+    call = _call("NATIVE_DECODERS")
+    first = call.native()
+    first.reset()
+    first.close()  # gives a clean child back to the pool
+    (tmp_path / "closed").unlink()
+    second = call.native()
+    try:
+        assert second._child.served_before
+        second.failing_close_after_mark()
+        second.close()
+    finally:
+        speedups_of(call).lease.release()
+    assert (tmp_path / "closed").read_text() == "x"
+    assert second._child._lease.process is None
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_an_object_the_codec_drops_is_closed(isolation: str, tmp_path: Any) -> None:
+    """A temporary object (``call.native().probe()``) leaves the lease's weak set
+    when it is dropped; its own ``close`` still runs, when it is collected."""
+    import gc
+
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        assert call.native().probe() is True
+        gc.collect()
+        assert (tmp_path / "closed").read_text() == "x"
+    finally:
+        speedups_of(call).lease.release()
+    assert (tmp_path / "closed").read_text() == "x"
