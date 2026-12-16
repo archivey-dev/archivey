@@ -5349,8 +5349,8 @@ class BaseArchiveReader(ArchiveReader):
                     self._settle_solid_open(judged[0], decoded=True)
                     judged.clear()
                 self._hold_to_ratio(stream, _data_owner(opened[0]), counted_as=member)
-                stream._level_member = self._level_member(opened[0])
-                stream._level_refresh = self._level_refresh_fn
+                stream._level.member = self._level_member(opened[0])
+                stream._level.refresh = self._level_refresh_fn
                 self._apply_recovery_level(stream)
                 # An eager open may have proved the password already.
                 stream._sync_member_level()
@@ -6039,8 +6039,8 @@ class BaseArchiveReader(ArchiveReader):
                         stream._make_forward_only()
                         stream._checkpoint = checkpoint
                         stream._bind_reader(state)
-                        stream._level_member = m
-                        stream._level_refresh = self._level_refresh_fn
+                        stream._level.member = m
+                        stream._level.refresh = self._level_refresh_fn
                         if hold_to_ratio:
                             self._hold_to_ratio(stream, _data_owner(m), counted_as=m)
                     current = stream
