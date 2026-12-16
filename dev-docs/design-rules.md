@@ -13,9 +13,9 @@ If the question is a
 that the factors do not settle, or is on the
 [escalation list](#what-still-goes-to-the-maintainer), ask.
 
-When no rule settles a question and it is not on that list, decide it yourself by the
-principles, and list the choice with a one-line reason in the pull request's
-**Decisions (agent)** section. The maintainer took the recommendation on 27 of the 28
+When an open question (not a conflict between specs and docs) has no rule and is not on
+that list, decide it yourself by the principles and record it (`AGENTS.md` §Working with
+the maintainer, "Decide or ask"). The maintainer took the recommendation on 27 of the 28
 decision cards on record from September and October 2026, and on about 85% of some 120
 recommendations up to December (maintainer, 2026-12-16: "I agree with almost all
 recommendations"). Where he did override, he went the same few ways: removing a
@@ -193,8 +193,9 @@ excuse.
 7. **Generalise fixes and approaches across all formats** (DR-0).
 
 The numbered rules below work the same way as the strong defaults: a rule settles a
-question when the case looks like the rulings it came from, and a case that differs in
-an important way goes back to the maintainer.
+question when the case looks like the rulings it came from. A case that differs in an
+important way is decided by the principles and recorded, as the top of this page says,
+unless it is on the [escalation list](#what-still-goes-to-the-maintainer).
 
 ## Generalise
 
@@ -802,14 +803,15 @@ test at default limits, or be listed there with its reasons.
 **Rule.**
 - Work that only some reads or some archives need is done when a read needs it, not up
   front, and it is bounded: decode a window, not a block; keep what a read already
-  decoded rather than spool or decode again; count only when a cap is set.
+  decoded rather than spool the whole member up front or decode it again; count only
+  when a cap is set.
 - A fix for a corner case must not make a common operation noticeably slower. When no
   lazy or bounded variant exists, ask (escalation list).
 - This is about when a cost is paid. What a default reports is DR-8's question.
 
-**Why.** No release may be significantly slower than the previous one (maintainer,
-2026-12-09). When a recommendation paid a cost eagerly, the maintainer replaced it with a
-lazy or bounded variant each time.
+**Why.** 0.6.0 must not ship significantly slower than 0.5.1 (maintainer, 2026-12-09,
+`stream-close-rules` proposal). When a recommendation paid a cost eagerly, the
+maintainer replaced it with a lazy or bounded variant each time.
 
 **Rulings.**
 - The gzip trailer CRC is decided at read, never scanned at open; the recommendation was
@@ -1366,16 +1368,16 @@ reaches him.
   measured on real archives (2026-11-19).
 - **Can this cost be paid later, or bounded?** (DR-9b)
 - **Is the safest setting as safe as the strictest tool we know?** The safest policies
-  should reject the tar-minefield cases tar-codec rejects, unless a real writer justifies
-  the shape (2026-10-31).
+  should reject the tar-minefield cases tar-codec rejects, unless a real writer
+  justifies the shape (2026-10-31).
 
 ## What still goes to the maintainer
 
 - A **default limit value** or any number users will see as a default.
 - A **new public name**, or **removing or renaming** one, an `archivey` verb or option
-  included (DR-12a), and the **shape of a public API**: one mechanism or two. Expect a
-  yes; the point is that he checks and knows. Offer a "remove it" option: in every such case on
-  record he chose as much removal as offered, or more (DR-12, DR-14).
+  included (DR-12a). Expect a yes; the point is that he checks and knows.
+- The **shape of a public API**: one mechanism or two. Offer a "remove it" option: in
+  every such case on record he chose as much removal as offered, or more (DR-12, DR-14).
 - Accepting a **residual risk** in the threat model.
 - **Reversing** an earlier ruling. This needs a new argument, not a restatement (ADR 0019).
 - A **clash between consistency and the official tool** where the factors split.
@@ -1386,8 +1388,8 @@ reaches him.
 - Anything **outside the repo**: upstream bug reports (agents draft them, the maintainer
   files them), repository settings, publishing.
 
-Everything else is decided by the agent and recorded in the pull request
-(see the top of this page). Which pull requests the maintainer merges, and when and how
+Everything else, for an open question, is decided by the agent and recorded (see the top
+of this page). Which pull requests the maintainer merges, and when and how
 to ask, are in `AGENTS.md` §Working with the maintainer.
 
 ## Open gaps
