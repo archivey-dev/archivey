@@ -70,6 +70,7 @@ from archivey.internal.streams.codecs.rapidgzip_select import (
 from archivey.internal.streams.codecs.script_payload import check_bzip2
 from archivey.internal.streams.codecs.stdlib_takeover import (
     _accelerator_backstop_source,
+    _EndCheckStream,
     _seek_reached_end,
     _SourceViews,
     _StdlibOnAcceleratorError,
@@ -82,7 +83,6 @@ from archivey.internal.streams.decompressor_stream import (
     truncated_message,
 )
 from archivey.internal.streams.resume import ask_resume_offset
-from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.slice import file_region
 from archivey.types import (
     ArchiveFormat,
@@ -205,7 +205,7 @@ _BZIP2_HEADER_LEN = len(_BZIP2_MAGIC)
 _NO_FURTHER_STREAM = stream_magic()
 
 
-class _Bzip2EmptyStreamCheck(DelegatingStream):
+class _Bzip2EmptyStreamCheck(_EndCheckStream):
     """Hand a silent empty result from rapidgzip's bzip2 decoder to the stdlib engine.
 
     The bundled bzip2 decoder ends the stream with no output and no error when the input is
@@ -298,7 +298,7 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
         self._layout_checked_at: int | None = None
 
     @override
-    def read(self, size: int = -1, /) -> bytes:
+    def _read(self, size: int, /) -> bytes:
         self._checkClosed()
         if size == 0:
             return b""  # an explicit read(0) is not EOF; it must not trip the check
@@ -608,6 +608,7 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
         takeover.switch_to_stdlib(gap)
         return True
 
+    @override
     def nearest_resume_offset(self, target: int) -> int | None:
         # Sits on the decompressed chain (accelerator, then maybe stdlib fallback).
         return ask_resume_offset(self._inner, target)

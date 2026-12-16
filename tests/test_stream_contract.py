@@ -198,6 +198,7 @@ _NOT_BUILT: dict[str, str] = {
     "_StdlibOnAcceleratorError": "codec source views",
     "_DeflateEndCheckStream": "codec source views",
     "_ZlibAdlerCheckStream": "codec source views",
+    "_EndCheckStream": "abstract: a rapidgzip end check",
     "BudgetDrawStream": "a nest or stage draw budget",
     "AesDecryptStream": "AES parameters and a cipher backend",
     "_MemberSlice": "a solid block reader",

@@ -1399,3 +1399,44 @@ def test_a_zip_member_cut_where_its_size_and_crc_end_raises(case: str) -> None:
             pytest.raises(TruncatedError),
         ):
             reader.read(reader.members()[0])
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("codec", [Codec.GZIP, Codec.ZLIB, Codec.DEFLATE])
+def test_a_read_to_the_end_that_failed_midway_loses_no_bytes(
+    codec: Codec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read to the end drains the decoder in pieces to run the end check. When a
+    later piece fails, the pieces before it have left the decoder; the retry returns
+    them, so it gets every byte."""
+    from archivey.internal.streams.codecs import stdlib_takeover
+
+    payload = _payload()
+    if codec is Codec.GZIP:
+        blob = gzip.compress(payload, mtime=0)
+    elif codec is Codec.ZLIB:
+        blob = zlib.compress(payload)
+    else:
+        compressor = zlib.compressobj(wbits=-15)
+        blob = compressor.compress(payload) + compressor.flush()
+    monkeypatch.setattr(stdlib_takeover, "_DRAIN_CHUNK", 64 << 10)
+    real_read = stdlib_takeover._StdlibOnAcceleratorError.read
+    calls = 0
+
+    def fails_on_the_second_read(
+        self: stdlib_takeover._StdlibOnAcceleratorError, size: int = -1, /
+    ) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("transient")
+        return real_read(self, size)
+
+    monkeypatch.setattr(
+        stdlib_takeover._StdlibOnAcceleratorError, "read", fails_on_the_second_read
+    )
+    with open_codec_stream(codec, io.BytesIO(blob), config=_config(_ON)) as s:
+        with pytest.raises(OSError, match="transient"):
+            s.read()
+        assert calls == 2
+        assert s.read() == payload
