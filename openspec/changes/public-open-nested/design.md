@@ -241,7 +241,21 @@ parent=self)` gets: its own per-reader limits, the nest's three totals from the
 outermost config, the nine-archive chain. The `max_nest_decoded_bytes` overrun (a read
 that crosses the cap can pass it by what the outer levels decode to fill that read; on
 one thread a nest decodes at most about twice the cap) is the same with or without
-`open_nested`. Q4 asks whether to fix it first anyway.
+`open_nested`. Q4 (ruled 12-15): ship with this bound; reserve-before-read stays its own
+work item.
+
+Why the overshoot has a ceiling (`NestDraws` in `internal/nesting.py`): every read asks
+its decoder for at most the room left plus one byte, measured when the read starts, and
+the first draw that takes the total past the cap raises. The only stale number is the
+innermost read's size: it was measured before the outer levels decoded the bytes that
+feed it. While they decode, the outer levels draw on the same account with fresh
+numbers, so together they stop within one byte of the cap or raise first. Then the inner
+read draws at most the room it measured, which is at most the cap. Example: cap 1 GB,
+990 MB used, room 10 MB. The inner read asks for up to 10 MB; the outer bzip2 member
+decodes up to 10 MB to feed it (total 1 GB); the inner read adds up to 10 MB (total
+1.01 GB) and raises. Worst case: nothing used yet, so total at most cap + cap + 1, about
+twice the cap, at any depth. Each other thread reading the nest at that moment can add
+one read sized the same way.
 
 ### D6. Password (Q3, ruled 12-15)
 
@@ -282,9 +296,9 @@ than a full decode each; bzip2 and LZMA decode again from the start.
 - Two methods named `open_nested` with different meanings (`ArchiveReader` for callers,
   `ReaderContext` for plugins). Accepted in Q5.
 - A caller on a pass (`stream_members()`) still writes `open_archive(stream,
-  parent=reader, pipe=True)` by hand until Q2's option B, if chosen.
+  parent=reader, pipe=True)` by hand (Q2, ruled: not in this change).
 
-## Open questions (davi rules, one at a time)
+## Questions (all ruled)
 
 - **Q1. RULED 12-14 (davi, decision card): copy as you go (D2).** First asked as
   "copy up front / seekable stream / require `seekable_members`", withdrawn after
@@ -293,18 +307,15 @@ than a full decode each; bzip2 and LZMA decode again from the start.
   shape (D2):** spool on demand for `open()`, from the first byte for `open_nested`,
   new `SpoolLimits.max_seek_bytes` (1 GiB, 0 = off), memory first. Parked decoders and
   "cheap = needs no decoding" are this design's, written after the card.
-- **Q2. Nesting inside a `stream_members()` pass.** A (recommended): not in this
-  change; `open_nested` is on `ArchiveReader` outside a pass, and the docs keep
-  `open_archive(stream, parent=reader, pipe=True)` for a pass. B: `open_nested` also
-  takes the current member of a pass on any reader and returns a pipe-mode
-  `ForwardArchiveReader` (7z, ISO and RAR without `unrar` 7 raise there). B gives one
-  name for both, but on an `ArchiveReader` during a pass its return annotation would
-  claim random access it does not have.
+- **Q2. RULED 12-15 (davi, project chat): not in this change.** `open_nested` is on
+  `ArchiveReader` outside a pass, and the docs keep `open_archive(stream, parent=reader,
+  pipe=True)` for a pass. Rejected: `open_nested` also takes the current member of a pass
+  and returns a pipe-mode `ForwardArchiveReader`; on an `ArchiveReader` during a pass its
+  return annotation would claim random access it does not have.
 - **Q3. RULED 12-15 (davi, project chat): not inherited (D6).** Rejected: when
   `password=None`, try the outer reader's password candidates on the inner archive.
-- **Q4. The nest-cap overrun.** A (recommended, D5): ship `open_nested` with the
-  documented bound; the reserve-before-read fix stays its own work item. B: fix the
-  overrun first, so a public nested helper holds the cap to one byte.
+- **Q4. RULED 12-15 (davi, project chat): ship with the documented bound (D5).** The
+  reserve-before-read fix stays its own work item. Rejected: fix the overrun first.
 - **Q5. RULED 12-15 (davi, project chat): `open_nested`**, the name the evaluation used
   and the same idea as `ReaderContext.open_nested` (an archive inside this one), on a
   different object. Rejected: `open_inner_archive`.

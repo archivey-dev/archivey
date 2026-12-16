@@ -1,6 +1,6 @@
 # public-open-nested — one call to open an archive stored inside another
 
-**Status:** Blocked on a decision: two open questions, each with a recommendation.
+**Status:** Ready for review: every question is ruled.
 Depends on nothing. Blocks nothing. Not breaking. Effort: medium, one code PR after the
 rulings. Target 0.7.0.
 
@@ -25,12 +25,11 @@ member that is not an archive raises the usual format detection error and leaves
 temporary file. Closing the outer reader closes the inner ones, whatever the member's
 compression. Detection sees the member's name, as it would for a file.
 
-**Your call later:** The source question is ruled: copy as you go, and every seekable
-member stream gets it, keeping decoded ranges after its first costly backward seek,
-under a new spool limit for seeks. Also ruled: the outer password is not tried on the
-inner archive, and the name is open nested. Still open: whether nesting inside a stream
-members pass is in this change, recommended not; and whether the nest cap overrun must
-be fixed first, recommended not.
+**Ruled:** Copy as you go, and every seekable member stream gets it, keeping decoded
+ranges after its first costly backward seek, under a new spool limit for seeks. The
+outer password is not tried on the inner archive. The name is open nested. Nesting
+inside a stream members pass is not in this change, and the nest cap overrun stays its
+own fix.
 
 **Bottom line:** The most-requested missing call, now with a faster seekable member
 stream for everyone.
