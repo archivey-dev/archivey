@@ -447,6 +447,64 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "archivey_speedups": _load_archivey_speedups,
 }
 
+# The prefix of a codec name that is a package codec's native object
+# (``CodecHandler.native``): ``"native:bz3.backends:BZ3Decompressor"``.
+NATIVE_PREFIX = "native:"
+
+
+def _load_native(target: str) -> Callable[..., Any]:
+    """The object ``"module:Name"`` names (``Name`` may be dotted), imported here:
+    a package codec's native decoder class, or a worker class of its package."""
+    module_name, _, name = target.partition(":")
+    found: Any = _import_native_module(module_name)
+    for part in name.split("."):
+        found = getattr(found, part)
+    return found
+
+
+def _import_native_module(module_name: str) -> Any:
+    """``module_name`` imported, or, in a child for a module of archivey's own (the
+    worker class of a codec still in core until it moves to its package, such as
+    mozlz4's), loaded from its file: importing it as ``archivey.…`` imports the whole
+    package first. Such a module imports no ``archivey`` module itself. The parent,
+    which resolves a path with this code too, has ``archivey`` imported already and
+    imports the module as usual."""
+    if module_name.partition(".")[0] != "archivey" or "archivey" in sys.modules:
+        return importlib.import_module(module_name)
+    found = sys.modules.get(module_name)
+    if found is not None:
+        return found
+    import importlib.util as importlib_util
+    import os
+
+    # This file is ``archivey/internal/streams/codecs/decoder_worker.py``.
+    top = os.path.abspath(__file__)
+    for _ in range(5):
+        top = os.path.dirname(top)
+    path = os.path.join(top, *module_name.split(".")) + ".py"
+    spec = importlib_util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None or not os.path.isfile(path):
+        raise ModuleNotFoundError(f"No module named {module_name}", name=module_name)
+    module = importlib_util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # As importlib does: a failed import leaves no half-made module behind.
+        sys.modules.pop(module_name, None)
+        raise
+    return module
+
+
+def _methods(decoder: object) -> list[str]:
+    """The public methods of ``decoder``."""
+    return sorted(
+        name
+        for name in dir(decoder)
+        if not name.startswith("_") and callable(getattr(decoder, name, None))
+    )
+
+
 # Codecs whose decoder's ``unused_data`` is not part of the state, because reading it
 # changes it: pyppmd builds that value once, on its first read after ``eof``, and keeps
 # it, so read at an early ``eof`` it would go stale. The parent asks with ``GET``.
@@ -458,9 +516,20 @@ _SUFFIXES = ("unused_data", "unconsumed_tail")
 _PREDICATES = ("is_finished", "can_accept_more_data")
 
 
-def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
+def _state(
+    codec: str, decoder: object, result: object, data: bytes | None = None
+) -> dict[str, object]:
     """The state dict of an ``OK`` reply: what the parent's proxy needs to answer
-    ``eof`` and the rest without a round trip, plus a ``result`` that is not bytes."""
+    ``eof`` and the rest without a round trip, plus a ``result`` that is not bytes.
+
+    ``data`` is the input the call was given. A package object's
+    ``unconsumed_tail`` that is not the end of it (the call's first bytes were not
+    its input, or it had none) is sent as bytes, since the parent cannot cut it
+    from its copy. A package object's ``unused_data`` is always sent as bytes: the
+    parent rebuilds a length only as its old copy grown by the end of the input,
+    and a package may replace the value instead (lz4.frame after ``reset()``). It
+    is empty until a stream ends and short after, so the bytes cost little."""
+    native = codec.startswith(NATIVE_PREFIX)
     state: dict[str, object] = {}
     for name in _FLAGS:
         value = getattr(decoder, name, None)
@@ -472,7 +541,15 @@ def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
         for name in _SUFFIXES:
             value = getattr(decoder, name, False)
             if isinstance(value, bytes):
-                state[name] = len(value)
+                state[name] = (
+                    value
+                    if native
+                    and (
+                        name == "unused_data"
+                        or (value and not (data and data.endswith(value)))
+                    )
+                    else len(value)
+                )
             elif value is None:  # lz4.frame keeps None until it has some
                 state[name] = None
     for name in _PREDICATES:
@@ -481,6 +558,10 @@ def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
             state[name] = bool(method())
     if result is not None and not isinstance(result, bytes):
         state["result"] = result
+    elif result is None and native:
+        # A package object's method that returns ``None``: its stand-in returns
+        # ``None`` too, not the empty output a reply without a result reads as.
+        state["result_none"] = True
     if isinstance(decoder, _Codecs):
         state["report"] = decoder.report()
     return state
@@ -493,8 +574,14 @@ def _send(out: IO[bytes], tag: int, arg: int = 0, payload: bytes = b"") -> None:
     out.flush()
 
 
-def _reply(out: IO[bytes], codec: str, decoder: object, result: object = None) -> None:
-    state = marshal.dumps(_state(codec, decoder, result))
+def _reply(
+    out: IO[bytes],
+    codec: str,
+    decoder: object,
+    result: object = None,
+    data: bytes | None = None,
+) -> None:
+    state = marshal.dumps(_state(codec, decoder, result, data))
     output = result if isinstance(result, bytes) else b""
     out.write(FRAME.pack(OK, len(state), len(state) + len(output)))
     out.write(state)
@@ -520,18 +607,37 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
             if tag == OPEN:
                 decoder = None
                 codec, args, kwargs = marshal.loads(payload)
-                build = LOADERS[codec]()
+                if codec.startswith(NATIVE_PREFIX):
+                    build = _load_native(codec[len(NATIVE_PREFIX) :])
+                else:
+                    build = LOADERS[codec]()
                 _reply(stdout, codec, None)
-                decoder = build(*args, **kwargs)
-                _reply(stdout, codec, decoder)
+                # A package's object is guarded as a kernel is: a Rust panic comes
+                # back as ``KernelPanic``, which the parent raises as corruption.
+                decoder = (
+                    _kernel_call(build, args, kwargs)
+                    if codec.startswith(NATIVE_PREFIX)
+                    else build(*args, **kwargs)
+                )
+                # A package codec's object: its public methods, so the parent's
+                # stand-in has exactly those (``native_codec.ChildNative``).
+                _reply(
+                    stdout,
+                    codec,
+                    decoder,
+                    _methods(decoder) if codec.startswith(NATIVE_PREFIX) else None,
+                )
             elif tag == CALL:
                 method, args, kwargs, has_data = marshal.loads(payload[:arg])
                 function = getattr(decoder, method)
-                if has_data:
-                    result = function(payload[arg:], *args, **kwargs)
+                data = payload[arg:] if has_data else None
+                if data is not None:
+                    args = (data, *args)
+                if codec.startswith(NATIVE_PREFIX):
+                    result = _kernel_call(function, args, kwargs)
                 else:
                     result = function(*args, **kwargs)
-                _reply(stdout, codec, decoder, result)
+                _reply(stdout, codec, decoder, result, data)
             elif tag == GET:
                 value = getattr(decoder, payload.decode("ascii"), b"")
                 _reply(stdout, codec, decoder, bytes(value or b""))
