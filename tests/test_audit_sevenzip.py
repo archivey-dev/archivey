@@ -1045,6 +1045,33 @@ def test_past_size_check_raises_its_verdict_again_on_a_retry(
                 check.read(3)
 
 
+class _FailsOnceAtItsEnd(io.BytesIO):
+    """An inner whose first read at its end fails once, taking nothing."""
+
+    failed = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n != 0 and not self.failed and self.tell() == len(self.getbuffer()):
+            self.failed = True
+            raise OSError("transient")
+        return super().read(n)
+
+
+def test_past_size_check_counts_bytes_held_after_a_failed_probe() -> None:
+    # A probe that failed keeps the read's bytes: tell() and seek() count from the
+    # next byte the check returns, not from where the decoder already is.
+    from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
+
+    check = _DecodedPastSizeCheck(_FailsOnceAtItsEnd(b"abcdef"), size=6, label="Test")
+    assert check.read(4) == b"abcd"
+    with pytest.raises(OSError, match="transient"):
+        check.read(10)
+    assert check.tell() == 4
+    assert check.seek(0, io.SEEK_CUR) == 4
+    assert check.read(None) == b"ef"
+    assert check.tell() == 6
+
+
 class _ReadOnlyRaw(io.RawIOBase):
     """``read`` only: the inherited ``readinto`` refuses, so readers fall back."""
 

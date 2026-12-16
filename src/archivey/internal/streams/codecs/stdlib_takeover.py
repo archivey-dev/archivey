@@ -479,6 +479,8 @@ class _EndCheckStream(DelegatingStream):
         raise NotImplementedError
 
     def nearest_resume_offset(self, target: int) -> int | None:
+        # Each subclass defines its own as well: the resume-offset inventory
+        # (tests/test_stream_bases.py) wants every forwarding class to opt in.
         return ask_resume_offset(self._inner, target)
 
 

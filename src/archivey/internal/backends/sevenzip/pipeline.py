@@ -861,8 +861,10 @@ class _DecodedPastSizeCheck(DelegatingStream):
         self._verdict: KeptError | None = None
 
     @override
-    def read(self, n: int = -1, /) -> bytes:
+    def read(self, n: int | None = -1, /) -> bytes:
         self._checkClosed()
+        if n is None:
+            n = -1
         if n == 0:
             return b""
         if self._held or self._verdict is not None:
@@ -938,8 +940,16 @@ class _DecodedPastSizeCheck(DelegatingStream):
         )
 
     @override
+    def tell(self) -> int:
+        self._checkClosed()
+        # The held bytes have left the decoder but not reached the caller.
+        return self._inner.tell() - len(self._held)
+
+    @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
+        if whence == io.SEEK_CUR and self._held:
+            offset, whence = self.tell() + offset, io.SEEK_SET
         self._position = self._inner.seek(offset, whence)
         self._checked = False
         self._held = b""

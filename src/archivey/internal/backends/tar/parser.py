@@ -4174,24 +4174,3 @@ class _ForwardSlice(ReadOnlyIOStream):
             walker._failed = error
             raise error
         return data
-        if whole and data and len(data) < want:
-            # A read with no size asks for the whole member, so the error at the cut
-            # belongs in this call and the bytes before it are not returned. The next
-            # read raises a decoder's deferred error, or gets no bytes.
-            self._done += len(walker._read(want - len(data), DATA_READ_STEP))
-            data = b""
-        if data and len(data) < want:
-            # A short read is the end (ADR 0014). The bytes go to the caller now, and
-            # the next read, which gets none, raises.
-            return data
-        if len(data) < want:
-            error = TruncatedError(
-                "TAR archive is truncated inside a member's data at offset "
-                f"{walker._stream_pos}"
-            )
-            # The archive ends inside this member, so the walk ends here too, and
-            # its next call raises this same error rather than a second report of
-            # the same cut.
-            walker._failed = error
-            raise error
-        return data
