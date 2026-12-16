@@ -80,6 +80,7 @@ from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.decompressor_stream import _LARGE_READ_STEP
 from archivey.internal.streams.streamtools import read_within_reach
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
+from archivey.internal.streams.streamtools.kept import KeptBytes
 from archivey.terminal import quoted
 
 BLOCKSIZE = 512
@@ -1699,13 +1700,25 @@ class TarWalker:
                     f"{self._stream_pos}"
                 )
 
-    def _read(self, size: int, step: int = READ_STEP) -> bytes:
+    def _read(
+        self,
+        size: int,
+        step: int = READ_STEP,
+        give_back: Callable[[bytes], None] | None = None,
+    ) -> bytes:
+        """Read ``size`` bytes, in ``step`` pieces when the end is not known.
+
+        When a later piece raises, the pieces before it have left the stream: they
+        go to ``give_back``, which must count them as read (``_stream_pos``).
+        """
         end = self._end
         # ``end`` is a fact, so clamping cannot hide bytes the file really holds.
         # Without it a declared size is read in steps: one joined copy per member
         # larger than the step.
         remaining = None if end is None else max(0, end - self._stream_pos)
-        data = read_within_reach(self._stream, size, remaining=remaining, step=step)
+        data = read_within_reach(
+            self._stream, size, remaining=remaining, step=step, give_back=give_back
+        )
         self._stream_pos += len(data)
         return data
 
@@ -4048,7 +4061,12 @@ class _HeldSlice(ReadOnlyIOStream):
 
 
 class _ForwardSlice(ReadOnlyIOStream):
-    """Forward-only reads of one member's data area, counted by its walker."""
+    """Forward-only reads of one member's data area, counted by its walker.
+
+    A read that fails after earlier read steps took bytes from the stream keeps
+    them (:class:`KeptBytes`), and the next read returns them first, so a retry
+    returns every byte or raises again.
+    """
 
     def __init__(
         self, walker: TarWalker, start: int, length: int, quiet_end: bool = False
@@ -4058,37 +4076,104 @@ class _ForwardSlice(ReadOnlyIOStream):
         self._start = start
         self._length = length
         self._quiet_end = quiet_end
+        # Bytes taken from the walk's stream, kept bytes included.
         self._done = 0
+        self._kept = KeptBytes()
 
     @override
     def tell(self) -> int:
         if self.closed:
             raise ValueError("I/O operation on closed file.")
-        return self._done
+        return self._done - len(self._kept.data)
 
     def in_place(self) -> bool:
         """Whether the walk is still where this stream reads next."""
         return self._walker._stream_pos == self._start + self._done
 
+    def _give_back(self, data: bytes) -> None:
+        # The bytes left the walk's stream: count them there and here, and keep
+        # them for the next read.
+        self._walker._stream_pos += len(data)
+        self._done += len(data)
+        self._kept.data += data
+
     @override
     def read(self, size: int = -1, /) -> bytes:
         if self.closed:
             raise ValueError("read from a closed TAR member stream")
+        kept = self._kept
+        error = kept.error
+        if error is not None:
+            kept.error = None
+            try:
+                raise error
+            finally:
+                # Else the raise's traceback holds this frame and the frame the error.
+                del error
         walker = self._walker
         if not self.in_place():
             raise ValueError(
                 "TAR member data is no longer readable: the walk has moved on"
             )
-        left = self._length - self._done
         whole = size is None or size < 0
-        want = left if whole else min(size, left)
-        data = walker._read(want, DATA_READ_STEP)
+        held = kept.data
+        if held:
+            if not whole and size <= len(held):
+                kept.data = held[size:]
+                return held[:size]
+            kept.data = b""
+        left = self._length - self._done
+        want = left if whole else min(size - len(held), left)
+        try:
+            data = walker._read(want, DATA_READ_STEP, self._give_back)
+        except Exception as exc:
+            if whole or not held:
+                kept.data = held + kept.data
+                raise
+            # A sized read returns the kept bytes and the next read raises, as a
+            # sized read returns the bytes before an error (full count), so a reader
+            # in sized steps reaches every byte before the error.
+            data = held + kept.data
+            kept.data = b""
+            kept.error = exc
+            # The error's traceback keeps this frame: it must not hold the bytes
+            # returned, which the caller may drop before the next read.
+            del held
+            return data
+        except BaseException:
+            kept.data = held + kept.data
+            raise
         self._done += len(data)
+        if held:
+            data = held + data
+            want += len(held)
+            del held
         if self._quiet_end and len(data) < want:
             # A trusted size the stream does not hold: the data ends here, and the
             # walk's next step reports the stream end, where the search goes back.
             self._length = self._done
             return data
+        if whole and data and len(data) < want:
+            # A read with no size asks for the whole member, so the error at the cut
+            # belongs in this call and the bytes before it are not returned. The next
+            # read raises a decoder's deferred error, or gets no bytes.
+            self._done += len(walker._read(want - len(data), DATA_READ_STEP))
+            data = b""
+        if data and len(data) < want:
+            # A short read is the end (ADR 0014). The bytes go to the caller now, and
+            # the next read, which gets none, raises.
+            return data
+        if len(data) < want:
+            error = TruncatedError(
+                "TAR archive is truncated inside a member's data at offset "
+                f"{walker._stream_pos}"
+            )
+            # The archive ends inside this member, so the walk ends here too, and
+            # its next call raises this same error rather than a second report of
+            # the same cut.
+            walker._failed = error
+            raise error
+        return data
         if whole and data and len(data) < want:
             # A read with no size asks for the whole member, so the error at the cut
             # belongs in this call and the bytes before it are not returned. The next

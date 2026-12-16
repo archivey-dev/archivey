@@ -1058,6 +1058,39 @@ class _FailsOnceAtEnd(io.BytesIO):
         return super().read(n)
 
 
+@pytest.mark.parametrize("size", [64, -1], ids=["sized", "read_all"])
+@pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
+def test_a_read_that_met_a_failing_end_loses_no_bytes(
+    cls: type, factory: Factory, size: int
+) -> None:
+    """A stream that reads on at its inner's end (an end probe, a check that more
+    data follows) and meets an error there keeps the bytes the call took: the retry
+    raises again, or returns them."""
+    clean = factory(io.BytesIO(DATA))
+    try:
+        expected = b"".join(iter(lambda: clean.read(64), b""))
+    finally:
+        clean.close()
+    inner = _FailsOnceAtEnd(DATA)
+    stream = factory(cast("BinaryIO", inner))
+    got = b""
+    try:
+        for _ in range(len(DATA) + 4):
+            try:
+                part = stream.read(size)
+            except OSError:
+                try:
+                    part = stream.read(size)
+                except OSError:
+                    return
+            if not part:
+                break
+            got += part
+    finally:
+        stream.close()
+    assert got == expected
+
+
 def test_a_sized_respawn_readall_whose_end_probe_raised_loses_no_bytes() -> None:
     """The one-byte probe past a known size is part of the read to the end, so its
     failure keeps the bytes before it for the retry."""

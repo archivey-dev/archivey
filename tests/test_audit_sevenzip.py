@@ -1028,6 +1028,23 @@ def test_past_size_check_counts_readinto() -> None:
         over.readinto(bytearray(6))
 
 
+@pytest.mark.parametrize("use_readinto", [False, True], ids=["read", "readinto"])
+def test_past_size_check_raises_its_verdict_again_on_a_retry(
+    use_readinto: bool,
+) -> None:
+    # The probe found surplus output: a retry raises again rather than taking the
+    # declared size for a clean end with the last read's bytes dropped.
+    from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
+
+    check = _DecodedPastSizeCheck(io.BytesIO(b"abcd"), size=3, label="Test")
+    for _ in range(3):
+        with pytest.raises(CorruptionError, match="Test coder decodes past"):
+            if use_readinto:
+                check.readinto(bytearray(3))
+            else:
+                check.read(3)
+
+
 class _ReadOnlyRaw(io.RawIOBase):
     """``read`` only: the inherited ``readinto`` refuses, so readers fall back."""
 
