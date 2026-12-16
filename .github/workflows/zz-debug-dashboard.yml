@@ -6,6 +6,7 @@ permissions:
   contents: read
   pull-requests: read
   issues: read
+  actions: read
 jobs:
   dump:
     runs-on: ubuntu-latest
@@ -13,25 +14,4 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          python3 - <<'PY'
-          import json, sys, re
-          sys.path.insert(0, "scripts/review")
-          import pr_dashboard as d
-          base = d.QUERY
-          def run(q, label):
-              orig = d.QUERY
-              d.QUERY = q
-              try:
-                  prs = d.fetch("archivey-dev/archivey")
-              finally:
-                  d.QUERY = orig
-              for p in prs:
-                  tl = p["timelineItems"]
-                  print(label, p["number"], "tl", len(tl["nodes"]), tl.get("filteredCount"), tl.get("totalCount"), "rev", len(d._nodes(p, "reviews")), "com", len(d._nodes(p, "comments")), "commits", len(d._nodes(p, "commits")), "thr", len(d._nodes(p, "reviewThreads")), flush=True)
-          tl_old = "timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {"
-          tl_new = tl_old + " filteredCount totalCount"
-          q = base.replace(tl_old, tl_new)
-          run(q, "P20")
-          run(q.replace("first: 20", "first: 5"), "P5")
-          PY
+      - run: python3 scripts/review/pr_dashboard.py --dry-run --repo archivey-dev/archivey | grep -E "^would" ; gh api rate_limit --jq .resources.core

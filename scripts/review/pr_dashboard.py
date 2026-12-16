@@ -54,7 +54,8 @@ It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs (`approvals_status`), which branch protection can
 require. It posts only when the status would change.
 
-Stdlib only; GitHub is reached through ``gh``. ``--dry-run`` prints the body and
+Stdlib only; GitHub is reached through ``gh``: one GraphQL query for the pull
+requests, and REST for each one's label events (`label_events`). ``--dry-run`` prints the body and
 changes nothing. The parsing is in pure functions, tested by
 `scripts/tests/test_pr_dashboard.py`.
 """
@@ -134,7 +135,7 @@ NEXT_STEPS = {
     "opus": "An Opus round of the review loop: queued, or the implementer adds `review`",
     "proof": "The proof pass: running, or the implementer adds `proof`",
     "cold-review": "A second model's first read: the dashboard queues Codex, unless a "
-    "person took a ready label off or the label window is full",
+    "person took a ready label off",
     "codex": "Codex's cold read or recheck (`cold-review: codex`)",
     "antigravity": "Antigravity's cold read or recheck (`cold-review: antigravity`)",
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
@@ -166,8 +167,8 @@ NEVER_MERGE = ("never merge", "do not merge")
 LOOP_AGENT_ROUNDS = 5
 #: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
 REVIEW_WINDOW = 100
-#: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
-LABEL_WINDOW = 100
+#: The page size `label_events` reads the REST events in (the API's most).
+EVENTS_PAGE = 100
 #: Sorts after every ISO timestamp: when a label went on that is newer than anything.
 NOW_SENTINEL = "~"
 
@@ -204,7 +205,7 @@ class Working:
     """Someone on the pull request now: a `working:` marker or a running workflow."""
 
     role: str
-    #: ``None`` when the label's event is past the query's `LABEL_WINDOW`.
+    #: ``None`` when the label's event is missing.
     minutes: int | None
     stale: bool
 
@@ -396,16 +397,9 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
     shows how many commits did. A label put on or taken off after the review is
     someone's later decision, and the review does not undo it: the implementer takes a
     label off after a significant change (`address-review-findings` §7), and only the
-    model's next approving review puts it back.
-
-    The query reads only the newest `LABEL_WINDOW` label events. When they fill it and
-    the oldest one is newer than the review, a change made after the review may be out
-    of sight, so that review changes nothing."""
+    model's next approving review puts it back."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     on, off = _label_times(pr, "LabeledEvent"), _label_times(pr, "UnlabeledEvent")
-    events = _nodes(pr, "timelineItems")
-    oldest = min((ev.get("createdAt") or "" for ev in events), default="")
-    window_full = len(events) >= LABEL_WINDOW
     latest: dict[str, tuple[str, str]] = {}
     for r in _nodes(pr, "reviews"):
         if _login(r) not in TRUSTED_REVIEWERS:
@@ -421,9 +415,7 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
     for model in sorted(latest):
         at, verdict = latest[model]
         label = f"ok:{model}"
-        if window_full and oldest > at:
-            continue
-        # The labels list is current; the timeline may lag behind it. A label off
+        # The labels list is current; the events may lag behind it. A label off
         # whose last visible event still puts it on was just taken off, and a label on
         # with no visible event was just put on: neither is undone.
         if verdict == "approve":
@@ -433,9 +425,7 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
                 and on.get(label, "") <= off.get(label, "")
             ):
                 changes.append(("add", label))
-        elif label in labels and at > (
-            on.get(label) or ("" if window_full else NOW_SENTINEL)
-        ):
+        elif label in labels and at > on.get(label, NOW_SENTINEL):
             changes.append(("remove", label))
     return (
         changes
@@ -547,16 +537,14 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     )
     rounds = _cold_rounds(pr)
     tier = next((n for n in labels if n.startswith("risk: ")), "")
-    window_full = len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
     changes = []
     for model in COLD_REVIEWERS:
         label = ready_label(model)
         if label not in labels:
             continue
-        # No event for a label that is on: with the window not full, the timeline has
-        # not caught up with a label put on seconds ago (2026-12-14: 2089, 2091, 2094,
-        # 2095 and 2097 lost theirs within a minute, three times), so it is the newest.
-        at = on.get(label) or ("" if window_full else NOW_SENTINEL)
+        # No event for a label that is on: the events have not caught up with a label
+        # put on seconds ago, so it is the newest.
+        at = on.get(label, NOW_SENTINEL)
         own = rounds.get(model, [])
         approved = _opus_approved_at(pr)
         if (
@@ -595,9 +583,8 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
 
     A label a person took off after that approval stays off: that was their decision.
     The dashboard's own removals (a commit made after its label) do not count, so the
-    label goes back on for the new head. When the label events fill `LABEL_WINDOW` and
-    the oldest is newer than the approval, a person's removal may be out of sight, and
-    nothing goes on. The first read's label comes from `first_read_label_additions`."""
+    label goes back on for the new head. The first read's label comes from
+    `first_read_label_additions`."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     if (
         "risk: deep" not in labels
@@ -614,7 +601,6 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     label = ready_label(model)
     own = _cold_rounds(pr).get(model, [])
     approved = _opus_approved_at(pr)
-    events = _nodes(pr, "timelineItems")
     off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
     if (
         label in labels
@@ -623,12 +609,8 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
         or len(own) >= COLD_REVIEW_ROUNDS
         or not approved > at
         or _conditional_fixes_pending(pr)
-        or (
-            len(events) >= LABEL_WINDOW
-            and min(ev.get("createdAt") or "" for ev in events) > approved
-        )
         or off.get(label, "") > approved
-        # Taken off, but the timeline does not show the removal yet.
+        # Taken off, but the events do not show the removal yet.
         or _label_times(pr, "LabeledEvent").get(label, "")
         > _label_times(pr, "UnlabeledEvent").get(label, "")
     ):
@@ -650,10 +632,8 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
     `FIRST_READ_MODEL`'s.
 
     A ready label a person ever took off on this pull request means someone chose:
-    nothing goes on. So does a label taken off whose removal the timeline does not show
-    yet (its last visible event still puts it on). "Ever" cannot be proven once the
-    label events fill `LABEL_WINDOW`, so then nothing goes on either, and the
-    implementer puts the label on (the pull request still shows `next: cold-review`)."""
+    nothing goes on. So does a label taken off whose removal the events do not show
+    yet (its last visible event still puts it on)."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     ready = {ready_label(m) for m in COLD_REVIEWERS}
     if (
@@ -662,7 +642,6 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
         or labels & ready
         or _latest_cold_review(pr) is not None
         or _first_read_unready(pr, labels)
-        or len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
     ):
         return []
     on = _label_times(pr, "LabeledEvent")
@@ -1175,13 +1154,6 @@ query($owner: String!, $name: String!, $after: String) {
             }
           }
         }
-        timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
-          nodes {
-            __typename
-            ... on LabeledEvent { createdAt label { name } }
-            ... on UnlabeledEvent { createdAt label { name } actor { login } }
-          }
-        }
       }
     }
   }
@@ -1222,8 +1194,47 @@ def fetch(repo: str) -> list[dict]:
         page = json.loads(_gh(*args))["data"]["repository"]["pullRequests"]
         prs += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
-            return prs
+            break
         after = page["pageInfo"]["endCursor"]
+    for pr in prs:
+        pr["timelineItems"] = {"nodes": label_events(repo, pr["number"])}
+    return prs
+
+
+def label_events(repo: str, number: int) -> list[dict]:
+    """Every label event on the pull request, oldest first, from REST, in the shape the
+    rules read (``timelineItems``): ``__typename``, ``createdAt``, ``label.name`` and
+    ``actor.login``.
+
+    Not from `QUERY`: on 2026-12-16 its ``timelineItems``, read for 20 pull requests a
+    page, held none of #2122's 63 label events and 24 of #2098's 41, with
+    ``filteredCount`` agreeing, so nothing showed they were missing. A missing event
+    reads as a label just put on, so a stale `READY_LABEL` stayed on and
+    `batch_cold_review.py`, which reads REST, refused it. Every page is read (a
+    ``--paginate`` can stop after the first)."""
+    kinds = {"labeled": "LabeledEvent", "unlabeled": "UnlabeledEvent"}
+    nodes: list[dict] = []
+    page = 1
+    while True:
+        events = json.loads(
+            _gh(
+                "api",
+                f"repos/{repo}/issues/{number}/events?per_page={EVENTS_PAGE}&page={page}",
+            )
+        )
+        nodes += [
+            {
+                "__typename": kinds[ev["event"]],
+                "createdAt": ev.get("created_at") or "",
+                "label": {"name": (ev.get("label") or {}).get("name", "")},
+                "actor": {"login": (ev.get("actor") or {}).get("login", "")},
+            }
+            for ev in events
+            if ev.get("event") in kinds
+        ]
+        if len(events) < EVENTS_PAGE:
+            return nodes
+        page += 1
 
 
 def find_issue(repo: str) -> dict | None:
