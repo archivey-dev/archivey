@@ -16,10 +16,22 @@ name: Proof pass
 # A pull request gets one pass (the rule in review-loop.md); the workflow enforces one per
 # head: a second label at a head that already has one is refused, so a label added twice
 # by mistake costs nothing. The prompt is `.github/proof-pass-prompt.md`.
+#
+# The PR dashboard (`pr_dashboard.py`, `start_owed_proofs`) adds the label itself once a
+# deep pull request waits at `next: proof` and its head has sat still. A label it adds
+# with the workflow's own token starts no workflow, so it also runs this one by hand
+# (`workflow_dispatch`, the one event GitHub lets that token start) with the pull
+# request's number. That run reads the head and base from the API instead of the event.
 
 on:
   pull_request:
     types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "The pull request to run the proof pass on"
+        required: true
+        type: number
 
 permissions:
   contents: read
@@ -28,26 +40,49 @@ permissions:
   id-token: write
 
 concurrency:
-  group: proof-pass-${{ github.event.pull_request.number }}
+  group: proof-pass-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: false
 
 jobs:
   proof:
     name: Proof pass
+    # A dispatched run checks the fork in its first step.
     if: >-
-      github.event.label.name == 'proof' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'proof' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      PR: ${{ github.event.pull_request.number }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      BASE: ${{ github.event.pull_request.base.ref }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
     steps:
+      # The head and base: the event's for a label, the API's for a dispatched run, which
+      # has no pull request in its event and stops on a fork's.
+      - name: Read the pull request
+        env:
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT_BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$EVENT_HEAD" ]; then
+            head="$EVENT_HEAD" base="$EVENT_BASE"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > /tmp/pull.json
+            if [ "$(jq -r .head.repo.full_name /tmp/pull.json)" != "$GITHUB_REPOSITORY" ]; then
+              echo "No proof pass: the head is not in $GITHUB_REPOSITORY." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            head="$(jq -r .head.sha /tmp/pull.json)" base="$(jq -r .base.ref /tmp/pull.json)"
+          fi
+          { echo "HEAD_SHA=$head"; echo "BASE=$base"; } >> "$GITHUB_ENV"
+
+      # A label's run checks out the event's merge commit, as before; a dispatched run
+      # the same merge ref of the pull request.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr) || '' }}
 
       - name: Take the label off
         if: always()
@@ -122,8 +157,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # As in review-loop.yml: an agent adds the label as a bot.
-          allowed_bots: "claude,claude[bot],cursor,cursor[bot]"
+          # As in review-loop.yml: an agent adds the label as a bot. `github-actions` is the
+          # PR dashboard's dispatched run (`start_owed_proofs`).
+          allowed_bots: "claude,claude[bot],cursor,cursor[bot],github-actions,github-actions[bot]"
           claude_args: |
             --model claude-opus-5-5
             --allowedTools Read,Grep,Glob,Bash,Task,Agent

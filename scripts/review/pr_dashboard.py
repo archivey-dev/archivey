@@ -44,7 +44,9 @@ findings (`recheck_label_additions`), so the recheck waits on nobody. The
 After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
 waits for next (`next_step`; `dev-docs/review-loop.md`, "The next-step label"), and
 shows it in the Next column. When that step is an Opus round owed for fixes that have
-sat still, it puts `review` on and runs the review loop (`start_owed_rounds`).
+sat still, it puts `review` on and runs the review loop (`start_owed_rounds`); when it
+is a deep pull request's proof pass and the head has sat still, it puts `proof` on and
+runs the proof pass (`start_owed_proofs`).
 
 The Now column shows who is on each pull request: the `WORKING_PREFIX` markers
 sessions put on with `pr_activity.py`, and the queued or running `WORKING_RUNS`
@@ -135,7 +137,8 @@ NEXT_PREFIX = "next: "
 NEXT_STEPS = {
     "opus": "An Opus round of the review loop: queued, or the implementer adds `review` "
     "(after fixes, the dashboard does once the head sits still)",
-    "proof": "The proof pass: running, or the implementer adds `proof`",
+    "proof": "The proof pass: running, or the dashboard starts it once the head sits "
+    "still",
     "cold-review": "A second model's first read: the dashboard queues Codex, unless a "
     "person took a ready label off",
     "codex": "Codex's cold read or recheck (`cold-review: codex`)",
@@ -943,78 +946,148 @@ def review_round_owed(pr: dict, row: Row, now: str) -> bool:
         or last is None
         or _is_head(pr, last[1].get("sha", "").rstrip("->"))
         or row.rounds >= LOOP_AGENT_ROUNDS
-        or any(not w.stale for w in row.working)
+        or not _quiet_and_free(pr, row, now)
+        or _own_label_after(pr, "review", _last_commit_date(pr))
     ):
-        return False
-    last_commit = max(
-        (c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
-        default="",
-    )
-    if not last_commit or _minutes(last_commit, now) < QUIET_MINUTES:
-        return False
-    own_start = max(
-        (
-            ev.get("createdAt") or ""
-            for ev in _nodes(pr, "timelineItems")
-            if ev.get("__typename") == "LabeledEvent"
-            and (ev.get("label") or {}).get("name") == "review"
-            and ((ev.get("actor") or {}).get("login") or "") in WORKFLOW_AUTHORS
-        ),
-        default="",
-    )
-    if own_start > last_commit:
         return False
     off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
     return off.get("review", "") <= last[0]
 
 
-def start_owed_rounds(
-    repo: str, prs: list[dict], rows: list[Row], now: str
-) -> tuple[list[int], list[str]]:
-    """Start each owed round (`review_round_owed`): ``(started, errors)``.
-
-    It puts `review` on, then asks GitHub to run `REVIEW_WORKFLOW` for the pull request.
-    The label alone would start nothing: GitHub starts no workflow for an event made
-    with a workflow's own token, except a ``workflow_dispatch``. The loop's gate reads
-    the label, so it is on before the run starts."""
-    started, errors = [], []
-    for pr, row in zip(prs, rows, strict=True):
-        if not review_round_owed(pr, row, now):
-            continue
-        number = pr["number"]
+def _start(repo: str, number: int, label: str, workflow: str) -> str | None:
+    """Put `label` on and ask GitHub to run `workflow` for the pull request: ``None``,
+    or the error. The label alone would start nothing: GitHub starts no workflow for an
+    event made with a workflow's own token, except a ``workflow_dispatch``. The run's
+    gate reads the label, so it is on before the run starts."""
+    try:
+        _gh(
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/issues/{number}/labels",
+            "-f",
+            f"labels[]={label}",
+        )
+        _gh(
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/actions/workflows/{workflow}/dispatches",
+            "-f",
+            "ref=main",
+            "-f",
+            f"inputs[pr]={number}",
+        )
+    except subprocess.CalledProcessError as exc:
+        # A label with no run behind it would read as a queued run forever.
         try:
             _gh(
                 "api",
                 "--method",
-                "POST",
-                f"repos/{repo}/issues/{number}/labels",
-                "-f",
-                "labels[]=review",
+                "DELETE",
+                f"repos/{repo}/issues/{number}/labels/{label}",
             )
-            _gh(
-                "api",
-                "--method",
-                "POST",
-                f"repos/{repo}/actions/workflows/{REVIEW_WORKFLOW}/dispatches",
-                "-f",
-                "ref=main",
-                "-f",
-                f"inputs[pr]={number}",
-            )
-        except subprocess.CalledProcessError as exc:
-            errors.append(f"#{number}: could not start the owed Opus round: {exc}")
-            # A label with no run behind it would read as a queued round forever.
-            try:
-                _gh(
-                    "api",
-                    "--method",
-                    "DELETE",
-                    f"repos/{repo}/issues/{number}/labels/review",
-                )
-            except subprocess.CalledProcessError:
-                pass
+        except subprocess.CalledProcessError:
+            pass
+        return str(exc)
+    return None
+
+
+def start_owed_rounds(
+    repo: str, prs: list[dict], rows: list[Row], now: str
+) -> tuple[list[int], list[str]]:
+    """Start each owed round (`review_round_owed`): ``(started, errors)``. It puts
+    `review` on and runs `REVIEW_WORKFLOW` (`_start`)."""
+    started, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not review_round_owed(pr, row, now):
             continue
-        started.append(number)
+        error = _start(repo, pr["number"], "review", REVIEW_WORKFLOW)
+        if error:
+            errors.append(
+                f"#{pr['number']}: could not start the owed Opus round: {error}"
+            )
+        else:
+            started.append(pr["number"])
+    return started, errors
+
+
+#: The proof pass's workflow file, which `start_owed_proofs` asks GitHub to run.
+PROOF_WORKFLOW = "proof-pass.yml"
+
+
+def _quiet_and_free(pr: dict, row: Row, now: str) -> bool:
+    """Whether the head has sat still: the last commit is `QUIET_MINUTES` old (by its
+    commit date) and nobody is on the pull request (a `working:` marker or a running
+    round or pass that is not stale)."""
+    if any(not w.stale for w in row.working):
+        return False
+    last_commit = _last_commit_date(pr)
+    return bool(last_commit) and _minutes(last_commit, now) >= QUIET_MINUTES
+
+
+def _last_commit_date(pr: dict) -> str:
+    return max(
+        (c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
+        default="",
+    )
+
+
+def _own_label_after(pr: dict, label: str, after: str) -> bool:
+    """Whether the dashboard (a `WORKFLOW_AUTHORS` actor) put `label` on after
+    `after`: its own start for this head."""
+    return any(
+        ev.get("__typename") == "LabeledEvent"
+        and (ev.get("label") or {}).get("name") == label
+        and ((ev.get("actor") or {}).get("login") or "") in WORKFLOW_AUTHORS
+        and (ev.get("createdAt") or "") > after
+        for ev in _nodes(pr, "timelineItems")
+    )
+
+
+def proof_pass_owed(pr: dict, row: Row, now: str) -> bool:
+    """Whether the dashboard should start the proof pass a deep pull request waits for
+    (2026-12-14: 19 deep pull requests sat at `next: proof` since no implementer added
+    `proof`; maintainer, 2026-12-16: "the whole process should run automatically as
+    much as possible").
+
+    It is owed when the next step is ``proof``, the pull request is deep, no pass has
+    finished (a pull request gets one) and `proof` is not on. It waits while the head
+    may still move (`_quiet_and_free`). It starts at most one pass per head: a `proof`
+    label the dashboard put on after the last commit was its own start, and whatever
+    became of that run is for the implementer or a person. A `proof` label a person
+    took off was their choice: nothing starts again. The workflow's own removal (it
+    takes the label off as it starts) does not count."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    if (
+        row.next != "proof"
+        or "risk: deep" not in labels
+        or "proof" in labels
+        or _proof_pass(pr) is not None
+        or not _quiet_and_free(pr, row, now)
+        or _own_label_after(pr, "proof", _last_commit_date(pr))
+    ):
+        return False
+    off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return "proof" not in off
+
+
+def start_owed_proofs(
+    repo: str, prs: list[dict], rows: list[Row], now: str
+) -> tuple[list[int], list[str]]:
+    """Start each owed proof pass (`proof_pass_owed`): ``(started, errors)``. It puts
+    `proof` on and runs `PROOF_WORKFLOW` (`_start`)."""
+    started, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not proof_pass_owed(pr, row, now):
+            continue
+        error = _start(repo, pr["number"], "proof", PROOF_WORKFLOW)
+        if error:
+            errors.append(
+                f"#{pr['number']}: could not start the owed proof pass: {error}"
+            )
+        else:
+            started.append(pr["number"])
     return started, errors
 
 
@@ -1544,10 +1617,18 @@ def main(argv: list[str] | None = None) -> int:
             if review_round_owed(p, r, now)
         ]
         labelled += [f"#{n}: start the owed Opus round" for n in owed]
+        labelled += [
+            f"#{r.number}: start the owed proof pass"
+            for p, r in zip(prs, rows, strict=True)
+            if proof_pass_owed(p, r, now)
+        ]
     else:
         started, failed = start_owed_rounds(args.repo, prs, rows, now)
         errors += failed
         labelled += [f"#{n}: start the owed Opus round" for n in started]
+        started, failed = start_owed_proofs(args.repo, prs, rows, now)
+        errors += failed
+        labelled += [f"#{n}: start the owed proof pass" for n in started]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)

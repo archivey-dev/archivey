@@ -254,7 +254,9 @@ multi-model PR in the week to 2026-11-25 (evidence, with the PR list behind each
 [`review-eval/multi-model-2026-11-25.md`](review-eval/multi-model-2026-11-25.md)).
 
 1. **Opus first.** Run the label loop until Opus approves.
-2. **Then one proof pass.** Add the `proof` label (`.github/workflows/proof-pass.yml`).
+2. **Then one proof pass.** The PR dashboard adds the `proof` label and runs
+   `.github/workflows/proof-pass.yml` once the head has sat still (the `next: proof` row
+   below); the implementer may add the label sooner.
    A cold Opus session writes the change's invariants as theorems, from its callers'
    promises, the threat model's defended properties and what the base code kept, and
    runs a script for each claim it cannot prove from the code. What a script shows comes
@@ -384,7 +386,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds spent without approval, or a `merge: maintainer` pull request that is ready |
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
 | `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round |
-| `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
+| `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the dashboard adds it and runs the pass once the last commit is 30 minutes old and nobody is on it, once per head, unless a person took `proof` off (the implementer may add it sooner) |
 | `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed; until they are, `next: fixes`) |
 | `next: ci` | CI, pending or red, on an approved head |

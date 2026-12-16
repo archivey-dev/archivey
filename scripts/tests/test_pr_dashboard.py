@@ -1487,3 +1487,111 @@ def test_a_stale_working_marker_does_not_hold_the_owed_round() -> None:
         labeled=[("working: fixes", "2026-11-24T00:30:00Z")],
     )
     assert _owed_now(stale)
+
+
+# --- the owed proof pass -----------------------------------------------------------------
+
+
+def _proof_owed(**kw) -> dict:
+    """A deep pull request whose Opus loop approved the head (`OPUS_OK`), with no
+    proof pass yet."""
+    fields = {"labels": ("risk: deep", "ok:opus"), "comments": [OPUS_OK]}
+    fields.update(kw)
+    return node(**fields)
+
+
+def _proof_owed_now(pr: dict, now: str = QUIET) -> bool:
+    return dash.proof_pass_owed(pr, dash.summarize(pr, now=now), now)
+
+
+def test_the_dashboard_starts_an_owed_proof_pass() -> None:
+    """2026-12-14: 19 deep pull requests sat at `next: proof` because no implementer
+    added `proof`; the maintainer asked (2026-12-16) that the process run by itself."""
+    pr = _proof_owed()
+    assert dash.summarize(pr, now=QUIET).next == "proof"
+    assert _proof_owed_now(pr)
+
+
+def test_no_owed_proof_pass_when_none_is_owed() -> None:
+    # Already queued.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: deep", "ok:opus", "proof")))
+    # A pass already ran: a pull request gets one.
+    assert not _proof_owed_now(_proof_owed(comments=[OPUS_OK, proof_marker(SHAS[4])]))
+    # Not deep: no proof pass.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: standard", "ok:opus")))
+    # Opus has not approved yet.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: deep",), comments=[]))
+
+
+def test_no_owed_proof_pass_while_the_head_may_still_move() -> None:
+    assert not _proof_owed_now(_proof_owed(), now="2026-11-24T00:10:00Z")
+    working = _proof_owed(
+        labels=("risk: deep", "ok:opus", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-25T11:00:00Z")],
+    )
+    assert not _proof_owed_now(working)
+
+
+def test_the_dashboard_starts_at_most_one_proof_pass_per_head() -> None:
+    """Its own `proof` label after the last commit marks the head as tried: a pass that
+    did not finish is for the implementer or a person, not a retry every cycle."""
+    tried = _proof_owed(
+        labeled=[("proof", "2026-11-25T01:00:00Z", "github-actions[bot]")],
+        unlabeled=[("proof", "2026-11-25T01:01:00Z", "github-actions[bot]")],
+    )
+    assert not _proof_owed_now(tried)
+
+
+def test_a_person_s_removal_of_proof_stops_the_owed_pass() -> None:
+    taken = _proof_owed(
+        labeled=[("proof", "2026-11-25T01:00:00Z")],
+        unlabeled=[("proof", "2026-11-25T01:01:00Z")],
+    )
+    assert not _proof_owed_now(taken)
+
+
+def test_starting_an_owed_proof_pass_labels_and_dispatches(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(dash, "_gh", lambda *a, stdin=None: calls.append(a) or "{}")
+    pr = _proof_owed()
+    started, errors = dash.start_owed_proofs(
+        "o/r", [pr], dash.summarize_all([pr], now=QUIET), QUIET
+    )
+    assert started == [100] and errors == []
+    assert calls == [
+        (
+            "api",
+            "--method",
+            "POST",
+            "repos/o/r/issues/100/labels",
+            "-f",
+            "labels[]=proof",
+        ),
+        (
+            "api",
+            "--method",
+            "POST",
+            f"repos/o/r/actions/workflows/{dash.PROOF_WORKFLOW}/dispatches",
+            "-f",
+            "ref=main",
+            "-f",
+            "inputs[pr]=100",
+        ),
+    ]
+
+
+def test_the_proof_pass_runs_when_dispatched() -> None:
+    """The label the dashboard puts on starts nothing, so the workflow takes a
+    `workflow_dispatch` with the pull request's number, reads the head and base from the
+    API, refuses a fork's pull request, and lets the dashboard's bot start the session."""
+    text = (ROOT / ".github/workflows/proof-pass.yml").read_text(encoding="utf-8")
+    assert "  workflow_dispatch:\n    inputs:\n      pr:" in text
+    assert "PR: ${{ github.event.pull_request.number || inputs.pr }}" in text
+    assert "github.event_name == 'workflow_dispatch' ||" in text
+    assert ".head.repo.full_name" in text and "exit 1" in text
+    assert "github-actions[bot]" in text.split("allowed_bots:")[1].splitlines()[0]
+    for line in text.splitlines():
+        if "github.event.pull_request." in line and "inputs.pr" not in line:
+            assert line.strip().startswith(
+                ("EVENT_", "github.event.pull_request.head.repo")
+            ), line

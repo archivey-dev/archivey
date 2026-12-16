@@ -216,9 +216,10 @@ before C9's fix kept it. A spy on every claim, run over 900 generated archives a
 (step 6), finds that bug on the head with the C9 fix in seconds.
 
 **On a deep PR, a proof pass comes before the second models.** Once the loop approves,
-add the `proof` label once, work through its `P<n>` threads like any finding, and run
-the loop until Opus approves those fixes (`dev-docs/review-loop.md` §Second-model
-reviews, step 2).
+the PR dashboard adds the `proof` label and runs the pass when the head has sat still
+for 30 minutes (add it yourself to start sooner). Work through its `P<n>` threads like
+any finding, and run the loop until Opus approves those fixes (`dev-docs/review-loop.md`
+§Second-model reviews, step 2).
 
 **After a second model's review, Opus checks your fixes first.** Fix everything from the
 Codex or Antigravity round, then run the `review` label loop until Opus approves the
