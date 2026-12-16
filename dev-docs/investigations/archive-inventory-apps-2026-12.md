@@ -41,8 +41,8 @@ members were 4x to 4.5x slower, from per-member stream setup.
 | Finding | Follow-up |
 | --- | --- |
 | 1 (cut TAR, integrity codes) | `DiagnosticCode.group` and `DiagnosticGroup.DAMAGE` (#2087); post-pass assessment proposal (#2071, open) |
-| 2 (provisional pipe members) | Part of the #2071 proposal; a separate provisional-member type is not decided |
+| 2 (provisional pipe members) | Docs recipe "Hash an archive from a pipe" (#2079); part of the #2071 proposal; a separate provisional-member type is not decided |
 | 3 (`member_state_final`) | Fixed in #2054 (0.7.0, breaking) |
 | 4 (nested archives) | `reader.open_nested(member)` design (#2090) |
-| 5 (`str(exc)`, surrogate names) | Docs recipe uses `e.message` (#2079); surrogate names in JSON not acted on |
+| 5 (`str(exc)`, surrogate names) | Docs use `e.message` and store `member.raw_name.hex()` beside a surrogate-escaped name in JSON (#2079, docs/opening.md); the library still decodes such names to surrogate-escaped text, and changing that is not decided |
 | Small-member overhead | No follow-up opened from these apps |
