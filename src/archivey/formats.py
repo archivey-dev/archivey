@@ -2168,16 +2168,16 @@ class CodecCall:
         again. Attribute reads (``eof`` and the like) are not guarded: keep them plain
         field reads.
 
-        archivey gives back the decoder child when the stream closes, or when
-        ``decompressor()`` raises. It also calls the object's own ``close`` then,
-        once, if it has one, did not panic and its child can still take a request;
-        an error from that ``close`` is logged and dropped. The stand-in's own
-        ``close`` is that same call, so an error from the object's ``close`` never
-        reaches the codec: check the end of a stream through ``eof`` or a method.
-        Raises
-        ``ResourceUnavailableError`` when the object must run in a child and none can
-        start, and ``ArchiveyUsageError`` when the handler declares no
-        :attr:`CodecHandler.native`."""
+        archivey gives back the decoder child when the stream closes, when
+        ``decompressor()`` raises, or when the codec drops the object, whichever
+        comes first. It also calls the object's own ``close`` then, once, if it has
+        one, did not panic and its child can still take a request; that ``close`` is
+        never re-run in a fresh child, and an error from it is logged and dropped.
+        The stand-in's own ``close`` is that same call, so an error from the
+        object's ``close`` never reaches the codec: check the end of a stream
+        through ``eof`` or a method. Raises ``ResourceUnavailableError`` when the
+        object must run in a child and none can start, and ``ArchiveyUsageError``
+        when the handler declares no :attr:`CodecHandler.native`."""
         from archivey.internal.native_codec import build_native
 
         return build_native(self, args, kwargs)

@@ -386,7 +386,8 @@ class KernelLease:
     when the reader or the stream closes, not when the collector frees them.
 
     It keeps weak references: an object the plugin drops is freed, and its child given
-    back, as before. Every object made is kept, wherever it runs: :meth:`release` closes
+    back, as before (a native object's own ``close`` runs then too: the stand-in's
+    finalizer). Every object made is kept, wherever it runs: :meth:`release` closes
     it, which gives back a decoder child, and runs a native object's own ``close``
     (``CodecCall.native``).
     The set is made at the first object, so a call site that makes none costs nothing;
