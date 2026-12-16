@@ -40,10 +40,6 @@ from archivey.exceptions import (
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.internal import kernels
 from archivey.internal.listing_limits import str_retained_bytes
-from archivey.internal.streams.codecs.lzfse_decoder import (
-    Decode,
-    decoder_for,
-)
 from archivey.types import CompressionAlgorithm, StreamFormat
 
 # Seconds from the HFS epoch (1904-01-01 UTC) to the Unix epoch.
@@ -1051,7 +1047,9 @@ def decmpfs_reader(
     # The file's LZFSE or LZVN decoder: archivey-speedups' kernel when the call allows
     # it.
     apple = (
-        decoder_for("lzvn" if kind in _LZVN_KINDS else "lzfse", context.config)
+        kernels.one_shot_decoder_for(
+            "lzvn" if kind in _LZVN_KINDS else "lzfse", context.config
+        )
         if method is not None
         else None
     )
@@ -1128,10 +1126,11 @@ def _decode_chunk(
     data: bytes,
     want: int,
     cnid: int,
-    apple: Decode | None,
+    apple: kernels.OneShotDecode | None,
 ) -> bytes:
     """One decmpfs chunk, which must decode to exactly ``want`` bytes. ``apple`` is
-    the file's LZFSE or raw LZVN decoder (:func:`decoder_for`), ``None`` for the other
+    the file's LZFSE or raw LZVN decoder
+    (:func:`~archivey.internal.kernels.one_shot_decoder_for`), ``None`` for the other
     types."""
     try:
         if kind == 1:
