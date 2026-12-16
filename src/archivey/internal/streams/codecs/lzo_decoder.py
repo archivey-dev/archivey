@@ -358,8 +358,9 @@ class LzopDecompressor:
     refuse it.
     """
 
-    # A damaged block raises only once the blocks before it are handed out
-    # (``_raise_after``), which the codec declares (``holds_back_errors``).
+    # A block that fails (damage, a refused size, a decoder child that died) raises
+    # only once the blocks before it are handed out (``_raise_after``), which the
+    # codec declares (``holds_back_errors``).
 
     def __init__(
         self,
