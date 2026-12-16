@@ -708,7 +708,7 @@ def test_a_later_blocks_failure_of_any_kind_waits_for_the_good_output() -> None:
     still comes out whole before it."""
     from archivey.exceptions import ResourceUnavailableError
 
-    data = make_lzop(_TEXT[:20000], block_size=8192, compress=True)
+    data = (_DATA / "text.txt.lzo").read_bytes()  # compressed 256 KiB blocks
     calls = []
 
     def decode_block(block: bytes, size: int) -> bytes:
@@ -720,6 +720,6 @@ def test_a_later_blocks_failure_of_any_kind_waits_for_the_good_output() -> None:
     decomp = lzo_decoder.LzopDecompressor(decode_block)
     first = decomp.decompress(data, 1000)
     rest = decomp.decompress(b"", -1)
-    assert first + rest == _TEXT[:8192]
+    assert first + rest == _TEXT[: 256 * 1024]
     with pytest.raises(ResourceUnavailableError):
         decomp.decompress(b"", -1)
