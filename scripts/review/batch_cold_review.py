@@ -38,10 +38,10 @@ implementer, for Antigravity's first read) when the head is ready for that model
 (`address-review-findings` §7). As guards (`select_reason`): open and not a draft,
 `risk: deep`, `ok:opus` on, the latest Opus round approving and newer than the model's
 last review (for a recheck, the label put on after that approval), the proof pass done,
-no second model's `ok:` label yet, no `second-model: waived` or sweep label, nothing
-that says the code is still moving (`review` label, `needs-decision`), and fewer than
-`MAX_ROUNDS` rounds by this model. Oldest first, so a stack's base goes before its
-children.
+no second model's `ok:` label yet, no `second-model: waived`, `not needed` or sweep
+label, nothing that says the code is still moving (`review` label, `needs-decision`),
+and fewer than `MAX_ROUNDS` rounds by this model. Oldest first, so a stack's base goes
+before its children.
 
 Stdlib only; GitHub is reached through ``gh api`` (REST). The pure parts are tested by
 `scripts/tests/test_batch_cold_review.py`.
@@ -83,6 +83,9 @@ WAIVER_LABEL = "second-model: waived"
 SWEEP_LABEL = "second-model: sweep"
 #: The sweep has read it already.
 SWEPT_LABEL = "second-model: swept"
+#: The PR dashboard's external-review gate decided this head needs no second model's
+#: read (`external_gate.py`).
+GATE_LABEL = "second-model: not needed"
 #: Labels that say the code is still moving or waits on the maintainer.
 NOT_READY_LABELS = ("review", "needs-decision", "no-review")
 PROOF_HEADING = "## Proof pass"
@@ -341,6 +344,8 @@ def select_reason(
         return f"no {ready_label(model)} label"
     if WAIVER_LABEL in labels:
         return "second model waived"
+    if GATE_LABEL in labels:
+        return "second model not needed"
     if SWEEP_LABEL in labels:
         return "left to the feature sweep"
     if SWEPT_LABEL in labels:
@@ -393,6 +398,8 @@ def watch_state(
         return "stop", f"{model} rechecks spent; the maintainer decides"
     if WAIVER_LABEL in labels:
         return "stop", "second model waived"
+    if GATE_LABEL in labels:
+        return "stop", "second model not needed"
     if SWEEP_LABEL in labels:
         return "stop", "left to the feature sweep"
     if SWEPT_LABEL in labels:

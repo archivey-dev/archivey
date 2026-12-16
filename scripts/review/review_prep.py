@@ -474,6 +474,10 @@ MAINTAINER_FILES = {
     "scripts/release/release.py": "touches the release path",
     ".github/workflows/publish.yml": "touches the release path",
     ".github/workflows/speedups-publish.yml": "touches the release path",
+    # Which deep pull requests skip the second model's read: a review gate, so it stays
+    # with the maintainer, and an agent cannot move its own thresholds (maintainer,
+    # 2026-12-16: agents must not tune their work to avoid the external pass).
+    "scripts/review/external_gate.py": "decides which pull requests skip the external review",
 }
 # Most threat model edits describe a new defence. The maintainer's call is a defended
 # property dropped or cut down, or a non-guarantee accepted: each is a `###` section
