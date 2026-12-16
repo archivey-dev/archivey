@@ -328,7 +328,7 @@ def test_a_large_index_is_thinned_and_reported(monkeypatch: pytest.MonkeyPatch) 
     assert size == 5000
     assert len(points) <= 1000
     assert points[-1].decompressed_offset > 4000
-    assert collector.snapshot().counts[DiagnosticCode.SEEK_INDEX_DEGRADED] == 1
+    assert collector.snapshot().counts[DiagnosticCode.SEEK_TABLE_THINNED] == 1
 
 
 def test_a_large_index_costs_memory_up_to_the_cap(
@@ -420,5 +420,5 @@ def test_the_walk_keeps_block_states_within_their_cap(
     assert 0 < charged <= 32 << 10  # thinned to half the cap, as the table does
     assert points[-1].decompressed_offset > 4000
     (report,) = collector.snapshot().retained
-    assert report.code == DiagnosticCode.SEEK_INDEX_DEGRADED
+    assert report.code == DiagnosticCode.SEEK_TABLE_THINNED
     assert "bytes of block states" in report.message
