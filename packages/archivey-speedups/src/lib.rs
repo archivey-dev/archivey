@@ -16,12 +16,12 @@ pub mod kernels;
 use std::borrow::Cow;
 
 use kernels::error::DecodeError;
-use kernels::{bcj2, crc16, filters, lzfse, lzo, lzw, lzx, state, zipcrypto};
+use kernels::{adc, bcj2, crc16, filters, lzfse, lzh, lzo, lzw, lzx, state, zip_legacy, zipcrypto};
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyEOFError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::critical_section::with_critical_section;
-use pyo3::types::{PyByteArray, PyBytes, PyDict, PyMemoryView};
+use pyo3::types::{PyByteArray, PyBytes, PyDict, PyInt, PyMemoryView};
 use pyo3::{PyTraverseError, PyVisit};
 
 pyo3::create_exception!(
@@ -53,15 +53,18 @@ pyo3::create_exception!(
 /// error kinds or messages, or reported state change. A change to a signature,
 /// attribute name or error class takes a new key instead.
 const KERNELS: &[(&str, u32)] = &[
+    ("adc", 1),
     ("arm64", 1),
     ("bcj2", 1),
     ("crc16_arc", 1),
     ("lzfse", 1),
+    ("lzh", 2),
     ("lzo1x", 1),
     ("lzvn", 1),
     ("lzw", 1),
     ("lzx", 2),
     ("riscv", 1),
+    ("zip_legacy", 1),
     ("zipcrypto", 1),
 ];
 
@@ -366,7 +369,7 @@ fn lzo1x_decompress<'py>(
     Ok(PyBytes::new(py, &out))
 }
 
-// ── LZFSE and LZVN ──────────────────────────────────────────────────────────────────
+// ── ADC, LZFSE and LZVN ─────────────────────────────────────────────────────────────
 
 /// The output limit of a one-shot block function given `out_size` (exact) or
 /// `max_size` (a bound): exactly one of the two.
@@ -400,6 +403,22 @@ fn one_shot<'py>(
         }
     }
     Ok(PyBytes::new(py, &out))
+}
+
+/// Decode one ADC run (old UDIF disk images), the whole input: exactly `out_size`
+/// bytes, or at most `max_size`. Neither allocates past it.
+#[pyfunction]
+#[pyo3(signature = (data, /, *, out_size = None, max_size = None))]
+fn adc_decompress<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    out_size: Option<OutSize>,
+    max_size: Option<MaxSize>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let out_size = out_size.map(|OutSize(n)| as_usize(n));
+    let max_size = max_size.map(|MaxSize(n)| as_usize(n));
+    let limit = one_size("adc.decompress", out_size, max_size)?;
+    one_shot(py, data, limit, out_size, adc::adc_decompress)
 }
 
 /// Decode a whole LZFSE stream (blocks up to `bvx$`, nothing after it): exactly
@@ -1095,6 +1114,219 @@ fn lzx_error_again(err: &(u8, String)) -> PyErr {
         2 => DecodeError::Unsupported(m),
         _ => DecodeError::Value(m),
     })
+}
+
+/// A member's declared size: a size past `u64` is never reached, so it reads as
+/// `u64::MAX`; one below 0 is refused.
+/// A ZIP member's general-purpose flags: any int, `None` inside when it is past 16
+/// bits or below 0 (the constructor refuses it with a `ValueError`).
+#[derive(Clone, Copy)]
+struct ZipFlags(Option<u16>);
+
+impl<'a, 'py> FromPyObject<'a, 'py> for ZipFlags {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        Ok(ZipFlags(
+            small_int(&obj)?.and_then(|f| u16::try_from(f).ok()),
+        ))
+    }
+}
+
+/// An int argument as an `i64`: `None` when it is an int out of that range, the
+/// extraction's error (a `TypeError`) when it is not an int.
+fn small_int(value: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
+    match value.extract::<i64>() {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if !value.is_instance_of::<PyInt>() => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
+fn member_size(size: &Bound<'_, PyAny>) -> PyResult<u64> {
+    size_arg(size)?.ok_or_else(|| PyValueError::new_err("a member size below 0"))
+}
+
+/// A member size as [`member_size`] reads it, with `None` for one below 0: the
+/// extraction's error (a `TypeError`) when it is not an int.
+fn size_arg(size: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
+    match size.extract::<u64>() {
+        Ok(size) => Ok(Some(size)),
+        Err(err) if !size.is_instance_of::<PyInt>() => Err(err),
+        Err(_) if size.lt(0)? => Ok(None),
+        Err(_) => Ok(Some(u64::MAX)),
+    }
+}
+
+// ── LZH ─────────────────────────────────────────────────────────────────────────────
+
+/// One LHA or ARJ member: LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-`
+/// and `-lz5-`, ARJ's methods 1 to 3 (`"arj"`) or 4 (`"arj4"`), with the interface of
+/// `lzma.LZMADecompressor` plus `flush()`.
+#[pyclass(module = "archivey_speedups.lzh", name = "Decompressor")]
+struct LzhDecompressor {
+    inner: lzh::LzhDecoder,
+    /// After a decode error: the error, raised again by every later call.
+    failed: Option<DecodeError>,
+}
+
+impl LzhDecompressor {
+    fn run<'py>(&mut self, py: Python<'py>, max_length: i64) -> PyResult<Bound<'py, PyBytes>> {
+        let want = usize::try_from(max_length).unwrap_or(usize::MAX);
+        let inner = &mut self.inner;
+        match py.detach(|| inner.output(want)) {
+            Ok(out) => Ok(PyBytes::new(py, &out)),
+            Err(e) => {
+                self.failed = Some(e.clone());
+                Err(to_py0(e))
+            }
+        }
+    }
+}
+
+#[pymethods]
+impl LzhDecompressor {
+    #[new]
+    fn new(method: &str, size: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if !lzh::is_method(method) {
+            return Err(PyValueError::new_err("no LZH method has that name"));
+        }
+        let size = member_size(size)?;
+        let inner = lzh::LzhDecoder::new(method, size)
+            .ok_or_else(|| PyValueError::new_err("no LZH method has that name"))?;
+        Ok(LzhDecompressor {
+            inner,
+            failed: None,
+        })
+    }
+
+    #[pyo3(signature = (data, max_length = MaxLength(-1)))]
+    fn decompress<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if let Some(e) = &self.failed {
+            return Err(to_py0(e.clone()));
+        }
+        if self.inner.ended() {
+            return Err(PyValueError::new_err("decompress() after flush()"));
+        }
+        if self.inner.eof() {
+            return Err(PyEOFError::new_err("End of stream already reached"));
+        }
+        let data = input(data)?;
+        self.inner.give(&data);
+        self.run(py, max_length.0)
+    }
+
+    /// Mark the end of the input and return the rest of the output, at most
+    /// `max_length` bytes a call.
+    #[pyo3(signature = (max_length = MaxLength(-1)))]
+    fn flush<'py>(
+        &mut self,
+        py: Python<'py>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if let Some(e) = &self.failed {
+            return Err(to_py0(e.clone()));
+        }
+        self.inner.end_input();
+        self.run(py, max_length.0)
+    }
+
+    #[getter]
+    fn eof(&self) -> bool {
+        self.inner.eof()
+    }
+
+    #[getter]
+    fn needs_input(&self) -> bool {
+        self.failed.is_none() && self.inner.needs_input()
+    }
+}
+
+// ── ZIP legacy methods ──────────────────────────────────────────────────────────────
+
+/// One member of ZIP's Shrink (1), Reduce (2 to 5), Implode (6) or DCL Implode (10),
+/// with the interface of `lzma.LZMADecompressor` plus `end_input()`, as archivey's
+/// `Decompressor` protocol has it for a format with no end marker.
+#[pyclass(module = "archivey_speedups.zip_legacy", name = "Decompressor")]
+struct ZipLegacyDecompressor {
+    inner: zip_legacy::LegacyDecoder,
+}
+
+#[pymethods]
+impl ZipLegacyDecompressor {
+    #[new]
+    #[pyo3(signature = (method, size, flags = ZipFlags(Some(0))))]
+    fn new(
+        method: &Bound<'_, PyAny>,
+        size: Option<&Bound<'_, PyAny>>,
+        flags: ZipFlags,
+    ) -> PyResult<Self> {
+        // Every argument's type first (flags while the arguments are parsed), then each
+        // value, in the twin's order.
+        let method = small_int(method)?;
+        let size = size.map(size_arg).transpose()?;
+        let method = method
+            .and_then(|m| u32::try_from(m).ok())
+            .filter(|&m| zip_legacy::is_method(m))
+            .ok_or_else(|| PyValueError::new_err("no legacy ZIP method has that number"))?;
+        let size = match size {
+            Some(None) => return Err(PyValueError::new_err("a member size below 0")),
+            Some(Some(size)) => Some(size),
+            None => None,
+        };
+        let flags = flags
+            .0
+            .ok_or_else(|| PyValueError::new_err("ZIP's general-purpose flags are 16 bits"))?;
+        if size.is_none() && (2..=6).contains(&method) {
+            return Err(PyValueError::new_err(
+                "Reduce and Implode need the member's size",
+            ));
+        }
+        Ok(ZipLegacyDecompressor {
+            inner: zip_legacy::LegacyDecoder::new(method, size, u32::from(flags)),
+        })
+    }
+
+    #[pyo3(signature = (data, max_length = MaxLength(-1)))]
+    fn decompress<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let data = input(data)?;
+        let inner = &mut self.inner;
+        let out = py
+            .detach(|| inner.decompress(&data, max_length.0))
+            .map_err(to_py0)?;
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// The input ended: raise when the stream cannot end here.
+    fn end_input(&mut self, py: Python<'_>) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.detach(|| inner.end_input()).map_err(to_py0)
+    }
+
+    #[getter]
+    fn eof(&self) -> bool {
+        self.inner.eof()
+    }
+
+    #[getter]
+    fn unused_data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.unused_data())
+    }
+
+    #[getter]
+    fn needs_input(&self) -> bool {
+        self.inner.needs_input()
+    }
 }
 
 /// LZX as Microsoft cabinets store it, with the `lzma.LZMADecompressor` interface.
@@ -1841,6 +2073,7 @@ fn _speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(crc16_arc, m)?)?;
     m.add("lzo1x_decompress", wrap_pyfunction!(lzo1x_decompress, m)?)?;
+    m.add("adc_decompress", wrap_pyfunction!(adc_decompress, m)?)?;
     m.add("lzfse_decompress", wrap_pyfunction!(lzfse_decompress, m)?)?;
     m.add("lzvn_decompress", wrap_pyfunction!(lzvn_decompress, m)?)?;
     m.add("Arm64Decoder", py.get_type::<Arm64Decoder>())?;
@@ -1848,6 +2081,11 @@ fn _speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ZipCryptoDecryptor", py.get_type::<ZipCryptoDecryptor>())?;
     m.add("LzwDecompressor", py.get_type::<LzwDecompressor>())?;
     m.add("LzxDecompressor", py.get_type::<LzxDecompressor>())?;
+    m.add("LzhDecompressor", py.get_type::<LzhDecompressor>())?;
+    m.add(
+        "ZipLegacyDecompressor",
+        py.get_type::<ZipLegacyDecompressor>(),
+    )?;
     m.add("Bcj2Decompressor", py.get_type::<Bcj2Decompressor>())?;
     Ok(())
 }

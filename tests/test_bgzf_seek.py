@@ -305,9 +305,8 @@ def test_bgzf_walk_over_the_cap_is_thinned_and_keeps_the_total(
     collector, seen = _collector()
     with _open(io.BytesIO(data), collector=collector) as stream:
         assert stream.seek(0, io.SEEK_END) == len(full)
-        degraded = [d for d in seen if d.code is DiagnosticCode.SEEK_INDEX_DEGRADED]
-        assert degraded[-1].context.error_type == "SeekTableThinned"
-        assert degraded[-1].context.scan == "bgzf_blocks"
+        thinned = [d for d in seen if d.code is DiagnosticCode.SEEK_TABLE_THINNED]
+        assert thinned[-1].context.scan == "bgzf_blocks"
         for pos in (5, len(full) // 3, len(full) - 3):
             stream.seek(pos)
             assert stream.read(1500) == full[pos : pos + 1500]
@@ -533,7 +532,7 @@ def test_mgzip_walk_over_the_cap_is_thinned_with_its_own_scan_name(
     collector, seen = _collector()
     with _open(io.BytesIO(data), collector=collector) as stream:
         assert stream.seek(0, io.SEEK_END) == len(full)
-        degraded = _degraded(seen)
+        degraded = [d for d in seen if d.code is DiagnosticCode.SEEK_TABLE_THINNED]
         assert degraded[-1].context.scan == "mgzip_blocks"
         stream.seek(len(full) // 2)
         assert stream.read(1500) == full[len(full) // 2 : len(full) // 2 + 1500]

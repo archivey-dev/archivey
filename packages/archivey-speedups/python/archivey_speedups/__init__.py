@@ -5,9 +5,15 @@
   :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.lzx`: LZX as Microsoft cabinets store it, a decompressor like
   :class:`lzma.LZMADecompressor`.
+- :mod:`archivey_speedups.lzh`: LHA's static-Huffman methods and ARJ's methods 1 to 3, a
+  decompressor like :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.lzo1x`: one-shot LZO1X blocks of a known output size.
+- :mod:`archivey_speedups.adc`: Apple Data Compression (old DMG images), one-shot to a
+  known output size.
 - :mod:`archivey_speedups.lzfse` and :mod:`archivey_speedups.lzvn`: Apple's LZFSE streams
   and raw LZVN (DMG images, HFS+ compressed files), one-shot to a known output size.
+- :mod:`archivey_speedups.zip_legacy`: ZIP's DOS-era methods (Shrink, Reduce, Implode,
+  DCL Implode), a decompressor like :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.zipcrypto`: traditional PKWARE ZIP encryption.
 - :mod:`archivey_speedups.bcj2`: 7-Zip's four-stream BCJ2 x86 filter.
 - :mod:`archivey_speedups.filters`: the ARM64 and RISC-V branch-conversion filters.
@@ -20,13 +26,16 @@ from types import MappingProxyType
 
 from archivey_speedups import (
     _speedups,
+    adc,
     bcj2,
     filters,
     lzfse,
+    lzh,
     lzo1x,
     lzvn,
     lzw,
     lzx,
+    zip_legacy,
     zipcrypto,
 )
 from archivey_speedups._speedups import (
@@ -46,13 +55,16 @@ __all__ = [
     "CorruptDataError",
     "TruncatedDataError",
     "UnsupportedDataError",
+    "adc",
     "bcj2",
     "crc16_arc",
     "filters",
     "lzfse",
+    "lzh",
     "lzo1x",
     "lzvn",
     "lzw",
     "lzx",
+    "zip_legacy",
     "zipcrypto",
 ]

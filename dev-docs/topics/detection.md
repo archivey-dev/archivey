@@ -196,8 +196,12 @@ signature detection can use, is on [`formats/dmg.md`](../formats/dmg.md) §1. Th
 one seek to the last 512 bytes on a path or a plain seekable stream, then a seek back to
 the end of the prefix. A remote source (an fsspec `OpenFile`) is read the same way, at
 one range request (`seeks_to_end_are_cheap`), and so is a member stream whose seek is a
-slice of its archive: a stored ZIP entry or an uncompressed TAR member. A pipe and an
-`ArchiveStream` that would re-decode to reach its tail are not seeked to the end. When
+slice of its archive: a stored ZIP entry or an uncompressed TAR member. A pipe, an
+`ArchiveStream` that would re-decode to reach its tail, and a seekable stream whose size
+is not cheaply known (`source_byte_size` is `None`: its end-seek could decode a whole
+payload) are not seeked to the end. On the last, a bzip2- or xz-compressed image is then
+named by its first block's near magic, and a larger zlib one by nothing; `format="dmg"`
+reads it (davitf ruled 2026-12-15 to keep this). When
 the source is 512 bytes or more, the receipt records `trailer` as
 `CAPABILITY_UNAVAILABLE`; a shorter source records nothing, as it has no block to
 miss. When the length is unknown the
@@ -537,7 +541,7 @@ A backward seek puts the handle back. It does not re-read the prefix:
 | Source | What detection does | What it cannot do |
 | --- | --- | --- |
 | Path | Resolved first, as `open_archive` resolves it (§2.8); then opens its own handle for detection. Resolution's listing and peeks run before the receipt starts, so `cost_receipt` does not count them | Nothing missing |
-| Seekable stream | Reads forward from the caller's position, restores it; the archive is taken to start where the caller positioned it | Nothing missing |
+| Seekable stream | Reads forward from the caller's position, restores it; the archive is taken to start where the caller positioned it | With no cheap size (`source_byte_size` is `None`), no tail past the prefix, including the `koly` block (`trailer` is recorded as `CAPABILITY_UNAVAILABLE`, §2.4) |
 | Non-seekable, through `open_archive` / `open_stream` | Peeks through the `ArchiveSource` replay prefix; the backend reads the same object and drains the prefix first | No tail, including the `koly` block (`trailer` is recorded as `CAPABILITY_UNAVAILABLE` when detection reaches that step and the source is 512 bytes or more). Length is unknown unless the source ends inside the peek, so the probes' length-based checks do not run |
 | Non-seekable, raw, to `detect_format` | Reads what it peeks | The caller loses those bytes unless it buffers the stream itself |
 | Remote (fsspec `OpenFile`) | Reads forward through the fetch planner; reads the `koly` block and the PE tail at one range request each, as on a path (`fsspec-integration` design D1) | Probe reads at an offset grow the prefix (§4.2): each seek would be a request |

@@ -340,7 +340,7 @@ another (`address-review-findings` §7):
   (`first_read_label_additions`) once the head is ready and no ready label is on. When
   the risk is mostly hostile input, the implementer puts `cold-review: antigravity` on
   first, or swaps the label. A ready label a person took off stops the dashboard from
-  adding one again, and so does a full label window: then the implementer puts it on.
+  adding one again: then the implementer puts it on.
   On a pull request left to the sweep, put `second-model: sweep` on as soon as the proof
   pass finishes; a `cold-review: codex` the dashboard already put on then comes off;
 - **for a recheck (step 6)**, once that model's findings are fixed and Opus has approved

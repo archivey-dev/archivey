@@ -170,11 +170,10 @@ def test_a_thinned_walk_reports_it(monkeypatch: pytest.MonkeyPatch) -> None:
     reports = [
         d
         for d in collector.snapshot().retained
-        if d.code is DiagnosticCode.SEEK_INDEX_DEGRADED
+        if d.code is DiagnosticCode.SEEK_TABLE_THINNED
     ]
     assert len(reports) == 1
     assert reports[0].context.scan == "forward_walk"
-    assert reports[0].context.error_type == "SeekTableThinned"
     for offset in (5, 30 * 4096 + 7, 63 * 4096):
         stream.seek(offset)
         assert stream.read(100) == data[offset : offset + 100]

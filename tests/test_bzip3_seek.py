@@ -285,9 +285,8 @@ def test_a_walk_over_the_cap_is_thinned_and_keeps_the_total(
     collector = DiagnosticCollector(on_diagnostic=seen.append)
     with _open(io.BytesIO(_bz3(data)), collector=collector) as stream:
         assert stream.seek(0, io.SEEK_END) == len(data)
-        degraded = [d for d in seen if d.code is DiagnosticCode.SEEK_INDEX_DEGRADED]
-        assert degraded[-1].context.scan == "bzip3_blocks"
-        assert degraded[-1].context.error_type == "SeekTableThinned"
+        thinned = [d for d in seen if d.code is DiagnosticCode.SEEK_TABLE_THINNED]
+        assert thinned[-1].context.scan == "bzip3_blocks"
         assert len(_points(stream)) <= 5
         for pos in (BLOCK * 13 + 11, BLOCK * 3 + 5, len(data) - 7):
             stream.seek(pos)
