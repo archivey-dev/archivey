@@ -143,6 +143,7 @@ __all__ = [
     "MemberDigest",
     "MemberRecord",
     "MemberSpan",
+    "NativeError",
     "NeedsPassword",
     "PasswordConfirmVerdict",
     "PluginContainer",
@@ -2156,6 +2157,41 @@ class CodecCall:
             name, state.excluded, isolated=state.isolated, lease=state.lease
         )
 
+    def native(self, *args: Any, **kwargs: Any) -> Any:
+        """The handler's :attr:`CodecHandler.native` object, built with ``args`` and
+        ``kwargs``: the object itself, or, where the caller's
+        ``ArchiveyConfig.process_isolation`` and :attr:`CodecHandler.native_isolation`
+        put it in a decoder child, a stand-in with the same methods and the ``eof``,
+        ``needs_input``, ``unused_data`` and ``unconsumed_tail`` attributes. The
+        arguments must be values ``marshal`` can send (bytes, numbers, strings and
+        containers of them).
+
+        An exception the object raises of a type in
+        :attr:`CodecHandler.native_errors` becomes a :class:`NativeError`, in both
+        places. An unlisted one propagates as a bug. A child's stand-in rebuilds it
+        as itself when it is one of ``ValueError``, ``EOFError``, ``MemoryError``,
+        ``OverflowError``, ``OSError``, ``RuntimeError``, ``TypeError``,
+        ``SystemError``, ``IndexError``, ``KeyError`` or ``NotImplementedError``, and
+        any other type as an error of its own, so only a listed type gives the same
+        result in both places. A Rust panic in the
+        constructor or a method raises ``CorruptionError``, and the object is not used
+        again. Attribute reads (``eof`` and the like) are not guarded: keep them plain
+        field reads.
+
+        archivey gives back the decoder child when the stream closes, when
+        ``decompressor()`` raises, or when the codec drops the object, whichever
+        comes first. It also calls the object's own ``close`` then, once, if it has
+        one, did not panic and its child can still take a request; that ``close`` is
+        never re-run in a fresh child, and an error from it is logged and dropped.
+        The stand-in's own ``close`` is that same call, so an error from the
+        object's ``close`` never reaches the codec: check the end of a stream
+        through ``eof`` or a method. Raises ``ResourceUnavailableError`` when the
+        object must run in a child and none can start, and ``ArchiveyUsageError``
+        when the handler declares no :attr:`CodecHandler.native`."""
+        from archivey.internal.native_codec import build_native
+
+        return build_native(self, args, kwargs)
+
     def core_decompressor(self, stream_format: StreamFormat) -> Decompressor:
         """A decoder of archivey's own for one ``stream_format`` stream inside this
         call's data, for a format that wraps a core one: Apple's pbzx keeps each chunk
@@ -2176,6 +2212,24 @@ class CodecCall:
         from archivey.internal.codec_adapter import core_decompressor
 
         return core_decompressor(self, stream_format)
+
+
+class NativeError(Exception):
+    """An exception a codec's native decoder raised, of a type the codec lists in
+    :attr:`CodecHandler.native_errors`, as :meth:`CodecHandler.translate_exception`
+    receives it: the same whether the object ran in this process or in a decoder
+    child. ``type_name`` is the original type's name and ``message`` its ``str()``;
+    in this process the original is the ``__cause__``. Not an ``ArchiveyError``: one
+    that ``translate_exception`` does not map propagates as a bug."""
+
+    def __init__(self, type_name: str, message: str) -> None:
+        super().__init__(type_name, message)
+        self.type_name = type_name
+        self.message = message
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.type_name}: {self.message}"
 
 
 class CodecHandler(ABC):
@@ -2234,6 +2288,34 @@ class CodecHandler(ABC):
     start or from an earlier block. A decompressor that does not
     match this setting raises ``ArchiveyUsageError``, except while detection probes
     the data (:attr:`CodecCall.probe_bound`), when it may be a plain one."""
+
+    native: ClassVar[str | None] = None
+    """The native decoder object the codec decodes with, as ``"module:Name"``
+    (``"bz3.backends:BZ3Decompressor"``), which :meth:`CodecCall.native` builds. The
+    module also goes in :attr:`requires`. For a library not shaped like one decoder
+    object (a one-shot function, two libraries), name a small class in a module of
+    your package that imports only those libraries. ``None``: the codec is pure
+    Python and never runs in a child process."""
+
+    native_isolation: ClassVar[Literal["known_crashes", "native_decoders"]] = (
+        "native_decoders"
+    )
+    """The lowest ``ArchiveyConfig.process_isolation`` at which :attr:`native` runs
+    in a decoder child: ``"native_decoders"`` (only under
+    ``ProcessIsolation.NATIVE_DECODERS``) or ``"known_crashes"`` (under the default
+    ``KNOWN_CRASHES`` too, for a library with a history of memory-safety bugs).
+    ``ProcessIsolation.NONE`` runs it in this process whatever this says."""
+
+    native_errors: ClassVar[tuple[str, ...]] = ()
+    """The names of the exception types :attr:`native` raises on bad data
+    (``"LZ4BlockError"``, ``"error"``), matched by name alone because the module that
+    raises one can differ by build. The name is the class's own ``__name__``: a class
+    nested in another (``Decoder.Error``) is listed as ``"Error"``. Each reaches
+    :meth:`translate_exception` as a :class:`NativeError`, whether the object ran in
+    this process or in a child. A builtin type may be listed (``"OSError"``). A
+    ``UnicodeDecodeError`` over bytes (a library message that is not UTF-8) arrives as
+    ``RuntimeError`` with the message decoded, in both places, so list
+    ``"RuntimeError"`` for it."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before

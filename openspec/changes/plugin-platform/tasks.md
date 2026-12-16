@@ -39,7 +39,11 @@
   new handler, so every entry point the codec has today still works (file
   detection, whole-file read, container method, block). Group 4 then reads the same
   declarations from the manifest. Brotli's port passes its probe and read tests, the
-  7z member path and the isolation checks in this step
+  7z member path and the isolation checks in this step. The native declaration is done:
+  `CodecHandler.native`, `native_isolation` and `native_errors`, `CodecCall.native()`
+  (the object in this process, or a stand-in in a child of core's pool), and
+  `NativeError` for every listed library error in both places (R25, R26); its
+  first users are the codec ports
 - [x] 0.4 The public kernel helper (revision check, panic guard, child), used by core
   and by the moved readers; `archivey-speedups` unchanged (R1). Shape: `speedup(name)`
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in
