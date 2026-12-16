@@ -1321,13 +1321,13 @@ reaches him.
 - A **clash between consistency and the official tool** where the factors split.
 - Anything **outside the repo**: upstream bug reports (agents draft them, the maintainer
   files them), repository settings, publishing.
-- Merging a **tricky** pull request: one that makes a decision of the maintainer's, such
-  as a behaviour trade-off, a design reversal, removing or renaming a public name
-  (DR-12a), or anything an open decision touches (the list is in `AGENTS.md`, and
-  `scripts/review/review_prep.py tier` finds most of it). Size alone is not one of them. Any
-  other one an agent may merge once its review approves and CI is green; on standard and
-  deep that approval includes the Opus pass (maintainer, 2026-10-31), and on deep a
-  Codex or Cursor review's too (maintainer, 2026-11-22).
+- Merging a pull request that makes one of these decisions, or one of the others
+  `AGENTS.md` §Decide or ask keeps (a user-visible default or behaviour, a release, what
+  a workflow may do); `scripts/review/review_prep.py tier` finds most of them. An agent
+  merges every other one once its reviews approve and CI is green, deep ones and
+  review-rule edits included (maintainer, 2026-12-16); on standard and deep that
+  approval includes the Opus pass, and on deep a second model's review too
+  (`AGENTS.md` §Working with the maintainer).
 
 How to ask is in `AGENTS.md` §Working with the maintainer.
 
