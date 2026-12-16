@@ -1,11 +1,11 @@
 """Paths past Windows' ``MAX_PATH`` for the filesystem calls extraction makes.
 
-Win32 refuses a path of 260 characters or more (248 for a directory it creates) unless
-the machine sets ``LongPathsEnabled``, and reports it as a missing path. An archive that
-extracts in full on POSIX then fails on Windows partway down a deep tree. A path in the
-extended form, ``\\\\?\\C:\\...`` (``\\\\?\\UNC\\server\\share\\...`` for a network
-path), has no such limit, so on Windows every filesystem call the extraction makes
-under the destination takes its path through :func:`long_path`.
+Win32 refuses a path of 260 UTF-16 code units or more (248 for a directory it creates)
+unless the machine sets ``LongPathsEnabled``, and reports it as a missing path. An
+archive that extracts in full on POSIX then fails on Windows partway down a deep tree. A
+path in the extended form, ``\\\\?\\C:\\...`` (``\\\\?\\UNC\\server\\share\\...`` for a
+network path), has no such limit, so on Windows every filesystem call the extraction
+makes under the destination takes its path through :func:`long_path`.
 
 The extended form is for the call only. Results, errors and diagnostics name a path
 as the caller would write it: :func:`plain` strips the prefix from what a call hands
@@ -59,17 +59,17 @@ def extended(path: str) -> str:
         return path
     # Normalizing cannot lengthen an absolute path, so a short one needs no
     # ``GetFullPathNameW`` to be measured.
-    if ntpath.isabs(path) and _units(path) < _SHORT_LIMIT:
+    if ntpath.isabs(path) and utf16_length(path) < _SHORT_LIMIT:
         return path
     full = ntpath.abspath(path)
-    if _units(full) < _SHORT_LIMIT or full.startswith((_EXTENDED, _DEVICE)):
+    if utf16_length(full) < _SHORT_LIMIT or full.startswith((_EXTENDED, _DEVICE)):
         return path
     if full.startswith("\\\\"):
         return _EXTENDED_UNC + full[2:]
     return _EXTENDED + full
 
 
-def _units(path: str) -> int:
+def utf16_length(path: str) -> int:
     """The length of ``path`` in UTF-16 code units, as Win32 counts it."""
     if path.isascii():
         return len(path)

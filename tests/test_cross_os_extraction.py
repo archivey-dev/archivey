@@ -1256,6 +1256,12 @@ def test_too_long_path_without_long_path_support_is_typed() -> None:
     extended = _win_error(3, errno.ENOENT)
     extended.filename = "\\\\?\\C:\\" + "d" * 300
     assert extraction._typed_os_error(extended, "m") is extended
+    # Win32 counts UTF-16 units: 152 characters, 267 units.
+    emoji = _win_error(3, errno.ENOENT)
+    emoji.filename = "C:\\" + "a" * 29 + "\\" + "\U0001f4f7" * 115 + ".txt"
+    typed = extraction._typed_os_error(emoji, "m")
+    assert isinstance(typed, ExtractionError)
+    assert "too long" in typed.message
 
 
 @pytest.mark.skipif(os.name != "nt", reason="MAX_PATH is a Win32 limit")

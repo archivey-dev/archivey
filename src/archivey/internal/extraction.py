@@ -106,7 +106,13 @@ from archivey.internal.filters import (
 )
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.logs import extraction as logger
-from archivey.internal.long_paths import long_path, make_dirs, plain, plain_os_error
+from archivey.internal.long_paths import (
+    long_path,
+    make_dirs,
+    plain,
+    plain_os_error,
+    utf16_length,
+)
 from archivey.internal.member_pass import MemberPassImpl
 from archivey.internal.overrides import override
 from archivey.internal.placements import Claim as _Claim, Placements
@@ -252,7 +258,7 @@ def _typed_os_error(
     call that failed. They become a typed per-member failure. Every other ``OSError``
     stays as it is.
 
-    A path of ``MAX_PATH`` (260) characters or more that a call took without the
+    A path of ``MAX_PATH`` (260) UTF-16 code units or more that a call took without the
     extended prefix fails with ``winerror`` 3 (``ERROR_PATH_NOT_FOUND``) unless the
     machine enables long paths. The coordinator gives such a path the prefix
     (``long_paths``), so this is the rest: a call it does not route, or a component
@@ -295,7 +301,11 @@ def _past_max_path(exc: OSError) -> bool:
     """Whether a file name in ``exc`` is too long for Win32 without the extended
     prefix."""
     for name in (exc.filename, exc.filename2):
-        if isinstance(name, str) and len(name) >= _MAX_PATH - 1 and plain(name) == name:
+        if (
+            isinstance(name, str)
+            and utf16_length(name) >= _MAX_PATH - 1
+            and plain(name) == name
+        ):
             return True
     return False
 
