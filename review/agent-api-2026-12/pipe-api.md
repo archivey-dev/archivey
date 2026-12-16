@@ -10,16 +10,17 @@ examples below before changing the API. Deliver a small prototype on a separate
 branch, a runnable consumer and a comparison of alternatives. Leave the existing
 opener and released behaviour intact during the experiment.
 
-## What the maintainer wants
+## Proposed direction
 
 Keep ordinary archive reading simple. Give callers who choose pipe semantics
 an explicit `archivey.open_pipe(source)`. **Accept a seekable source and treat
 it exactly as a pipe.** A developer must be able to exercise the production
 path with a local file. Do not silently switch modes based on seekability.
 
-The maintainer agrees with that direction and wants to explore distinct
-objects during the pass. The method name, exposed fields, effects on other
-forward readers and migration timing are open. The names below are candidates.
+This direction is proposed; the maintainer has not ruled on it. The session
+explores distinct objects during the pass. The method name, exposed fields,
+effects on other forward readers and migration timing are open. The names below
+are candidates.
 
 Four of eleven agents in the [independent trial](evaluation.md) hashed ZIP
 symlinks as regular files. A local header can describe bytes that only the

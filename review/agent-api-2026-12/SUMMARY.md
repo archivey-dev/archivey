@@ -9,7 +9,7 @@ Only the damage rule below has maintainer agreement here. Proposed names, priori
 and examples do not change the shipped API.
 
 **Pipe API session.** Give the next agent the [prototype brief](pipe-api.md).
-It covers the agreed opener direction, reader-local identity and how to test
+It covers the proposed opener direction, reader-local identity and how to test
 whether a separate pass name prevents mistakes.
 
 ## Where to start
