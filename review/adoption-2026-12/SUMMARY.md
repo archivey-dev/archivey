@@ -30,8 +30,11 @@ After the split, judge changes by the code a caller can delete.
 
 The planning docs need a short update. For example, [VISION](../../VISION.md)
 still describes searching past damage as future work. The [0.6.0 release
-notes](../../CHANGELOG.md) describe which formats already do it. Separate shipped
-work from the remaining cases before using the ideas list to pick projects.
+notes](../../CHANGELOG.md) describe which formats already do it (TAR, CPIO, ar,
+RAR and 7z; the ZIP local-header walk is still open). The review skill's
+`reference/code-pr.md` repeats the old claim ("salvage mode is not built").
+Separate shipped work from the remaining cases before using the ideas list to
+pick projects.
 
 ## Three investments, in order
 
@@ -70,8 +73,9 @@ A separate fifth run measured peak Python allocations with tracemalloc.
 
 This isolates per-entry overhead. The two libraries deliver different metadata
 and checks. In a separate 10,000-entry in-memory profile, ZIP member conversion
-and its callees took about 46% of elapsed time. Even eliminating all of it
-would leave more than half the cost. See also the [release benchmarks](../../benchmarks/RESULTS.md).
+and its callees took about 46% of elapsed time. That figure is approximate:
+its method (profiler, call and source) was not recorded. Even eliminating all
+of it would leave more than half the cost. See also the [release benchmarks](../../benchmarks/RESULTS.md).
 
 Measure three jobs before redesigning the reader. Time a browser opening a
 large listing, a dataset reader fetching one known file and an indexer hashing
@@ -96,6 +100,10 @@ For intentional differences, provide the smallest migration and explain it.
 Use repeat users' upgrade experiences to decide when the API is ready for 1.0.
 
 ## How to reach those users now
+
+The [follow-up trials](field-trials.md), written after the agent evaluation,
+replace this experiment. Their nested search takes the place of the migration
+example below, which stays an option for package authors.
 
 Run a small experiment before building the first feature. Pick one task per
 audience and give each a page that works from a clean install.
