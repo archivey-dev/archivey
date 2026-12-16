@@ -50,13 +50,13 @@ from archivey.internal.reader_state import (
     closed_stream_error,
 )
 from archivey.internal.streams.callers_source import from_source_callback
-from archivey.internal.streams.checked_spans import LevelRefresh
 from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.resume import ask_resume_offset
+from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
 from archivey.internal.streams.streamtools import (
     check_read_size,
     check_seek_args,
@@ -72,13 +72,8 @@ from archivey.internal.streams.streamtools.locked import (
     closing_on_this_thread,
 )
 from archivey.internal.streams.verification import (
-    NO_PROOFS,
     VerificationProofs,
     ask_verification_proofs,
-    find_frame_watch,
-    note_frame_unchecked,
-    proofs_of,
-    raise_member_level,
 )
 from archivey.internal.streams.verify import (
     CustomDigests,
@@ -404,8 +399,8 @@ class ArchiveStreamImpl(ArchiveStream):
     # reopening the member gives a fresh stream.
     _over_read: KeptError | None = None
     # The caller's position as this layer counts it: where the last seek put it, plus
-    # the bytes ``read`` / ``read_ahead`` returned since. Like ``_uninterrupted``, it
-    # assumes the inner starts at 0.
+    # the bytes ``read`` / ``read_ahead`` returned since. Like
+    # ``StreamLevel.uninterrupted``, it assumes the inner starts at 0.
     _delivered: int = 0
     # The caller's position while a raised content verdict stands, until a seek: the
     # bytes the caller received (``_delivered``). The read that raised may have taken
@@ -418,14 +413,9 @@ class ArchiveStreamImpl(ArchiveStream):
     # Whether the caller has seeked since the verdict last raised. A seek restarts the
     # decode, so the prefix reads again; the read that reaches the end raises.
     _verdict_rewound = False
-    # The stream is in one run from position 0: no seek since it opened, or since the
-    # last seek to 0, may have skipped bytes (``_seek`` sets it). A codec's own checksum
-    # (``checks_content``) counts only for a read to the end in such a run: a seek
-    # through an index skips bytes the decoder never saw.
-    _uninterrupted = True
-    # A read reached the end during an uninterrupted run. Like the verifier's flags it
-    # survives a rewind.
-    _ended_from_start = False
+    # How far the reads have verified the member, and its level sync: set first in
+    # ``__init__`` (``StreamLevel``).
+    _level: StreamLevel
     # Set when a call raises through ``_fail``, cleared by a seek the inner takes: a
     # seek in place after a failure still goes to the inner, which may restart a
     # spent decoder (``_seek``).
@@ -474,21 +464,6 @@ class ArchiveStreamImpl(ArchiveStream):
     # Set by ``_hold_ratio``: the ratio check every read and seek of the inner goes
     # through (``_data``), attached to the inner when it opens.
     _ratio: MemberRatioCheck | None = None
-    # The reader's own member this stream reads, set by ``open()`` and
-    # ``stream_members()``: ``verified`` and ``verifiable`` mirror it, and what this
-    # stream proves raises it (``raise_member_level``). ``None`` for a stream of no
-    # listed member (``open_stream()``), which keeps its own level.
-    _level_member: ArchiveMember | None = None
-    # The reader's refresh of its members' levels from the checks of the codec under
-    # them (``checked_spans``), run before each sync.
-    _level_refresh: LevelRefresh | None = None
-    # Set by ``_sync_member_level`` while a frame read later may still lower the
-    # member's ``verifiable`` (``_frame_verdict``): each read and seek then asks for
-    # one (``_sync_frame_unchecked``), so the member's ceiling falls with this
-    # stream's.
-    _frames_pending = False
-    # The codec layer's frame check ``_sync_frame_unchecked`` asks, found once.
-    _frame_watch: Callable[[], bool] | None = None
     # ``PartialDataRecovery.ALL`` (``return_failed_chunks``): the member's verifier
     # returns the bytes of a read whose check fails, and the next read raises.
     _returns_failed_chunks = False
@@ -507,14 +482,6 @@ class ArchiveStreamImpl(ArchiveStream):
     # constructing thread before anyone else holds it. ``_close`` relies on this same
     # invariant when ``_open_lock_obj`` is still ``None``.
     _open_lock_obj: threading.Lock | None = None
-    # True once ``_sync_member_level`` ran after an uninterrupted read to EOF with no
-    # password doubt, so ``_close`` can skip a redundant sync when ``_level_refresh``
-    # is ``None``.
-    _level_synced_final = False
-    # Set by a lazy open inside ``_read`` (``_ensure_open(defer_sync=True)``): the
-    # member is told what the open proved when that read returns, or when its inner
-    # read raises. Until then the member shows its level from before the open.
-    _open_sync_due = False
 
     @property
     def _open_lock(self) -> threading.Lock:
@@ -553,6 +520,7 @@ class ArchiveStreamImpl(ArchiveStream):
         digest_error: Callable[[CorruptionError], ArchiveyError] | None = None,
     ) -> None:
         self._call_lock = threading.Lock()
+        self._level = StreamLevel(bool(checks_content))
         super().__init__()
         # Named in the closed-source error and returned by ``name``; ``None`` for a
         # stream of no member.
@@ -587,12 +555,6 @@ class ArchiveStreamImpl(ArchiveStream):
         # to mark the stream rewound, so a short read that ends at the damage would
         # lose its prefix. The member streams over those views keep theirs.
         self._repeat_verdict = repeat_verdict
-        # For the verification level (``verified``): the decoder checks every byte
-        # against a checksum of its own when it decodes from the start to the end (a
-        # gzip, bzip2, lzip or zlib codec stream). See ``_uninterrupted``. A ``bool``
-        # here: a plugin's ``checked`` may be any truthy value, and the shared proof
-        # records (``proofs_of``) are keyed by ``bool``s.
-        self._checks_content = bool(checks_content)
         # A stream's diagnostics are what its own calls emit, from this constructor on:
         # ``read``, ``seek`` and ``close`` enter this scope, on whichever thread calls.
         # Other threads' emits into the same collector stay out, as do the reader's
@@ -756,7 +718,7 @@ class ArchiveStreamImpl(ArchiveStream):
         """The inner stream, opened now if the handle is lazy. An open can prove the
         password and settle the member's ``verifiable`` (``_sync_member_level``).
         ``defer_sync``: the caller, ``_read``, tells the member itself when it
-        returns or its inner read raises (``_open_sync_due``)."""
+        returns or its inner read raises (``StreamLevel.sync_due``)."""
         if self._inner_closed():
             raise ValueError("I/O operation on closed file.")
         if self._inner is not None:
@@ -818,7 +780,7 @@ class ArchiveStreamImpl(ArchiveStream):
         # An open can prove the password (a reliable check value): tell the member.
         # Outside ``_open_lock``: the level lock is a leaf.
         if defer_sync:
-            self._open_sync_due = self._level_member is not None
+            self._level.sync_due = self._level.member is not None
         else:
             self._sync_member_level()
         return inner
@@ -911,7 +873,8 @@ class ArchiveStreamImpl(ArchiveStream):
                 self._member_name = member_name
         if self._rewind_warning is None:
             self._rewind_warning = parts.rewind_warning
-        self._checks_content = self._checks_content or bool(parts.checks_content)
+        level = self._level
+        level.checks_content = level.checks_content or bool(parts.checks_content)
         return inner
 
     def _read_to_end_keeping(self) -> bytes:
@@ -1008,8 +971,9 @@ class ArchiveStreamImpl(ArchiveStream):
             self._verifier = nested._verifier
             nested._verifier = None
         # The codec's own check, and whether the nested stream was read from the start.
-        self._checks_content = self._checks_content or nested._checks_content
-        self._uninterrupted = self._uninterrupted and nested._uninterrupted
+        level, nested_level = self._level, nested._level
+        level.checks_content = level.checks_content or nested_level.checks_content
+        level.uninterrupted = level.uninterrupted and nested_level.uninterrupted
         # Neutralizing ``nested`` below skips its close(), so a verifier left on it
         # would never run. No path fuses a verifier into both wrappers today.
         assert nested._verifier is None, "collapse would discard a nested verifier"
@@ -1249,12 +1213,13 @@ class ArchiveStreamImpl(ArchiveStream):
             # However the opening read ends (an error, a caller's stop, Ctrl-C), the
             # open's proof is the member's when control returns: one place, so no
             # arm can skip it.
-            if self._open_sync_due:
+            if self._level.sync_due:
                 self._sync_after_failed_read()
             # Errors are translated; a caller's stop and Ctrl-C go on as they are.
             if isinstance(e, Exception):
                 self._fail_unless_closed(e)
             raise
+        level = self._level
         if (
             verdict is None
             and (
@@ -1264,22 +1229,22 @@ class ArchiveStreamImpl(ArchiveStream):
                 # found the inner's end, where a checking codec ran its checksum.
                 or (verifier is not None and verifier.inner_ended)
             )
-            and self._uninterrupted
+            and level.uninterrupted
             and deferred is None
         ):
             # A read to the end, or one that found it (itself or through the
             # verifier's probe), from the start with no seek
             # between: every length and end-of-data check below it ran on all of it.
             # Not when a check failed and its error waits for the next read
-            # (``return_failed_chunks``).
-            self._ended_from_start = True
-        if self._level_member is not None:
-            if not data or self._reached_end(n, data) or self._open_sync_due:
+            # (``return_failed_chunks``). ``StreamLevel.note_end``, inline.
+            level.ended_from_start = True
+        if level.member is not None:
+            if not data or self._reached_end(n, data) or level.sync_due:
                 # The read reached the end (EOF, a short return, or a full count landing
                 # at the declared size), where the end-of-data checks run, or it
                 # opened the stream: tell the member.
                 self._sync_member_level()
-            elif self._frames_pending:
+            elif level.frames_pending:
                 self._sync_frame_unchecked()
         if verdict is not None and self._reached_end(n, data):
             # A rewound stream reached its end: the damage is still there, and the
@@ -1325,11 +1290,11 @@ class ArchiveStreamImpl(ArchiveStream):
             raise
         except Exception as e:  # noqa: BLE001 - re-raised via the translator
             self._fail_unless_closed(e)
-        if not data and self._uninterrupted:
+        if not data:
             # The end, as ``_read`` notes it: the codec's whole-stream check ran over
             # a decode from the start (a streaming walk over a pipe, TAR or the format
             # adapter's, reads its tail here).
-            self._ended_from_start = True
+            self._level.note_end()
         return data
 
     @override
@@ -1418,7 +1383,7 @@ class ArchiveStreamImpl(ArchiveStream):
         try:
             before = inner.tell()
             # A seek to where the caller stands changes nothing, so it leaves every
-            # flag as it is: the run from the start goes on (``_uninterrupted``). The
+            # flag as it is: the run from the start goes on (``StreamLevel``). The
             # inner is not asked, so it takes no shortcut past a trailer. Passed on
             # still: a ``SEEK_END``, whose target only the inner knows; any seek after
             # a call raised (``_failed_since_seek``), since the inner restarts a spent
@@ -1462,12 +1427,11 @@ class ArchiveStreamImpl(ArchiveStream):
         self._tell_after_verdict = None
         if self._verdict is not None:
             self._verdict_rewound = True
-        # Any other seek but one to 0 ends the run from the start, even a ``SEEK_END``
-        # that did not move: the inner may have taken it as a shortcut past bytes or a
-        # trailer its decoder never read (a size from an index ends the stream without
-        # decoding).
-        self._uninterrupted = result == 0
-        if self._frames_pending:
+        # Any other seek but one to 0 ends the run from the start (a size from an
+        # index ends the stream without decoding).
+        level = self._level
+        level.note_seek(result)
+        if level.frames_pending:
             # A seek decodes too, and may read a frame header with no check.
             self._sync_frame_unchecked()
         if not self._rewind_quiet:
@@ -1542,7 +1506,7 @@ class ArchiveStreamImpl(ArchiveStream):
         # the seek never ran and the flag stands. Otherwise the rule of ``_seek``
         # applies, moved or not: the inner may have taken a shortcut before raising.
         if before is not None:
-            self._uninterrupted = after == 0
+            self._level.note_seek(after)
         if after is None or self._rewind_quiet:
             return after
         if before is not None:
@@ -1567,63 +1531,12 @@ class ArchiveStreamImpl(ArchiveStream):
     def _verification_proofs(self, *, frames: bool = True) -> VerificationProofs:
         """What this stream and the layers below it have proved (``verification``).
 
-        ``frames=False`` leaves out a codec's per-frame checks (``_frame_verdict``).
+        ``frames=False`` leaves out a codec's per-frame checks
+        (``StreamLevel.frame_verdict``).
         """
-        return self._proofs_over(ask_verification_proofs(self._inner), frames=frames)
-
-    def _proofs_over(
-        self, below: VerificationProofs, *, frames: bool = True
-    ) -> VerificationProofs:
-        """This stream's proofs on top of ``below``, the layers' answer under it.
-
-        The stream's own proofs, the verifier's and ``below`` are joined in one record
-        (the same as ``combine`` twice): this runs on every member-level sync.
-        """
-        ended = self._ended_from_start
-        frames_content, frames_possible = (
-            self._frame_verdict(below) if frames else (False, False)
+        return self._level.proofs_over(
+            ask_verification_proofs(self._inner), self._verifier, frames=frames
         )
-        verifier = self._verifier
-        v = verifier.proofs() if verifier is not None else NO_PROOFS
-        return proofs_of(
-            v.key_in_doubt or below.key_in_doubt,
-            ended or v.ended or below.ended,
-            (self._checks_content and ended)
-            or frames_content
-            or v.content
-            or below.content,
-            self._checks_content
-            or frames_possible
-            or v.content_possible
-            or below.content_possible,
-            v.per_frame or below.per_frame,
-            v.frames_checked or below.frames_checked,
-            v.frame_unchecked or below.frame_unchecked,
-        )
-
-    def _frame_verdict(self, below: VerificationProofs) -> tuple[bool, bool]:
-        """What a codec whose check is optional per frame (``per_frame``) proves: whether
-        its checks covered every byte, and whether a read can still make them do so.
-
-        They cover every byte once a read from the start has ended with every frame
-        checked (``frames_checked``); a read that jumped past frames proves nothing
-        about them. A read from the start can still reach that until a frame without a
-        check is found, by this stream or an earlier stream of the member
-        (``ArchiveMember._frame_unchecked``), or such a read ends with no checked
-        frame. Until a frame's header is read its check is unknown, and ``verifiable``
-        is the most a read can reach, so it counts as checked.
-        """
-        if not below.per_frame:
-            return False, False
-        member = self._level_member
-        unchecked = below.frame_unchecked or (
-            member is not None and member._frame_unchecked
-        )
-        if unchecked:
-            return False, False
-        if self._ended_from_start:
-            return below.frames_checked, below.frames_checked
-        return False, True
 
     @property
     @override
@@ -1635,7 +1548,7 @@ class ArchiveStreamImpl(ArchiveStream):
         # stream's end flag and the verifier's and the HMAC stage's match flags are
         # only ever set, ``_inner`` is never cleared, and a password watch's doubt
         # only clears. A member stream answers with its member's level.
-        member = self._level_member
+        member = self._level.member
         if member is None:
             return self._level_now()
         self._sync_member_level()
@@ -1647,7 +1560,7 @@ class ArchiveStreamImpl(ArchiveStream):
         return self._counted_query(self._verifiable, verifiable=True)
 
     def _verifiable(self) -> Verification:
-        member = self._level_member
+        member = self._level.member
         if member is None:
             return max(self._ceiling_now(), self._level_now())
         self._sync_member_level()
@@ -1656,51 +1569,11 @@ class ArchiveStreamImpl(ArchiveStream):
     def _ceiling_now(self, *, frames: bool = True) -> Verification:
         """The most a read to the end can prove, from the layers' proofs (without a
         codec's per-frame checks with ``frames=False``)."""
-        return _ceiling_of(self._verification_proofs(frames=frames))
+        return ceiling_of(self._verification_proofs(frames=frames))
 
     def _sync_member_level(self) -> None:
-        """Raise the member to what this stream has proved (``raise_member_level``).
-
-        Before the stream opens its data it proves nothing, and its ceiling is still
-        the listing's, so only an opened stream settles the member's ``verifiable``.
-        A frame found without a check lowers it (``note_frame_unchecked``).
-        """
-        member = self._level_member
-        if member is None:
-            return
-        self._open_sync_due = False
-        if self._level_refresh is not None:
-            self._level_refresh()
-        if self._inner is None:
-            return
-        # The layers are asked once: a sync runs on every open, end of data and close,
-        # and each answer walks the whole stack.
-        below = ask_verification_proofs(self._inner)
-        without: Verification | None = None
-        if below.per_frame:
-            possible = self._frame_verdict(below)[1]
-            without = _ceiling_of(self._proofs_over(below, frames=False))
-            if not possible:
-                note_frame_unchecked(member, without)
-            # A frame read later can lower the ceiling only while the frames' checks
-            # are all that may make it CHECKSUM (a stored CRC makes it so anyway).
-            self._frames_pending = (
-                possible
-                and not self._ended_from_start
-                and without is not Verification.CHECKSUM
-            )
-            if self._frames_pending and self._frame_watch is None:
-                self._frame_watch = find_frame_watch(self._inner)
-        # After ``note_frame_unchecked``: the frames' verdict reads the member's flag.
-        proofs = self._proofs_over(below)
-        raise_member_level(
-            member, _level_of(proofs), _ceiling_of(proofs), without_frames=without
-        )
-        # ``_ended_from_start`` already implies ``not self._frames_pending`` above, so
-        # only a password key still in doubt can allow a later close-time sync to raise
-        # this stream's own contribution any further.
-        if self._ended_from_start and not proofs.key_in_doubt:
-            self._level_synced_final = True
+        """Raise the member to what this stream has proved (``StreamLevel.sync``)."""
+        self._level.sync(self._inner, self._verifier)
 
     def _sync_after_failed_read(self) -> None:
         """The open's sync, owed by a read that opened the stream and then failed:
@@ -1710,21 +1583,15 @@ class ArchiveStreamImpl(ArchiveStream):
             self._sync_member_level()
 
     def _sync_frame_unchecked(self) -> None:
-        """Tell the member when a read or seek found a frame with no check.
-
-        That is the only change a read short of the end can make to the member's
-        ceiling (``_frames_pending``), so such a read asks only the codec layer
-        (``find_frame_watch``), not the whole stack as a full sync does.
-        """
-        watch = self._frame_watch
-        if watch is not None and watch():
-            self._sync_member_level()
+        """Tell the member when a read or seek found a frame with no check
+        (``StreamLevel.sync_frame_unchecked``)."""
+        self._level.sync_frame_unchecked(self._inner, self._verifier)
 
     def _level_now(self) -> Verification:
         """The level the layers' proofs add up to."""
         if self._inner is None:
             return Verification.NONE
-        return _level_of(self._verification_proofs())
+        return level_of(self._verification_proofs())
 
     @override
     def nearest_resume_offset(self, target: int) -> int | None:
@@ -2026,7 +1893,7 @@ class ArchiveStreamImpl(ArchiveStream):
         return out
 
     def _stored_level(self, fn: Callable[[], _T], *, verifiable: bool) -> _T:
-        member = self._level_member
+        member = self._level.member
         if member is None:
             return fn()
         return cast("_T", member.verifiable if verifiable else member.verified)
@@ -2397,8 +2264,16 @@ class ArchiveStreamImpl(ArchiveStream):
             leave_scope(stack, scope)
 
     def _close(self) -> None:
-        if self._level_member is not None and not (
-            self._level_synced_final and self._level_refresh is None
+        try:
+            level = self._level
+        except AttributeError:
+            # ``IOBase.__del__`` closes a stream whose ``__init__`` never ran (see
+            # ``_seekable_hint``).
+            level = None
+        if (
+            level is not None
+            and level.member is not None
+            and not (level.synced_final and level.refresh is None)
         ):
             # What the reads proved stays on the member after the stream is gone.
             try:
@@ -2578,25 +2453,3 @@ def compose_translators(
         return outer(exc)
 
     return composed
-
-
-def _level_of(proofs: VerificationProofs) -> Verification:
-    """The level ``proofs`` add up to, for a stream that has opened its data."""
-    # A checksum that matched every byte proves the key as well: a wrong key does not
-    # decrypt to data that matches it.
-    if proofs.ended and proofs.content:
-        return Verification.CHECKSUM
-    if proofs.key_in_doubt:
-        return Verification.NONE
-    if proofs.ended:
-        return Verification.LENGTH
-    return Verification.UNLOCKED
-
-
-def _ceiling_of(proofs: VerificationProofs) -> Verification:
-    """The most a read to the end can prove, given ``proofs``."""
-    if proofs.content_possible:
-        return Verification.CHECKSUM
-    if proofs.key_in_doubt:
-        return Verification.NONE
-    return Verification.LENGTH

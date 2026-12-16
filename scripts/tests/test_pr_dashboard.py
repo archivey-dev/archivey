@@ -76,7 +76,7 @@ def node(
     mergeable: str = "MERGEABLE",
     merge_state: str = "CLEAN",
     commits: list[str] | None = None,
-    labeled: list[tuple[str, str]] | None = None,
+    labeled: list[tuple[str, ...]] | None = None,
     unlabeled: list[tuple[str, ...]] | None = None,
     draft: bool = False,
     checks: list[dict] | None = None,
@@ -124,8 +124,13 @@ def node(
         },
         "timelineItems": {
             "nodes": [
-                {"__typename": "LabeledEvent", "createdAt": at, "label": {"name": n}}
-                for n, at in labeled or []
+                {
+                    "__typename": "LabeledEvent",
+                    "createdAt": e[1],
+                    "label": {"name": e[0]},
+                    "actor": {"login": e[2] if len(e) > 2 else "davitf"},
+                }
+                for e in labeled or []
             ]
             + [
                 {
@@ -1337,3 +1342,148 @@ def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -
     assert "failure (0/1 approvals; needs opus)" in done[0]
     assert "push a new head commit" in done[0]
     assert "::warning::" in capsys.readouterr().err
+
+
+#: A day after the node's last commit (dated 2026-11-24).
+QUIET = "2026-11-25T12:00:00Z"
+
+
+def _round_owed(**kw) -> dict:
+    """Round 1 asked for changes at `SHAS[3]`; the fixes are `SHAS[4]`."""
+    fields = {
+        "labels": ("risk: standard",),
+        "comments": [
+            {**marker(1, SHAS[3], "changes"), "createdAt": "2026-11-23T12:00:00Z"}
+        ],
+    }
+    fields.update(kw)
+    return node(**fields)
+
+
+def _owed_now(pr: dict, now: str = QUIET) -> bool:
+    return dash.review_round_owed(pr, dash.summarize(pr, now=now), now)
+
+
+def test_the_dashboard_starts_an_owed_opus_round() -> None:
+    """2026-12-16: on #2084 a fix round's commits set `next: opus` at 02:57Z, and no
+    round ran until the maintainer added `review` by hand at 14:01Z."""
+    pr = _round_owed()
+    assert dash.summarize(pr, now=QUIET).next == "opus"
+    assert _owed_now(pr)
+
+
+def test_no_owed_round_while_the_head_may_still_move() -> None:
+    # Pushed minutes ago: the implementer may push more.
+    assert not _owed_now(_round_owed(), now="2026-11-24T00:10:00Z")
+    # Someone is on it.
+    working = _round_owed(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-25T11:00:00Z")],
+    )
+    assert not _owed_now(working)
+
+
+def test_no_owed_round_when_none_is_owed() -> None:
+    # Already queued.
+    assert not _owed_now(_round_owed(labels=("risk: standard", "review")))
+    # No round yet: the first one is the implementer's call.
+    assert not _owed_now(_round_owed(comments=[]))
+    # Nothing pushed since the round read the head.
+    assert not _owed_now(_round_owed(commits=SHAS[:4]))
+    # Approved, and `ok:opus` on.
+    approved = _round_owed(
+        labels=("risk: standard", "ok:opus"),
+        comments=[{**marker(1, SHAS[4], "clean"), "createdAt": "2026-11-24T12:00:00Z"}],
+    )
+    assert not _owed_now(approved)
+
+
+def test_no_owed_round_past_the_agent_rounds() -> None:
+    rounds = [
+        {**marker(n, SHAS[3], "changes"), "createdAt": f"2026-11-23T1{n}:00:00Z"}
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    assert not _owed_now(_round_owed(comments=rounds))
+
+
+def test_a_person_s_removal_of_review_stops_the_owed_round() -> None:
+    taken = _round_owed(
+        labeled=[("review", "2026-11-24T13:00:00Z")],
+        unlabeled=[("review", "2026-11-24T13:01:00Z")],
+    )
+    assert not _owed_now(taken)
+    # The loop takes its own label off as a round starts: that is no choice.
+    own = _round_owed(
+        labeled=[("review", "2026-11-23T11:00:00Z")],
+        unlabeled=[("review", "2026-11-23T11:01:00Z", "github-actions[bot]")],
+    )
+    assert _owed_now(own)
+
+
+def test_starting_an_owed_round_labels_and_dispatches(monkeypatch) -> None:
+    """A label put on with the workflow's own token starts no workflow, so the dashboard
+    also asks for a run of the review loop (`workflow_dispatch` is GitHub's exception)."""
+    calls = []
+    monkeypatch.setattr(dash, "_gh", lambda *a, stdin=None: calls.append(a) or "{}")
+    pr = _round_owed()
+    started, errors = dash.start_owed_rounds(
+        "o/r", [pr], dash.summarize_all([pr], now=QUIET), QUIET
+    )
+    assert started == [100] and errors == []
+    assert calls == [
+        (
+            "api",
+            "--method",
+            "POST",
+            "repos/o/r/issues/100/labels",
+            "-f",
+            "labels[]=review",
+        ),
+        (
+            "api",
+            "--method",
+            "POST",
+            f"repos/o/r/actions/workflows/{dash.REVIEW_WORKFLOW}/dispatches",
+            "-f",
+            "ref=main",
+            "-f",
+            "inputs[pr]=100",
+        ),
+    ]
+
+
+def test_the_dashboard_starts_at_most_one_round_per_head() -> None:
+    """K1 on #2129: a round the dashboard started that did not finish, or never
+    started, leaves `next: opus` and no `review` label; starting again would only meet
+    the gate's refusal, every cycle. Its own `review` label after the last commit marks
+    the head as already tried."""
+    tried = _round_owed(
+        comments=[
+            {**marker(1, SHAS[3], "changes"), "createdAt": "2026-11-23T12:00:00Z"},
+            {
+                "author": {"login": "github-actions"},
+                "body": f"<!-- archivey-review-attempt n=2 sha={SHAS[4]} -->",
+                "createdAt": "2026-11-24T01:00:00Z",
+            },
+        ],
+        labeled=[("review", "2026-11-24T00:40:00Z", "github-actions[bot]")],
+        unlabeled=[("review", "2026-11-24T00:41:00Z", "github-actions[bot]")],
+    )
+    assert dash.summarize(tried, now=QUIET).next == "opus"
+    assert not _owed_now(tried)
+    # Its label for an older head does not count.
+    older = _round_owed(
+        labeled=[("review", "2026-11-23T11:00:00Z", "github-actions[bot]")],
+        unlabeled=[("review", "2026-11-23T11:01:00Z", "github-actions[bot]")],
+    )
+    assert _owed_now(older)
+
+
+def test_a_stale_working_marker_does_not_hold_the_owed_round() -> None:
+    """K2 on #2129: a session that died leaves its marker on; `next_step` already reads
+    a stale one as nobody working."""
+    stale = _round_owed(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-24T00:30:00Z")],
+    )
+    assert _owed_now(stale)

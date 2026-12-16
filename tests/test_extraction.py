@@ -3777,7 +3777,8 @@ def test_a_link_landing_under_another_form_keeps_its_file(
     [
         pytest.param([("file", "a", b"1"), ("sym", "A", "a")], id="owner"),
         # Under TRUSTED ``B`` lands on ``b``'s entry and both stay EXTRACTED; the
-        # symlink takes ``B`` back, clears the entry and is refused.
+        # symlink takes ``B`` back and is refused, and the taken-back copy, which is
+        # ``b``'s entry too, is removed.
         pytest.param(
             [("file", "b", b"1"), ("file", "B", b"2"), ("sym", "B", "b")],
             id="tenant",
@@ -3821,9 +3822,11 @@ def test_a_refused_link_that_cleared_a_case_variant_reports_it_overwritten(
     tmp_path: Path, policy: ExtractionPolicy, streaming: bool, specs: list[tuple]
 ) -> None:
     """On a case-insensitive filesystem: ``a``, then ``sym A -> a`` under REPLACE.
-    ``A`` clears ``a``'s entry, and its link then names itself: refused as a loop.
-    ``a``'s file is gone, so its result must not stay EXTRACTED. The same holds for
-    an earlier member that shared the entry with a copy the link takes back."""
+    Landed, the link would name itself, so it is refused as a loop. A file or symlink
+    there is checked against before it is removed, and stays
+    (``test_a_link_refused_over_a_case_variant_keeps_its_file``). An empty directory
+    is removed first, and a copy the link takes back is removed after it, so whatever
+    of an earlier member's that went with them must not stay EXTRACTED."""
     dest = tmp_path / "out"
     dest.mkdir()
     if case_sensitive(dest):
@@ -3840,6 +3843,117 @@ def test_a_refused_link_that_cleared_a_case_variant_reports_it_overwritten(
     for result in results:
         if result.status is ExtractionStatus.EXTRACTED:
             assert result.path is not None and os.path.lexists(result.path), result
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize(
+    "target", ["a", "./a", "a/x", "a/../b", "a/..", "a/../a/../b", "./a/../c"]
+)
+def test_a_link_refused_as_a_loop_leaves_the_file_it_would_replace(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool, target: str
+) -> None:
+    """The caller's file ``a``, then ``sym a -> a`` under REPLACE. Landed, the link
+    would name itself, so it is refused as a loop. The check comes before the file
+    is removed, so the caller's file is still there. A walk that passes through
+    ``a`` and steps back out with ``..`` reaches the link all the same."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "a").write_bytes(b"caller")
+    archive = _tar_bytes([("sym", "a", target)])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=policy,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [ExtractionStatus.BLOCKED]
+    assert not (dest / "a").is_symlink()
+    assert (dest / "a").read_bytes() == b"caller"
+    assert sorted(os.listdir(dest)) == ["a"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows resolves links itself, so only the check after landing sees this",
+)
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_link_refused_through_the_symlink_it_replaces_keeps_that_symlink(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The caller's ``d/`` and symlink ``a -> d``, then ``sym a -> a/x`` under
+    REPLACE. Through the old symlink the target resolves to ``d/x``, but landed, the
+    walk would follow the new link into itself: refused before the old symlink is
+    replaced."""
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    os.symlink("d", dest / "a")
+    archive = _tar_bytes([("sym", "a", "a/x")])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, overwrite=OverwritePolicy.REPLACE, on_problem="continue"
+        ).results
+    assert [r.status for r in results] == [ExtractionStatus.BLOCKED]
+    assert os.readlink(dest / "a") == "d"
+    assert sorted(os.listdir(dest)) == ["a", "d"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_symlink_the_platform_refuses_leaves_the_file_it_would_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    """The caller's file ``a``, then ``sym a -> b`` under REPLACE, where the process
+    may not create a symlink (Windows without Developer Mode). The link is made
+    before anything is removed, so its failure leaves the file."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "a").write_bytes(b"caller")
+
+    def no_symlinks(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "A required privilege is not held")
+
+    monkeypatch.setattr(os, "symlink", no_symlinks)
+    archive = _tar_bytes([("sym", "a", "b")])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=ExtractionPolicy.TRUSTED,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [ExtractionStatus.FAILED]
+    assert (dest / "a").read_bytes() == b"caller"
+    assert sorted(os.listdir(dest)) == ["a"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_link_refused_over_a_case_variant_keeps_its_file(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """On a case-insensitive filesystem: ``a``, then ``sym A -> a`` under REPLACE.
+    ``A`` names ``a``'s entry, so landed, the link would name itself: it is refused
+    as a loop before ``a``'s file is removed, and ``a`` stays EXTRACTED."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
+    archive = _tar_bytes([("file", "a", b"1"), ("sym", "A", "a")])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            policy=policy,
+            on_problem="continue",
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.BLOCKED,
+    ]
+    assert results[0].path is not None
+    assert results[0].path.read_bytes() == b"1"
+    assert len(os.listdir(dest)) == 1
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -7466,10 +7580,12 @@ def test_failed_replace_that_destroyed_content_marks_overwritten(
     """A REPLACE that cleared the destination and *then* failed still loses the earlier
     member's content, so that member must stop advertising a live path.
 
-    Only reachable on the non-atomic write paths (symlink here): a FILE write lands via
-    os.replace and never destroys the destination up front.
+    Only reachable where the landing removes the entry up front: an empty directory,
+    here under a symlink. A FILE, HARDLINK or SYMLINK landing over a file moves the new
+    entry over it, and never destroys it before it has been made
+    (``test_a_failed_symlink_replace_keeps_the_earlier_member``).
     """
-    archive = _tar_bytes([("file", "README", b"A"), ("sym", "readme", "elsewhere.txt")])
+    archive = _tar_bytes([("dir", "d", None), ("sym", "d", "elsewhere.txt")])
     dest = tmp_path / "out"
 
     def boom(*args: object, **kwargs: object) -> None:
@@ -7484,11 +7600,39 @@ def test_failed_replace_that_destroyed_content_marks_overwritten(
     )
     first, second = report.results
     assert second.status is ExtractionStatus.FAILED
-    # The first member's bytes were unlinked to make room for a write that never landed.
-    assert not (dest / "README").exists()
+    # The first member's directory was removed to make room for a link that never
+    # landed.
+    assert not os.path.lexists(dest / "d")
     assert first.status is ExtractionStatus.OVERWRITTEN
     assert first.path is None
-    assert first.requested_path == dest / "README"
+    assert first.requested_path == dest / "d"
+
+
+def test_a_failed_symlink_replace_keeps_the_earlier_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``README``, then ``readme``, a symlink the collision sends onto ``README``,
+    under REPLACE. The link is made before ``README`` is touched, so when making it
+    fails, ``README`` keeps its content and stays EXTRACTED."""
+    archive = _tar_bytes([("file", "README", b"A"), ("sym", "readme", "elsewhere.txt")])
+    dest = tmp_path / "out"
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise OSError("forced failure while making the link")
+
+    monkeypatch.setattr("archivey.internal.extraction.os.symlink", boom)
+    report = open_and_extract(
+        io.BytesIO(archive),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    first, second = report.results
+    assert second.status is ExtractionStatus.FAILED
+    assert first.status is ExtractionStatus.EXTRACTED
+    assert first.path == dest / "README"
+    assert (dest / "README").read_bytes() == b"A"
+    assert sorted(os.listdir(dest)) == ["README"]
 
 
 def test_hardlink_write_is_atomic_over_an_existing_destination(
