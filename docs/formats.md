@@ -340,7 +340,12 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
   filesystem in `dmg.filesystem`.
 - **Source:** a disk image needs a file or another source that can seek, because its tables are at
   its end. From a pipe it isn't recognised, and with `format="dmg"` it raises
-  `StreamNotSeekableError`.
+  `StreamNotSeekableError`. A seekable stream whose size archivey can't learn cheaply (a
+  user-written wrapper over a network or decoding stream) needs `format="dmg"` too, because
+  archivey doesn't seek to the end of such a stream to look. Without it, an image larger than
+  about 32 KiB isn't recognised, and an image whose data is compressed with bzip2 or xz opens as a
+  bzip2 or xz stream of its first block, whatever its size. With `format="dmg"` it reads as it
+  does from a file.
 - **Damage:** `verify_all()` checks each partition's CRC-32 as well as reading every file. On HFS+,
   damage in a volume's file list stops that volume's listing after the files before it. On APFS,
   only the files the damaged part held are left out. Either way, the other volumes are listed, and
@@ -433,9 +438,10 @@ the other files are listed as they are. Packages need nothing extra.
 - **Not supported:** signatures are not checked, so use `pkgutil --check-signature` for that.
 - **Listing** decodes every payload. Within one payload, reading a file decodes the payload up to
   it, so `stream_members()` and `extract_all()` decode each payload once.
-- **Checksums:** each payload's XAR checksum is checked as the listing reads it, and a payload
-  that fails raises `CorruptionError`. Files from a payload have nothing in `member.hashes`;
-  `Distribution`, `Bom` and the other XAR files keep their XAR checksum there.
+- **Checksums:** each payload's XAR checksum, when it is one archivey checks, is checked as the
+  listing reads it, and a payload that fails raises `CorruptionError`. Files from a payload have
+  nothing in `member.hashes`; `Distribution`, `Bom` and the other XAR files keep their XAR checksum
+  there.
 - **The raw layout:** `format=ArchiveFormat.XAR` lists the XAR files instead, with each payload
   as one file.
 
@@ -672,8 +678,8 @@ Some formats behave differently from a pipe:
 
 - **ZIP** keeps a member's mode, owner, comment and symlink flag only in the index at its end, so
   from a pipe they arrive when the pass gets there, and `member.member_state_final` turns `True`
-  then. Extraction keeps the files in a temporary folder inside the destination until the index
-  has been read.
+  then. A pass that stops before the index leaves them `False`. Extraction keeps the files in a
+  temporary folder inside the destination until the index has been read.
 - **RAR** writes what arrives into temporary volumes for `unrar`, 16 MiB each, one on disk at a
   time. `unrar` gets one password, so with several candidates an encrypted RAR 1.5-4 member raises
   `UnsupportedFeatureError`: pass the one password. A RAR5 file copy (`rar -oi`) raises

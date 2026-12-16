@@ -380,6 +380,10 @@ class _Codecs:
         """One LZO1X block: the package's ``lzo1x.decompress``."""
         return self._one_shot("lzo1x", block, out_size, max_size)
 
+    def adc(self, data: bytes, out_size: int | None, max_size: int | None) -> bytes:
+        """One ADC run: the package's ``adc.decompress``."""
+        return self._one_shot("adc", data, out_size, max_size)
+
     def lzfse(self, data: bytes, out_size: int | None, max_size: int | None) -> bytes:
         """One LZFSE stream: the package's ``lzfse.decompress``."""
         return self._one_shot("lzfse", data, out_size, max_size)

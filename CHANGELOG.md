@@ -13,11 +13,43 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `DiagnosticCode.group` says what each code tells you, from
+  `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
+  archive is damaged or possibly incomplete, such as a TAR cut between two members,
+  which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
+  leaves out names that only display oddly.
+
 ### Changed
 
+- **Breaking:** A compressed file's seek index thinned to the size archivey keeps is
+  reported as the new `SEEK_TABLE_THINNED`, logged at INFO, and
+  `DiagnosticPolicy.STRICT` no longer refuses it: the index is intact.
+  `SEEK_INDEX_DEGRADED` now means only an index that could not be read or that a decode
+  proved wrong, and `STRICT` still refuses it. A policy that raised on
+  `SEEK_INDEX_DEGRADED` to catch thinning needs `SEEK_TABLE_THINNED` instead.
+- **Breaking:** `ArchiveMember.member_state_final` turns `True` only once archivey has
+  finished resolving the member's metadata. Closing the reader, leaving a pass early, a
+  pass or read that fails, and a listing that ends on damage no longer make it `True`,
+  so such a member stays `False` for good. A `replace()` copy keeps its member's value.
+- An LHA member header that fails its checksum no longer ends the listing when the
+  header or end byte its size points at confirms it: the member is listed, each read of
+  it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
+  TAR and RAR.
+- A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
+  first command past its data, where it often raised `CorruptionError` from the CRC.
+  Valid members read the same.
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+
+### Performance
+
+- With archivey-speedups installed, LHA and ARJ members of every compressed method
+  archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
+  old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
+  `speedup("zip_legacy")` and `speedup("adc")`.
 
 ## [0.6.2] - 2026-12-15
 

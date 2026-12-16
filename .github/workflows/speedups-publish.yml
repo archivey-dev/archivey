@@ -46,6 +46,12 @@ on:
       # with the kernels, so a change to either side runs them.
       - src/archivey/internal/kernels/**
       - src/archivey/internal/streams/codecs/arm64_filter.py
+      - src/archivey/internal/streams/codecs/adc_decoder.py
+      - src/archivey/internal/streams/codecs/arj_fast_decoder.py
+      - src/archivey/internal/streams/codecs/huffman_table.py
+      - src/archivey/internal/streams/codecs/lharc_decoder.py
+      - src/archivey/internal/streams/codecs/lzh_decoder.py
+      - src/archivey/internal/streams/codecs/zip_legacy_decoder.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - src/archivey/internal/streams/codecs/lzfse_decoder.py
       - src/archivey/internal/streams/codecs/lzo_decoder.py
@@ -59,6 +65,10 @@ on:
       - tests/test_sevenzip_arm64.py
       - tests/test_sevenzip_bcj2.py
       - tests/test_sevenzip_riscv.py
+      - tests/test_lha.py
+      - tests/test_arj.py
+      - tests/test_zip_reduce_dcl.py
+      - tests/test_zip_legacy_methods.py
   workflow_dispatch:
     inputs:
       target:
@@ -271,7 +281,8 @@ jobs:
           SPEEDUPS_REQUIRED=1 uv run --no-sync pytest -q -n auto --no-cov
           tests/test_kernels.py tests/test_format_api_speedups.py tests/test_cab.py
           tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
-          tests/test_sevenzip_riscv.py
+          tests/test_sevenzip_riscv.py tests/test_lha.py tests/test_arj.py
+          tests/test_zip_reduce_dcl.py tests/test_zip_legacy_methods.py
   check:
     name: distribution metadata
     needs: [wheels, sdist]

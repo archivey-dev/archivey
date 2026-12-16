@@ -956,3 +956,12 @@ def test_an_unreadable_time_diagnostic_names_its_field(stored: str, attr: str) -
     assert isinstance(context, MemberTimestampContext)
     assert context.member_name == "a"
     assert (context.field, context.source, context.value_repr) == (attr, "xar", "soon")
+
+
+def test_listing_comes_from_the_index_and_access_is_direct() -> None:
+    """The cost receipt: the table of contents lists every file at open, and each
+    file's data is its own stream."""
+    with _open(write_xar(TREE), format=ArchiveFormat.XAR) as reader:
+        cost = reader.cost
+    assert cost.listing_cost.name == "INDEXED"
+    assert cost.access_cost.name == "DIRECT"
