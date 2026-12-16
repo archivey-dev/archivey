@@ -3685,6 +3685,11 @@ def test_unrar_installed_after_miss_is_found(
 
     monkeypatch.setenv("PATH", str(tmp_path))
     _clear_unrar_cache(monkeypatch)
+    # Windows stamps folder times from a clock that ticks every few milliseconds:
+    # an install in the same tick as the folder's creation leaves its time
+    # unchanged, and the kept miss then holds. Backdate the folder so the install
+    # is a visible change, as it is for any folder older than one tick.
+    os.utime(tmp_path, ns=(0, 0))
     with pytest.raises(PackageNotInstalledError, match="RARLAB"):
         rar_unrar.find_rarlab_unrar()
 
