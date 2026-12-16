@@ -2193,3 +2193,71 @@ def test_a_link_refused_after_landing_puts_back_the_symlink_it_replaced(
     assert [r.status for r in report] == [ExtractionStatus.BLOCKED]
     assert os.readlink(dest / "current") == "stable"
     assert sorted(os.listdir(dest)) == ["current", "stable"]
+
+
+def test_a_file_link_replacing_a_directory_link_lands_by_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Windows route, the caller's directory link ``a -> d``, then
+    ``sym a -> f`` (a file link) under REPLACE: Windows will not move anything over a
+    directory link, so the old link is removed once the new one is made, and the new
+    one renamed into place."""
+    _record_symlinks(monkeypatch)
+    monkeypatch.setattr(
+        extraction, "_is_windows_directory_link", lambda st: stat.S_ISLNK(st.st_mode)
+    )
+    real_replace = os.replace
+
+    def replace(src: str, dst: str) -> None:
+        if os.path.islink(dst):
+            raise PermissionError(errno.EACCES, "Access is denied", str(dst))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    (dest / "f").write_bytes(b"x")
+    os.symlink("d", dest / "a")
+    report = open_and_extract(
+        io.BytesIO(_tar([("sym", "a", "f")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+    )
+    assert [r.status for r in report] == [ExtractionStatus.EXTRACTED]
+    assert os.readlink(dest / "a") == "f"
+    assert sorted(os.listdir(dest)) == ["a", "d", "f"]
+
+
+def test_a_symlink_that_cannot_be_put_back_is_reported_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The caller's ``current -> stable``, then ``sym current -> current`` refused once
+    it has landed (Windows), with the put-back of ``current`` failing: the link is
+    gone, and the run says so."""
+    monkeypatch.setattr(extraction, "_WINDOWS", True)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "stable").write_bytes(b"x")
+    os.symlink("stable", dest / "current")
+    real_symlink = os.symlink
+
+    def symlink(src: str, dst: str, target_is_directory: bool = False) -> None:
+        if os.path.basename(dst) == "current":
+            raise PermissionError(errno.EPERM, "A required privilege is not held")
+        real_symlink(src, dst)
+
+    monkeypatch.setattr(os, "symlink", symlink)
+    with caplog.at_level("WARNING"):
+        report = open_and_extract(
+            io.BytesIO(_tar([("sym", "current", "current")])),
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            on_problem="continue",
+        )
+    assert [r.status for r in report] == [ExtractionStatus.BLOCKED]
+    assert sorted(os.listdir(dest)) == ["stable"]
+    shown = repr(str(dest / "current"))
+    expected = f"Could not put back symlink {shown}: [Errno 1] A required privilege"
+    assert [r.getMessage() for r in caplog.records if "put back" in r.getMessage()] == [
+        f"{expected} is not held"
+    ]
