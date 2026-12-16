@@ -2144,3 +2144,52 @@ def test_a_directory_link_whose_rename_fails_marks_the_file_overwritten(
     assert first.status is ExtractionStatus.OVERWRITTEN
     assert first.path is None
     assert sorted(os.listdir(dest)) == ["d"]
+
+
+def test_a_symlink_the_platform_refuses_keeps_a_directory_link_it_would_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows without the symlink privilege: the caller's directory link ``a -> d``,
+    then ``sym a -> e`` under REPLACE. The old link stays until the new one is made,
+    so a creation that fails leaves it."""
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    os.symlink("d", dest / "a")
+    monkeypatch.setattr(
+        extraction, "_is_windows_directory_link", lambda st: stat.S_ISLNK(st.st_mode)
+    )
+
+    def no_symlinks(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "A required privilege is not held")
+
+    monkeypatch.setattr(os, "symlink", no_symlinks)
+    report = open_and_extract(
+        io.BytesIO(_tar([("sym", "a", "e")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    assert [r.status for r in report] == [ExtractionStatus.FAILED]
+    assert os.readlink(dest / "a") == "d"
+
+
+def test_a_link_refused_after_landing_puts_back_the_symlink_it_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows the check before landing cannot follow the old symlink as the new
+    link: the caller's ``current -> stable``, then ``sym current -> current`` under
+    REPLACE, is refused only once it has landed. The symlink it replaced is put back."""
+    monkeypatch.setattr(extraction, "_WINDOWS", True)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "stable").write_bytes(b"x")
+    os.symlink("stable", dest / "current")
+    report = open_and_extract(
+        io.BytesIO(_tar([("sym", "current", "current")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    assert [r.status for r in report] == [ExtractionStatus.BLOCKED]
+    assert os.readlink(dest / "current") == "stable"
+    assert sorted(os.listdir(dest)) == ["current", "stable"]
