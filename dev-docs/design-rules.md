@@ -1387,7 +1387,6 @@ reaches him.
   release contains.
 - Anything **outside the repo**: upstream bug reports (agents draft them, the maintainer
   files them), repository settings, publishing.
-
 Everything else, for an open question, is decided by the agent and recorded (see the top
 of this page). Which pull requests the maintainer merges, and when and how
 to ask, are in `AGENTS.md` §Working with the maintainer.

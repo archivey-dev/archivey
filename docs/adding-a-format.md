@@ -952,7 +952,9 @@ Four more calls cover work a reader does outside the walk and the member streams
 
 - `check_decoder_memory(declared, what=...)` refuses a decoder allocation the archive
   declares, such as a window size, when it passes `max_decoder_memory`. Call it before
-  making the decoder, with the size the header gives.
+  making the decoder, with the size the header gives. For a count worked out from
+  header values, `counted_from=` names them, and the message says the count is counted
+  from them.
 - A table the reader keeps for as long as it is open, read on first use, is not a
   `charge_metadata` charge. Count its bytes yourself against
   `config.listing_limits.max_metadata_bytes` and, past it, raise
@@ -1171,8 +1173,12 @@ archivey raises `TruncatedError`.
 - `size` and `properties`: what a format reader passed to `ReaderContext.decompress`.
   `size` is the most the data may decode to. Both are `None` for a file of the format.
 - `limits`: the caller's `DecoderLimits`. When the data declares a working set (a window,
-  a dictionary, a block size), refuse one over `limits.max_decoder_memory` with
-  `ResourceLimitError` before allocating it. archivey applies the ratio limits itself.
+  a dictionary, a block size), call `call.check_decoder_memory(declared, what=...)`
+  before allocating it: it notes the declaration in the reader's resource usage and
+  raises `ResourceLimitError` past `limits.max_decoder_memory`. For a count worked out
+  from header values, say which with `counted_from=` ("twice the size the header
+  declares"). A call your own tests build notes nowhere. archivey applies the ratio
+  limits itself.
 - `probe_bound`: set while detection decodes the start of the data, as the most output
   it reads. A decoder that would reserve much more than that may raise
   `ResourceLimitError`, which detection reads as "can't tell".
@@ -1354,6 +1360,41 @@ A decoder that does not match the handler's setting, one with no `block_starts()
 handler with `restart_points` or the other way round, raises `ArchiveyUsageError`. While
 detection probes the data (`call.probe_bound` is set), `decompressor()` may return a plain
 decoder: detection never seeks.
+
+A decoder reports only the blocks it passes. Two hooks give seek points before a decode
+gets there:
+
+- `further_stream_restarts(head)`: for a `concatenated` codec, whether a decode can start
+  at a further stream, given its first bytes (at least the magic). archivey then keeps
+  that stream's start as a seek point, and a seek there builds a decoder with no
+  `restart`. Answer `False` for a stream that has no output, such as an LZ4 skippable
+  frame, and for one whose first block the decoder reports itself.
+- `seek_index(source)`: for a format whose headers say where each block is, such as bzip3's
+  block headers, a generator that reads the compressed data without decoding it, yields a
+  `BlockStart` for each block as it reads the header, and returns the decoded size when the
+  headers prove it, else `None`. `source` is at the start of the data, and the offsets count
+  from there. archivey calls it
+  once, only when the caller asked for seeking, so that a seek forward starts at the block it
+  lands in. It takes the blocks one at a time and keeps a spaced subset when there are very many,
+  so yield each block rather than build a list: a crafted file of millions of tiny blocks then
+  costs no more memory than an honest one. Of blocks at one output offset (an empty block),
+  archivey keeps the last. Read only headers, and stop at the first one that looks wrong: the
+  blocks before it stand, and the decode raises when it gets there. archivey checks the blocks
+  as it checks those a decoder reports and refuses a bad one with `ArchiveyUsageError`, as it
+  does a result that is not an iterator and a returned size that is not a non-negative `int`. A
+  decode that then reports another input offset or state for an indexed block raises
+  `CorruptionError`. An `ArchiveyError`, or an error `translate_exception` maps, raised from
+  the walk drops the whole index and reports `SEEK_INDEX_DEGRADED`; any other error
+  propagates.
+
+```python
+    def seek_index(self, source):
+        out = 0
+        for at, size in walk_block_headers(source):  # your header walk
+            yield BlockStart(at, out, None)
+            out += size
+        return out
+```
 
 ## Registration and trust
 

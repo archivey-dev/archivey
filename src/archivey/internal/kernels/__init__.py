@@ -504,8 +504,10 @@ class KernelLease:
     when the reader or the stream closes, not when the collector frees them.
 
     It keeps weak references: an object the plugin drops is freed, and its child given
-    back, as before. Every object made is kept, wherever it runs: :meth:`release` closes
-    it, which gives back a decoder child and does nothing to an object in this process.
+    back, as before (a native object's own ``close`` runs then too: the stand-in's
+    finalizer). Every object made is kept, wherever it runs: :meth:`release` closes
+    it, which gives back a decoder child, and runs a native object's own ``close``
+    (``CodecCall.native``).
     The set is made at the first object, so a call site that makes none costs nothing;
     a lock shared by every lease makes it once when two threads make their first
     objects at once, so neither one's object is lost.
@@ -534,25 +536,38 @@ class KernelLease:
         return make
 
     def release(self) -> None:
-        """Close every object still alive, giving back its decoder child."""
+        """Close every object still alive, giving back its decoder child. One close
+        that raises (an interrupt included) does not stop the others: the first
+        error is raised once all have run."""
         if self._made is None:
             return
+        first: BaseException | None = None
         for made in list(self._made):
             self._made.discard(made)
-            made.close()
+            try:
+                made.close()
+            except BaseException as exc:  # noqa: BLE001 - raised after the loop
+                if first is None:
+                    first = exc
+        if first is not None:
+            raise first
 
 
 class CallSpeedups:
-    """What :meth:`archivey.formats.CodecCall.speedup` and
+    """What :meth:`archivey.formats.CodecCall.speedup`,
+    :meth:`~archivey.formats.CodecCall.native` and
     :meth:`~archivey.formats.CodecCall.core_decompressor` need for one
-    ``decompressor(call)``: the caller's excluded libraries and isolation, the usage
-    record core's decoders note what they declare to, and the lease of what it hands
-    out. archivey passes it to the call it builds as the
-    init-only argument ``CodecCall._speedups``, which ``__post_init__`` keeps on the
-    instance, so a ``dataclasses.replace`` copy keeps the caller's policy and lease;
+    ``decompressor(call)``: the caller's excluded libraries and isolation (whether
+    ``NATIVE_DECODERS`` isolates every native decoder, and the setting itself, which
+    ``native`` weighs against the handler's floor), the handler's native object
+    (``native``: its path, floor and error names, or ``None``), the usage record
+    core's decoders note what they declare to, and the lease of what it hands out.
+    archivey passes it to the call it builds as the init-only argument
+    ``CodecCall._speedups``, which ``__post_init__`` keeps on the instance, so a
+    ``dataclasses.replace`` copy keeps the caller's policy and lease;
     :meth:`__reduce__` keeps the record picklable."""
 
-    __slots__ = ("excluded", "isolated", "lease", "usage")
+    __slots__ = ("excluded", "isolated", "isolation", "lease", "native", "usage")
 
     def __init__(
         self,
@@ -560,23 +575,35 @@ class CallSpeedups:
         *,
         isolated: bool,
         usage: ResourceUsageRecorder | None = None,
+        isolation: str = "KNOWN_CRASHES",
+        native: tuple[str, str, tuple[str, ...]] | None = None,
     ) -> None:
         self.excluded = excluded
         self.isolated = isolated
         self.usage = usage
+        # ``ProcessIsolation``'s member name, a plain string so this module imports
+        # no config.
+        self.isolation = isolation
+        self.native = native
         self.lease = KernelLease()
 
     @override
     def __reduce__(self) -> tuple[Any, ...]:
         # A copy asks with the same policy and owns what it hands out itself. It
         # notes to no reader's usage record: the record is the stream's, not a value.
-        return (_call_speedups, (self.excluded, self.isolated))
+        return (
+            _call_speedups,
+            (self.excluded, self.isolated, self.isolation, self.native),
+        )
 
 
 def _call_speedups(
-    excluded: frozenset[OptionalLibrary], isolated: bool
+    excluded: frozenset[OptionalLibrary],
+    isolated: bool,
+    isolation: str = "KNOWN_CRASHES",
+    native: tuple[str, str, tuple[str, ...]] | None = None,
 ) -> CallSpeedups:
-    return CallSpeedups(excluded, isolated=isolated)
+    return CallSpeedups(excluded, isolated=isolated, isolation=isolation, native=native)
 
 
 def speedups_of(call: object) -> CallSpeedups:
