@@ -1149,10 +1149,10 @@ def _collect_diagnostics() -> tuple[Any, list[Any]]:
 def _assert_table_thinned(stream: Any, seen: list[Any], cap: int, scan: str) -> None:
     from archivey.diagnostics import DiagnosticCode
 
-    degraded = [d for d in seen if d.code is DiagnosticCode.SEEK_INDEX_DEGRADED]
-    assert degraded, "thinning must be reported"
-    assert degraded[-1].context.error_type == "SeekTableThinned"
-    assert degraded[-1].context.scan == scan
+    thinned = [d for d in seen if d.code is DiagnosticCode.SEEK_TABLE_THINNED]
+    assert thinned, "thinning must be reported"
+    assert not [d for d in seen if d.code is DiagnosticCode.SEEK_INDEX_DEGRADED]
+    assert thinned[-1].context.scan == scan
     assert len(stream._seek_points) <= cap
     assert stream._seek_points[0].decompressed_offset == 0
 
@@ -1574,7 +1574,7 @@ def test_a_bare_xz_scans_its_index_once_for_size_and_seeks(
 
     # The whole-file scan; a forward read still reads each finished stream's own index.
     monkeypatch.setattr(xz_decoder, "build_index_backwards", counting_scan)
-    caplog.set_level(logging.WARNING)
+    caplog.set_level(logging.INFO)  # thinning logs at INFO
     with archivey.open_archive(source, seekable_members=True) as reader:
         member = reader.members()[0]
         assert member.size == len(full)
@@ -1586,17 +1586,22 @@ def test_a_bare_xz_scans_its_index_once_for_size_and_seeks(
                     assert stream.read(40) == full[pos : pos + 40]
                 assert stream.seek(0, io.SEEK_END) == len(full)
         assert scans == 1
-        assert reader.diagnostics.counts[DiagnosticCode.SEEK_INDEX_DEGRADED] == 2
+        assert reader.diagnostics.counts[DiagnosticCode.SEEK_TABLE_THINNED] == 2
     # One report per member stream that uses the index, and none at open.
     logged = [r for r in caplog.records if "index has more than" in r.getMessage()]
     assert len(logged) == 2
 
 
 def _strict_collector() -> Any:
+    """A collector that raises on a thinned seek table, the report these tests use
+    to make a read or seek raise part-way. ``STRICT`` does not raise on it."""
     from archivey import DiagnosticPolicy
+    from archivey.diagnostics import DiagnosticCode
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
-    return DiagnosticCollector(policy=DiagnosticPolicy.STRICT)
+    return DiagnosticCollector(
+        policy=DiagnosticPolicy(raise_on={DiagnosticCode.SEEK_TABLE_THINNED})
+    )
 
 
 @pytest.mark.parametrize("n", [-1, 700])
@@ -1722,8 +1727,8 @@ def test_a_raise_from_seek_leaves_the_member_verifier_in_step(
     the seek jumps rather than decoding the gap through the verifier.
 
     The decoder's own seek is lazy: the read after it decodes the gap, and the seek
-    table thins on the way, which STRICT raises from that read. It raises before
-    returning anything, and the read after it goes on from the same position.
+    table thins on the way, which the test policy raises from that read. It raises
+    before returning anything, and the read after it goes on from the same position.
     """
     from archivey.exceptions import DiagnosticRaisedError
     from archivey.internal.hashing import crc32_digest
@@ -1763,7 +1768,7 @@ def test_a_raise_from_seek_leaves_the_member_verifier_in_step(
 
 @pytest.mark.parametrize("n", [-1, 700])
 def test_every_thinning_of_one_stream_escalates(small_seek_cap: int, n: int) -> None:
-    """Recorded once per stream, but STRICT raises in every call that thins.
+    """Recorded once per stream, but a policy that raises on it raises in every call that thins.
 
     A call raises at most once, so two thinnings inside one whole-stream read give
     one raise; in 700-byte reads each thinning lands in its own call.
@@ -1804,7 +1809,7 @@ def test_every_thinning_of_one_stream_escalates(small_seek_cap: int, n: int) -> 
     assert b"".join(pieces) == full
     assert thinnings >= 2
     assert raises == (1 if n < 0 else thinnings)
-    assert collector.snapshot().counts[DiagnosticCode.SEEK_INDEX_DEGRADED] == 1
+    assert collector.snapshot().counts[DiagnosticCode.SEEK_TABLE_THINNED] == 1
 
 
 @pytest.mark.skipif(not xz_cli_available(), reason="xz CLI needed for multi-block XZ")
@@ -1849,8 +1854,11 @@ def test_open_codec_stream_hands_the_collector_to_a_unix_compress_stream(
         collector=collector,
     ) as stream:
         assert stream.read() == data
-    degraded = [d for d in seen if d.context.scan == "seek_table"]
-    assert [d.context.error_type for d in degraded] == ["SeekTableThinned"]
+    from archivey.diagnostics import DiagnosticCode
+
+    assert [(d.code, d.context.scan) for d in seen] == [
+        (DiagnosticCode.SEEK_TABLE_THINNED, "seek_table")
+    ]
 
 
 # --- accelerator backends present / absent ---------------------------------------------

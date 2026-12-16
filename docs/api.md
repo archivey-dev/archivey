@@ -129,6 +129,7 @@ See [Diagnostics](errors-and-diagnostics.md#diagnostics).
 ::: archivey.Diagnostic
 ::: archivey.diagnostics.DiagnosticContext
 ::: archivey.DiagnosticCode
+::: archivey.diagnostics.DiagnosticGroup
 ::: archivey.DiagnosticPolicy
 ::: archivey.diagnostics.ARCHIVE_INTEGRITY_CODES
 ::: archivey.diagnostics.DiagnosticSummary

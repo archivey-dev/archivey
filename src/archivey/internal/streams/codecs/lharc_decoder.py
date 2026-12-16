@@ -19,6 +19,11 @@ windows start filled with spaces (``-lz5-`` with its pattern), and a ring positi
 name bytes the stream has not written yet. Decoding stops at the member's size. A stream
 that ends first raises ``TruncatedError``; no code here can name a byte outside the
 window, so there is no other damage to catch before the CRC.
+
+Each decoder has the push interface of
+:class:`~archivey.internal.streams.codecs.lzh_decoder.LhaPushDecoder`, and is the Python
+twin of ``archivey_speedups.lzh.Decompressor`` for its method: a command starts only
+with as many bits at hand as the longest reads.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from archivey.internal.streams.codecs.lzh_decoder import LhaBitDecoder
+from archivey.internal.streams.codecs.lzh_decoder import LhaPushDecoder
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -43,6 +48,10 @@ _LH1_NODES = 2 * _LH1_CODES - 1  # 627
 _LH1_ROOT = _LH1_NODES - 1
 _LH1_REORDER = 0x8000
 _LH1_WINDOW = 4096
+# Bits at hand before a command: a tree of 314 leaves is at most 313 deep (the 0x8000
+# count cap keeps the real tree near 22, but 313 needs no proof), then the distance
+# reads at most 8 + 6.
+LH1_COMMAND_BITS = 336
 
 # The high part of a distance: the next 8 bits name it and its length (3 to 8 bits),
 # as in LZHUF's d_code and d_len tables.
@@ -64,11 +73,11 @@ def _lh1_tables() -> None:
 _lh1_tables()
 
 
-class Lh1Decoder(LhaBitDecoder):
+class Lh1Decoder(LhaPushDecoder):
     """``-lh1-``: LZHUF's adaptive Huffman tree and a 4 KiB window."""
 
-    def __init__(self, size: int, more: Callable[[], bytes | None]) -> None:
-        super().__init__("-lh1-", size, more, _LH1_WINDOW)
+    def __init__(self, size: int) -> None:
+        super().__init__("-lh1-", size, history=_LH1_WINDOW, prefill=_LH1_WINDOW)
         n, t = _LH1_CODES, _LH1_NODES
         freq = [0] * (t + 1)
         son = [0] * t
@@ -147,88 +156,104 @@ class Lh1Decoder(LhaBitDecoder):
                 break
 
     @override
+    def _need(self) -> int:
+        return LH1_COMMAND_BITS
+
+    @override
     def _decode(self, want: int) -> None:
         out = self._out
         t = _LH1_NODES
-        target = self._start + want
-        while len(out) < target and self._left > 0:
-            before = len(out)
-            stop = before + min(self._left, target - before)
-            while len(out) < stop:
-                # A symbol is at most 313 bits deep in a skewed tree, so the walk
-                # refills as it goes.
-                son = self._son
-                c = son[_LH1_ROOT]
-                while c < t:
-                    if not self._nbits:
-                        self._refill(32)
-                    self._nbits -= 1
-                    c = son[c + ((self._bits >> self._nbits) & 1)]
-                c -= t
-                self._update(c)
-                if c < 256:
-                    out.append(c)
-                    continue
-                if self._nbits < 14:
-                    self._refill(32)
+        son = self._son  # rebuilt in place
+        update = self._update
+        before = len(out)
+        stop = before + min(self._left, self._start + want - before)
+        bits, nbits = self._bits, self._nbits
+        floor = LH1_COMMAND_BITS + max(0, self._loaded - self._given)
+        while len(out) < stop:
+            if nbits < floor:
+                self._bits, self._nbits = bits, nbits
+                floor = self._ready(nbits, LH1_COMMAND_BITS)
+                if floor < 0:
+                    break
                 bits, nbits = self._bits, self._nbits
-                high = _LH1_HIGH[(bits >> (nbits - 8)) & 0xFF]
-                nbits -= _LH1_HIGH_BITS[high]
-                low = (bits >> (nbits - 6)) & 0x3F
-                self._nbits = nbits - 6
-                distance = (high << 6 | low) + 1
-                count = c - 253
-                start = len(out) - distance
-                if count <= distance:
-                    out += out[start : start + count]
-                else:
-                    pattern = out[start:]
-                    out += (pattern * ((count + distance - 1) // distance))[:count]
-            self._left -= len(out) - before
+            c = son[_LH1_ROOT]
+            while c < t:
+                nbits -= 1
+                c = son[c + ((bits >> nbits) & 1)]
+            c -= t
+            update(c)
+            if c < 256:
+                out.append(c)
+                continue
+            high = _LH1_HIGH[(bits >> (nbits - 8)) & 0xFF]
+            nbits -= _LH1_HIGH_BITS[high] + 6
+            distance = (high << 6 | ((bits >> nbits) & 0x3F)) + 1
+            count = c - 253
+            start = len(out) - distance
+            if count <= distance:
+                out += out[start : start + count]
+            else:
+                pattern = out[start:]
+                out += (pattern * ((count + distance - 1) // distance))[:count]
+        self._bits, self._nbits = bits, nbits
+        self._left -= len(out) - before
         self._finish()
 
 
 # ── -lzs- and -lz5- ─────────────────────────────────────────────────────────────────
 
 
-class LzsDecoder(LhaBitDecoder):
+class LzsDecoder(LhaPushDecoder):
     """``-lzs-``: LArc's 2 KiB ring, addressed by position."""
 
     _RING = 2048
+    # Bits at hand before a command: a copy reads 1 + 15.
+    COMMAND_BITS = 16
 
-    def __init__(self, size: int, more: Callable[[], bytes | None]) -> None:
-        super().__init__("-lzs-", size, more)
+    def __init__(self, size: int) -> None:
+        super().__init__("-lzs-", size)
         self._ring = bytearray(b" " * self._RING)
         self._at = self._RING - 17
+
+    @override
+    def _need(self) -> int:
+        return self.COMMAND_BITS
 
     @override
     def _decode(self, want: int) -> None:
         out = self._out
         ring = self._ring
         mask = self._RING - 1
+        need = self.COMMAND_BITS
         at = self._at
-        target = self._start + want
         before = len(out)
-        stop = before + min(self._left, target - before)
+        stop = before + min(self._left, self._start + want - before)
+        bits, nbits = self._bits, self._nbits
+        floor = need + max(0, self._loaded - self._given)
         while len(out) < stop:
-            if self._nbits < 16:
-                self._refill(32)
-            self._nbits -= 1
-            if (self._bits >> self._nbits) & 1:
-                self._nbits -= 8
-                byte = (self._bits >> self._nbits) & 0xFF
+            if nbits < floor:
+                self._bits, self._nbits = bits, nbits
+                floor = self._ready(nbits, need)
+                if floor < 0:
+                    break
+                bits, nbits = self._bits, self._nbits
+            nbits -= 1
+            if (bits >> nbits) & 1:
+                nbits -= 8
+                byte = (bits >> nbits) & 0xFF
                 out.append(byte)
                 ring[at] = byte
                 at = (at + 1) & mask
                 continue
-            self._nbits -= 15
-            command = (self._bits >> self._nbits) & 0x7FFF
+            nbits -= 15
+            command = (bits >> nbits) & 0x7FFF
             pos = command >> 4
             for k in range((command & 15) + 2):
                 byte = ring[(pos + k) & mask]
                 out.append(byte)
                 ring[at] = byte
                 at = (at + 1) & mask
+        self._bits, self._nbits = bits, nbits
         self._at = at
         self._left -= len(out) - before
         self._finish()
@@ -245,62 +270,76 @@ def _lz5_ring() -> bytearray:
     return ring
 
 
-class Lz5Decoder(LhaBitDecoder):
+class Lz5Decoder(LhaPushDecoder):
     """``-lz5-``: LArc's 4 KiB ring, flag bytes, two-byte copy commands."""
 
     _RING = 4096
+    # Bits at hand before a command: a flag byte, then a copy's two bytes.
+    COMMAND_BITS = 24
 
-    def __init__(self, size: int, more: Callable[[], bytes | None]) -> None:
-        super().__init__("-lz5-", size, more)
+    def __init__(self, size: int) -> None:
+        super().__init__("-lz5-", size)
         self._ring = _lz5_ring()
         self._at = self._RING - 18
         self._flags = 0
         self._flag_bits = 0
 
-    def _byte(self) -> int:
-        if self._nbits < 8:
-            self._refill(8)
-        self._nbits -= 8
-        return (self._bits >> self._nbits) & 0xFF
+    @override
+    def _need(self) -> int:
+        return self.COMMAND_BITS
 
     @override
     def _decode(self, want: int) -> None:
         out = self._out
         ring = self._ring
         mask = self._RING - 1
+        need = self.COMMAND_BITS
         at = self._at
-        target = self._start + want
+        flags, flag_bits = self._flags, self._flag_bits
         before = len(out)
-        stop = before + min(self._left, target - before)
+        stop = before + min(self._left, self._start + want - before)
+        bits, nbits = self._bits, self._nbits
+        floor = need + max(0, self._loaded - self._given)
         while len(out) < stop:
-            if not self._flag_bits:
-                self._flags = self._byte()
-                self._flag_bits = 8
-            flag = self._flags & 1
-            self._flags >>= 1
-            self._flag_bits -= 1
+            if nbits < floor:
+                self._bits, self._nbits = bits, nbits
+                floor = self._ready(nbits, need)
+                if floor < 0:
+                    break
+                bits, nbits = self._bits, self._nbits
+            if not flag_bits:
+                nbits -= 8
+                flags = (bits >> nbits) & 0xFF
+                flag_bits = 8
+            flag = flags & 1
+            flags >>= 1
+            flag_bits -= 1
             if flag:
-                byte = self._byte()
+                nbits -= 8
+                byte = (bits >> nbits) & 0xFF
                 out.append(byte)
                 ring[at] = byte
                 at = (at + 1) & mask
                 continue
-            low = self._byte()
-            high = self._byte()
+            nbits -= 16
+            low = (bits >> (nbits + 8)) & 0xFF
+            high = (bits >> nbits) & 0xFF
             pos = (high & 0xF0) << 4 | low
             for k in range((high & 15) + 3):
                 byte = ring[(pos + k) & mask]
                 out.append(byte)
                 ring[at] = byte
                 at = (at + 1) & mask
+        self._bits, self._nbits = bits, nbits
         self._at = at
+        self._flags, self._flag_bits = flags, flag_bits
         self._left -= len(out) - before
         self._finish()
 
 
-DECODERS: dict[str, Callable[[int, Callable[[], bytes | None]], LhaBitDecoder]] = {
+DECODERS: dict[str, Callable[[int], LhaPushDecoder]] = {
     "-lh1-": Lh1Decoder,
     "-lzs-": LzsDecoder,
     "-lz5-": Lz5Decoder,
 }
-"""Each method's decoder, built from the member's size and its input."""
+"""Each method's decoder, built from the member's size."""

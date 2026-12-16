@@ -101,3 +101,37 @@ def test_pypi_only_from_a_tag_push_or_a_dispatch_with_target_pypi(
 def test_the_evaluator_refuses_what_it_does_not_know() -> None:
     with pytest.raises(AssertionError, match="unknown token"):
         evaluate("contains(github.ref, 'x')", _runs("v1")["tag push"])
+
+
+def _codec_imports(path: Path) -> set[str]:
+    """The ``streams/codecs`` modules a module imports, by file path."""
+    found = re.findall(
+        r"from archivey\.internal\.streams\.codecs\.(\w+) import", path.read_text()
+    )
+    return {f"src/archivey/internal/streams/codecs/{name}.py" for name in found}
+
+
+# Process plumbing a decoder imports, not decoding: main CI's kernel tests cover it.
+_NOT_DECODING = {
+    f"src/archivey/internal/streams/codecs/{name}.py"
+    for name in ("decoder_child", "decoder_worker", "isolated")
+}
+
+
+def test_speedups_runs_for_every_decoder_a_twin_wraps() -> None:
+    """A change to a decoder a Python twin wraps runs the parity tests: every codec
+    module a twin imports, and every codec module those import, is on
+    speedups-publish.yml's pull_request paths."""
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load((WORKFLOWS / "speedups-publish.yml").read_text())
+    paths = set(workflow[True]["pull_request"]["paths"])
+    twins = ROOT / "src" / "archivey" / "internal" / "kernels" / "python"
+    wanted: set[str] = set()
+    todo = [p for t in twins.glob("*.py") for p in _codec_imports(t)]
+    while todo:
+        module = todo.pop()
+        if module not in wanted and module not in _NOT_DECODING:
+            wanted.add(module)
+            todo.extend(_codec_imports(ROOT / module))
+    assert wanted, "the twins import no codec module: the pattern is stale"
+    assert sorted(wanted - paths) == []
