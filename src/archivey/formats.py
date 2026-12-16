@@ -2371,6 +2371,53 @@ class CodecHandler(ABC):
         del head
         return None
 
+    def further_stream_restarts(self, head: bytes) -> bool:
+        """For a :attr:`restart_points` codec whose data may hold several streams
+        (:attr:`concatenated`): whether a decode can start at the stream that begins
+        with ``head``, its first bytes (at least its magic). archivey then keeps that
+        stream's start as a seek point, and a seek there builds a fresh decompressor
+        (:attr:`CodecCall.restart` ``None``). Answer ``False`` for a stream that holds
+        no output (an LZ4 skippable frame), and for one whose first block the
+        decompressor reports itself. Default: ``False``."""
+        del head
+        return False
+
+    def seek_index(self, source: BinaryIO) -> Generator[BlockStart, None, int | None]:
+        """For a :attr:`restart_points` codec whose headers say where its blocks are
+        (bzip3's block headers): a generator that reads ``source``, the compressed
+        data, without decoding it, and yields a :class:`BlockStart` for each block as
+        it reads its header, then returns the data's decoded size when the headers
+        prove it (the last block ends exactly at the end of the data), else ``None``.
+
+        archivey calls it once, when the caller declared seek demand
+        (``seekable=True``), and seeks from those blocks before any decode has
+        reached them. It takes the blocks one at a time and keeps a spaced subset
+        when there are very many, so yield each block rather than build a list: then
+        a file of millions of tiny blocks costs no more memory than one of a few.
+
+        Each block holds its offsets in the whole data and the state a decompressor
+        built at it needs, as :attr:`CodecCall.restart` will pass it back. Yield
+        them in order: each ``input_offset`` past the one before, each
+        ``output_offset`` at or past it. Of blocks at one ``output_offset`` (an
+        empty block), archivey keeps the last. A decode that reports another input
+        offset or state for a block of the index raises ``CorruptionError``, as for
+        a block a decode reported before.
+
+        ``source`` is at offset 0 of the compressed data, wherever a decode has
+        reached, and archivey puts it back afterwards. It can seek; read only headers
+        from it, and stop at the first header
+        that looks wrong: the blocks before it stand, and the decode raises when it
+        gets there. An ``ArchiveyError`` or an error :meth:`translate_exception` maps,
+        raised from the walk, drops the whole index and reports
+        ``SEEK_INDEX_DEGRADED``; any other error propagates, as a bug in the hook. A
+        result that is not an iterator, a block out of order, a state
+        :class:`BlockStart` refuses, a returned size that is not a non-negative
+        ``int``, or a block past that size raises ``ArchiveyUsageError``. Default: no
+        blocks."""
+        del source
+        yield from ()
+        return None
+
     @abstractmethod
     def decompressor(self, call: CodecCall) -> Decompressor:
         """A new decoder for one stream of the data ``call`` describes. archivey calls

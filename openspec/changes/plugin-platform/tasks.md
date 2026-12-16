@@ -37,7 +37,9 @@
   `call.native()` through a worker class (`mozlz4_worker.Lz4Block`, which a decoder
   child loads by its file, not through `archivey`), its memory check on the public
   `CodecCall.check_decoder_memory`, and core's table giving the extension aliases and
-  the lz4 requirement
+  the lz4 requirement. The seek-point hooks of the 12-14 ruling are public
+  (`CodecHandler.further_stream_restarts` for lz4's further frames,
+  `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk)
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the
