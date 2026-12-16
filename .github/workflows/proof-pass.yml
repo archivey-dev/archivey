@@ -40,7 +40,10 @@ permissions:
   id-token: write
 
 concurrency:
-  group: proof-pass-${{ github.event.pull_request.number || inputs.pr }}
+  # The label is in the group, as in review-loop.yml: GitHub keeps one pending run per
+  # group, so another label's (skipped) run would cancel a queued pass, and a dispatched
+  # run would leave `proof` on with no run behind it.
+  group: proof-pass-${{ github.event.pull_request.number || inputs.pr }}-${{ github.event.label.name || 'proof' }}
   cancel-in-progress: false
 
 jobs:

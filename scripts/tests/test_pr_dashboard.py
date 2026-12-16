@@ -1590,6 +1590,11 @@ def test_the_proof_pass_runs_when_dispatched() -> None:
     assert "github.event_name == 'workflow_dispatch' ||" in text
     assert ".head.repo.full_name" in text and "exit 1" in text
     assert "github-actions[bot]" in text.split("allowed_bots:")[1].splitlines()[0]
+    # K1 on #2131: another label's run in the same group would cancel a queued pass.
+    assert (
+        "group: proof-pass-${{ github.event.pull_request.number || inputs.pr }}"
+        "-${{ github.event.label.name || 'proof' }}" in text
+    )
     for line in text.splitlines():
         if "github.event.pull_request." in line and "inputs.pr" not in line:
             assert line.strip().startswith(

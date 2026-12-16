@@ -957,8 +957,9 @@ def review_round_owed(pr: dict, row: Row, now: str) -> bool:
 def _start(repo: str, number: int, label: str, workflow: str) -> str | None:
     """Put `label` on and ask GitHub to run `workflow` for the pull request: ``None``,
     or the error. The label alone would start nothing: GitHub starts no workflow for an
-    event made with a workflow's own token, except a ``workflow_dispatch``. The run's
-    gate reads the label, so it is on before the run starts."""
+    event made with a workflow's own token, except a ``workflow_dispatch``. The review
+    loop's gate reads the label, so it is on before the run starts; for the proof pass
+    the label only shows the queued run on the dashboard until the run takes it off."""
     try:
         _gh(
             "api",
