@@ -233,11 +233,15 @@ its digest SHALL emit `ENCRYPTED_MEMBER_UNVERIFIED`.
 
 ### Requirement: A plugin checks the limits of work outside the walk and the member streams
 
-`ReaderContext.check_decoder_memory(declared, what=)` SHALL note `declared` in the
-reader's resource usage and SHALL raise `ResourceLimitError` when it passes
-`DecoderLimits.max_decoder_memory`. `ReaderContext.metadata_limit_error(detail)` SHALL
-return the listing-limit `ResourceLimitError` for `max_metadata_bytes`, stamped as the
-reader's own refusal, and SHALL raise `ArchiveyUsageError` when that limit is `None`.
+`ReaderContext.check_decoder_memory(declared, what=, counted_from=)` SHALL note
+`declared` in the reader's resource usage and SHALL raise `ResourceLimitError` when it
+passes `DecoderLimits.max_decoder_memory`; with `counted_from`, the message SHALL say
+the count is counted from those values. `CodecCall.check_decoder_memory` SHALL do the
+same for a codec, against the call's `limits`, noting in the usage of the reader the
+call decodes for; a call built by hand SHALL note nowhere.
+`ReaderContext.metadata_limit_error(detail)` SHALL return the listing-limit
+`ResourceLimitError` for `max_metadata_bytes`, stamped as the reader's own refusal, and
+SHALL raise `ArchiveyUsageError` when that limit is `None`.
 `ReaderContext.skip_decoded(read, n)` SHALL decode up to `n` bytes through `read`, draw
 each read's bytes from the nest's `max_nest_decoded_bytes`, ask at most one byte past
 what the cap leaves, and return the bytes skipped. `ReaderContext.mark_checked(member)`
@@ -248,6 +252,7 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 | Case | Expected |
 | --- | --- |
 | `max_decoder_memory=64 KiB`, declared 128 KiB | `ResourceLimitError` naming `what`; usage notes 128 KiB |
+| A codec's call, `max_decoder_memory=64 KiB`, declared 128 KiB | `ResourceLimitError`; the reader's usage notes 128 KiB |
 | `max_metadata_bytes=100`, `metadata_limit_error("d")` | `max_metadata_bytes=100 (d)`, the reader's own refusal |
 | `max_nest_decoded_bytes=50`, skip 200 | One read of 51 bytes, then `ResourceLimitError` |
 | `read` returns `b""` after 50 of 70 bytes | Returns 50 |

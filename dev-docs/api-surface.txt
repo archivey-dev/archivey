@@ -1332,6 +1332,7 @@ field archivey.formats.CodecCall.probe_bound: int | None = None
 field archivey.formats.CodecCall.properties: bytes | None = None
 field archivey.formats.CodecCall.restart: BlockStart | None = None
 field archivey.formats.CodecCall.size: int | None = None
+method archivey.formats.CodecCall.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 method archivey.formats.CodecCall.core_decompressor(self, stream_format: StreamFormat) -> Decompressor
 method archivey.formats.CodecCall.native(self, *args: Any, **kwargs: Any) -> Any
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
@@ -1455,7 +1456,7 @@ class archivey.formats.ReaderContext()
 property archivey.formats.ReaderContext.archive_name: str | None
 method archivey.formats.ReaderContext.charge_key_derivation(self, rounds: int) -> None
 method archivey.formats.ReaderContext.charge_metadata(self, nbytes: int, *, what: str) -> None
-method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, *, what: str) -> None
+method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 property archivey.formats.ReaderContext.config: ArchiveyConfig
 method archivey.formats.ReaderContext.decode_name(self, raw: bytes) -> str
 method archivey.formats.ReaderContext.decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]

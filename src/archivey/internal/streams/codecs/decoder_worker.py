@@ -456,10 +456,44 @@ def _load_native(target: str) -> Callable[..., Any]:
     """The object ``"module:Name"`` names (``Name`` may be dotted), imported here:
     a package codec's native decoder class, or a worker class of its package."""
     module_name, _, name = target.partition(":")
-    found: Any = importlib.import_module(module_name)
+    found: Any = _import_native_module(module_name)
     for part in name.split("."):
         found = getattr(found, part)
     return found
+
+
+def _import_native_module(module_name: str) -> Any:
+    """``module_name`` imported, or, in a child for a module of archivey's own (the
+    worker class of a codec still in core until it moves to its package, such as
+    mozlz4's), loaded from its file: importing it as ``archivey.…`` imports the whole
+    package first. Such a module imports no ``archivey`` module itself. The parent,
+    which resolves a path with this code too, has ``archivey`` imported already and
+    imports the module as usual."""
+    if module_name.partition(".")[0] != "archivey" or "archivey" in sys.modules:
+        return importlib.import_module(module_name)
+    found = sys.modules.get(module_name)
+    if found is not None:
+        return found
+    import importlib.util as importlib_util
+    import os
+
+    # This file is ``archivey/internal/streams/codecs/decoder_worker.py``.
+    top = os.path.abspath(__file__)
+    for _ in range(5):
+        top = os.path.dirname(top)
+    path = os.path.join(top, *module_name.split(".")) + ".py"
+    spec = importlib_util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None or not os.path.isfile(path):
+        raise ModuleNotFoundError(f"No module named {module_name}", name=module_name)
+    module = importlib_util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # As importlib does: a failed import leaves no half-made module behind.
+        sys.modules.pop(module_name, None)
+        raise
+    return module
 
 
 def _methods(decoder: object) -> list[str]:
