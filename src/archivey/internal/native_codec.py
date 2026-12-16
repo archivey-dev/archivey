@@ -77,11 +77,11 @@ def _guarded(
     errors: frozenset[str],
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
-    on_panic: Callable[[CorruptionError], None] | None,
+    on_panic: Callable[[str], None] | None,
 ) -> Any:
     """``function(*args, **kwargs)`` with the rules of ``CodecCall.native``: an
     exception of a type ``errors`` names raises as ``NativeError``, and a Rust panic
-    as ``CorruptionError``, which ``on_panic`` keeps so the object is not used
+    as ``CorruptionError``, whose message ``on_panic`` keeps so the object is not used
     again. The constructor and every method go through it."""
     try:
         return function(*args, **kwargs)
@@ -103,7 +103,7 @@ def _guarded(
             raise
         panic = _NativePanic(str(exc))
         if on_panic is not None:
-            on_panic(panic)
+            on_panic(str(panic))
         raise panic from None
 
 
@@ -160,9 +160,9 @@ class ChildNative:
         # The object's public methods, which the child sent once it was built.
         methods = child.result
         self._methods = frozenset(methods) if isinstance(methods, list) else frozenset()
-        # The panic that ended the object, in a list shared with the finalizer,
-        # which must not hold the stand-in itself.
-        self._panic: list[CorruptionError] = []
+        # The message of the panic that ended the object, in a list shared with the
+        # finalizer, which must not hold the stand-in itself.
+        self._panic: list[str] = []
         self._teardown = weakref.finalize(
             self, _close_child, child, "close" in self._methods, self._panic
         )
@@ -185,14 +185,16 @@ class ChildNative:
             # teardown cannot run before the call.
             panic = self._panic
             if panic:
-                raise CorruptionError(str(panic[0]))
+                raise CorruptionError(panic[0])
             try:
                 if args and isinstance(args[0], (bytes, bytearray, memoryview)):
                     out = child.call(name, args[0], args[1:], kwargs)
                 else:
                     out = child.call(name, None, args, kwargs)
             except _NativePanic as exc:
-                panic.append(exc)
+                # The message only: the error's traceback holds this frame, and
+                # with it the stand-in, which the finalizer would keep alive.
+                panic.append(str(exc))
                 raise
             if child.has("result_none"):
                 return None
@@ -211,9 +213,7 @@ class ChildNative:
         self._teardown()
 
 
-def _close_child(
-    child: DecoderChild, has_close: bool, panic: list[CorruptionError]
-) -> None:
+def _close_child(child: DecoderChild, has_close: bool, panic: list[str]) -> None:
     """:meth:`ChildNative.close`. The object's ``close`` is sent once
     (``DecoderChild.call_once``): never re-run in a fresh child."""
     try:
@@ -235,7 +235,7 @@ class InProcessNative:
     def __init__(self, target: Any, errors: frozenset[str]) -> None:
         self._target = target
         self._errors = errors
-        self._panic: list[CorruptionError] = []
+        self._panic: list[str] = []
         close = getattr(target, "close", None)
         self._teardown = (
             weakref.finalize(self, _close_in_process, close, errors, self._panic)
@@ -255,7 +255,7 @@ class InProcessNative:
             # ``close`` cannot run before the call.
             panic = self._panic
             if panic:
-                raise CorruptionError(str(panic[0]))
+                raise CorruptionError(panic[0])
             return _guarded(value, self._errors, args, kwargs, panic.append)
 
         return method
@@ -269,7 +269,7 @@ class InProcessNative:
 
 
 def _close_in_process(
-    close: Callable[[], object], errors: frozenset[str], panic: list[CorruptionError]
+    close: Callable[[], object], errors: frozenset[str], panic: list[str]
 ) -> None:
     """:meth:`InProcessNative.close`."""
     if not panic:
