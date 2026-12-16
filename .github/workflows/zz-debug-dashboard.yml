@@ -12,20 +12,12 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
       - run: |
-          python3 - <<'PY'
-          import json, sys
-          sys.path.insert(0, "scripts/review")
-          import pr_dashboard as d
-          prs = d.fetch("archivey-dev/archivey")
-          for pr in prs:
-              if pr["number"] not in (2098, 2102, 2106, 2122):
-                  continue
-              print("==", pr["number"], d.label_changes(pr))
-              print("labels", [n["name"] for n in d._nodes(pr, "labels")])
-              print("on", d._label_times(pr, "LabeledEvent"))
-              print("nevents", len(d._nodes(pr, "timelineItems")))
-              print("commits", [c["commit"] for c in d._nodes(pr, "commits")][-3:])
-              print("approved", d._opus_approved_at(pr), d._cold_rounds(pr))
-          PY
+          for n in 2122 2098; do
+            for sel in "itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100" "itemTypes: [LABELED_EVENT, UNLABELED_EVENT], first: 100" "last: 100"; do
+              echo "== $n / $sel"
+              gh api graphql -f query="{repository(owner:\"archivey-dev\",name:\"archivey\"){pullRequest(number:$n){timelineItems($sel){totalCount filteredCount pageCount nodes{__typename ... on LabeledEvent{createdAt label{name}} ... on UnlabeledEvent{createdAt label{name}}}}}}}" --jq '.data.repository.pullRequest.timelineItems | "total=\(.totalCount) filtered=\(.filteredCount) pages=\(.pageCount) n=\(.nodes|length) labelev=\([.nodes[]|select(.createdAt)]|length) newest=\([.nodes[]|.createdAt // empty]|max)"' || true
+            done
+            echo "== $n REST"
+            gh api "repos/archivey-dev/archivey/issues/$n/events?per_page=100" --jq '"events=\(length) labelev=\([.[]|select(.event=="labeled" or .event=="unlabeled")]|length)"'
+          done
