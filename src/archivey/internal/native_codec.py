@@ -119,7 +119,8 @@ def build_native(
             raise ArchiveyUsageError(
                 "CodecCall.native(optional=True) passes libraries= itself"
             )
-        allowed = usable_speedups(native.speedups, speedups.excluded)
+        in_child = isolates(speedups.isolation, native.floor)
+        allowed = usable_speedups(native.speedups, speedups.excluded, in_child=in_child)
         if not allowed:
             return None
         kwargs = {**kwargs, "libraries": allowed}
@@ -173,7 +174,7 @@ def _note_libraries_used(
     core's do not."""
     failed = getattr(built, "libraries_failed", None)
     if failed is not None:
-        _note_failed_imports(failed(), allowed)
+        _note_failed_imports(failed(), allowed, in_child=isinstance(built, ChildNative))
     method = getattr(built, "libraries_used", None)
     if method is None:
         used = allowed
@@ -188,40 +189,49 @@ def _note_libraries_used(
 
 
 def usable_speedups(
-    names: tuple[str, ...], excluded: frozenset[OptionalLibrary]
+    names: tuple[str, ...],
+    excluded: frozenset[OptionalLibrary],
+    *,
+    in_child: bool = False,
 ) -> tuple[str, ...]:
     """Those of ``names`` that are installed and that ``excluded`` leaves on, found
     without importing them: a library a decoder child runs need not load here. One
-    an object reported it failed to import (:func:`_note_failed_imports`) is left
-    out."""
+    an object reported it failed to import where this object runs, in a decoder
+    child (``in_child``) or here (:func:`_note_failed_imports`), is left out."""
     return tuple(
         name
         for name in names
-        if name not in _FAILED
+        if (name, in_child) not in _FAILED
         and not is_excluded_module(name, excluded)
         and module_installed(name)
     )
 
 
-# The speed-ups an optional object found installed but failed to import, with why:
-# kept for the process, as ``deps.LazyOptional`` keeps a failed import, so each is
-# warned about once and not offered again.
-_FAILED: dict[str, str] = {}
+# The speed-ups an optional object found installed but failed to import, with why,
+# by name and by whether the import ran in a decoder child: kept for the process, as
+# ``deps.LazyOptional`` keeps a failed import, so each is warned about once and not
+# offered again where it failed. A child imports on its own, so a library that
+# fails there may still work here, and the other way round.
+_FAILED: dict[tuple[str, bool], str] = {}
 
 
-def _note_failed_imports(failed: object, allowed: tuple[str, ...]) -> None:
+def _note_failed_imports(
+    failed: object, allowed: tuple[str, ...], *, in_child: bool
+) -> None:
     """Record and warn about the libraries an object's ``libraries_failed()`` names,
     here in the caller's process: a decoder child's own log goes nowhere. Only names
     the object was passed count."""
     if not isinstance(failed, Mapping):
         return
     for name, reason in failed.items():
-        if name in allowed and name not in _FAILED:
-            _FAILED[name] = str(reason)
+        key = (name, in_child)
+        if name in allowed and key not in _FAILED:
+            _FAILED[key] = str(reason)
             logs.streams.warning(
-                "%r is installed but failed to import (%s); archivey reads as if it "
-                "were absent.",
+                "%r is installed but failed to import%s (%s); archivey reads as if "
+                "it were absent there.",
                 name,
+                " in a decoder child" if in_child else "",
                 reason,
             )
 

@@ -1146,3 +1146,26 @@ def test_a_method_kept_past_its_object_keeps_it_open(
         assert (tmp_path / "closed").read_text() == "x"
     finally:
         speedups_of(call).lease.release()
+
+
+@pytest.mark.usefixtures("fake_native")
+def test_an_import_that_failed_in_a_child_is_still_offered_here(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decoder child imports on its own: a library that failed there may work in
+    this process, and the other way round. Each place keeps its own record."""
+    from archivey.internal.kernels import speedups_of
+
+    monkeypatch.setattr(native_codec, "_FAILED", {})
+    passed = []
+    for isolation, broken in [
+        ("NATIVE_DECODERS", ("zlib",)),
+        ("NONE", ()),
+        ("NATIVE_DECODERS", ()),
+    ]:
+        call = _optional_call(isolation, ("zlib", "bz2"), target="Broken")
+        try:
+            passed.append(call.native(broken=broken, optional=True).libs())
+        finally:
+            speedups_of(call).lease.release()
+    assert passed == [["zlib", "bz2"], ["zlib", "bz2"], ["bz2"]]
