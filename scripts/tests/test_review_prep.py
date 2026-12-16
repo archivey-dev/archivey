@@ -855,3 +855,26 @@ def test_folded_and_spaced_tier_trailers_follow_git_s_grammar() -> None:
     assert prep.raised_tiers(prep.tier_trailer_values(one_line)) == [
         "is how you raise it."
     ]
+
+
+def test_a_job_dropped_from_a_gate_s_needs_goes_to_the_maintainer() -> None:
+    """K1 on #2130: shrinking `CI gate`'s `needs:` weakens a required check without
+    naming it, so the required-check rule missed it."""
+    wf = ".github/workflows/ci.yml"
+    shrunk = _diff(
+        wf,
+        added=["    needs: [scope, lint]"],
+        removed=["    needs: [scope, lint, test, pypy]"],
+    )
+    assert prep.maintainer_decisions([shrunk]) == [
+        f"drops a job from a needs list: pypy, test ({wf})"
+    ]
+    # Adding a job, or reordering, drops nothing.
+    grown = _diff(
+        wf,
+        added=["    needs: [lint, scope, test]"],
+        removed=["    needs: [scope, lint]"],
+    )
+    assert prep.maintainer_decisions([grown]) == []
+    single = _diff(wf, added=["    needs: [scope, lint]"], removed=["    needs: scope"])
+    assert prep.maintainer_decisions([single]) == []

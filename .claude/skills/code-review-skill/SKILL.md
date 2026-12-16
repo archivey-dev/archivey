@@ -401,12 +401,13 @@ mail for whoever addresses the PR. Use the canonical decision packet in
 [`dev-docs/pair-workflow.md`](../../../dev-docs/pair-workflow.md) §Decision packet —
 same six fields, same cold-start test. Do not invent a shorter parallel list. List here
 what makes the maintainer merge that the tier script cannot see, which since 2026-12-16
-is only what users would notice: a behaviour or default change users would see, a public
-concept no merged plan settled, a reversed ruling of theirs that users would notice, a
-weakened defence the threat model still claims. A new internal subsystem, a refactor, a
-process or review-rule change is not one: an agent merges those. Put a question here only
-when `AGENTS.md` §Decide or ask keeps it for the maintainer; any other call goes in block
-2 with your recommendation, for the implementer to make and record. Routine
+is: a behaviour or default change users would see, a public concept no merged plan
+settled, a reversed ruling of theirs, a weakened defence the threat model still claims,
+a weakened gate (a job dropped from `CI gate`'s `needs:`), or any other call `AGENTS.md`
+§Decide or ask keeps for the maintainer. A new internal subsystem, a refactor, a process
+or review-rule change is not one: an agent merges those. Put a question here only when
+`AGENTS.md` §Decide or ask keeps it for the maintainer; any other call goes in block 2
+with your recommendation, for the implementer to make and record. Routine
 "please add a test for X" fixes belong in block 2. Nothing to decide → `None.` Do not
 invent filler questions, and do not drop a real decision gap to keep the section empty.
 

@@ -239,7 +239,9 @@ section with a one-line reason; the maintainer may reverse one in review.
   when they split on real, well-made archives; a change that makes a common operation
   noticeably slower or adds up-front cost; scope (new features or formats beyond the
   ask, holds, what a release contains); dropping a reviewer or gate from the review
-  process; releases, secrets, permissions and workflow triggers.
+  process; reversing one of their earlier rulings (it needs a new argument, ADR 0019);
+  accepting a residual risk in the threat model; releases, secrets, permissions and
+  workflow triggers.
 - **When to ask:** only when the maintainer has said they are free. Until then keep
   working on the recommended option where it can be undone, and batch the questions.
 
@@ -273,13 +275,14 @@ on the handbook page, and general ones in `dev-docs/design-rules.md`.
   users would notice (a public name removed or a top-level one added, `design-rules.md`
   DR-12a; a config default; a defended property dropped or cut down, or a non-guarantee
   accepted; a new runtime dependency), a release, and what a workflow may do (its
-  permissions, secrets, triggers or actions, a new workflow, a required check). The tier
-  command's `merge:` line says which, run from the base branch's copy as
-  `address-review-findings` §7 shows ("merge: the maintainer merges this one"). So does
-  a user-visible behaviour change a script cannot see, which the review lists in its
-  maintainer decisions block. New public names that a plan the maintainer already merged
-  settles (the plugin platform plan, for one) are an agent's merge. Size alone is not a
-  reason: a large diff merges like any other.
+  permissions, secrets, triggers or actions, a new workflow, a required check or a job
+  dropped from a `needs:` list). The tier command's `merge:` line says which, run from
+  the base branch's copy as `address-review-findings` §7 shows ("merge: the maintainer
+  merges this one"). So does a decision a script cannot see that §Decide or ask keeps
+  for the maintainer (a user-visible behaviour change, a reversed ruling of theirs),
+  which the review lists in its maintainer decisions block. New public names that a plan
+  the maintainer already merged settles (the plugin platform plan, for one) are an
+  agent's merge. Size alone is not a reason: a large diff merges like any other.
 - `main` refuses a merge while any review thread is open, so every thread needs its
   reply and its resolution first (`address-review-findings` §7). Standing rule from the
   maintainer (2026-11-03): an agent resolves each thread whose finding it fixed, right

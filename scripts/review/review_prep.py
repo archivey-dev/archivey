@@ -353,8 +353,8 @@ NOT_LIGHT = (
 # goes through, or its author or reviewer raised it (a `Review-Tier: deep` trailer).
 # Deep is about the code a bug would sit in, not about who could attack the files: the
 # release's and the review loop's own files are standard with the security pass
-# (PROCESS_FILES), and the maintainer merges the ones that decide a merge
-# (MAINTAINER_FILES). Maintainer, 2026-11-22: "deep is for things that affect the
+# (PROCESS_FILES), and the maintainer merges the release path (MAINTAINER_FILES).
+# Maintainer, 2026-11-22: "deep is for things that affect the
 # overall architecture, non-straightforward changes, tricky code and so on, which are
 # much more important than the CI workflows and skills we're using it for."
 
@@ -461,14 +461,15 @@ PROCESS_FILES = (
 # maintainer keeps what users would notice (a public name removed or a top-level one
 # added, a config default, a defended property dropped, a runtime dependency), releases,
 # and what a workflow may do (its permissions, secrets, triggers and actions, a new
-# workflow, a required check). Everything else, the merge gate's own files, the prose
-# that states this rule and new architecture decisions included, is an agent's to merge
-# (maintainer, 2026-12-16: "let's change it so you can merge everything unless it's
-# something I actually care about"; before that the gate stayed with them, 2026-10-29).
-# The reviewer adds what a script cannot see, such as a user-visible behaviour change,
-# in its maintainer decisions block. The tier and the merge line always come from the
-# base branch's copy of this script (risk-label.yml, address-review-findings §7), so a
-# pull request cannot take itself off the list.
+# workflow, a required check or a job dropped from a `needs:` list). Everything else,
+# the merge gate's own files, the prose that states this rule and new architecture
+# decisions included, is an agent's to merge (maintainer, 2026-12-16: "let's change it
+# so you can merge everything unless it's something I actually care about"; before that
+# the gate stayed with them, 2026-10-29). The reviewer adds what a script cannot see,
+# such as a user-visible behaviour change, in its maintainer decisions block. The tier
+# and the merge line always come from the base branch's copy of this script
+# (risk-label.yml, address-review-findings §7), so a pull request cannot take itself off
+# the list.
 MAINTAINER_FILES = {
     "scripts/release/release.py": "touches the release path",
     ".github/workflows/publish.yml": "touches the release path",
@@ -511,6 +512,21 @@ _WORKFLOW_POWER_RE = re.compile(
     r"|issues|models|packages|pages|pull-requests|repository-projects|security-events"
     r"|statuses)\s*:\s*(?:['\"]?(?:read|write|none)\b|[>|]|$)"
 )
+# A job's `needs:` list, in either form a workflow writes it on one line. A job dropped
+# from one (the `CI gate` job's above all) weakens a required check without naming it.
+_NEEDS_RE = re.compile(r"^\s*needs\s*:\s*\[?([^\]#]*)\]?")
+
+
+def _needs(lines: Iterable[str]) -> set[str]:
+    return {
+        job.strip()
+        for t in lines
+        if (m := _NEEDS_RE.match(t))
+        for job in m.group(1).split(",")
+        if job.strip()
+    }
+
+
 # An action or reusable workflow a step runs; a new one is new code with the job's token,
 # a local one (`./`) included, since it may be a workflow that takes secrets.
 _USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*([^@\s]+)")
@@ -721,6 +737,11 @@ def maintainer_decisions(
             ]
             gone = [c for c in REQUIRED_CHECKS if any(c in t for t in removed)]
             found += [f"changes a required check: {c} ({f.path})" for c in gone]
+            dropped = sorted(_needs(removed) - _needs(added_lines))
+            if dropped:
+                found.append(
+                    f"drops a job from a needs list: {', '.join(dropped)} ({f.path})"
+                )
     found += [
         f"adds a workflow: {p}" for p in sorted(set(added)) if p.startswith(WORKFLOWS)
     ]

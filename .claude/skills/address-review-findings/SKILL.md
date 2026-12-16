@@ -563,8 +563,8 @@ rm scripts/review/.review_prep_base.py
 ```
 
 The maintainer merges it when that prints "merge: the maintainer merges this one" or the
-review's maintainer decisions block names a user-visible change (`AGENTS.md` §Working
-with the maintainer); an agent merges everything else, deep PRs and review-rule edits
+review's maintainer decisions block names a decision `AGENTS.md` §Decide or ask keeps
+for the maintainer; an agent merges everything else, deep PRs and review-rule edits
 included. Any verdict leaves threads open, a conditional approval most of all: fix the
 conditioned findings, reply on every thread the review opened, and resolve each one you
 fixed, or the merge queue will not take the PR (the rule is in the list above). A thread
