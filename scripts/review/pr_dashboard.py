@@ -22,7 +22,10 @@ One row per pull request:
   `ok:opus`), else the model's latest approving review's, else the label's time by
   commit date. Light and standard need `ok:opus`;
   deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on
-  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it).
+  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it),
+  or the external-review gate put `GATE_LABEL` on (`external_gate.py`; it runs first,
+  once per head, where a first read would be queued, and posts its decision as a
+  comment; `gate_due`).
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
@@ -73,7 +76,11 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import external_gate
 
 MARKER = "<!-- archivey-pr-dashboard -->"
 TITLE = "PR dashboard"
@@ -116,6 +123,13 @@ SWEEP_LABEL = "second-model: sweep"
 #: Replaces `SWEEP_LABEL` once the sweep has read the pull request (on its hub), so
 #: an open pull request keeps the exemption and a label query lists only owed reads.
 SWEPT_LABEL = "second-model: swept"
+#: Put on by this script when `external_gate.py` decides a deep pull request needs no
+#: second model's read (`gate_due`). It counts as the second approval, like
+#: `WAIVER_LABEL`. Anyone who takes it off asks for the read, and it does not go back
+#: on.
+GATE_LABEL = "second-model: not needed"
+#: The labels that excuse a deep pull request from a second model's per-PR read.
+EXEMPT_LABELS = frozenset({WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL, GATE_LABEL})
 #: The label the PR dashboard puts on (the implementer, for Antigravity's first read)
 #: when a pull request's head is ready for that model's cold round
 #: (`dev-docs/review-loop.md`, "Second-model reviews");
@@ -434,6 +448,7 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
             changes.append(("remove", label))
     return (
         changes
+        + gate_label_removals(pr)
         + ready_label_removals(pr)
         + recheck_label_additions(pr)
         + first_read_label_additions(pr)
@@ -505,7 +520,7 @@ def _first_read_unready(pr: dict, labels: set[str]) -> bool:
     proof = _proof_pass(pr)
     return (
         "ok:opus" not in labels
-        or bool(labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL})
+        or bool(labels & EXEMPT_LABELS)
         or any(f"ok:{m}" in labels for m in SECOND_MODELS)
         or not proof_settled(pr)
         or (
@@ -595,7 +610,7 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
         "risk: deep" not in labels
         or "ok:opus" not in labels
         or "review" in labels
-        or labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
+        or labels & EXEMPT_LABELS
         or any(f"ok:{m}" in labels for m in SECOND_MODELS)
     ):
         return []
@@ -639,6 +654,14 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
     A ready label a person ever took off on this pull request means someone chose:
     nothing goes on. So does a label taken off whose removal the events do not show
     yet (its last visible event still puts it on)."""
+    if not _first_read_due(pr):
+        return []
+    return [("add", ready_label(FIRST_READ_MODEL))]
+
+
+def _first_read_due(pr: dict) -> bool:
+    """The guards `first_read_label_additions` and `gate_due` share, so that the gate
+    decides exactly where a first read would be queued."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     ready = {ready_label(m) for m in COLD_REVIEWERS}
     if (
@@ -648,13 +671,50 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
         or _latest_cold_review(pr) is not None
         or _first_read_unready(pr, labels)
     ):
-        return []
+        return False
     on = _label_times(pr, "LabeledEvent")
     off_all = _label_times(pr, "UnlabeledEvent")
     off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
-    if any(off_person.get(r) or on.get(r, "") > off_all.get(r, "") for r in ready):
-        return []
-    return [("add", ready_label(FIRST_READ_MODEL))]
+    return not any(
+        off_person.get(r) or on.get(r, "") > off_all.get(r, "") for r in ready
+    )
+
+
+def _gate_decided_at_head(pr: dict) -> bool:
+    """Whether `external_gate.py` already posted its decision for this head."""
+    for c in _nodes(pr, "comments"):
+        if _login(c) not in WORKFLOW_AUTHORS:
+            continue
+        marker = external_gate.read_marker(c.get("body") or "")
+        if marker and _is_head(pr, marker[0]):
+            return True
+    return False
+
+
+def gate_due(pr: dict) -> bool:
+    """Whether `external_gate.py` decides this head now: the point where
+    `first_read_label_additions` would queue a first read (deep, `ok:opus`, a settled
+    proof pass with no open thread at its head, no exempting or second model's `ok:`
+    label, no ready label, no second model's review yet, no `review` label, no ready
+    label a person took off: `_first_read_due`), once per head. A `GATE_LABEL` a person
+    took off means they asked for the read: the gate does not decide again, and the
+    first read is queued as before."""
+    off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return (
+        _first_read_due(pr)
+        and GATE_LABEL not in off_person
+        and not _gate_decided_at_head(pr)
+    )
+
+
+def gate_label_removals(pr: dict) -> list[tuple[str, str]]:
+    """`GATE_LABEL` comes off once `ok:opus` is off: the implementer took Opus's
+    approval away after a significant change, so the gate decides again on the head
+    Opus approves next."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    if GATE_LABEL in labels and "ok:opus" not in labels:
+        return [("remove", GATE_LABEL)]
+    return []
 
 
 def apply_label_changes(pr: dict, changes: list[tuple[str, str]]) -> None:
@@ -745,7 +805,7 @@ def summarize(
     )
     head = _nodes(pr, "headCommit")
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
-    deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
+    deep = tier == "deep" and not labels & EXEMPT_LABELS
     needed = ["opus", "second model"] if deep else ["opus"]
     # The commit's own status for `STATUS_CONTEXT`: the rollup lists only its first
     # 100 contexts, and a head with more check runs hid it, so every run posted again
@@ -1286,7 +1346,8 @@ def render(rows: list[Row], updated: str) -> str:
         + "). "
         "Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}` or `{SWEPT_LABEL}`. "
+        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}`, `{SWEPT_LABEL}` "
+        f"or `{GATE_LABEL}` (`external_gate.py` found no need for the read). "
         "Maintainer: decision, review (requested from the maintainer), rounds (a second "
         f"model's {COLD_REVIEW_ROUNDS} automatic rounds spent without its approval), "
         "merge (`merge: maintainer`, approved, green), merges (the maintainer's to merge, "
@@ -1589,6 +1650,39 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     prs = fetch(args.repo)
     labelled, errors = [], []
+    for pr in prs:
+        if not gate_due(pr):
+            continue
+        number = pr["number"]
+        try:
+            decision = external_gate.evaluate(args.repo, number)
+        except (subprocess.CalledProcessError, ValueError, KeyError) as exc:
+            errors.append(f"#{number}: the external-review gate failed: {exc}")
+            continue
+        body = external_gate.comment(decision, pr.get("headRefOid") or "")
+        changes = [] if decision.needed else [("add", GATE_LABEL)]
+        if args.dry_run:
+            print(f"would comment on #{number}:\n{body}")
+        else:
+            try:
+                _gh(
+                    "api",
+                    "--method",
+                    "POST",
+                    f"repos/{args.repo}/issues/{number}/comments",
+                    "-f",
+                    f"body={body}",
+                )
+            except subprocess.CalledProcessError as exc:
+                errors.append(f"#{number}: could not post the gate's comment: {exc}")
+                continue
+            changes, failed = sync_labels(args.repo, number, changes)
+            errors += failed
+        pr.setdefault("comments", {}).setdefault("nodes", []).append(
+            {"author": {"login": "github-actions"}, "body": body}
+        )
+        apply_label_changes(pr, changes)
+        labelled += [f"#{number}: {a} {lb}" for a, lb in changes]
     for pr in prs:
         changes = label_changes(pr)
         if not changes:
