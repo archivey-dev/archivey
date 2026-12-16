@@ -564,7 +564,7 @@ from the block's first byte. Of two blocks at one output offset, archivey SHALL 
 later. archivey MAY leave out a block reported while 64 blocks that output has not
 reached are held, and MAY keep a spaced subset of the blocks once the seek table passes
 its entry cap (262,144) or its total for plugin block states (16 MiB), reporting
-`SEEK_INDEX_DEGRADED`; it SHALL NOT leave out any other block that starts inside the
+`SEEK_TABLE_THINNED`; it SHALL NOT leave out any other block that starts inside the
 stream's output, after the point the decompressor started from. A decompressor that does
 not match its handler's `restart_points` SHALL raise `ArchiveyUsageError`, except during
 a detection probe, and so SHALL a `BlockStart` whose offsets are not non-negative
@@ -650,7 +650,7 @@ a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
 
 `ReaderContext.speedup(name)` and `CodecCall.speedup(name)` SHALL return the named fast
 decoder of archivey-speedups when it can run: the package is installed and recent
-enough, the caller's library policy allows it, and, for the five decoders, under
+enough, the caller's library policy allows it, and, for the decoders, under
 `ProcessIsolation.NATIVE_DECODERS`, a decoder child can run it. The `"crc16_arc"`
 checksum SHALL follow the in-process checksum rule under every isolation setting.
 Otherwise they SHALL return `None`. A name that is not a speedup SHALL raise

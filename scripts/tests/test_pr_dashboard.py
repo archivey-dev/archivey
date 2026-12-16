@@ -8,6 +8,7 @@ judgement (tier, rounds, approvals, what waits on the maintainer) is pinned here
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -337,23 +338,11 @@ def test_a_label_taken_off_after_the_approval_stays_off() -> None:
     assert dash.label_changes(removed) == [("add", "ok:codex")]
 
 
-def test_a_full_label_window_without_the_removal_adds_nothing() -> None:
-    """The query sees the last 100 label events; a removal older than that is unknown,
-    and an old approval must not undo it."""
+def test_many_label_events_do_not_hide_the_approval() -> None:
+    """Every label event is read, so however many there are, an approval with no
+    removal after it puts its label on."""
     reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z")]
-    busy = [("review", f"2026-11-29T1{i % 10}:00:00Z") for i in range(100)]
-    full = node(reviews=reviews, labeled=busy)
-    assert dash.label_changes(full) == []
-    assert dash.label_changes(node(reviews=reviews, labeled=busy[:99])) == [
-        ("add", "ok:codex")
-    ]
-
-
-def test_a_full_window_older_than_the_review_still_decides() -> None:
-    """When the window's oldest event predates the review, nothing after the review is
-    out of sight."""
-    reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-12-01T23:00:00Z")]
-    busy = [("review", f"2026-11-2{i % 10}T10:00:00Z") for i in range(100)]
+    busy = [("review", f"2026-11-29T1{i % 10}:00:00Z") for i in range(150)]
     assert dash.label_changes(node(reviews=reviews, labeled=busy)) == [
         ("add", "ok:codex")
     ]
@@ -532,9 +521,67 @@ def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
     assert "remove ok:codex" in errors[0] and "add ok:antigravity" in errors[1]
 
 
-def test_the_label_window_matches_the_query() -> None:
-    assert f"UNLABELED_EVENT], last: {dash.LABEL_WINDOW})" in dash.QUERY
+def test_the_review_window_matches_the_query() -> None:
     assert f"reviews(last: {dash.REVIEW_WINDOW})" in dash.QUERY
+
+
+def test_label_events_come_from_rest_every_page(monkeypatch) -> None:
+    """2026-12-16: on #2122 the GraphQL query (20 pull requests a page) returned none of
+    its 63 label events, and on #2098 24 of 41, `filteredCount` agreeing; the same query
+    5 a page returned them all. With the stale label's event missing, the dashboard took
+    `cold-review: codex` for one just put on and kept it, and the Codex script refused
+    it. So the events come from REST, every page, for each pull request."""
+    assert "timelineItems" not in dash.QUERY
+    pr = {"number": 7, "title": "x"}
+    graphql = {
+        "data": {
+            "repository": {
+                "pullRequests": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [pr],
+                }
+            }
+        }
+    }
+    churn = [
+        {
+            "event": "labeled",
+            "created_at": "2026-12-16T00:00:00Z",
+            "label": {"name": f"next: {i}"},
+            "actor": {"login": "github-actions[bot]"},
+        }
+        for i in range(dash.EVENTS_PAGE)
+    ]
+    last = [
+        {"event": "commented", "created_at": "2026-12-16T00:30:00Z"},
+        {
+            "event": "unlabeled",
+            "created_at": "2026-12-16T01:00:00Z",
+            "label": {"name": "cold-review: codex"},
+            "actor": {"login": "davitf"},
+        },
+    ]
+    pages = {1: churn, 2: last}
+    calls = []
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        calls.append(args)
+        if args[1] == "graphql":
+            return json.dumps(graphql)
+        assert args[1].startswith("repos/o/r/issues/7/events?")
+        return json.dumps(pages[int(args[1].rsplit("page=", 1)[1])])
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    (got,) = dash.fetch("o/r")
+    events = got["timelineItems"]["nodes"]
+    assert len(events) == dash.EVENTS_PAGE + 1
+    assert events[-1] == {
+        "__typename": "UnlabeledEvent",
+        "createdAt": "2026-12-16T01:00:00Z",
+        "label": {"name": "cold-review: codex"},
+        "actor": {"login": "davitf"},
+    }
+    assert len(calls) == 3
 
 
 CODEX_READY = "cold-review: codex"
@@ -573,15 +620,19 @@ def test_a_ready_label_whose_event_is_not_visible_yet_stays() -> None:
     """2026-12-14: `cold-review: codex` put on 2089, 2091, 2094, 2095 and 2097 came off
     within a minute, three times, with no reason a rebuild from REST data could find.
     A label the labels list shows but whose `LabeledEvent` the timeline does not (yet)
-    show is new, not stale: with the label window not full, it stays."""
+    show is new, not stale, so it stays.
+
+    That was the GraphQL query leaving events out (see
+    `test_label_events_come_from_rest_every_page`); the events now come whole from
+    REST, which can still lag a second behind the labels list."""
     ready = {
         "labels": ("risk: deep", "ok:opus", CODEX_READY),
         "comments": [OPUS_OK, proof_marker(SHAS[4])],
     }
     assert dash.label_changes(node(**ready)) == []
-    # A full window may hide an old event: the stale-label rule still applies.
-    churn = [(f"next: {i}", "2026-11-19T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
-    assert dash.label_changes(node(**ready, labeled=churn)) == [("remove", CODEX_READY)]
+    # However many events, a missing one is a new one: no window hides an old one.
+    churn = [(f"next: {i}", "2026-11-19T00:00:00Z") for i in range(150)]
+    assert dash.label_changes(node(**ready, labeled=churn)) == []
 
 
 def test_the_dashboard_queues_a_ready_first_read_for_codex() -> None:
@@ -608,9 +659,9 @@ def test_the_dashboard_queues_a_ready_first_read_for_codex() -> None:
     # `on > off_all` guard is dropped).
     lag = node(**ready, labeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
     assert dash.label_changes(lag) == []
-    # A full label window may hide a person's removal (K1 on #2115).
-    churn = [(f"next: {i}", "2026-11-26T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
-    assert dash.label_changes(node(**ready, labeled=churn)) == []
+    # Every event is read, so many of them hide no removal.
+    churn = [(f"next: {i}", "2026-11-26T00:00:00Z") for i in range(150)]
+    assert dash.label_changes(node(**ready, labeled=churn)) == [("add", CODEX_READY)]
     # The dashboard's own removal does not count as a choice.
     own = node(
         **ready,
@@ -647,15 +698,15 @@ def test_a_removal_not_visible_yet_is_not_undone() -> None:
         ],
     )
     assert dash.label_changes(fresh) == []
-    # Past a full window, a missing event may be an old one: the stale `ok:` label
-    # still comes off after a later review that does not approve.
-    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
+    # The stale `ok:` label comes off after a later review that does not approve,
+    # however many events come before it.
+    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(150)]
     stale = node(
         labels=("ok:codex",),
         reviews=[
             review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-29T00:00:00Z")
         ],
-        labeled=churn,
+        labeled=[*churn, ("ok:codex", "2026-11-28T12:00:00Z")],
     )
     assert dash.label_changes(stale) == [("remove", "ok:codex")]
 
@@ -846,11 +897,11 @@ def test_the_dashboard_s_own_removal_does_not_block_the_recheck_label() -> None:
     assert dash.label_changes(own) == [("add", CODEX_READY)]
 
 
-def test_a_removal_out_of_the_label_window_adds_nothing() -> None:
-    """K2 on #2108: past `LABEL_WINDOW` events, a person's removal after the approval
-    may be out of sight, so the dashboard does not put the label back."""
-    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
-    assert dash.label_changes(_owed(labeled=churn)) == []
+def test_many_label_events_do_not_stop_the_recheck_label() -> None:
+    """Every label event is read (`test_label_events_come_from_rest_every_page`), so
+    many of them hide no person's removal: the owed label goes on."""
+    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(150)]
+    assert dash.label_changes(_owed(labeled=churn)) == [("add", CODEX_READY)]
 
 
 def test_the_recheck_label_goes_to_the_model_that_read_last() -> None:
@@ -1240,13 +1291,13 @@ def test_a_refused_status_does_not_stop_the_others(monkeypatch) -> None:
 
 
 def test_a_marker_without_its_label_event_shows_an_unknown_age() -> None:
-    """Past the query's `LABEL_WINDOW` the label's event is out of sight: stale, and
-    its age unknown, not "0m"."""
+    """A marker whose event has not shown up yet was just put on: not stale, its age
+    unknown, not "0m"."""
     row = dash.summarize(node(labels=("risk: standard", "working: fixes")), now=NOW)
     assert [(w.role, w.minutes, w.stale) for w in row.working] == [
-        ("fixes", None, True)
+        ("fixes", None, False)
     ]
-    assert "fixes ? ⚠" in dash._line(row)
+    assert "fixes ?" in dash._line(row) and "⚠" not in dash._line(row)
 
 
 def test_the_current_status_is_read_past_the_rollup_s_first_contexts() -> None:

@@ -107,9 +107,11 @@ from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
     BlockDecompress,
     Crc16,
+    LzhFactory,
     LzwFactory,
     LzxFactory,
     SpeedupName,
+    ZipLegacyFactory,
 )
 from archivey.terminal import quoted
 from archivey.types import (
@@ -1354,12 +1356,16 @@ class ReaderContext:
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload
     def speedup(
-        self, name: Literal["lzfse", "lzo1x", "lzvn"]
+        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
+    @overload
+    def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzx"]) -> LzxFactory | None: ...
+    @overload
+    def speedup(self, name: Literal["zip_legacy"]) -> ZipLegacyFactory | None: ...
     @overload
     def speedup(self, name: SpeedupName) -> object | None: ...
     def speedup(self, name: SpeedupName) -> object | None:
@@ -2122,12 +2128,16 @@ class CodecCall:
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload
     def speedup(
-        self, name: Literal["lzfse", "lzo1x", "lzvn"]
+        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
+    @overload
+    def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzx"]) -> LzxFactory | None: ...
+    @overload
+    def speedup(self, name: Literal["zip_legacy"]) -> ZipLegacyFactory | None: ...
     @overload
     def speedup(self, name: SpeedupName) -> object | None: ...
     def speedup(self, name: SpeedupName) -> object | None:
