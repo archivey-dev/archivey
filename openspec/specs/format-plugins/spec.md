@@ -649,7 +649,7 @@ compressed data and SHALL restore the source's position afterwards, also when th
 raises. archivey SHALL take the blocks one at a time, so the walk's memory stays at the
 seek-table caps (points and block-state bytes) whatever the block count. The blocks SHALL become
 seek points as decoder reports do, under the same checks, thinning and
-`SEEK_INDEX_DEGRADED` report; of blocks at one output offset, archivey SHALL keep the
+`SEEK_TABLE_THINNED` report; of blocks at one output offset, archivey SHALL keep the
 last. A returned size SHALL give the stream's size. A result that is not an iterator,
 a block whose offsets are not non-negative `int`s or out of order, a state that breaks
 the `BlockStart` rule, a bad size, or a block past the size SHALL raise
@@ -669,12 +669,12 @@ index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
 | the hook raises an unmapped error | the error propagates |
 | blocks out of order, a negative offset, a bad state, a bad size, a block past the size, or a list | `ArchiveyUsageError` |
 | an empty block between blocks 2 and 3, seek to 40 or to 5 | the bytes match; no `CorruptionError` |
-| more blocks than the seek-table cap | a spaced subset, `SEEK_INDEX_DEGRADED`; memory stays at the cap |
+| more blocks than the seek-table cap | a spaced subset, `SEEK_TABLE_THINNED`; memory stays at the cap |
 | the index gives block 5 another state than the decode reports, read through it | `CorruptionError` |
 | the index gives block 5 an input offset one byte off, same state, read through it | `CorruptionError` |
 | `read(10)`, then a seek to the middle of 2,000 blocks | the bytes match; no `CorruptionError` |
 | `read(10)`, a seek whose walk reads the source and raises an unmapped error, then `seek(10)` and read | the error propagates; the later read's bytes match |
-| block states past the 16 MiB state cap | a spaced subset within half the cap; `SEEK_INDEX_DEGRADED` names the state bytes |
+| block states past the 16 MiB state cap | a spaced subset within half the cap; `SEEK_TABLE_THINNED` names the state bytes |
 | two concatenated streams, `further_stream_restarts` true, read to the end, seek into the second | the decompressor is built at the second stream's start with no `restart` |
 
 ### Requirement: A codec that wraps xz decodes it with archivey's xz decoder
