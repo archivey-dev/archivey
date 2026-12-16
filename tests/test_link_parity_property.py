@@ -57,9 +57,22 @@ except ImportError:  # pragma: no cover - [core-only] leg
 from archivey import ExtractionPolicy, open_archive
 from archivey.types import OverwritePolicy
 
-pytestmark = pytest.mark.skipif(
-    not hasattr(os, "symlink") or os.name == "nt", reason="POSIX symlinks"
-)
+def _can_symlink() -> bool:
+    """Whether this process can make a symlink: on Windows that takes Developer Mode
+    or an elevated process (CI runners have both)."""
+    if not hasattr(os, "symlink"):
+        return False
+    probe = Path(tempfile.mkdtemp(prefix="archivey-link-probe-"))
+    try:
+        os.symlink("x", probe / "l")
+    except OSError:
+        return False
+    finally:
+        shutil.rmtree(probe, ignore_errors=True)
+    return True
+
+
+pytestmark = pytest.mark.skipif(not _can_symlink(), reason="cannot make symlinks")
 
 # Few names, so that names repeat, nest under each other and differ only in case.
 _NAMES = ["a", "b", "a/x", "b/x", "a/x/y", "A", "c"]
