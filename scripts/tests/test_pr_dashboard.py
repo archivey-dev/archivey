@@ -1291,13 +1291,13 @@ def test_a_refused_status_does_not_stop_the_others(monkeypatch) -> None:
 
 
 def test_a_marker_without_its_label_event_shows_an_unknown_age() -> None:
-    """A marker whose event is missing (not seen yet, or lost) shows as stale, its
-    age unknown, not "0m"."""
+    """A marker whose event has not shown up yet was just put on: not stale, its age
+    unknown, not "0m"."""
     row = dash.summarize(node(labels=("risk: standard", "working: fixes")), now=NOW)
     assert [(w.role, w.minutes, w.stale) for w in row.working] == [
-        ("fixes", None, True)
+        ("fixes", None, False)
     ]
-    assert "fixes ? ⚠" in dash._line(row)
+    assert "fixes ?" in dash._line(row) and "⚠" not in dash._line(row)
 
 
 def test_the_current_status_is_read_past_the_rollup_s_first_contexts() -> None:

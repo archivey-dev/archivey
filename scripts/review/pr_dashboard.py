@@ -55,8 +55,8 @@ labels cover what the tier needs (`approvals_status`), which branch protection c
 require. It posts only when the status would change.
 
 Stdlib only; GitHub is reached through ``gh``: one GraphQL query for the pull
-requests, and REST for each one's label events (`label_events`). ``--dry-run`` prints the body and
-changes nothing. The parsing is in pure functions, tested by
+requests, and REST for each one's label events (`label_events`). ``--dry-run`` prints
+the body and changes nothing. The parsing is in pure functions, tested by
 `scripts/tests/test_pr_dashboard.py`.
 """
 
@@ -205,7 +205,7 @@ class Working:
     """Someone on the pull request now: a `working:` marker or a running workflow."""
 
     role: str
-    #: ``None`` when the label's event is missing.
+    #: ``None`` when the label's event has not shown up yet: just put on.
     minutes: int | None
     stale: bool
 
@@ -241,7 +241,7 @@ def _working(pr: dict, running: list[tuple[str, str]], now: str) -> list[Working
     out = []
     for role, since in [*found, *running]:
         minutes = _minutes(since, now) if since else None
-        stale = minutes is None or minutes >= 60 * WORKING_STALE_HOURS[role]
+        stale = minutes is not None and minutes >= 60 * WORKING_STALE_HOURS[role]
         out.append(Working(role, minutes, stale))
     return out
 
