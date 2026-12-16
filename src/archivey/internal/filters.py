@@ -215,11 +215,37 @@ def parent_resolves_within_root(root: Path, rel: str) -> bool:
 _MAX_LINK_FOLLOWS = 40
 
 
-def _realpath_posix(path: str, asked: str, *, start: str = "") -> str:
+def resolve_as_replaced(
+    path: Path, replaced: Callable[[str, os.stat_result], bool], target: str
+) -> Path:
+    """:func:`resolve_or_raise_on_loop` of ``path`` as it will resolve once a symlink
+    to ``target`` replaces the entry that ``replaced`` names: each name the walk looks
+    at whose ``lstat`` ``replaced`` accepts is followed as that symlink, whatever it is
+    now. POSIX only: Windows resolves links itself, so its walk cannot be changed."""
+    return Path(
+        _realpath_posix(
+            os.path.join(os.getcwd(), path),
+            str(path),
+            replaced=replaced,
+            replacement=target,
+        )
+    )
+
+
+def _realpath_posix(
+    path: str,
+    asked: str,
+    *,
+    start: str = "",
+    replaced: Callable[[str, os.stat_result], bool] | None = None,
+    replacement: str = "",
+) -> str:
     """``os.path.realpath(path)`` that raises instead of guessing (see
     :func:`resolve_or_raise_on_loop`). ``path`` is absolute; ``asked`` is the path
     the caller passed, for the error. With ``start``, an absolute path already
-    resolved, ``path`` is relative to it and the walk begins there."""
+    resolved, ``path`` is relative to it and the walk begins there. With
+    ``replaced``, a name it accepts is a symlink to ``replacement``
+    (:func:`resolve_as_replaced`)."""
     rest = path.split("/")[::-1]
     resolved = start.rstrip("/")
     follows = 0
@@ -235,22 +261,26 @@ def _realpath_posix(path: str, asked: str, *, start: str = "") -> str:
             # Every filesystem call under the destination goes through ``long_path``
             # (identity on POSIX; ``test_filesystem_calls_take_the_long_path_form``
             # checks the routing). Safe here because no candidate holds a ``..``.
-            mode = os.lstat(long_path(candidate)).st_mode
+            st = os.lstat(long_path(candidate))
         except (FileNotFoundError, NotADirectoryError):
             resolved = candidate
             continue
         except OSError as exc:
             raise OSError(exc.errno, exc.strerror, asked) from exc
-        if not stat.S_ISLNK(mode):
+        swapped = replaced is not None and replaced(candidate, st)
+        if not swapped and not stat.S_ISLNK(st.st_mode):
             resolved = candidate
             continue
         follows += 1
         if follows > _MAX_LINK_FOLLOWS:
             raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), asked)
-        try:
-            target = os.readlink(long_path(candidate))
-        except OSError as exc:
-            raise OSError(exc.errno, exc.strerror, asked) from exc
+        if swapped:
+            target = replacement
+        else:
+            try:
+                target = os.readlink(long_path(candidate))
+            except OSError as exc:
+                raise OSError(exc.errno, exc.strerror, asked) from exc
         if target.startswith("/"):
             resolved = ""
         rest.extend(target.split("/")[::-1])
