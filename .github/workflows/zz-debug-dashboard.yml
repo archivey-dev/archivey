@@ -26,11 +26,12 @@ jobs:
                   prs = d.fetch("archivey-dev/archivey")
               finally:
                   d.QUERY = orig
-              out = {p["number"]: len(d._nodes(p, "timelineItems")) for p in prs if p["number"] in (2098, 2122, 2102, 2106, 2093)}
-              print("==", label, out, flush=True)
-          run(base, "dashboard query")
-          run(base.replace("first: 20", "first: 5"), "page of 5")
-          run(base.replace("timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100)", "timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], first: 100)"), "first: 100")
-          run(base.replace("comments(last: 100)", "comments(last: 1)").replace("reviews(last: 100)", "reviews(last: 1)"), "few reviews/comments")
-          print(base[:400])
+              for p in prs:
+                  tl = p["timelineItems"]
+                  print(label, p["number"], "tl", len(tl["nodes"]), tl.get("filteredCount"), tl.get("totalCount"), "rev", len(d._nodes(p, "reviews")), "com", len(d._nodes(p, "comments")), "commits", len(d._nodes(p, "commits")), "thr", len(d._nodes(p, "reviewThreads")), flush=True)
+          tl_old = "timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {"
+          tl_new = tl_old + " filteredCount totalCount"
+          q = base.replace(tl_old, tl_new)
+          run(q, "P20")
+          run(q.replace("first: 20", "first: 5"), "P5")
           PY
