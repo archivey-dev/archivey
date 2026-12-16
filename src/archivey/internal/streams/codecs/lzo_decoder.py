@@ -375,7 +375,7 @@ class LzopDecompressor:
         # A block that fails its decode or check while a good block's output is still
         # held: that output is handed out first, and this raises once it is gone
         # (spec ``compressed-streams``).
-        self._raise_after: CorruptionError | None = None
+        self._raise_after: Exception | None = None
         self._header: LzopHeader | None = None
         self._ended = False
         self.unused_data = b""
@@ -430,7 +430,10 @@ class LzopDecompressor:
         # ``needs_input`` is true only when no whole block is left unread.
         try:
             self._fill()
-        except CorruptionError as exc:
+        except Exception as exc:
+            # Any error, not only damage: a decoder child that died before this
+            # block raises ``ResourceUnavailableError``, and the output in hand is
+            # still good.
             if not out:
                 raise
             self._raise_after = exc

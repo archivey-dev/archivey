@@ -700,3 +700,26 @@ def test_raw_lzo1x_needs_a_size(tmp_path: Path) -> None:
             pytest.raises(UnsupportedFeatureError, match="needs size="),
         ):
             reader.read(reader.members()[0])
+
+
+def test_a_later_blocks_failure_of_any_kind_waits_for_the_good_output() -> None:
+    """A decoder child that dies before the second block raises
+    ``ResourceUnavailableError``, not ``CorruptionError``: the first block's output
+    still comes out whole before it."""
+    from archivey.exceptions import ResourceUnavailableError
+
+    data = make_lzop(_TEXT[:20000], block_size=8192, compress=True)
+    calls = []
+
+    def decode_block(block: bytes, size: int) -> bytes:
+        calls.append(size)
+        if len(calls) == 2:
+            raise ResourceUnavailableError("the decoder process exited unexpectedly")
+        return lzo_decoder.lzo1x_decompress_python(block, size)
+
+    decomp = lzo_decoder.LzopDecompressor(decode_block)
+    first = decomp.decompress(data, 1000)
+    rest = decomp.decompress(b"", -1)
+    assert first + rest == _TEXT[:8192]
+    with pytest.raises(ResourceUnavailableError):
+        decomp.decompress(b"", -1)
