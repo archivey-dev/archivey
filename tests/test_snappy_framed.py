@@ -785,8 +785,10 @@ def test_a_package_that_cannot_be_imported_is_skipped(
         offered: list[tuple[str, ...]] = []
         real = native_codec.usable_speedups
 
-        def spy(names: tuple[str, ...], excluded: frozenset[str]) -> tuple[str, ...]:
-            offered.append(real(names, excluded))
+        def spy(
+            names: tuple[str, ...], excluded: frozenset[str], *, in_child: bool
+        ) -> tuple[str, ...]:
+            offered.append(real(names, excluded, in_child=in_child))
             return offered[-1]
 
         monkeypatch.setattr(native_codec, "usable_speedups", spy)
@@ -801,7 +803,7 @@ def test_a_package_that_cannot_be_imported_is_skipped(
                     state.lease.release()
         # Warned here, in both places, once.
         assert caplog.text.count("broken cramjam") == 1
-        assert "cramjam" in native_codec._FAILED
+        assert [name for name, _ in native_codec._FAILED] == ["cramjam"]
         assert offered == [("cramjam",), ()]
     finally:
         monkeypatch.undo()
