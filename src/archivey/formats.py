@@ -143,6 +143,7 @@ __all__ = [
     "MemberDigest",
     "MemberRecord",
     "MemberSpan",
+    "NativeError",
     "NeedsPassword",
     "PasswordConfirmVerdict",
     "PluginContainer",
@@ -944,6 +945,14 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     return cast(BinaryIO, taken)
 
 
+def _check_declared(declared: object) -> None:
+    """Refuse a ``check_decoder_memory`` count that is not an ``int`` of 0 or more."""
+    if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
+        raise ArchiveyUsageError(
+            f"check_decoder_memory() takes an int of 0 or more, not {declared!r}"
+        )
+
+
 class SpanningCheck(Protocol):
     """A check over the data of several members that the reader runs itself, such as
     a makeself payload's digest, which covers every file of the TAR inside it.
@@ -1450,28 +1459,30 @@ class ReaderContext:
             )
         return new_check(key)
 
-    def check_decoder_memory(self, declared: int, *, what: str) -> None:
+    def check_decoder_memory(
+        self, declared: int, *, what: str, counted_from: str | None = None
+    ) -> None:
         """Refuse a decoder allocation the archive declares (an LZX window, a
         dictionary size) above ``DecoderLimits.max_decoder_memory``, with
         ``ResourceLimitError``.
 
         Call it with the number of bytes the header asks for, before the decoder that
         allocates them is made. ``what`` names the field for the message ("folder 2's
-        LZX window"). The declaration is noted in the reader's resource usage before
-        the comparison, so a refused one is noted at its full size. ``declared`` is an
-        ``int`` of 0 or more.
+        LZX window"). When ``declared`` is a count worked out from header values, not
+        one value a header holds, ``counted_from`` names those values ("twice the
+        4096-byte size the header declares"), and the message says the count is
+        counted from them. The declaration is noted in the reader's resource usage
+        before the comparison, so a refused one is noted at its full size.
+        ``declared`` is an ``int`` of 0 or more.
         """
         from archivey.internal.config import check_decoder_memory
 
-        if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
-            raise ArchiveyUsageError(
-                f"check_decoder_memory() takes an int of 0 or more, not {declared!r}"
-            )
-
+        _check_declared(declared)
         check_decoder_memory(
             declared,
             limits=self._config.decoder_limits,
             what=what,
+            counted_from=counted_from,
             usage=self._usage,
         )
 
@@ -2156,6 +2167,61 @@ class CodecCall:
             name, state.excluded, isolated=state.isolated, lease=state.lease
         )
 
+    def native(self, *args: Any, **kwargs: Any) -> Any:
+        """The handler's :attr:`CodecHandler.native` object, built with ``args`` and
+        ``kwargs``: the object itself, or, where the caller's
+        ``ArchiveyConfig.process_isolation`` and :attr:`CodecHandler.native_isolation`
+        put it in a decoder child, a stand-in with the same methods and the ``eof``,
+        ``needs_input``, ``unused_data`` and ``unconsumed_tail`` attributes. The
+        arguments must be values ``marshal`` can send (bytes, numbers, strings and
+        containers of them).
+
+        An exception the object raises of a type in
+        :attr:`CodecHandler.native_errors` becomes a :class:`NativeError`, in both
+        places. An unlisted one propagates as a bug. A child's stand-in rebuilds it
+        as itself when it is one of ``ValueError``, ``EOFError``, ``MemoryError``,
+        ``OverflowError``, ``OSError``, ``RuntimeError``, ``TypeError``,
+        ``SystemError``, ``IndexError``, ``KeyError`` or ``NotImplementedError``, and
+        any other type as an error of its own, so only a listed type gives the same
+        result in both places. A Rust panic in the
+        constructor or a method raises ``CorruptionError``, and the object is not used
+        again. Attribute reads (``eof`` and the like) are not guarded: keep them plain
+        field reads.
+
+        archivey gives back the decoder child when the stream closes, when
+        ``decompressor()`` raises, or when the codec drops the object, whichever
+        comes first. It also calls the object's own ``close`` then, once, if it has
+        one, did not panic and its child can still take a request; that ``close`` is
+        never re-run in a fresh child, and an error from it is logged and dropped.
+        The stand-in's own ``close`` is that same call, so an error from the
+        object's ``close`` never reaches the codec: check the end of a stream
+        through ``eof`` or a method. Raises ``ResourceUnavailableError`` when the
+        object must run in a child and none can start, and ``ArchiveyUsageError``
+        when the handler declares no :attr:`CodecHandler.native`."""
+        from archivey.internal.native_codec import build_native
+
+        return build_native(self, args, kwargs)
+
+    def check_decoder_memory(
+        self, declared: int, *, what: str, counted_from: str | None = None
+    ) -> None:
+        """Refuse a decoder allocation the data declares above :attr:`limits`'
+        ``max_decoder_memory``, with ``ResourceLimitError``, as
+        :meth:`ReaderContext.check_decoder_memory` does for a format reader: call it
+        before the decoder allocates. The declaration is noted in the reader's
+        resource usage, as the reader's own are."""
+        from archivey.internal import kernels
+        from archivey.internal.config import check_decoder_memory
+
+        _check_declared(declared)
+        check_decoder_memory(
+            declared,
+            limits=self.limits,
+            what=what,
+            counted_from=counted_from,
+            usage=kernels.speedups_of(self).usage,
+        )
+
     def core_decompressor(self, stream_format: StreamFormat) -> Decompressor:
         """A decoder of archivey's own for one ``stream_format`` stream inside this
         call's data, for a format that wraps a core one: Apple's pbzx keeps each chunk
@@ -2176,6 +2242,24 @@ class CodecCall:
         from archivey.internal.codec_adapter import core_decompressor
 
         return core_decompressor(self, stream_format)
+
+
+class NativeError(Exception):
+    """An exception a codec's native decoder raised, of a type the codec lists in
+    :attr:`CodecHandler.native_errors`, as :meth:`CodecHandler.translate_exception`
+    receives it: the same whether the object ran in this process or in a decoder
+    child. ``type_name`` is the original type's name and ``message`` its ``str()``;
+    in this process the original is the ``__cause__``. Not an ``ArchiveyError``: one
+    that ``translate_exception`` does not map propagates as a bug."""
+
+    def __init__(self, type_name: str, message: str) -> None:
+        super().__init__(type_name, message)
+        self.type_name = type_name
+        self.message = message
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.type_name}: {self.message}"
 
 
 class CodecHandler(ABC):
@@ -2235,6 +2319,34 @@ class CodecHandler(ABC):
     match this setting raises ``ArchiveyUsageError``, except while detection probes
     the data (:attr:`CodecCall.probe_bound`), when it may be a plain one."""
 
+    native: ClassVar[str | None] = None
+    """The native decoder object the codec decodes with, as ``"module:Name"``
+    (``"bz3.backends:BZ3Decompressor"``), which :meth:`CodecCall.native` builds. The
+    module also goes in :attr:`requires`. For a library not shaped like one decoder
+    object (a one-shot function, two libraries), name a small class in a module of
+    your package that imports only those libraries. ``None``: the codec is pure
+    Python and never runs in a child process."""
+
+    native_isolation: ClassVar[Literal["known_crashes", "native_decoders"]] = (
+        "native_decoders"
+    )
+    """The lowest ``ArchiveyConfig.process_isolation`` at which :attr:`native` runs
+    in a decoder child: ``"native_decoders"`` (only under
+    ``ProcessIsolation.NATIVE_DECODERS``) or ``"known_crashes"`` (under the default
+    ``KNOWN_CRASHES`` too, for a library with a history of memory-safety bugs).
+    ``ProcessIsolation.NONE`` runs it in this process whatever this says."""
+
+    native_errors: ClassVar[tuple[str, ...]] = ()
+    """The names of the exception types :attr:`native` raises on bad data
+    (``"LZ4BlockError"``, ``"error"``), matched by name alone because the module that
+    raises one can differ by build. The name is the class's own ``__name__``: a class
+    nested in another (``Decoder.Error``) is listed as ``"Error"``. Each reaches
+    :meth:`translate_exception` as a :class:`NativeError`, whether the object ran in
+    this process or in a child. A builtin type may be listed (``"OSError"``). A
+    ``UnicodeDecodeError`` over bytes (a library message that is not UTF-8) arrives as
+    ``RuntimeError`` with the message decoded, in both places, so list
+    ``"RuntimeError"`` for it."""
+
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before
     the damage and raises only on a later call. Otherwise, on a source that can seek,
@@ -2257,6 +2369,52 @@ class CodecHandler(ABC):
         hook. Each field of the record is checked when it is made, so a value a member
         cannot hold fails here, in the handler, with ``ValueError``."""
         del head
+        return None
+
+    def further_stream_restarts(self, head: bytes) -> bool:
+        """For a :attr:`restart_points` codec whose data may hold several streams
+        (:attr:`concatenated`): whether a decode can start at the stream that begins
+        with ``head``, its first bytes (at least its magic). archivey then keeps that
+        stream's start as a seek point, and a seek there builds a fresh decompressor
+        (:attr:`CodecCall.restart` ``None``). Answer ``False`` for a stream that holds
+        no output (an LZ4 skippable frame), and for one whose first block the
+        decompressor reports itself. Default: ``False``."""
+        del head
+        return False
+
+    def seek_index(self, source: BinaryIO) -> Generator[BlockStart, None, int | None]:
+        """For a :attr:`restart_points` codec whose headers say where its blocks are
+        (bzip3's block headers): a generator that reads ``source``, the compressed
+        data, without decoding it, and yields a :class:`BlockStart` for each block as
+        it reads its header, then returns the data's decoded size when the headers
+        prove it (the last block ends exactly at the end of the data), else ``None``.
+
+        archivey calls it once, when the caller declared seek demand
+        (``seekable=True``), and seeks from those blocks before any decode has
+        reached them. It takes the blocks one at a time and keeps a spaced subset
+        when there are very many, so yield each block rather than build a list: then
+        a file of millions of tiny blocks costs no more memory than one of a few.
+
+        Each block holds its offsets in the whole data and the state a decompressor
+        built at it needs, as :attr:`CodecCall.restart` will pass it back. Yield
+        them in order: each ``input_offset`` past the one before, each
+        ``output_offset`` at or past it. Of blocks at one ``output_offset`` (an
+        empty block), archivey keeps the last. A decode that reports another input
+        offset or state for a block of the index raises ``CorruptionError``, as for
+        a block a decode reported before.
+
+        ``source`` is at offset 0 of the compressed data, wherever a decode has reached,
+        and archivey puts it back afterwards. It can seek; read only headers from it,
+        and stop at the first header that looks wrong: the blocks before it stand, and
+        the decode raises when it gets there. An ``ArchiveyError`` or an error
+        :meth:`translate_exception` maps, raised from the walk, drops the whole index
+        and reports ``SEEK_INDEX_DEGRADED``; any other error propagates, as a bug in the
+        hook. A result that is not an iterator, a block out of order, a state
+        :class:`BlockStart` refuses, a returned size that is not a non-negative ``int``,
+        or a block past that size raises ``ArchiveyUsageError``. Default: no
+        blocks."""
+        del source
+        yield from ()
         return None
 
     @abstractmethod
