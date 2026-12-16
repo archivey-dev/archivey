@@ -447,8 +447,10 @@ class _EndCheckStream(DelegatingStream):
     Such a read takes output in several reads from below before it returns. When a
     later one raises, the earlier ones have left the stream below, so the read seeks
     back to where it started (the stream is seekable), and a retry returns every byte
-    or raises again. Subclasses read in :meth:`_read`. A seek back that fails too
-    leaves the read's own error to propagate.
+    or raises again. An archivey error is a verdict on the data, which the checks
+    raise again on later reads themselves, so the read does not seek back for it.
+    Subclasses read in :meth:`_read`. A seek back that fails too leaves the read's
+    own error to propagate.
     """
 
     # The read to the end seeks back on a failure; readinto goes through it.
@@ -462,6 +464,10 @@ class _EndCheckStream(DelegatingStream):
         start = self.tell()
         try:
             return self._read(-1)
+        except ArchiveyError:
+            # A verdict on the data (a cut, a bad check): the stream raises it again
+            # on later reads itself, from where the read stopped.
+            raise
         except BaseException:
             try:
                 self.seek(start)
