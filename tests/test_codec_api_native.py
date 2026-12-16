@@ -1169,3 +1169,30 @@ def test_an_import_that_failed_in_a_child_is_still_offered_here(
         finally:
             speedups_of(call).lease.release()
     assert passed == [["zlib", "bz2"], ["zlib", "bz2"], ["bz2"]]
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_an_object_dropped_after_a_panic_is_collected(isolation: str) -> None:
+    """The kept panic is its message, not the raised error: the error's traceback
+    holds the method's frame, and with it the stand-in, which its finalizer would
+    then keep alive (and a child leased)."""
+    import gc
+    import weakref
+
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        native = call.native()
+        child = getattr(native, "_child", None)
+        with pytest.raises(CorruptionError, match="panicked"):
+            native.decompress(b"P")
+        ref = weakref.ref(native)
+        del native
+        gc.collect()
+        assert ref() is None
+        if child is not None:
+            assert child._lease.process is None
+    finally:
+        speedups_of(call).lease.release()
