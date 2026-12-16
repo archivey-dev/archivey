@@ -1503,3 +1503,23 @@ def test_a_held_error_keeps_no_returned_bytes_alive() -> None:
         tracemalloc.stop()
         if was_enabled:
             gc.enable()
+
+
+def test_a_relative_seek_keeps_the_caller_stream_s_own_rules() -> None:
+    """A relative seek goes to the caller's stream as it is: ``BytesIO`` clamps a
+    seek before the start to 0, and so does the source over it, after a failed read
+    too."""
+    from archivey.internal.source import ArchiveSource
+
+    source = ArchiveSource.for_stream(io.BytesIO(b"abc"))
+    assert source.seek(-1, io.SEEK_CUR) == 0
+    assert source.read(1) == b"a"
+
+    data = bytes(range(256)) * 64
+    inner = _MovesThenFails(data, at=5000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
+    assert source.read(4096) == data[:4096]
+    with pytest.raises(KeyboardInterrupt):
+        source.read(4096)
+    assert source.seek(-5000, io.SEEK_CUR) == 0
+    assert source.read(10) == data[:10]
