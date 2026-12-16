@@ -524,11 +524,13 @@ Only the rulings that shape behavior. Naming and wording are not listed.
 
 - Source: `src/archivey/internal/streams/verification.py` (proofs, the level lock,
   `raise_member_level`, `note_frame_unchecked`, `SpanningCheckError`),
-  `internal/streams/archive_stream.py` (`_level_now`, `_ceiling_now`, `_frame_verdict`),
-  `reader.py` (`ArchiveStream.verify`), `internal/base_reader.py` (`verify_all`),
-  `internal/backends/sevenzip/reader.py` (folder CRC and key proof),
-  `internal/backends/tar/reader.py` and `internal/format_adapter.py` (compressed
-  container checksums), `internal/backends/zip/forward_reader.py` (streaming pass),
+  `internal/streams/stream_level.py` (`StreamLevel`: the stream's own proofs,
+  `frame_verdict`, the member level sync), `internal/streams/archive_stream.py`
+  (`_level_now`, `_ceiling_now`), `reader.py` (`ArchiveStream.verify`),
+  `internal/base_reader.py` (`verify_all`), `internal/backends/sevenzip/reader.py`
+  (folder CRC and key proof), `internal/backends/tar/reader.py` and
+  `internal/format_adapter.py` (compressed container checksums),
+  `internal/backends/zip/forward_reader.py` (streaming pass),
   `internal/password_confirm.py` (the password watch).
 - Archived OpenSpec changes: `openspec/changes/archive/2026-11-03-verification-level/`
   and `2026-11-03-verification-level-redesign/` (design Decision 6 holds the full

@@ -981,7 +981,8 @@ def test_the_round_reads_the_head_when_it_starts_not_when_it_was_labelled() -> N
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "github.event.pull_request.head.sha" not in text
     head = _step("Read the head")
-    assert 'repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha' in head
+    assert 'gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > /tmp/pull.json' in head
+    assert 'sha="$(jq -r .head.sha /tmp/pull.json)"' in head
     assert text.index("- name: Read the head") < text.index(
         "- name: Check out the head"
     )
@@ -1071,3 +1072,27 @@ def test_the_close_script_uses_the_gate_s_approval_label() -> None:
     assert f'approval_label="{gate.APPROVAL_LABEL}"' in close.read_text(
         encoding="utf-8"
     )
+
+
+def test_a_dispatched_round_reads_the_pull_request_from_the_api() -> None:
+    """The PR dashboard starts an owed round by `workflow_dispatch` (a label its token
+    puts on starts no workflow). That event carries no pull request, so the number
+    comes from the input, and the base, the label's time and the fork check from the
+    API."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "  workflow_dispatch:\n    inputs:\n      pr:" in text
+    assert "PR: ${{ github.event.pull_request.number || inputs.pr }}" in text
+    assert "github.event_name == 'workflow_dispatch' ||" in text
+    head = _step("Read the head")
+    assert '.head.repo.full_name /tmp/pull.json)" != "$GITHUB_REPOSITORY"' in head
+    assert "exit 1" in head
+    assert "BASE: ${{ steps.head.outputs.base }}" in _step("Find the risk tier")
+    assert "LABEL_SINCE: ${{ steps.head.outputs.since }}" in _step(
+        "Decide whether to run"
+    )
+    # Every other read of the event's pull request falls back to the input.
+    for line in text.splitlines():
+        if "github.event.pull_request." in line and "inputs.pr" not in line:
+            assert line.strip().startswith(
+                ("EVENT_", "(github.event.label", "github.event.pull_request.head.repo")
+            ), line
