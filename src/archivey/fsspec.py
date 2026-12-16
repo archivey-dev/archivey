@@ -42,6 +42,7 @@ from archivey.internal.extraction import hardlink_chain_end
 from archivey.internal.filters import (
     check_universal,
     collision_key,
+    disk_spelled,
     extraction_view,
     is_rooted_link_target,
     resolve_or_raise_on_loop,
@@ -1005,9 +1006,11 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                 and direct.type is MemberType.SYMLINK
                 and direct.link_target is not None
             ):
+                # The target in the spelling extraction writes (``disk_spelled``,
+                # which runs there after ``_as_written``).
                 view = view.replace(
                     type=MemberType.SYMLINK,
-                    link_target=direct.link_target,
+                    link_target=disk_spelled(direct).link_target,
                     link_target_member=None,
                 )
         if view.type is MemberType.SYMLINK:

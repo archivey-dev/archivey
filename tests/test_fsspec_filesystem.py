@@ -1634,7 +1634,8 @@ def test_the_tree_drops_a_trailing_dot_as_windows_extraction_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On Windows the tree holds ``notes``, as extraction writes it there, and a
-    symlink to ``notes.`` reaches it. Win32 trimming is switched on here, so this
+    symlink to ``notes.``, and a hard link to that symlink, reach it. Win32 trimming is
+    switched on here, so this
     runs on every OS."""
     import archivey.internal.filters as filters_module
 
@@ -1648,9 +1649,15 @@ def test_the_tree_drops_a_trailing_dot_as_windows_extraction_does(
         link.type = tarfile.SYMTYPE
         link.linkname = "notes."
         tf.addfile(link)
+        # A hard link to the symlink is a second name for it (GNU tar).
+        hard = tarfile.TarInfo("h")
+        hard.type = tarfile.LNKTYPE
+        hard.linkname = "l"
+        tf.addfile(hard)
     path = tmp_path / "a.tar"
     path.write_bytes(buf.getvalue())
     with ArchiveyFileSystem(str(path), policy="standard") as fs:
-        assert sorted(fs.ls("", detail=False)) == ["l", "notes"]
+        assert sorted(fs.ls("", detail=False)) == ["h", "l", "notes"]
         assert fs.cat_file("notes") == b"a"
         assert fs.cat_file("l") == b"a"
+        assert fs.cat_file("h") == b"a"
