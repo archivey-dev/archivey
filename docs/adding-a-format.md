@@ -1052,9 +1052,9 @@ make = context.speedup("lzw") or my_lzw.Decompressor
 decoder = make(max_width=16, block_mode=True)
 ```
 
-The names are `"crc16_arc"`, `"lzfse"`, `"lzo1x"`, `"lzvn"`, `"lzw"` and `"lzx"`;
-`archivey.speedups` has the interface each one returns. A speedup gives the same bytes and
-raises the same errors as a correct Python decoder of the same interface, so the
+The names are `"adc"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"`, `"lzx"` and
+`"zip_legacy"`; `archivey.speedups` has the interface each one returns. A speedup gives the same
+bytes and raises the same errors as a correct Python decoder of the same interface, so the
 choice changes speed only. When a speedup runs in a decoder child, archivey gives
 the child back when the reader closes (for `context.speedup()`) or when the member
 stream closes (for `call.speedup()`). It does so too when the reader's `open` or the
@@ -1338,7 +1338,7 @@ the decoder a `block_starts()` method (the `RestartableDecompressor` protocol):
   block may be reported before its output, but not past the output its stream ends with. archivey
   holds at most 64 blocks that output has not reached yet; a block reported while 64 are held is not
   kept on that pass. Past 262,144 blocks, or 16 MiB of states, archivey keeps a spaced subset and
-  reports `SEEK_INDEX_DEGRADED`. `state` is what a decoder needs to start at the block that the
+  reports `SEEK_TABLE_THINNED`. `state` is what a decoder needs to start at the block that the
   block's bytes do not hold, such as a block size from the file's header, or `None`. It is `None`, a
   `bool`, `int`, `float`, `str` or `bytes`, or a tuple of those, taking at most 256 bytes of memory,
   charged at least as CPython spends it: a `bytes` of up to 223, an ASCII `str` of up to 207 or

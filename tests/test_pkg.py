@@ -34,7 +34,7 @@ from archivey.exceptions import (
 )
 from archivey.internal import format_adapter
 from archivey.internal.backends.pkg_reader import is_package
-from archivey.types import CompressionAlgorithm
+from archivey.types import CompressionAlgorithm, Verification
 from tests import xar_util
 from tests.pbzx_util import make_pbzx, odc_cpio
 from tests.streams_util import NonSeekableBytesIO
@@ -131,6 +131,52 @@ def test_a_component_package_lists_its_payload_at_the_top() -> None:
         assert archive.read("Payload/Applications/big.bin") == _BIG
 
 
+def test_an_uncompressed_cpio_payload_lists_its_files() -> None:
+    """A payload may hold its CPIO with no compression of its own."""
+    blob = write_xar([*_component()[:2], XarFile("Payload", _PAYLOAD, encoding="none")])
+    with open_archive(io.BytesIO(blob)) as archive:
+        assert "Payload/Applications/App.txt" in [m.name for m in archive.members()]
+        assert archive.read("Payload/Applications/big.bin") == _BIG
+
+
+def test_only_payloads_where_packages_keep_them_are_expanded() -> None:
+    """``Payload`` and ``Scripts`` at the top or in a top-level folder, and ``Content``
+    at the top: the same names elsewhere are files like any other."""
+    content = make_pbzx(odc_cpio([("./Info.plist", b"plist")]))
+    deep = XarFile("b", type="directory", children=[XarFile("Payload", content)])
+    blob = write_xar(
+        [
+            XarFile("Distribution", b"<installer-gui-script/>"),
+            XarFile(
+                "app0.pkg",
+                type="directory",
+                children=[*_component(), XarFile("Content", content, encoding="none")],
+            ),
+            XarFile("a", type="directory", children=[deep]),
+        ]
+    )
+    with open_archive(io.BytesIO(blob)) as archive:
+        members = {m.name: m.type for m in archive.members()}
+    assert members["app0.pkg/Payload/Applications/App.txt"] is MemberType.FILE
+    assert members["app0.pkg/Content"] is MemberType.FILE
+    assert members["a/b/Payload"] is MemberType.FILE
+    assert not [
+        n for n in members if n.startswith(("app0.pkg/Content/", "a/b/Payload/"))
+    ]
+
+
+def test_payload_files_have_no_hashes_and_other_files_keep_theirs() -> None:
+    """A CPIO stores no checksum for a file; the XAR files outside the payloads keep
+    their XAR checksum."""
+    with open_archive(io.BytesIO(_PRODUCT)) as archive:
+        members = {m.name: m for m in archive.members()}
+        assert not members["app0.pkg/Payload/Applications/App.txt"].hashes
+        assert members["Distribution"].hashes
+        assert members["app0.pkg/Bom"].hashes
+        archive.read("Distribution")
+        assert archive.get("Distribution").verified is Verification.CHECKSUM
+
+
 def test_a_payload_the_xar_layer_compresses_reads() -> None:
     """``Payload`` itself stored with a XAR encoding: the CPIO is under both."""
     blob = write_xar(_component(payload_encoding="gzip"))
@@ -163,6 +209,9 @@ def test_a_xip_lists_its_content() -> None:
         ("Installer.pkg", ArchiveFormat.PKG),
         ("Installer.PKG", ArchiveFormat.PKG),
         ("Xcode.xip", ArchiveFormat.PKG),
+        # A name with no package extension, and not ``.xar``: the table of contents
+        # decides, as for a source with no name.
+        ("Installer", ArchiveFormat.PKG),
         ("bundle.xar", ArchiveFormat.XAR),
     ],
 )
@@ -219,6 +268,15 @@ def test_a_signed_package_without_a_name_is_a_package(
     # A forward-only source gives the check only the near window: detection does not
     # wait on a pipe for the rest, and a package cannot be opened from one anyway.
     assert detect_format(NonSeekableBytesIO(blob)).format == ArchiveFormat.XAR
+
+
+@pytest.mark.parametrize("name", ["a.pkg", "a.mpkg", "a.xip"])
+def test_a_package_extension_alone_makes_a_package(tmp_path: Path, name: str) -> None:
+    """The name decides before the table of contents: one that names no package file
+    is a package too."""
+    path = tmp_path / name
+    path.write_bytes(write_xar([XarFile("a.txt", b"a")]))
+    assert detect_format(path).format == ArchiveFormat.PKG
 
 
 def test_a_plain_xar_is_not_a_package() -> None:
@@ -330,6 +388,30 @@ def test_a_payload_that_fails_its_xar_checksum_is_refused() -> None:
         archive.members()
 
 
+def test_a_payload_checksum_archivey_cannot_compute_expands_unchecked() -> None:
+    """A style archivey does not compute checks nothing: a changed byte lists, and the
+    payload's ``DIGEST_UNVERIFIABLE`` says it was not checked."""
+    files = _component()
+    files[2] = XarFile(
+        "Payload",
+        make_pbzx(_PAYLOAD, store=True),
+        encoding="none",
+        digest_style="whirlpool",
+    )
+    blob = bytearray(write_xar(files))
+    blob[blob.index(b"hello")] ^= 0x20
+    with open_archive(io.BytesIO(bytes(blob))) as archive:
+        names = [m.name for m in archive.members()]
+        assert "Payload/Applications/App.txt" in names
+        assert archive.read("Payload/Applications/App.txt") == b"Hello"
+        unverifiable = [
+            d
+            for d in archive.diagnostics.retained
+            if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE
+        ]
+    assert len(unverifiable) == 1
+
+
 @pytest.mark.parametrize(
     ("entries", "links"),
     [
@@ -421,6 +503,17 @@ def test_a_xar_member_inside_a_payload_folder_is_refused(before: bool) -> None:
         archive.members()
 
 
+def test_a_xar_member_whose_name_folds_into_a_payload_folder_is_refused() -> None:
+    """On a file system that ignores case, a XAR directory ``PAYLOAD/`` lands in the
+    payload's folder ``Payload/``: names are compared as extraction folds them."""
+    intruder = XarFile("PAYLOAD", type="directory", children=[XarFile("x", b"x")])
+    with (
+        pytest.raises(CorruptionError, match="inside the folder of a payload"),
+        open_archive(io.BytesIO(write_xar([*_component(), intruder]))) as archive,
+    ):
+        archive.members()
+
+
 def _two_payloads(nested: bool) -> bytes:
     """A flat package whose second payload lands under the first one's symlink to
     ``..``: a XAR file ``Payload`` with a child payload ``Scripts``, or two files
@@ -459,6 +552,19 @@ def test_a_payload_symlink_that_stays_in_its_folder_is_listed() -> None:
         link = archive.get("app0.pkg/Payload/l")
         assert link.type is MemberType.SYMLINK
         assert link.link_target == "a"
+
+
+def test_a_payload_file_under_a_symlink_inside_its_folder_is_refused() -> None:
+    """``l -> a`` stays in the folder, but ``l/x`` lands in ``a/x`` only when the
+    symlink is extracted: where it lands depends on the members selected."""
+    entries: list[tuple[str, bytes | None]] = [("./a", None), ("./l", b"a")]
+    payload = odc_cpio([*entries, ("./l/x", b"x")], modes={"./l": 0o120777})
+    with (
+        pytest.raises(CorruptionError, match="under a symlink") as raised,
+        open_archive(io.BytesIO(_product(_component(payload)))) as archive,
+    ):
+        archive.members()
+    assert raised.value.member_name == "app0.pkg/Payload/l/x"
 
 
 def test_a_hard_link_inside_a_payload_names_its_prefixed_target() -> None:

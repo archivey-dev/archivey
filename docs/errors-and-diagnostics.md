@@ -133,6 +133,11 @@ only its size is confirmed, by the intact header after it. The 4 MiB pipe limit 
 and also to a TAR file opened with `streaming=True`: there the error says to open it without
 `streaming=True`.
 
+LHA works the same way. When an LHA header fails its checksum, archivey takes the member's size
+from it and goes on if the header at that position is intact, or if the archive ends there. The
+damaged member is listed and records `MEMBER_HEADER_DAMAGED` on each read, and its data is still
+checked against its CRC-16.
+
 Where the format stores a checksum for each member, reading a member from start to end checks it,
 and the read that reaches the end raises if the data is damaged. If you stop early, nothing is
 checked. A loop that reads in chunks gets every byte that could be read before the error, but those
@@ -365,6 +370,32 @@ such as while opening or listing the archive, stay in `reader.diagnostics`. Diag
 decides which ones are errors, and one it raises on stops `verify_all()` with
 `DiagnosticRaisedError`.
 
+### Damaged or possibly incomplete
+
+`report.ok` can be `True` for an archive that is cut short. A TAR cut exactly between two members
+lists as a shorter archive whose members all pass their checks, and only the diagnostic
+`ARCHIVE_EOF_MARKER_MISSING` shows the cut. Each diagnostic code has a `group` that says what it
+tells you, and the codes in `DiagnosticGroup.DAMAGE` say that the listing may be incomplete or a
+member's data or fields may be wrong or unchecked. To reject an archive for any of them, check
+`reader.diagnostics`, which holds every diagnostic since the archive was opened:
+
+```python
+from archivey.diagnostics import DiagnosticGroup
+
+report = reader.verify_all()
+damaged = any(code.group is DiagnosticGroup.DAMAGE for code in reader.diagnostics.counts)
+if not report.ok or damaged:
+    ...  # damaged, or possibly incomplete
+```
+
+This gives the same answer whether you listed the archive before `verify_all()` or not. After a
+`stream_members()` pass that ran to the end in place of `verify_all()`, the same check on
+`reader.diagnostics` flags the cut TAR, but a member whose data fails its check raises from its read
+rather than leaving a diagnostic, so treat an error from the pass as damage too. A name that
+displays as a different one is in `DiagnosticGroup.NAMES` instead: the archive isn't damaged, though
+`DiagnosticPolicy.STRICT` refuses it. The [reference][archivey.diagnostics.DiagnosticGroup] lists
+the groups.
+
 [Damaged members](extracting.md#damaged-members) covers what extraction does.
 
 ## Diagnostics
@@ -403,12 +434,15 @@ as it's recorded, the same record the summaries keep. An exception it raises sto
 and reaches your code. An archive opened from a member with `parent=` reports to the same
 function unless you pass it one of its own.
 
-Six codes are logged at INFO rather than as a warning, because they don't report a problem with
+Seven codes are logged at INFO rather than as a warning, because they don't report a problem with
 the archive:
 
 - `STREAM_REWIND_REDECOMPRESSES` and `SOLID_OPEN_REDECOMPRESSES` report how your code reads the
   archive: seeking back in a compressed stream, or opening members of a solid 7z or RAR archive out
   of order, so the same data is decompressed again.
+- `SEEK_TABLE_THINNED` says a compressed file's seek index grew past what archivey keeps, in
+  entries or in a plugin codec's block states, so a seek may decompress further. The index is
+  intact.
 - `MEMBER_NAME_DUPLICATE` and `MEMBER_READERS_DISAGREE` report shapes that ordinary archives have
   and that other tools read differently, such as two members with one name. They matter when you
   compare archivey with another reader.

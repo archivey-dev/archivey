@@ -1172,6 +1172,8 @@ def test_archive_integrity_codes_are_all_real_codes() -> None:
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES,
         # The caller's access pattern, like the rewind code above.
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES,
+        # An intact index thinned to the cap: only a seek costs more.
+        DiagnosticCode.SEEK_TABLE_THINNED,
         DiagnosticCode.PROBE_FORMAT_UNCONFIRMED,
         DiagnosticCode.MEMBER_SELECTOR_UNMATCHED,
         # Fires only on a stream abandoned before EOF; in strict it would turn a peek
