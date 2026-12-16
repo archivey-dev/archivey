@@ -13,6 +13,18 @@ If the question is a
 that the factors do not settle, or is on the
 [escalation list](#what-still-goes-to-the-maintainer), ask.
 
+When an open question (not a conflict between specs and docs) has no rule and is not on
+that list, decide it yourself by the principles and record it (`AGENTS.md` §Working with
+the maintainer, "Decide or ask"). The maintainer took the recommendation on 27 of the 28
+decision cards on record from September and October 2026, and on about 85% of some 120
+recommendations up to December (maintainer, 2026-12-16: "I agree with almost all
+recommendations"). Where he did override, he went the same few ways: removing a
+mechanism (DR-12, DR-14), one behaviour across formats (the
+[factors](#when-consistency-and-the-official-tool-disagree)), no up-front or common-path
+cost (DR-9b, DR-15b), the stricter answer for crafted shapes (DR-6 scope), real archives
+over reasoning (DR-6, DR-24), and an existing option over a new one (DR-14). Lean those
+ways before you decide.
+
 Where these rules come from: maintainer rulings in pull requests, ADRs, handbook pages
 and the project's decision threads, collected in October 2026. VISION.md stays the
 product tie-breaker; these rules are how its priorities have been applied in practice.
@@ -62,6 +74,9 @@ binds.
   before the cost is paid.
 - [DR-9a](#dr-9a-the-upload-server-test). **The upload-server test.** No archive may cause
   unbounded memory or disk, an unbounded hang, or a crash.
+- [DR-9b](#dr-9b-pay-only-for-the-work-a-caller-asked-for). **Pay only for the work a
+  caller asked for.** Work only some reads need is done when they need it, and bounded;
+  a corner-case fix does not slow the common path.
 - [DR-10](#dr-10-costly-or-risky-capability-is-declared-and-a-declaration-is-a-guarantee).
   **Costly or risky capability is declared, and a declaration is a guarantee.** A costly
   or risky capability is off until asked for, and then guaranteed.
@@ -178,8 +193,9 @@ excuse.
 7. **Generalise fixes and approaches across all formats** (DR-0).
 
 The numbered rules below work the same way as the strong defaults: a rule settles a
-question when the case looks like the rulings it came from, and a case that differs in
-an important way goes back to the maintainer.
+question when the case looks like the rulings it came from. A case that differs in an
+important way is decided by the principles and recorded, as the top of this page says,
+unless it is on the [escalation list](#what-still-goes-to-the-maintainer).
 
 ## Generalise
 
@@ -782,6 +798,37 @@ rule.
 accepted non-guarantees are in `threat-model.md` §4. Each of them must still pass this
 test at default limits, or be listed there with its reasons.
 
+### DR-9b. Pay only for the work a caller asked for
+
+**Rule.**
+- Work that only some reads or some archives need is done when a read needs it, not up
+  front, and it is bounded: decode a window, not a block; keep what a read already
+  decoded rather than spool the whole member up front or decode it again; count only
+  when a cap is set.
+- A fix for a corner case must not make a common operation noticeably slower. When no
+  lazy or bounded variant exists, ask (escalation list).
+- This is about when a cost is paid. What a default reports is DR-8's question.
+
+**Why.** 0.6.0 must not ship significantly slower than 0.5.1 (maintainer, 2026-12-09,
+`stream-close-rules` proposal). When a recommendation paid a cost eagerly, the
+maintainer replaced it with a lazy or bounded variant each time.
+
+**Rulings.**
+- The gzip trailer CRC is decided at read, never scanned at open; the recommendation was
+  a bounded scan at open (2026-09-24, DR-15b).
+- With no byte cap set, a reader puts no counting layer on its reads, so a nest total
+  costs nothing unless it is used (2026-11-14, PR 1541).
+- A piped ZIP skipping a bzip2 member decodes a window of about 16 KiB with plain bz2,
+  not the whole first block; the recommendation was to count the block against the
+  limits. Data ending in the window is CRC-checked, and data running past it is too
+  long to be a link target (2026-12-12, PR 2048).
+- `open_nested` reads the member in place and copies decoded bytes to a temporary file
+  only when it cannot seek back cheaply ("copy as you go"), with decoding again only as
+  the fallback when the spool has no room; the maintainer did not want either spooling
+  the whole member or decoding again as the plan (2026-12-14, PR 2090).
+
+**Reopen if** the lazy variant breaks principle 1 or 2.
+
 ### DR-10. Costly or risky capability is declared, and a declaration is a guarantee
 
 **Rule.** Seekable streams, concurrent streams, accelerators, external programs and
@@ -972,6 +1019,11 @@ an option for this?".
 - One `ArchiveSource` wraps every caller stream or path (2026-09-22, PR 419).
 - Exception refusal reasons: "I was only considering reusing if something already
   existed" (2026-09-27).
+- The public `Budget` was removed rather than given a narrower sharing scope; limits
+  are scoped per nest through `parent=` instead (2026-11-13, PR 1541).
+- Diagnostic code groups are one `DiagnosticCode.group` field, not public code sets
+  beside `ARCHIVE_INTEGRITY_CODES`; the recommendation was two public sets
+  (2026-12-14, PR 2087).
 
 ### DR-14a. Easy to explain, easy to use right the first time
 
@@ -1310,26 +1362,34 @@ reaches him.
   (DR-22a)
 - **Is the premise right?** Check the finding against current `main` and measure before
   asking. Several questions were withdrawn because the finding was stale.
+- **Does anyone write or read this shape?** Check real archives before relying on
+  reasoning. The bzip2 NUL-padding card was answered "keep reading", then reversed to
+  "stop" once that question was asked (2026-10-10); `encoding="auto"` waits until it is
+  measured on real archives (2026-11-19).
+- **Can this cost be paid later, or bounded?** (DR-9b)
+- **Is the safest setting as safe as the strictest tool we know?** The safest policies
+  should reject the tar-minefield cases tar-codec rejects, unless a real writer
+  justifies the shape (2026-10-31).
 
 ## What still goes to the maintainer
 
 - A **default limit value** or any number users will see as a default.
 - A **new public name**, or **removing or renaming** one, an `archivey` verb or option
   included (DR-12a). Expect a yes; the point is that he checks and knows.
+- The **shape of a public API**: one mechanism or two. Offer a "remove it" option: in
+  every such case on record he chose as much removal as offered, or more (DR-12, DR-14).
 - Accepting a **residual risk** in the threat model.
 - **Reversing** an earlier ruling. This needs a new argument, not a restatement (ADR 0019).
 - A **clash between consistency and the official tool** where the factors split.
+- A change that makes a **common operation noticeably slower** or adds up-front cost,
+  when no lazy or bounded variant exists (DR-9b).
+- **Scope**: a new feature or format beyond what was asked, putting work on hold, what a
+  release contains.
 - Anything **outside the repo**: upstream bug reports (agents draft them, the maintainer
   files them), repository settings, publishing.
-- Merging a pull request that makes one of these decisions, or one of the others
-  `AGENTS.md` §Decide or ask keeps (a user-visible default or behaviour, a release, what
-  a workflow may do); `scripts/review/review_prep.py tier` finds most of them. An agent
-  merges every other one once its reviews approve and CI is green, deep ones and
-  review-rule edits included (maintainer, 2026-12-16); on standard and deep that
-  approval includes the Opus pass, and on deep a second model's review too
-  (`AGENTS.md` §Working with the maintainer).
-
-How to ask is in `AGENTS.md` §Working with the maintainer.
+Everything else, for an open question, is decided by the agent and recorded (see the top
+of this page). Which pull requests the maintainer merges, and when and how
+to ask, are in `AGENTS.md` §Working with the maintainer.
 
 ## Open gaps
 
