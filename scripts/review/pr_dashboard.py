@@ -122,7 +122,8 @@ SWEEP_LABEL = "second-model: sweep"
 SWEPT_LABEL = "second-model: swept"
 #: Put on by this script when `external_gate.py` decides a deep pull request needs no
 #: second model's read (`gate_label_changes`). It counts as the second approval, like
-#: `WAIVER_LABEL`. Anyone who takes it off asks for the read, and it does not go back on.
+#: `WAIVER_LABEL`. Anyone who takes it off asks for the read, and it does not go back
+#: on.
 GATE_LABEL = "second-model: not needed"
 #: The labels that excuse a deep pull request from a second model's per-PR read.
 EXEMPT_LABELS = frozenset({WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL, GATE_LABEL})

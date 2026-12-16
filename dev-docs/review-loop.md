@@ -97,10 +97,9 @@ queue's commit), `ok:opus` for light and standard, plus one second model for dee
 the maintainer put `second-model: waived` on it, the implementer put
 `second-model: sweep` on it ("Per pull request or at the sweep" below), or the
 dashboard's gate put `second-model: not needed` on it ("The external-review gate"
-below). The implementer
-takes a label off after a significant change, so the approval has to be given again
-(`address-review-findings` §7). Unlike the outcome labels, these are state that the
-status reads; the gate still reads only the markers.
+below). The implementer takes a label off after a significant change, so the approval
+has to be given again (`address-review-findings` §7). Unlike the outcome labels, these
+are state that the status reads; the gate still reads only the markers.
 
 **The risk tier shows as a label too.** `risk-label.yml` labels every pull request
 `risk: light`, `risk: standard` or `risk: deep` when it opens and again on each push,

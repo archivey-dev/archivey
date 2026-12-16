@@ -131,10 +131,10 @@ its list, live in that script.
   `second-model: waived` on it, or the implementer put `second-model: sweep` on it
   because a feature-end sweep owes the read (`dev-docs/review-loop.md`, "Per pull
   request or at the sweep"), or the dashboard's gate put `second-model: not needed` on
-  it ("The external-review gate"). Check that label against that section's rule: a change to
-  the public API or a shared layer keeps its own read, and a wrong label is a 🟡. A pull
-  request split, trimmed or re-titled to dodge the gate is a 🟡 too, and so is a
-  severity you would lower only to keep it under the gate's count.
+  it ("The external-review gate"). Check that label against that section's rule: a
+  change to the public API or a shared layer keeps its own read, and a wrong label is a
+  🟡. A pull request split, trimmed or re-titled to dodge the gate is a 🟡 too, and so is
+  a severity you would lower only to keep it under the gate's count.
   This tier is not a commissioned deep review: `deep-reviews.md` does not apply.
   Everything in Standard, plus [`threat-model.md`](../../../dev-docs/threat-model.md)
   and [`security-review-guide.md`](reference/security-review-guide.md), and the security
