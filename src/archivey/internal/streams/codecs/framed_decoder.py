@@ -560,10 +560,15 @@ class FramedDecoder(BaseDecoder):
                     and self._judging
                     and not self._judged
                     and not self._head_pending
-                    and (produced or self._decomp.needs_input)
+                    and (
+                        self._decomp.needs_input
+                        or (limit >= 0 and len(produced) >= limit)
+                    )
                 ):
                     # The stream still runs after taking every byte fed, or after a
-                    # read it filled: its head is its own. ``False`` is noted now, not
+                    # read it filled: its head is its own. Output alone says nothing:
+                    # a decoder may report its stream's end on the next call, still
+                    # holding the next stream's bytes. ``False`` is noted now, not
                     # at its end: a lower level is never wrong, should a seek drop this
                     # decoder first.
                     self._judge_head()
