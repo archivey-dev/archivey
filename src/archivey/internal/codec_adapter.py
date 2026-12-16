@@ -315,9 +315,8 @@ def _call_index_hook(
     blocks: Iterator[Any] | None,
 ) -> Any:
     """``handler.seek_index(inner)`` when ``blocks`` is ``None``, else its next block
-    or an :class:`_IndexEnd`. ``_INDEX_FAILED`` when the hook raised an
-    ``ArchiveyError`` or an error its handler maps, reported as ``SEEK_INDEX_DEGRADED``:
-    the index is dropped.
+    or an :class:`_IndexEnd`. ``_INDEX_FAILED`` when the hook raised an ``ArchiveyError`` or an
+    error its handler maps, reported as ``SEEK_INDEX_DEGRADED``: the index is dropped.
     Any other error propagates, as a bug in the hook."""
     try:
         if blocks is None:

@@ -610,23 +610,23 @@ first bytes (at least its magic) when the stream keeps seek points, and SHALL ke
 stream's start as a seek point where it returns `True`; a seek there SHALL build a
 decompressor with no `restart`.
 
-A `restart_points` codec MAY override `CodecHandler.seek_index(source)` with a generator
-that yields a `BlockStart` for each block in the compressed data's headers and returns
-the decoded size, or `None`. archivey SHALL call it at most once per stream, only when
-the stream keeps seek points and a seek needs the index, and SHALL NOT call it
-otherwise. archivey SHALL hand the hook `source` at offset 0 of the compressed data and
-SHALL restore the source's position afterwards, also when the walk raises. archivey
-SHALL take the blocks one at a time, so the walk's memory stays at the seek-table caps
-(points and block-state bytes) whatever the block count. The blocks SHALL become seek
-points as decoder reports do, under the same checks, thinning and `SEEK_TABLE_THINNED`
-report; of blocks at one output offset, archivey SHALL keep the last. A returned size
-SHALL give the stream's size. A result that is not an iterator, a block whose offsets
-are not non-negative `int`s or out of order, a state that breaks the `BlockStart` rule,
-a bad size, or a block past the size SHALL raise `ArchiveyUsageError`. A decode that
-reports another input offset or state for an indexed block SHALL raise
-`CorruptionError`. An `ArchiveyError` or an error `translate_exception` maps, raised
-from the call or the walk, SHALL drop the whole index and report `SEEK_INDEX_DEGRADED`;
-any other error SHALL propagate.
+A `restart_points` codec MAY override `CodecHandler.seek_index(source)` with a
+generator that yields a `BlockStart` for each block in the compressed data's headers
+and returns the decoded size, or `None`. archivey SHALL call it at most once per
+stream, only when the stream keeps seek points and a seek needs the index, and SHALL
+NOT call it otherwise. archivey SHALL hand the hook `source` at offset 0 of the
+compressed data and SHALL restore the source's position afterwards, also when the walk
+raises. archivey SHALL take the blocks one at a time, so the walk's memory stays at the
+seek-table caps (points and block-state bytes) whatever the block count. The blocks SHALL become
+seek points as decoder reports do, under the same checks, thinning and
+`SEEK_TABLE_THINNED` report; of blocks at one output offset, archivey SHALL keep the
+last. A returned size SHALL give the stream's size. A result that is not an iterator,
+a block whose offsets are not non-negative `int`s or out of order, a state that breaks
+the `BlockStart` rule, a bad size, or a block past the size SHALL raise
+`ArchiveyUsageError`. A decode that reports another input offset or state for an
+indexed block SHALL raise `CorruptionError`. An `ArchiveyError` or an error
+`translate_exception` maps, raised from the call or the walk, SHALL drop the whole
+index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
 
 #### Scenario: seek points before the decode
 

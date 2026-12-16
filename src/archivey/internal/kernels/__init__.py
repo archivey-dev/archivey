@@ -505,11 +505,12 @@ class KernelLease:
 
     It keeps weak references: an object the plugin drops is freed, and its child given
     back, as before (a native object's own ``close`` runs then too: the stand-in's
-    finalizer). Every object made is kept, wherever it runs: :meth:`release` closes it,
-    which gives back a decoder child, and runs a native object's own ``close``
-    (``CodecCall.native``). The set is made at the first object, so a call site that
-    makes none costs nothing; a lock shared by every lease makes it once when two
-    threads make their first objects at once, so neither one's object is lost.
+    finalizer). Every object made is kept, wherever it runs: :meth:`release` closes
+    it, which gives back a decoder child, and runs a native object's own ``close``
+    (``CodecCall.native``).
+    The set is made at the first object, so a call site that makes none costs nothing;
+    a lock shared by every lease makes it once when two threads make their first
+    objects at once, so neither one's object is lost.
     """
 
     __slots__ = ("__weakref__", "_made")

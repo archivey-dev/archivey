@@ -1369,21 +1369,23 @@ gets there:
   that stream's start as a seek point, and a seek there builds a decoder with no
   `restart`. Answer `False` for a stream that has no output, such as an LZ4 skippable
   frame, and for one whose first block the decoder reports itself.
-- `seek_index(source)`: for a format whose headers say where each block is, such as bzip3's block
-  headers, a generator that reads the compressed data without decoding it, yields a `BlockStart` for
-  each block as it reads the header, and returns the decoded size when the headers prove it, else
-  `None`. `source` is at the start of the data, and the offsets count from there. archivey calls it
-  once, only when the caller asked for seeking, so that a seek forward starts at the block it lands
-  in. It takes the blocks one at a time and keeps a spaced subset when there are very many, so yield
-  each block rather than build a list: a crafted file of millions of tiny blocks then costs no more
-  memory than an honest one. Of blocks at one output offset (an empty block), archivey keeps the
-  last. Read only headers, and stop at the first one that looks wrong: the blocks before it stand,
-  and the decode raises when it gets there. archivey checks the blocks as it checks those a decoder
-  reports and refuses a bad one with `ArchiveyUsageError`, as it does a result that is not an
-  iterator and a returned size that is not a non-negative `int`. A decode that then reports another
-  input offset or state for an indexed block raises `CorruptionError`. An `ArchiveyError`, or an
-  error `translate_exception` maps, raised from the walk drops the whole index and reports
-  `SEEK_INDEX_DEGRADED`; any other error propagates.
+- `seek_index(source)`: for a format whose headers say where each block is, such as bzip3's
+  block headers, a generator that reads the compressed data without decoding it, yields a
+  `BlockStart` for each block as it reads the header, and returns the decoded size when the
+  headers prove it, else `None`. `source` is at the start of the data, and the offsets count
+  from there. archivey calls it
+  once, only when the caller asked for seeking, so that a seek forward starts at the block it
+  lands in. It takes the blocks one at a time and keeps a spaced subset when there are very many,
+  so yield each block rather than build a list: a crafted file of millions of tiny blocks then
+  costs no more memory than an honest one. Of blocks at one output offset (an empty block),
+  archivey keeps the last. Read only headers, and stop at the first one that looks wrong: the
+  blocks before it stand, and the decode raises when it gets there. archivey checks the blocks
+  as it checks those a decoder reports and refuses a bad one with `ArchiveyUsageError`, as it
+  does a result that is not an iterator and a returned size that is not a non-negative `int`. A
+  decode that then reports another input offset or state for an indexed block raises
+  `CorruptionError`. An `ArchiveyError`, or an error `translate_exception` maps, raised from
+  the walk drops the whole index and reports `SEEK_INDEX_DEGRADED`; any other error
+  propagates.
 
 ```python
     def seek_index(self, source):

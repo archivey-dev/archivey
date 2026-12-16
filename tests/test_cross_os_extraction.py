@@ -20,7 +20,7 @@ import tarfile
 import tempfile
 import zipfile
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import cast
 
@@ -2289,3 +2289,25 @@ def test_a_symlink_that_cannot_be_put_back_is_reported_gone(
     assert [r.getMessage() for r in caplog.records if "put back" in r.getMessage()] == [
         f"{expected} is not held"
     ]
+
+
+def test_a_recorded_path_is_matched_by_spelling_in_one_lookup() -> None:
+    """A Windows path finds ``a`` as ``A``; the recorded spelling tells them apart, in
+    one lookup however many names the source has (else n case-variant links cost n²)."""
+    eq_calls = 0
+
+    class Counted(PureWindowsPath):
+        def __eq__(self, other: object) -> bool:
+            nonlocal eq_calls
+            eq_calls += 1
+            return super().__eq__(other)
+
+        __hash__ = PureWindowsPath.__hash__
+
+    recorded = {Counted(f"l{i}"): f"l{i}" for i in range(10_000)}
+    recorded[Counted("a")] = "a"
+    eq_calls = 0
+    assert extraction._recorded_as_spelled(Counted("a"), recorded)  # type: ignore[arg-type]
+    assert not extraction._recorded_as_spelled(Counted("A"), recorded)  # type: ignore[arg-type]
+    assert not extraction._recorded_as_spelled(Counted("b"), recorded)  # type: ignore[arg-type]
+    assert eq_calls <= 6
