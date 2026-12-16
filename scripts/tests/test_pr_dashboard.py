@@ -76,7 +76,7 @@ def node(
     mergeable: str = "MERGEABLE",
     merge_state: str = "CLEAN",
     commits: list[str] | None = None,
-    labeled: list[tuple[str, str]] | None = None,
+    labeled: list[tuple[str, ...]] | None = None,
     unlabeled: list[tuple[str, ...]] | None = None,
     draft: bool = False,
     checks: list[dict] | None = None,
@@ -124,8 +124,13 @@ def node(
         },
         "timelineItems": {
             "nodes": [
-                {"__typename": "LabeledEvent", "createdAt": at, "label": {"name": n}}
-                for n, at in labeled or []
+                {
+                    "__typename": "LabeledEvent",
+                    "createdAt": e[1],
+                    "label": {"name": e[0]},
+                    "actor": {"login": e[2] if len(e) > 2 else "davitf"},
+                }
+                for e in labeled or []
             ]
             + [
                 {
@@ -1445,3 +1450,40 @@ def test_starting_an_owed_round_labels_and_dispatches(monkeypatch) -> None:
             "inputs[pr]=100",
         ),
     ]
+
+
+def test_the_dashboard_starts_at_most_one_round_per_head() -> None:
+    """K1 on #2129: a round the dashboard started that did not finish, or never
+    started, leaves `next: opus` and no `review` label; starting again would only meet
+    the gate's refusal, every cycle. Its own `review` label after the last commit marks
+    the head as already tried."""
+    tried = _round_owed(
+        comments=[
+            {**marker(1, SHAS[3], "changes"), "createdAt": "2026-11-23T12:00:00Z"},
+            {
+                "author": {"login": "github-actions"},
+                "body": f"<!-- archivey-review-attempt n=2 sha={SHAS[4]} -->",
+                "createdAt": "2026-11-24T01:00:00Z",
+            },
+        ],
+        labeled=[("review", "2026-11-24T00:40:00Z", "github-actions[bot]")],
+        unlabeled=[("review", "2026-11-24T00:41:00Z", "github-actions[bot]")],
+    )
+    assert dash.summarize(tried, now=QUIET).next == "opus"
+    assert not _owed_now(tried)
+    # Its label for an older head does not count.
+    older = _round_owed(
+        labeled=[("review", "2026-11-23T11:00:00Z", "github-actions[bot]")],
+        unlabeled=[("review", "2026-11-23T11:01:00Z", "github-actions[bot]")],
+    )
+    assert _owed_now(older)
+
+
+def test_a_stale_working_marker_does_not_hold_the_owed_round() -> None:
+    """K2 on #2129: a session that died leaves its marker on; `next_step` already reads
+    a stale one as nobody working."""
+    stale = _round_owed(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-24T00:30:00Z")],
+    )
+    assert _owed_now(stale)

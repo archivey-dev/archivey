@@ -909,7 +909,7 @@ def next_label_changes(pr: dict, row: Row) -> list[tuple[str, str]]:
     return changes
 
 
-#: How long the head must sit still before the dashboard starts an owed Opus round
+#: How old the last commit must be before the dashboard starts an owed Opus round
 #: (`review_round_owed`): an implementer may push fixes in several commits.
 QUIET_MINUTES = 30
 #: The review loop's workflow file, which `start_owed_rounds` asks GitHub to run.
@@ -923,12 +923,18 @@ def review_round_owed(pr: dict, row: Row, now: str) -> bool:
 
     The round is owed when the next step is ``opus``, a round has run before (the first
     is the implementer's call) and the head is not the commit it read, so fixes came
-    after it. It waits while the head may still move: a commit made in the last
-    `QUIET_MINUTES`, or anyone on it (a `working:` marker or a running round or proof
-    pass). The loop's agent rounds (`LOOP_AGENT_ROUNDS`) must not be spent, and a
-    `review` label a person took off since the last round was their choice: nothing
-    starts. The loop's own removal (it takes the label off as a round starts) does not
-    count."""
+    after it. It waits while the head may still move: the last commit is less than
+    `QUIET_MINUTES` old (by its commit date, not its push, so a session that tests for
+    longer before pushing keeps its `working: fixes` marker on), or anyone is on it (a
+    `working:` marker or a running round or proof pass that is not stale, as
+    `next_step` reads them). The loop's agent rounds (`LOOP_AGENT_ROUNDS`) must not be
+    spent, and a `review` label a person took off since the last round was their
+    choice: nothing starts. The loop's own removal (it takes the label off as a round
+    starts) does not count.
+
+    It starts at most one round per head: a `review` label the dashboard put on after
+    the last commit was its own start for this head, and whatever became of that round
+    (refused, did not start, did not finish) is for the implementer or a person."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     last = _last_round(pr)
     if (
@@ -937,7 +943,7 @@ def review_round_owed(pr: dict, row: Row, now: str) -> bool:
         or last is None
         or _is_head(pr, last[1].get("sha", "").rstrip("->"))
         or row.rounds >= LOOP_AGENT_ROUNDS
-        or row.working
+        or any(not w.stale for w in row.working)
     ):
         return False
     last_commit = max(
@@ -945,6 +951,18 @@ def review_round_owed(pr: dict, row: Row, now: str) -> bool:
         default="",
     )
     if not last_commit or _minutes(last_commit, now) < QUIET_MINUTES:
+        return False
+    own_start = max(
+        (
+            ev.get("createdAt") or ""
+            for ev in _nodes(pr, "timelineItems")
+            if ev.get("__typename") == "LabeledEvent"
+            and (ev.get("label") or {}).get("name") == "review"
+            and ((ev.get("actor") or {}).get("login") or "") in WORKFLOW_AUTHORS
+        ),
+        default="",
+    )
+    if own_start > last_commit:
         return False
     off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
     return off.get("review", "") <= last[0]
