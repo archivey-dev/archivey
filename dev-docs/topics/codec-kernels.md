@@ -33,12 +33,12 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Ten kernels, nine switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
+- **Thirteen kernels, twelve switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
-  `kernels.lzx`, `kernels.bcj2`, `kernels.lzfse` and `kernels.lzvn`. Each takes the
-  call's excluded libraries (and, for a decoding kernel, whether the call is isolated)
-  and returns a namespace with the package module's names:
-  `kernels.lzx(...).Decompressor`, and so on.
+  `kernels.lzx`, `kernels.lzh`, `kernels.zip_legacy`, `kernels.bcj2`, `kernels.adc`,
+  `kernels.lzfse` and `kernels.lzvn`. Each takes the call's excluded libraries (and, for
+  a decoding kernel, whether the call is isolated) and returns a namespace with the
+  package module's names: `kernels.lzx(...).Decompressor`, and so on.
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
   `CorruptionError`, `TruncatedError` and `UnsupportedFeatureError` with the same
@@ -117,8 +117,10 @@ The call sites:
 | `lzo1x` | `streams/codecs/lzo_codec.py` (raw LZO1X, SquashFS); `streams/codecs/lzop_codec.py` (`.lzo` files, through `CodecCall.speedup`) |
 | `lzw` | `streams/codecs/unix_compress_codec.py` (through `CodecCall.speedup`, as a plugin asks) |
 | `lzx` | `backends/cab_reader.py` (its folder stream's frame loop) |
+| `lzh` | `backends/lha_reader.py`, `backends/arj_reader.py` (through `ReaderContext.speedup`, driven by `lzh_decoder.LzhReads`) |
+| `zip_legacy` | `streams/codecs/zip_legacy_codec.py` (Shrink, Reduce, Implode and DCL Implode members) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
-| `lzfse`, `lzvn` | `streams/codecs/lzfse_decoder.py` (DMG runs, HFS+ compressed files) |
+| `adc`, `lzfse`, `lzvn` | `backends/udif.py` (DMG runs) and `backends/hfsplus.py` (HFS+ compressed files), through `kernels.one_shot_decoder_for` |
 
 Core's raw LZO1X path (`lzo_codec.py`) is the exception to "one code path". Its order
 is archivey-speedups, then compress-utils, then Python (design question 11), so its call
@@ -126,8 +128,9 @@ site takes only the package from the switch, falls back to compress-utils itself
 calls the Python decoder last. It is also the one call site that records `library` as
 the backend that decoded the block. The `.lzo` handler keeps the same order through
 public names: `call.speedup("lzo1x")`, which records `archivey_speedups` itself, then
-`call.native(optional=True)`. The LZFSE and LZVN call site reads `library` too, but only
-to call its Python decoder directly when the switch gives the twin.
+`call.native(optional=True)`. The ADC, LZFSE and LZVN call sites read `library` too,
+through `kernels.one_shot_decoder`, but only to call the Python decoder directly when
+the switch gives the twin.
 
 ### 2.2 The Python twins (`kernels/python/`)
 
@@ -142,8 +145,11 @@ was, and the twin gives it the package's API.
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `python.lzw` | re-exports `Decompressor` of `streams/codecs/unix_compress_decoder.py`, which moves with `.Z` |
+| `python.lzh` | re-exports `decompressor` of `streams/codecs/lzh_decoder.py` (every LHA and ARJ method, push mode; the older methods in `lharc_decoder.py` and `arj_fast_decoder.py`), which moves with LHA and ARJ |
+| `python.zip_legacy` | `decompressor` of `streams/codecs/zip_legacy_decoder.py`, which moves with the legacy ZIP methods |
 | `python.lzx` | `streams/codecs/lzx_decoder.py` (`LzxDecoder` in push mode) |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
+| `python.adc` | `streams/codecs/adc_decoder.py` |
 | `python.lzfse`, `python.lzvn` | `streams/codecs/lzfse_decoder.py` |
 
 A twin raises archivey's errors directly. It reads any buffer (`bytes`, `bytearray`,

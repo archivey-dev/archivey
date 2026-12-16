@@ -39,13 +39,19 @@ from archivey.config import ProcessIsolation
 from archivey.internal import kernels
 from archivey.internal.backends import lha_reader
 from archivey.internal.backends.zip import zipcrypto
-from archivey.internal.kernels import _select, child as kernel_child, rust
+from archivey.internal.kernels import (
+    _select,
+    child as kernel_child,
+    one_shot_decoder as decoder,
+    rust,
+)
 from archivey.internal.kernels.python import (
     filters as filters_twin,
     lzw as lzw_twin,
     zipcrypto as zipcrypto_twin,
 )
 from archivey.internal.streams.codecs import decoder_child, decoder_worker, deps
+from archivey.internal.streams.codecs.adc_decoder import adc_decompress
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import (
     _BLOCK as _BCJ2_BLOCK,
@@ -57,9 +63,11 @@ from archivey.internal.streams.codecs.decoder_child import (
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.internal.streams.codecs.lzfse_decoder import (
-    decoder,
     lzfse_decompress,
     lzvn_decompress,
+)
+from archivey.internal.streams.codecs.lzh_decoder import (
+    decompressor as lzh_decompressor,
 )
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
@@ -72,6 +80,9 @@ from archivey.internal.streams.codecs.lzo_decoder import (
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
 from archivey.internal.streams.codecs.unix_compress_codec import (
     UnixCompressDecompressor,
+)
+from archivey.internal.streams.codecs.zip_legacy_decoder import (
+    decompressor as zip_legacy_decompressor,
 )
 from archivey.types import OptionalLibrary
 from tests.bcj2_util import bcj2_encode
@@ -856,7 +867,7 @@ def test_other_exceptions_pass_unchanged() -> None:
         raise KeyboardInterrupt
 
 
-# ── LZFSE and LZVN ────────────────────────────────────────────────────────────────────
+# ── ADC, LZFSE and LZVN ───────────────────────────────────────────────────────────────
 
 
 def _fake_apple(
@@ -865,8 +876,8 @@ def _fake_apple(
     child: bool = False,
     **kernels: int,
 ):
-    """A fake package whose ``lzfse`` and ``lzvn`` run the Python decoders with the
-    kernel's ``max_size`` contract, recording each call as ``(kernel, max_size)``;
+    """A fake package whose ``adc``, ``lzfse`` and ``lzvn`` run the Python decoders with
+    the kernel's ``max_size`` contract, recording each call as ``(kernel, max_size)``;
     with ``panic`` set, each raises the fake panic instead. Under ``NATIVE_DECODERS``
     the fake also stands in for the decoder child's package when ``child`` is set;
     otherwise no child can run the package."""
@@ -888,6 +899,7 @@ def _fake_apple(
 
         return types.SimpleNamespace(decompress=decompress)
 
+    module.adc = kernel("adc", adc_decompress)
     module.lzfse = kernel("lzfse", lzfse_decompress)
     module.lzvn = kernel("lzvn", lzvn_decompress)
     return calls
@@ -926,6 +938,44 @@ def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
     assert decoder("lzfse", frozenset(), isolated=False) is lzfse_decompress
 
 
+def test_adc_uses_the_kernel_unless_switched_off_or_isolated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _fake_apple(monkeypatch, adc=1)
+    adc = decoder("adc", frozenset(), isolated=False)
+    run = bytes([0x80]) + b"a" + bytes([0x00, 0x00])
+    assert adc(run, 4) == b"aaaa"
+    assert calls == [("adc", 4)]
+    # The kernel's errors come back as the Python decoder's, with its message.
+    with pytest.raises(CorruptionError, match="decodes to more than 3 bytes"):
+        adc(run, 3)
+    with pytest.raises(TruncatedError, match="ends inside a match"):
+        adc(run[:-1], 4)
+    for excluded, isolated in ((EXCLUDED, False), (frozenset(), True)):
+        assert decoder("adc", excluded, isolated=isolated) is adc_decompress
+    calls = _fake_apple(monkeypatch, child=True, adc=1)
+    assert decoder("adc", frozenset(), isolated=True)(run, 4) == b"aaaa"
+    assert calls == [("adc", 4)]
+    _fake_apple(monkeypatch, adc=0)
+    assert decoder("adc", frozenset(), isolated=False) is adc_decompress
+
+
+def test_an_adc_image_reads_through_the_kernel_unless_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A UDCO image's ADC runs go through the ADC kernel, in the decoder child under
+    ``NATIVE_DECODERS``; switched off, the Python decoder reads the same bytes."""
+    path = DMG_FIXTURES / "hfs-UDCO.dmg"
+    expected = _read_all(path, OFF)
+    calls = _fake_apple(monkeypatch, adc=1)
+    assert _read_all(path) == expected
+    assert {name for name, _size in calls} == {"adc"}
+    calls = _fake_apple(monkeypatch, child=True, adc=1)
+    isolated = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    assert _read_all(path, isolated) == expected
+    assert {name for name, _size in calls} == {"adc"}
+
+
 def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -952,6 +1002,7 @@ def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     ("name", "kernel", "match"),
     [
         ("hfs-ULFO.dmg", "lzfse", "lzfse run .* LZFSE decoder failed"),
+        ("hfs-UDCO.dmg", "adc", "adc run .* ADC decoder failed"),
         # compressed.txt is decmpfs type 8: LZVN chunks in its resource fork.
         ("hfs-UDRO.dmg", "lzvn", "compressed data of file .* LZVN decoder failed"),
     ],
@@ -986,6 +1037,210 @@ def test_opening_a_dmg_without_lzfse_runs_looks_up_no_kernel(
     assert not {"lzfse", "lzvn"} & set(looked_up)
     _read_all(DMG_FIXTURES / "hfs-ULFO.dmg")
     assert "lzfse" in looked_up
+
+
+# ── LZH ───────────────────────────────────────────────────────────────────────────────
+
+LHASA = Path(__file__).parent / "fixtures" / "external" / "lha_lhasa"
+ARJ_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "arj_310"
+
+
+def _fake_lzh(
+    monkeypatch: pytest.MonkeyPatch, *, panic: bool = False, **kernels: int
+) -> list[str]:
+    """A fake package whose ``lzh.Decompressor`` is the Python decoder raising the
+    package's errors, recording each method it is built for; with ``panic`` set, its
+    ``decompress`` raises the fake panic."""
+    module = _fake(monkeypatch, **kernels)
+    _child_kernels(monkeypatch, None)
+    built: list[str] = []
+
+    class Decompressor:
+        def __init__(self, method: str, size: int) -> None:
+            built.append(method)
+            self._d = lzh_decompressor(method, size)
+
+        def _run(self, call):
+            if panic:
+                raise PanicException("index out of bounds")
+            try:
+                return call()
+            except TruncatedError as exc:
+                raise module.TruncatedDataError(exc.raw_message) from None
+            except CorruptionError as exc:
+                raise module.CorruptDataError(exc.raw_message) from None
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            return self._run(lambda: self._d.decompress(data, max_length))
+
+        def flush(self, max_length: int = -1) -> bytes:
+            return self._run(lambda: self._d.flush(max_length))
+
+        @property
+        def eof(self) -> bool:
+            return self._d.eof
+
+        @property
+        def needs_input(self) -> bool:
+            return self._d.needs_input
+
+    module.lzh = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LHA's -lh1-, -lh5- and -lh7- members and ARJ's method 1 to 4 members decode
+    through the LZH kernel; switched off, isolated with no decoder child, or with a
+    kernel older than revision 2 (no -lh1- or ARJ method 4), the Python decoder reads
+    the same bytes."""
+    paths = [
+        LHASA / "lha_os2_208_h3_lh5.lzh",
+        LHASA / "lha_unix114i_h2_lh7.lzh",
+        LHASA / "lharc113_lh1.lzh",
+        ARJ_FIXTURES / "method1.arj",
+        ARJ_FIXTURES / "method4.arj",
+    ]
+    expected = {path: _read_all(path, OFF) for path in paths}
+    built = _fake_lzh(monkeypatch, lzh=2)
+    for path in paths:
+        assert _read_all(path) == expected[path], path
+    assert set(built) == {"-lh1-", "-lh5-", "-lh7-", "arj", "arj4"}
+    built.clear()
+    isolated = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    for path in paths:
+        assert _read_all(path, isolated) == expected[path], path
+        assert _read_all(path, OFF) == expected[path], path
+    assert built == []
+    for revision in (0, 1):
+        built = _fake_lzh(monkeypatch, lzh=revision)
+        assert _read_all(paths[2]) == expected[paths[2]]
+        assert built == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        LHASA / "lha_os2_208_h3_lh5.lzh",
+        LHASA / "lharc113_lh1.lzh",
+        ARJ_FIXTURES / "method1.arj",
+        ARJ_FIXTURES / "method4.arj",
+    ],
+)
+def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
+    monkeypatch: pytest.MonkeyPatch, path: Path
+) -> None:
+    _fake_lzh(monkeypatch, panic=True, lzh=2)
+    with pytest.raises(CorruptionError) as info:
+        _read_all(path)
+    assert kernels.caused_by_panic(info.value)
+
+
+def _legacy_zip_bytes() -> bytes:
+    """A ZIP with a member of each legacy method: Shrink, Reduce 1 and 4, Implode
+    with both settings, and DCL Implode."""
+    from tests.zip_legacy_build import (
+        build_zip,
+        dcl_implode_entry,
+        implode_entry,
+        reduce_entry,
+        shrink_entry,
+    )
+
+    data = b"".join(b"line %d of the legacy methods\n" % i for i in range(400))
+    return build_zip(
+        [
+            shrink_entry("shrunk.txt", data),
+            reduce_entry("reduced1.txt", data, factor=1),
+            reduce_entry("reduced4.txt", data, factor=4),
+            implode_entry("imploded.txt", data, large_window=False, literal_tree=False),
+            implode_entry("imploded8k.txt", data, large_window=True, literal_tree=True),
+            dcl_implode_entry("dcl.txt", data, coded=True, window_bits=5),
+        ]
+    )
+
+
+def _read_bytes(raw: bytes, config: ArchiveyConfig | None = None) -> dict[str, bytes]:
+    with open_archive(io.BytesIO(raw), config=config) as reader:
+        return {m.name: reader.read(m) for m in reader.members() if m.is_file}
+
+
+def _fake_zip_legacy(
+    monkeypatch: pytest.MonkeyPatch, *, panic: bool = False, **kernels: int
+) -> list[int]:
+    """A fake package whose ``zip_legacy.Decompressor`` is the Python decoder raising
+    the package's errors, recording each method it is built for; with ``panic`` set,
+    its ``decompress`` raises the fake panic."""
+    module = _fake(monkeypatch, **kernels)
+    _child_kernels(monkeypatch, None)
+    built: list[int] = []
+
+    class Decompressor:
+        def __init__(self, method: int, size: int | None, flags: int = 0) -> None:
+            built.append(method)
+            self._d = zip_legacy_decompressor(method, size, flags)
+
+        def _run(self, call):
+            if panic:
+                raise PanicException("index out of bounds")
+            try:
+                return call()
+            except TruncatedError as exc:
+                raise module.TruncatedDataError(exc.raw_message) from None
+            except CorruptionError as exc:
+                raise module.CorruptDataError(exc.raw_message) from None
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            return self._run(lambda: self._d.decompress(data, max_length))
+
+        def end_input(self) -> None:
+            self._run(self._d.end_input)
+
+        @property
+        def eof(self) -> bool:
+            return self._d.eof
+
+        @property
+        def unused_data(self) -> bytes:
+            return self._d.unused_data
+
+        @property
+        def needs_input(self) -> bool:
+            return self._d.needs_input
+
+    module.zip_legacy = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shrink, Reduce, Implode and DCL Implode members decode through the zip_legacy
+    kernel; switched off, or isolated with no decoder child, the Python decoder reads
+    the same bytes."""
+    raw = _legacy_zip_bytes()
+    expected = _read_bytes(raw, OFF)
+    built = _fake_zip_legacy(monkeypatch, zip_legacy=1)
+    assert _read_bytes(raw) == expected
+    assert sorted(set(built)) == [1, 2, 5, 6, 10]
+    built.clear()
+    isolated = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    assert _read_bytes(raw, isolated) == expected
+    assert _read_bytes(raw, OFF) == expected
+    assert built == []
+    built = _fake_zip_legacy(monkeypatch, zip_legacy=0)
+    assert _read_bytes(raw) == expected
+    assert built == []
+
+
+def test_a_panic_in_the_zip_legacy_kernel_is_corruption_caused_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=1)
+    with pytest.raises(CorruptionError) as info:
+        _read_bytes(_legacy_zip_bytes())
+    assert kernels.caused_by_panic(info.value)
 
 
 # ── The real package ──────────────────────────────────────────────────────────────────
@@ -1994,7 +2249,7 @@ ISOLATED_CONFIG = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECOD
 @pytest.fixture
 def child_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The kernel objects built in a decoder child, by their name in the package
-    (``"lzo1x"``, ``"lzfse"`` or ``"lzvn"`` for each one-shot decode)."""
+    (``"lzo1x"``, ``"adc"``, ``"lzfse"`` or ``"lzvn"`` for each one-shot decode)."""
     built: list[str] = []
     build, one_shot = kernel_child.ChildCodecs.build, kernel_child.ChildCodecs.one_shot
 
@@ -2118,6 +2373,60 @@ def test_dmg_in_the_child_reads_the_same(name: str, child_builds: list[str]) -> 
     assert _read_all(path, ISOLATED_CONFIG) == _read_all(path, OFF)
     assert "lzfse" in child_builds
     assert set(child_builds) <= {"lzfse", "lzvn"}
+
+
+@needs_speedups
+def test_legacy_zip_members_read_the_same_through_the_zip_legacy_kernel(
+    child_builds: list[str],
+) -> None:
+    """Each legacy method's member reads the same with the zip_legacy kernel, in this
+    process and in the decoder child, as with the Python decoder; and so does a cut
+    archive's error."""
+    raw = _legacy_zip_bytes()
+    expected = _read_bytes(raw, OFF)
+    assert _read_bytes(raw) == expected
+    assert _read_bytes(raw, ISOLATED_CONFIG) == expected
+    assert "zip_legacy.Decompressor" in child_builds
+    cut = raw[: len(raw) // 2]
+    errors = []
+    for config in (OFF, None, ISOLATED_CONFIG):
+        try:
+            _read_bytes(cut, config)
+        except ArchiveyError as exc:
+            errors.append((type(exc), str(exc)))
+    assert len(errors) == 3
+    assert errors[0] == errors[1] == errors[2]
+
+
+@needs_speedups
+def test_lha_and_arj_fixtures_read_the_same_through_the_lzh_kernel(
+    child_builds: list[str],
+) -> None:
+    """Every lhasa and ARJ fixture reads the same with the LZH kernel, in this
+    process and in the decoder child, as with the Python decoder."""
+    paths = sorted(LHASA.glob("*.lz[hs]")) + sorted(ARJ_FIXTURES.glob("*.arj"))
+    assert len(paths) > 20
+    for path in paths:
+        try:
+            expected: object = _read_all(path, OFF)
+        except ArchiveyError as exc:
+            expected = type(exc)
+        for config in (None, ISOLATED_CONFIG):
+            try:
+                got: object = _read_all(path, config)
+            except ArchiveyError as exc:
+                got = type(exc)
+            assert got == expected, (path.name, config)
+    assert "lzh.Decompressor" in child_builds
+
+
+@needs_speedups
+def test_adc_dmg_in_the_child_reads_the_same(child_builds: list[str]) -> None:
+    """ADC runs decode in the decoder child, to the same bytes as the Python
+    decoder."""
+    path = DMG_FIXTURES / "hfs-UDCO.dmg"
+    assert _read_all(path, ISOLATED_CONFIG) == _read_all(path, OFF)
+    assert set(child_builds) == {"adc"}
 
 
 @needs_speedups

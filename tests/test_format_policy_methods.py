@@ -55,8 +55,7 @@ def no_legacy_decoders(monkeypatch: pytest.MonkeyPatch) -> None:
     def _fail(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("an excluded method's decoder was started")
 
-    monkeypatch.setattr(zip_legacy_codec, "ShrinkDecompressor", _fail)
-    monkeypatch.setattr(zip_legacy_codec, "ImplodeDecompressor", _fail)
+    monkeypatch.setattr(zip_legacy_codec, "_decompressor", _fail)
 
 
 def _legacy_zip(*, descriptor: bool = False) -> bytes:

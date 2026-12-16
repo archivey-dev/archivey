@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from archivey.exceptions import CorruptionError
-from archivey.internal.kernels.python._buffers import raw_bytes
+from archivey.internal.kernels.python._buffers import raw_bytes, sizes
 
 
 def decompress(
@@ -20,6 +20,7 @@ def decompress(
     ``TruncatedError``."""
     from archivey.internal.streams.codecs.lzfse_decoder import lzvn_decompress
 
+    out_size, max_size = sizes(out_size, max_size)
     if (out_size is None) == (max_size is None):
         raise TypeError(
             "lzvn.decompress() takes exactly one of out_size= and max_size="

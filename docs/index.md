@@ -84,8 +84,8 @@ why the loop tests `member.is_file`.
 
 A member from the loop may not be final yet: archivey can still update it once it has read further,
 for example to turn what looked like a file into a symlink in a ZIP read from a pipe.
-`member.member_state_final` is `False` until then. [Reading once](reading.md#reading-once) says when
-that happens and what to do about it.
+`member.member_state_final` is `False` until then, and stays `False` if the loop stops early.
+[Reading once](reading.md#reading-once) says when that happens and what to do about it.
 
 ## Extract
 

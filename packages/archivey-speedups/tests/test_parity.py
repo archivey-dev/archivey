@@ -38,13 +38,16 @@ from archivey.exceptions import (
 )
 from archivey.internal.kernels import python as twins
 from archivey.internal.kernels.python import (
+    adc as adc_twin,
     bcj2 as bcj2_twin,
     filters as filters_twin,
     lzfse as lzfse_twin,
+    lzh as lzh_twin,
     lzo1x as lzo1x_twin,
     lzvn as lzvn_twin,
     lzw as lzw_twin,
     lzx as lzx_twin,
+    zip_legacy as zip_legacy_twin,
     zipcrypto as zipcrypto_twin,
 )
 from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
@@ -64,6 +67,9 @@ PYTHON = types.SimpleNamespace(
     bcj2=bcj2_twin,
     lzfse=lzfse_twin,
     lzvn=lzvn_twin,
+    adc=adc_twin,
+    lzh=lzh_twin,
+    zip_legacy=zip_legacy_twin,
 )
 RUST = archivey_speedups
 BOTH = pytest.mark.parametrize("codecs", [PYTHON, RUST], ids=["python", "rust"])
@@ -321,6 +327,35 @@ def test_a_bytes_subclass_is_read_as_its_buffer(codecs: object) -> None:
     assert codecs.zipcrypto.Decryptor(b"k").decrypt(data) == (
         PYTHON.zipcrypto.Decryptor(b"k").decrypt(b"abc")
     )
+
+
+@BOTH
+def test_zip_legacy_reads_any_buffer_as_its_bytes(codecs: object) -> None:
+    """A ``bytes`` subclass is read as its buffer, and a strided view as its
+    bytes, before the stream's end and after it, in ``unused_data``."""
+    data = b"hello, hello, DCL " * 50
+    (stored,) = [s for m, _, s in zip_legacy_streams(random.Random(5), data) if m == 10]
+    padded = bytes(b for c in stored + b"tail" for b in (c, 0))
+    for given in (_OtherBytes(stored + b"tail"), memoryview(padded)[::2]):
+        d = codecs.zip_legacy.Decompressor(10, None)  # type: ignore[attr-defined]
+        assert d.decompress(given) == data
+        assert d.eof
+        assert d.decompress(given) == b""
+        assert d.unused_data == b"tail" + stored + b"tail"
+
+
+@BOTH
+def test_lzh_reads_any_buffer_as_its_bytes(codecs: object) -> None:
+    """A ``bytes`` subclass is read as its buffer, and a strided view as its
+    bytes, not its ``__bytes__`` or its items."""
+    from tests.lha_util import compress
+
+    data = b"hello, hello, LZH " * 50
+    stored = compress(data, "-lh5-")
+    padded = bytes(b for c in stored for b in (c, 0))
+    for given in (_OtherBytes(stored), memoryview(padded)[::2]):
+        d = codecs.lzh.Decompressor("-lh5-", len(data))  # type: ignore[attr-defined]
+        assert d.decompress(given) + d.flush() == data
 
 
 @BOTH
@@ -1242,6 +1277,428 @@ def test_lzvn_parity() -> None:
             ops += bytes([0x06]) + bytes(7)
         python, rust = lzvn_both(ops, rng.choice((0, 50, 4096)))
         assert python == rust, (case, ops.hex())
+
+
+def adc_both(data: bytes, limit: int) -> tuple[tuple[str, object], tuple[str, object]]:
+    return (
+        outcome(lambda: PYTHON.adc.decompress(data, max_size=limit)),
+        outcome(lambda: archivey_speedups.adc.decompress(data, max_size=limit)),
+    )
+
+
+def adc_commands(rng: random.Random, count: int) -> tuple[bytes, int]:
+    """A random ADC run of ``count`` commands, and the size it decodes to. Matches
+    reach back at most as far as the output so far, overlapping ones included; the
+    caller damages the run to reach the error paths."""
+    out = bytearray()
+    size = 0
+    for _ in range(count):
+        kind = rng.random()
+        if kind < 0.4 or size == 0:
+            n = rng.randint(1, 128)
+            out.append(0x80 | (n - 1))
+            out += rng.randbytes(n)
+            size += n
+        elif kind < 0.7:
+            n = rng.randint(3, 18)
+            dist = rng.randint(1, min(size, 1024))
+            out += bytes([((n - 3) << 2) | ((dist - 1) >> 8), (dist - 1) & 0xFF])
+            size += n
+        else:
+            n = rng.randint(4, 67)
+            dist = rng.randint(1, min(size, 65536))
+            out += bytes([0x40 | (n - 4)]) + (dist - 1).to_bytes(2, "big")
+            size += n
+    return bytes(out), size
+
+
+def test_adc_parity() -> None:
+    """ADC runs of random commands, at each limit around their size, cut and damaged,
+    and runs of random bytes."""
+    rng = random.Random(14)
+    for case in range(SEEDS * 2):
+        run, size = adc_commands(rng, rng.randint(1, 60))
+        for limit in (size, size - 1, size + 1, 0):
+            python, rust = adc_both(run, limit)
+            assert python == rust, (case, limit)
+        assert adc_both(run, size)[0] == ("ok", adc_both(run, size)[1][1])
+        python, rust = adc_both(damage(rng, run), size)
+        assert python == rust, case
+    for case in range(SEEDS * 4):
+        data = rng.randbytes(rng.randint(0, 40))
+        python, rust = adc_both(data, rng.choice((0, 50, 4096)))
+        assert python == rust, (case, data.hex())
+
+
+@pytest.mark.parametrize("sizes", [{"out_size": 3}, {"out_size": 4}, {"max_size": 3}])
+def test_adc_sizes_parity(sizes: dict[str, int]) -> None:
+    """``out_size`` holds the output to its exact size, on both sides."""
+    run = bytes([0x82]) + b"abc"
+    python = outcome(lambda: PYTHON.adc.decompress(run, **sizes))
+    rust = outcome(lambda: archivey_speedups.adc.decompress(run, **sizes))
+    assert python == rust
+
+
+@pytest.mark.parametrize("kernel", ["adc", "lzfse", "lzvn", "lzo1x"])
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        {"max_size": -1},
+        {"max_size": 1 << 64},
+        {"out_size": -1},
+        {"out_size": -1, "max_size": 1},
+        {"out_size": 1.5},
+        {"max_size": 1.5, "out_size": 1 << 64},
+    ],
+)
+def test_one_shot_size_arguments_parity(kernel: str, sizes: dict[str, int]) -> None:
+    """A size outside 0 to 2**64 - 1, or not an int, is refused alike on both sides,
+    before the input is read."""
+
+    def run(module: object) -> tuple[str, str]:
+        try:
+            return ("ok", repr(module.decompress(b"", **sizes)))  # type: ignore[attr-defined]
+        except (TypeError, ValueError) as exc:
+            return (type(exc).__name__, str(exc))
+
+    assert run(getattr(PYTHON, kernel)) == run(getattr(archivey_speedups, kernel))
+
+
+# ── LZH ──────────────────────────────────────────────────────────────────────────────
+
+# The LZH methods, and the test writer's method whose streams each one reads: -lhx-
+# reads -lh7-'s layout in a larger window, ARJ's methods 1 to 3 read -lh6-'s.
+LZH_WRITERS = {
+    "-lh4-": "-lh4-",
+    "-lh5-": "-lh5-",
+    "-lh6-": "-lh6-",
+    "-lh7-": "-lh7-",
+    "-lhx-": "-lh7-",
+    "arj": "-lh6-",
+}
+
+
+def lzh_run(
+    codecs: object, method: str, size: int, stored: bytes, seed: int
+) -> list[object]:
+    """Every call's outcome, and ``eof`` and ``needs_input`` after it, as one decoder
+    of ``codecs`` takes ``stored`` in random runs with random ``max_length``, then
+    flushes."""
+    rng = random.Random(seed)
+    decoder = codecs.lzh.Decompressor(method, size)  # type: ignore[attr-defined]
+    trace: list[object] = []
+    pos = 0
+    for _ in range(100_000):
+        max_length = rng.choice((-1, 0, 1, 7, 128, 5000, 1 << 16))
+        if pos < len(stored) and rng.random() < 0.85:
+            n = rng.choice((1, 9, 100, 2047, 3000, 70000))
+            run = stored[pos : pos + n]
+            pos += len(run)
+            result = outcome(lambda: decoder.decompress(run, max_length))
+        elif pos < len(stored):
+            result = outcome(lambda: decoder.decompress(b"", max_length))
+        else:
+            result = outcome(lambda: decoder.flush(max_length))
+        trace.append(result)
+        if result[0] != "ok":
+            # The error again, from the next call.
+            trace.append(outcome(lambda: decoder.flush(max_length)))
+            return trace
+        trace.append((decoder.eof, decoder.needs_input))
+        if decoder.eof:
+            trace.append(outcome(lambda: decoder.decompress(b"x")))
+            return trace
+    raise AssertionError("the decoder did not finish")
+
+
+def lzh_data(trace: list[object]) -> bytes:
+    return b"".join(r[1] for r in trace if isinstance(r, tuple) and r and r[0] == "ok")
+
+
+def test_lzh_parity_clean_cut_and_damaged() -> None:
+    """Each method's streams, whole, cut and damaged, in random runs: the same output
+    from each call, the same errors, the same ``eof`` and ``needs_input``."""
+    from tests.lha_util import compress
+
+    rng = random.Random(21)
+    for case in range(SEEDS // 3 + 1):
+        method = rng.choice(sorted(LZH_WRITERS))
+        data = sample_data(rng, rng.choice((0, 1, 50, 3000, 40_000, 150_000)))
+        stored = compress(
+            data, LZH_WRITERS[method], block_size=rng.choice((1, 7, 300, 0xFFFF))
+        )
+        python = lzh_run(PYTHON, method, len(data), stored, case)
+        rust = lzh_run(RUST, method, len(data), stored, case)
+        assert python == rust, (case, method)
+        assert lzh_data(python) == data, (case, method)
+        for size in (len(data) + 1, max(0, len(data) - 1)):
+            assert lzh_run(PYTHON, method, size, stored, case) == lzh_run(
+                RUST, method, size, stored, case
+            ), (case, method, size)
+        bad = damage(rng, stored)
+        assert lzh_run(PYTHON, method, len(data), bad, case) == lzh_run(
+            RUST, method, len(data), bad, case
+        ), (case, method)
+
+
+@pytest.mark.parametrize("method", ["-lh5-", "-lh7-", "-lhx-", "-lk7-", "arj"])
+def test_lzh_parity_random_bytes(method: str) -> None:
+    """Random bytes as a stream: the header checks, the table builds, -lk7-'s length
+    and distance codes, and reads past the end of the input."""
+    rng = random.Random(22)
+    for case in range(SEEDS):
+        stored = rng.randbytes(rng.choice((0, 3, 20, 300, 5000)))
+        size = rng.choice((0, 1, 100, 70_000))
+        assert lzh_run(PYTHON, method, size, stored, case) == lzh_run(
+            RUST, method, size, stored, case
+        ), (case, stored.hex() if len(stored) < 40 else len(stored))
+
+
+# The older methods: one member each, in lhasa's test archives and arj_310's.
+REPO = Path(__file__).resolve().parents[3]
+LHARC_FIXTURES = {
+    "-lh1-": "lha_lhasa/lharc113_lh1.lzh",
+    "-lzs-": "lha_lhasa/generated_lzs.lzs",
+    "-lz5-": "lha_lhasa/larc333_lz5.lzs",
+    "arj4": "arj_310/method4.arj",
+}
+
+
+def lharc_stored(method: str) -> tuple[bytes, int]:
+    """The fixture member's stored bytes and size: the largest file member, found in
+    the archive by decoding its first bytes from each offset."""
+    from archivey import open_archive
+
+    path = REPO / "tests" / "fixtures" / "external" / LHARC_FIXTURES[method]
+    raw = path.read_bytes()
+    with open_archive(path) as reader:
+        member = max(reader.members(), key=lambda m: m.size or 0)
+        data = reader.read(member)
+    stored = member.compressed_size or 0
+    for start in range(len(raw) - stored + 1):
+        candidate = raw[start : start + stored]
+        if lzh_data(lzh_run(PYTHON, method, 64, candidate[:64], 0)) == data[:64]:
+            assert lzh_data(lzh_run(PYTHON, method, len(data), candidate, 0)) == data
+            return candidate, len(data)
+    raise AssertionError(method)
+
+
+@pytest.mark.parametrize("method", sorted(LHARC_FIXTURES))
+def test_lharc_parity_clean_cut_and_damaged(method: str) -> None:
+    """Each older method's fixture stream, whole, cut and damaged, in random runs: the
+    same output from each call, the same errors, the same ``eof`` and
+    ``needs_input``."""
+    stored, size = lharc_stored(method)
+    rng = random.Random(23)
+    for case in range(SEEDS // 3 + 1):
+        python = lzh_run(PYTHON, method, size, stored, case)
+        assert python == lzh_run(RUST, method, size, stored, case), case
+        for cut_size in (size + 1, max(0, size - 1), rng.randrange(size + 1)):
+            assert lzh_run(PYTHON, method, cut_size, stored, case) == lzh_run(
+                RUST, method, cut_size, stored, case
+            ), (case, cut_size)
+        bad = damage(rng, stored)
+        assert lzh_run(PYTHON, method, size, bad, case) == lzh_run(
+            RUST, method, size, bad, case
+        ), case
+
+
+@pytest.mark.parametrize("method", sorted(LHARC_FIXTURES))
+def test_lharc_parity_random_bytes(method: str) -> None:
+    """Random bytes as a stream: every bit string is a stream of these methods (ARJ
+    method 4 refuses a match before its output), so they decode to the end or past
+    the input; -lh1-'s tree is rebuilt once its root reaches 32 768."""
+    rng = random.Random(24)
+    for case in range(SEEDS):
+        stored = rng.randbytes(rng.choice((0, 3, 20, 300, 5000, 60_000)))
+        size = rng.choice((0, 1, 100, 70_000, 200_000))
+        assert lzh_run(PYTHON, method, size, stored, case) == lzh_run(
+            RUST, method, size, stored, case
+        ), (case, stored.hex() if len(stored) < 40 else len(stored))
+
+
+# ── ZIP legacy methods ────────────────────────────────────────────────────────────────
+
+
+def zip_legacy_run(
+    codecs: object, method: int, size: int | None, flags: int, stored: bytes, seed: int
+) -> list[object]:
+    """Every call's outcome, then ``eof``, ``needs_input`` and ``unused_data``, as one
+    decoder of ``codecs`` takes ``stored`` in random runs with random ``max_length``,
+    then ``end_input()`` once it needs input with none left, and drains."""
+    rng = random.Random(seed)
+    decoder = codecs.zip_legacy.Decompressor(method, size, flags)  # type: ignore[attr-defined]
+    trace: list[object] = []
+    pos = 0
+    ended = False
+    for _ in range(100_000):
+        max_length = rng.choice((-1, 0, 1, 7, 128, 5000, 1 << 16))
+        if pos < len(stored) and rng.random() < 0.85:
+            n = rng.choice((1, 2, 9, 100, 3000, 70000))
+            run = stored[pos : pos + n]
+            pos += len(run)
+            result = outcome(lambda: decoder.decompress(run, max_length))
+        elif pos < len(stored) or ended or not decoder.needs_input:
+            result = outcome(lambda: decoder.decompress(b"", max_length))
+        else:
+            ended = True
+            result = outcome(decoder.end_input)
+        trace.append(result)
+        trace.append((decoder.eof, decoder.needs_input, decoder.unused_data))
+        if result[0] != "ok":
+            # The error again, from the next call.
+            trace.append(outcome(lambda: decoder.decompress(b"", max_length)))
+            return trace
+        if decoder.eof and pos >= len(stored):
+            trace.append(outcome(lambda: decoder.decompress(b"tail", max_length)))
+            trace.append(decoder.unused_data)
+            return trace
+        if ended and result == ("ok", b"") and decoder.needs_input:
+            return trace  # truncated without an error: the caller's size check
+    raise AssertionError("the decoder did not finish")
+
+
+def zip_legacy_data(trace: list[object]) -> bytes:
+    return b"".join(
+        r[1]
+        for r in trace
+        if isinstance(r, tuple)
+        and len(r) == 2
+        and r[0] == "ok"
+        and isinstance(r[1], bytes)
+    )
+
+
+def zip_legacy_streams(rng: random.Random, data: bytes) -> list[tuple[int, int, bytes]]:
+    """``(method, flags, stored)`` for each legacy method, from the test encoders."""
+    from tests.zip_legacy_build import dcl_implode, implode, reduce, shrink
+
+    large, literal = rng.random() < 0.5, rng.random() < 0.5
+    flags = (2 if large else 0) | (4 if literal else 0)
+    factor = rng.randint(1, 4)
+    return [
+        (1, 0, shrink(data, clear=rng.random() < 0.8)[0]),
+        (1 + factor, 0, reduce(data, factor=factor)[0]),
+        (6, flags, implode(data, large_window=large, literal_tree=literal)[0]),
+        (
+            10,
+            0,
+            dcl_implode(data, coded=rng.random() < 0.5, window_bits=rng.randint(4, 6))[
+                0
+            ],
+        ),
+    ]
+
+
+def test_zip_legacy_parity_clean_cut_and_damaged() -> None:
+    """Each method's streams, whole, cut, with the wrong size and damaged, in random
+    runs: the same output from each call, the same errors, the same ``eof``,
+    ``needs_input`` and ``unused_data``."""
+    rng = random.Random(25)
+    for case in range(SEEDS // 6 + 1):
+        data = sample_data(rng, rng.choice((0, 1, 50, 3000, 20_000)))
+        for method, flags, stored in zip_legacy_streams(rng, data):
+            sizes: list[int | None] = [len(data), len(data) + 1, max(0, len(data) - 1)]
+            if method in (1, 10):
+                sizes.append(None)
+            for size in sizes:
+                python = zip_legacy_run(PYTHON, method, size, flags, stored, case)
+                rust = zip_legacy_run(RUST, method, size, flags, stored, case)
+                assert python == rust, (case, method, size)
+            assert (
+                zip_legacy_data(
+                    zip_legacy_run(PYTHON, method, len(data), flags, stored, case)
+                )
+                == data
+            ), (case, method)
+            for bad in (damage(rng, stored), stored[: rng.randrange(len(stored) + 1)]):
+                assert zip_legacy_run(
+                    PYTHON, method, len(data), flags, bad, case
+                ) == zip_legacy_run(RUST, method, len(data), flags, bad, case), (
+                    case,
+                    method,
+                )
+
+
+@pytest.mark.parametrize("method", [1, 2, 3, 4, 5, 6, 10])
+def test_zip_legacy_parity_random_bytes(method: int) -> None:
+    """Random bytes as a stream: the header and tree checks, the follower indexes,
+    Shrink's control codes and table, and reads past the end of the input."""
+    rng = random.Random(26)
+    for case in range(SEEDS):
+        stored = rng.randbytes(rng.choice((0, 1, 3, 20, 300, 5000)))
+        if method == 10 and stored and rng.random() < 0.7:
+            # A valid header, so the symbols are reached.
+            stored = bytes([rng.randint(0, 1), rng.randint(4, 6)]) + stored
+        size: int | None = rng.choice((0, 1, 100, 70_000))
+        if method in (1, 10) and rng.random() < 0.3:
+            size = None
+        flags = rng.choice((0, 2, 4, 6))
+        assert zip_legacy_run(PYTHON, method, size, flags, stored, case) == (
+            zip_legacy_run(RUST, method, size, flags, stored, case)
+        ), (case, stored.hex() if len(stored) < 40 else len(stored), size, flags)
+
+
+@BOTH
+def test_zip_legacy_arguments(codecs: object) -> None:
+    """An unknown method, a size below 0, flags past 16 bits, or no size for Reduce or
+    Implode is refused, and a number that is not an int is a ``TypeError``."""
+    make = codecs.zip_legacy.Decompressor  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="no legacy ZIP method has that number"):
+        make(7, 1)
+    with pytest.raises(ValueError, match="a member size below 0"):
+        make(1, -1)
+    for method in (2, 6):
+        with pytest.raises(ValueError, match="need the member's size"):
+            make(method, None)
+    huge = make(1, 1 << 70)  # a size past 64 bits is never reached
+    assert huge.needs_input
+    for method in (-1, 1 << 70):
+        with pytest.raises(ValueError, match="no legacy ZIP method has that number"):
+            make(method, 1)
+    for flags in (-1, 1 << 16, 1 << 70):
+        with pytest.raises(ValueError, match="general-purpose flags are 16 bits"):
+            make(6, 1, flags)
+    for bad in ((1.0, 1, 0), (1, 1.0, 0), (6, 1, 2.0)):
+        with pytest.raises(TypeError):
+            make(*bad)
+    # Two bad arguments: every type before any value, then method, size, flags.
+    for args, error, match in (
+        ((99, "x"), TypeError, "integer"),
+        ((1, "x", 0x10000), TypeError, "integer"),
+        ((1.0, 1, "x"), TypeError, "str"),
+        ((99, -1, 0x10000), ValueError, "method has that number"),
+        ((1, -1, 0x10000), ValueError, "size below 0"),
+        ((2, None, 0x10000), ValueError, "flags are 16 bits"),
+    ):
+        with pytest.raises(error, match=match):
+            make(*args)
+    empty = make(10, None)
+    assert empty.needs_input
+    assert not empty.eof
+
+
+@BOTH
+def test_lzh_arguments(codecs: object) -> None:
+    """An unknown method or a size below 0 is refused; ``decompress`` after
+    ``flush`` and after ``eof`` raises."""
+    lzh = codecs.lzh  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="no LZH method has that name"):
+        lzh.Decompressor("-lh9-", 1)
+    with pytest.raises(ValueError, match="a member size below 0"):
+        lzh.Decompressor("-lh5-", -1)
+    # A size past 64 bits (an LHA level-2 header can declare one) is never reached.
+    huge = lzh.Decompressor("-lh5-", 1 << 70)
+    assert huge.needs_input
+    assert not huge.eof
+    empty = lzh.Decompressor("-lh5-", 0)
+    assert empty.eof
+    assert not empty.needs_input
+    with pytest.raises(EOFError):
+        empty.decompress(b"")
+    assert empty.flush() == b""
+    with pytest.raises(ValueError, match=r"decompress\(\) after flush\(\)"):
+        empty.decompress(b"")
 
 
 def test_lzfse_random_blocks_parity() -> None:

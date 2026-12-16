@@ -225,6 +225,11 @@ def test_strict_refuses_the_damaged_member_only(fixture: str) -> None:
         assert reader.read(members[0]) == expected["file1.txt"]
         with pytest.raises(DiagnosticRaisedError, match="failed its CRC"):
             reader.open(members[2])
+        # A ``replace()`` copy opens as the listed member, and the refusal names it.
+        with pytest.raises(DiagnosticRaisedError, match="failed its CRC") as raised:
+            reader.open(members[2].replace(name="alias.txt"))
+        assert "subdir/file2.txt" in str(raised.value)
+        assert "alias.txt" not in str(raised.value)
 
 
 @pytest.mark.parametrize("fixture", _FIXTURE_FILES)

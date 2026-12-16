@@ -40,6 +40,8 @@ class XarFile:
     name_xml: str | None = None
     """Replaces the ``<name>`` element when set."""
     digest: str = "sha1"
+    digest_style: str | None = None
+    """The ``style`` the checksum is written with, when not ``digest``'s name."""
     id: str | None = None
 
 
@@ -97,7 +99,8 @@ def write_xar(
             parts.append(
                 f"<data><length>{len(stored)}</length><offset>{offset}</offset>"
                 f"<size>{len(entry.data)}</size><encoding style={quoteattr(style)}/>"
-                f'<extracted-checksum style="{entry.digest}">{digest}'
+                "<extracted-checksum style="
+                f"{quoteattr(entry.digest_style or entry.digest)}>{digest}"
                 "</extracted-checksum></data>"
             )
         parts.extend(file_xml(child) for child in entry.children)

@@ -169,8 +169,10 @@ reached and a read on to the end. The filled `size` is only as good as the codec
 check: where that check is best-effort, such as a `.Z` (no end marker or checksum) or
 an accelerated `.gz` (see the rapidgzip caveat), a cut the decoder cannot see ends the
 read cleanly and fills the length of the cut data, as the data read is. Until the size
-is filled in, a `streaming=True` pass ends, or the reader closes, `member_state_final`
-SHALL be `False` (`archive-data-model`). A copy made with `replace()` is never filled.
+is filled in, `member_state_final` SHALL be `False` (`archive-data-model`), also after
+a `streaming=True` pass ends without filling it and after the reader closes: they stop
+the read without establishing the size. A copy made with `replace()` is never filled,
+and keeps the `member_state_final` its member had when copied.
 A size the format records SHALL NOT be replaced.
 
 #### Scenario: size matrix
@@ -186,7 +188,8 @@ A size the format records SHALL NOT be replaced.
 | Same, then `seek()` back to where the reads had reached, read to EOF | `size` is the byte count |
 | Same, `read(100)`, `seek(50)`, read to EOF | `size` is the byte count |
 | Same, `pipe=True` pass over a pipe, stream read to EOF | `size` is the byte count read |
-| Same, reader closed with the member never read in full | `size` is `None`; `member_state_final` is `True` |
+| Same, reader closed with the member never read in full | `size` is `None`; `member_state_final` is `False` |
+| Same, `streaming=True` pass that never reads the stream | After the pass: `size` is `None`; `member_state_final` is `False` |
 | `.lz` opened from a seekable source whose end is cheap to reach | Size is available from the trailer |
 | `.xz` / `.lz`, seekable source, with and without `seekable_members=True` | Same `member.size` both ways |
 | `.xz` / `.lz` from a pipe | Size is `None` until a full read fills it; no decode pass is forced |

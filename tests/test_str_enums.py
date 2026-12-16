@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from archivey import ContainerFormat, DiagnosticCode, StreamFormat
+from archivey.diagnostics import DiagnosticGroup
 from archivey.exceptions import LinkTargetNotFoundReason
 from archivey.types import (
     AbortOn,
@@ -44,6 +45,7 @@ STR_VALUE_ENUMS: tuple[type[StrEnum], ...] = (
     ContainerFormat,
     StreamFormat,
     DiagnosticCode,
+    DiagnosticGroup,
     AbortOn,
     ExtractionStatus,
     NameRewrite,

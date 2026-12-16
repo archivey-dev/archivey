@@ -21,6 +21,7 @@
 //! crafted saved state (`load` takes the saved offset as it is) can put it there.
 
 use crate::kernels::error::{DecodeError, Result};
+use crate::kernels::huffman::{self, Tree};
 use crate::kernels::state::{self, Reader};
 
 pub const FRAME_SIZE: usize = 32768;
@@ -48,7 +49,6 @@ const POSITION_SLOTS: [usize; 7] = [30, 32, 34, 36, 38, 42, 50];
 const PADDING_ALLOWED: usize = 2;
 const MAX_PADDING: usize = 8;
 const MAX_CODE: u32 = 16;
-const ROOT_BITS: u32 = 10;
 
 const fn extra_bits_table() -> [u32; 290] {
     let mut t = [0u32; 290];
@@ -83,103 +83,19 @@ const fn position_base_table() -> [u32; 290] {
 static EXTRA_BITS: [u32; 290] = extra_bits_table();
 static POSITION_BASE: [u32; 290] = position_base_table();
 
-/// A two-level decoding table, as in the Python decoder: a root entry
-/// `symbol << 5 | length`, or `!(start << 5 | bits)` pointing to a sub-table.
-#[derive(Clone)]
-struct Tree {
-    table: Vec<i32>,
-    root: u32,
-}
-
 fn corrupt<T, E>(msg: impl Into<String>) -> Result<T, E> {
     Err(DecodeError::Corrupt(msg.into()))
 }
 
 /// The decoding table for the canonical code of `lengths[:count]`, as archivey's
-/// shared `huffman_table.build_table`. A length above 16 (a delta that wrapped below
-/// 0) gives its symbol no code, as in lzxd. With `may_be_empty`, `None` for a tree
-/// whose lengths are all 0; any other empty tree, and a code that overfills or
-/// underfills the code space, is damage.
+/// shared `huffman_table.build_table` (`huffman::build_table`, named "LZX").
 fn build_table<E>(
     lengths: &[u8],
     count: usize,
     what: &str,
     may_be_empty: bool,
 ) -> Result<Option<Tree>, E> {
-    let mut by_length: [Vec<usize>; (MAX_CODE + 1) as usize] = Default::default();
-    let mut nonzero = false;
-    for (symbol, &len) in lengths[..count].iter().enumerate() {
-        if len != 0 {
-            nonzero = true;
-            if u32::from(len) <= MAX_CODE {
-                by_length[len as usize].push(symbol);
-            }
-        }
-    }
-    if !nonzero {
-        if may_be_empty {
-            return Ok(None);
-        }
-        return corrupt(format!("LZX {what} tree has no codes"));
-    }
-    let longest = (1..=MAX_CODE as usize)
-        .rev()
-        .find(|&n| !by_length[n].is_empty())
-        .unwrap_or(0);
-    if longest == 0 {
-        return corrupt(format!("LZX {what} tree does not fill its code space"));
-    }
-    let root = (longest as u32).min(ROOT_BITS);
-    let full: u64 = 1 << MAX_CODE;
-    let shift = MAX_CODE - root;
-    let mut pos: u64 = 0;
-    let mut table = vec![0i32; 1 << root];
-    let mut long_codes: Vec<(u64, u32, usize)> = Vec::new();
-    for length in 1..=longest as u32 {
-        let span: u64 = 1 << (MAX_CODE - length);
-        let symbols = &by_length[length as usize];
-        if pos + span * symbols.len() as u64 > full {
-            return corrupt(format!("LZX {what} tree overfills its code space"));
-        }
-        if length <= root {
-            let fill = 1usize << (root - length);
-            for &symbol in symbols {
-                let at = (pos >> shift) as usize;
-                let v = ((symbol as i32) << 5) | length as i32;
-                table[at..at + fill].fill(v);
-                pos += span;
-            }
-        } else {
-            for &symbol in symbols {
-                long_codes.push((pos, length, symbol));
-                pos += span;
-            }
-        }
-    }
-    if pos != full {
-        return corrupt(format!("LZX {what} tree does not fill its code space"));
-    }
-    let low: u64 = (1 << shift) - 1;
-    let mut i = 0;
-    while i < long_codes.len() {
-        let prefix = long_codes[i].0 >> shift;
-        let mut j = i;
-        while j + 1 < long_codes.len() && long_codes[j + 1].0 >> shift == prefix {
-            j += 1;
-        }
-        let bits = long_codes[j].1 - root;
-        let start = table.len();
-        table.resize(start + (1 << bits), 0);
-        table[prefix as usize] = !(((start as i32) << 5) | bits as i32);
-        for &(code_pos, length, symbol) in &long_codes[i..=j] {
-            let at = start + ((code_pos & low) >> (shift - bits)) as usize;
-            let fill = 1usize << (root + bits - length);
-            let v = ((symbol as i32) << 5) | (length - root) as i32;
-            table[at..at + fill].fill(v);
-        }
-        i = j + 1;
-    }
-    Ok(Some(Tree { table, root }))
+    huffman::build_table(lengths, count, "LZX", what, may_be_empty)
 }
 
 /// lzxd's `z = lens[x] - z; if (z < 0) z += 17;` into an `unsigned char`: pretree
