@@ -73,3 +73,54 @@ def test_dump() -> None:
             lines.append(f"  {mode} listdir: {sorted(os.listdir(base / mode))}")
         shutil.rmtree(base, ignore_errors=True)
     pytest.fail("\n".join(lines))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="diagnostic for Windows CI")
+def test_ntfs_replace_spelling() -> None:
+    """Which spelling NTFS keeps when os.replace lands on a case variant."""
+    out = []
+
+    def fresh() -> Path:
+        d = Path(tempfile.mkdtemp())
+        (d / "a").write_bytes(b"old")
+        return d
+
+    def show(d: Path, label: str) -> None:
+        out.append(f"{label}: {sorted(os.listdir(d))}")
+        shutil.rmtree(d, ignore_errors=True)
+
+    d = fresh()
+    (d / "t").write_bytes(b"new")
+    os.replace(d / "t", d / "A")
+    show(d, "distinct nlink1")
+    d = fresh()
+    (d / "x").write_bytes(b"new")
+    os.link(d / "x", d / "t")
+    os.replace(d / "t", d / "A")
+    show(d, "distinct nlink2")
+    d = fresh()
+    os.link(d / "a", d / "t")
+    os.replace(d / "t", d / "A")
+    show(d, "same file")
+    d = fresh()
+    (d / "x").write_bytes(b"new")
+    os.link(d / "x", d / "a2")
+    os.replace(d / "a2", d / "a")
+    os.link(d / "x", d / "t")
+    os.replace(d / "t", d / "A")
+    show(d, "same file nlink3 (a is link of x)")
+    d = fresh()
+    try:
+        os.rename(d / "A", d / "A")
+        show(d, "rename A->A over stored a")
+    except OSError as exc:
+        out.append(f"rename A->A: {exc!r}")
+    d = fresh()
+    os.rename(d / "a", d / "A")
+    show(d, "rename a->A")
+    d = fresh()
+    os.link(d / "a", d / "t")
+    os.unlink(d / "A")
+    os.rename(d / "t", d / "A")
+    show(d, "unlink A then rename t->A")
+    pytest.fail("\n".join(out))
