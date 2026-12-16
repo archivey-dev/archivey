@@ -34,7 +34,12 @@ from archivey.exceptions import (
     LinkTargetNotFoundError,
     ResourceLimitError,
 )
-from archivey.internal import extraction, long_paths, placements as placements_module
+from archivey.internal import (
+    dry_run as dry_run_module,
+    extraction,
+    long_paths,
+    placements as placements_module,
+)
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.filters import apply_name_policy
 from archivey.internal.link_watch import LinkWatch
@@ -972,6 +977,17 @@ def test_the_extended_prefix_starts_at_two_hundred_characters() -> None:
     assert long_paths.extended(roundabout) == roundabout
 
 
+def test_the_extended_prefix_limit_counts_utf16_code_units() -> None:
+    # Win32 measures MAX_PATH in UTF-16 code units, and a character past U+FFFF (an
+    # emoji) takes two: this path is 152 characters to Python and 267 units to Windows.
+    path = "C:\\" + "a" * 29 + "\\" + "\U0001f4f7" * 115 + ".txt"
+    assert len(path) < 200
+    assert long_paths.extended(path) == "\\\\?\\" + path
+    # A character inside the BMP takes one unit, as an ASCII one does.
+    bmp = "C:\\" + "\u00e9" * 150
+    assert long_paths.extended(bmp) == bmp
+
+
 def test_extended_prefix_is_stripped_for_display() -> None:
     assert long_paths.plain("\\\\?\\C:\\a\\b") == "C:\\a\\b"
     assert long_paths.plain("\\\\?\\UNC\\server\\share\\a") == "\\\\server\\share\\a"
@@ -985,8 +1001,9 @@ def test_long_path_is_a_no_op_off_windows() -> None:
     assert long_paths.long_path(path) is path
 
 
-def _fake_long_paths(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Take the Windows long-path route on POSIX, for every path.
+def _fake_long_paths(monkeypatch: pytest.MonkeyPatch, *, at: int = 0) -> list[str]:
+    """Take the Windows long-path route on POSIX, for every path of ``at`` characters
+    or more once absolute (every path, by default).
 
     A second leading ``/`` names the same file on Linux, so the run still works, and
     pathlib keeps it (POSIX leaves two leading slashes to the implementation), so a
@@ -997,7 +1014,7 @@ def _fake_long_paths(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     seen: list[str] = []
 
     def fake(path: str) -> str:
-        if path.startswith("//"):
+        if path.startswith("//") or len(os.path.abspath(path)) < at:
             return path
         seen.append(path)
         return "/" + os.path.abspath(path)
@@ -1150,6 +1167,47 @@ def test_filesystem_calls_take_the_long_path_form(
     for result in report.results:
         for path in (result.path, result.requested_path, result.collided_with):
             assert path is None or not str(path).startswith("//")
+
+
+@_POSIX_SYMLINKS
+def test_a_dry_run_reaches_a_long_name_in_a_short_scratch_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run's scratch walks (``scratch_tree``, ``remove_scratch``) list a
+    folder, then act on the entries they find in it. A folder short enough to pass as
+    given can hold an entry whose path is past the limit, so each entry's path must go
+    through the helper itself rather than take the folder's form. On Windows with long
+    paths off, the link read failed and the scratch copy was left behind. The path walk
+    is the one Windows takes."""
+    monkeypatch.setattr(dry_run_module, "_FD_WALK", False)
+    scratch_root = Path(tempfile.gettempdir()).resolve()
+    # The scratch folder, ``d`` and ``d/e`` stay under the limit; the link in ``d``
+    # and the file in ``d/e`` are past it.
+    at = len(os.path.join(scratch_root, "archivey-dry-run-xxxxxxxx", "out", "d")) + 20
+    _fake_long_paths(monkeypatch, at=at)
+    calls = _spy_on_paths(monkeypatch, scratch_root)
+    report = open_and_extract(
+        io.BytesIO(
+            _tar(
+                [
+                    ("file", "d/f", b"1"),
+                    ("sym", "d/" + "l" * 40, "f"),
+                    ("file", "d/e/" + "g" * 40, b"2"),
+                ]
+            )
+        ),
+        tmp_path / "out",
+        dry_run=True,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+    assert report._dry_run_links == (("d/" + "l" * 40, "f"),)
+    unrouted = [
+        call
+        for call in calls
+        if not call.split(" ", 1)[1].startswith("//")
+        and len(call.split(" ", 1)[1]) >= at
+    ]
+    assert unrouted == [], "\n".join(unrouted)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in prefix is POSIX-only")
