@@ -12,12 +12,25 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      - uses: actions/checkout@v4
       - run: |
-          for n in 2122 2098; do
-            for sel in "itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100" "itemTypes: [LABELED_EVENT, UNLABELED_EVENT], first: 100" "last: 100"; do
-              echo "== $n / $sel"
-              gh api graphql -f query="{repository(owner:\"archivey-dev\",name:\"archivey\"){pullRequest(number:$n){timelineItems($sel){totalCount filteredCount pageCount nodes{__typename ... on LabeledEvent{createdAt label{name}} ... on UnlabeledEvent{createdAt label{name}}}}}}}" --jq '.data.repository.pullRequest.timelineItems | "total=\(.totalCount) filtered=\(.filteredCount) pages=\(.pageCount) n=\(.nodes|length) labelev=\([.nodes[]|select(.createdAt)]|length) newest=\([.nodes[]|.createdAt // empty]|max)"' || true
-            done
-            echo "== $n REST"
-            gh api "repos/archivey-dev/archivey/issues/$n/events?per_page=100" --jq '"events=\(length) labelev=\([.[]|select(.event=="labeled" or .event=="unlabeled")]|length)"'
-          done
+          python3 - <<'PY'
+          import json, sys, re
+          sys.path.insert(0, "scripts/review")
+          import pr_dashboard as d
+          base = d.QUERY
+          def run(q, label):
+              orig = d.QUERY
+              d.QUERY = q
+              try:
+                  prs = d.fetch("archivey-dev/archivey")
+              finally:
+                  d.QUERY = orig
+              out = {p["number"]: len(d._nodes(p, "timelineItems")) for p in prs if p["number"] in (2098, 2122, 2102, 2106, 2093)}
+              print("==", label, out, flush=True)
+          run(base, "dashboard query")
+          run(base.replace("first: 20", "first: 5"), "page of 5")
+          run(base.replace("timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100)", "timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], first: 100)"), "first: 100")
+          run(base.replace("comments(last: 100)", "comments(last: 1)").replace("reviews(last: 100)", "reviews(last: 1)"), "few reviews/comments")
+          print(base[:400])
+          PY
