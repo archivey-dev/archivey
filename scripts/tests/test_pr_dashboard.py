@@ -1389,6 +1389,11 @@ def test_the_gate_decides_where_a_first_read_would_be_queued() -> None:
         unlabeled=[(dash.GATE_LABEL, "2026-11-26T00:00:00Z", "github-actions")],
     )
     assert dash.gate_due(own)
+    # A person took the first read's ready label off (to hold the read): the gate does
+    # not decide either, so the held pull request does not become mergeable.
+    held = node(**ready, unlabeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
+    assert dash.first_read_label_additions(held) == []
+    assert not dash.gate_due(held)
 
 
 def test_the_gate_s_label_counts_as_the_second_approval() -> None:
@@ -1418,3 +1423,73 @@ def test_the_gate_s_label_comes_off_with_opus_s_approval() -> None:
     assert ("remove", dash.GATE_LABEL) in dash.label_changes(withdrawn)
     kept = node(labels=("risk: deep", "ok:opus", dash.GATE_LABEL))
     assert ("remove", dash.GATE_LABEL) not in dash.label_changes(kept)
+
+
+def _run_gate(monkeypatch, decision, *, fail_post: bool = False) -> tuple[list, list]:
+    """Run `main` on one pull request at the gate, with `evaluate` returning
+    `decision` (or raising it, when it is an exception), and record the comments posted
+    and the label changes asked for."""
+    import subprocess
+
+    pr = node(
+        labels=("risk: deep", "ok:opus"), comments=[OPUS_OK, proof_marker(SHAS[4])]
+    )
+    posted: list[str] = []
+    labelled: list[tuple[str, str]] = []
+
+    def evaluate(repo: str, number: int):
+        if isinstance(decision, Exception):
+            raise decision
+        return decision
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        if fail_post:
+            raise subprocess.CalledProcessError(1, ["gh", *args])
+        posted.append(args[-1])
+        return ""
+
+    def sync(repo: str, number: int, changes):
+        labelled.extend(changes)
+        return changes, []
+
+    monkeypatch.setattr(dash, "fetch", lambda repo: [pr])
+    monkeypatch.setattr(dash, "fetch_runs", lambda repo: ([], None))
+    monkeypatch.setattr(dash.external_gate, "evaluate", evaluate)
+    monkeypatch.setattr(dash, "_gh", gh)
+    monkeypatch.setattr(dash, "sync_labels", sync)
+    monkeypatch.setattr(dash, "write", lambda repo, body: "updated https://x")
+    monkeypatch.setattr(dash, "post_statuses", lambda *a: ([], []))
+    dash.main(["--repo", "o/r"])
+    return posted, labelled
+
+
+def test_main_posts_the_gate_s_decision_then_labels_or_queues_the_read(
+    monkeypatch,
+) -> None:
+    gate = dash.external_gate
+    # Not needed: one comment, the gate's label, and no Codex read in the same run.
+    posted, labelled = _run_gate(monkeypatch, gate.Decision(needed=False))
+    assert len(posted) == 1 and "decision=not-needed" in posted[0]
+    assert ("add", dash.GATE_LABEL) in labelled
+    assert ("add", CODEX_READY) not in labelled
+    # Needed: one comment, no gate label, and the read is queued in the same run.
+    posted, labelled = _run_gate(
+        monkeypatch, gate.Decision(needed=True, reasons=["size"])
+    )
+    assert len(posted) == 1 and "decision=needed" in posted[0]
+    assert ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled
+
+
+def test_a_failed_gate_falls_back_to_the_read(monkeypatch) -> None:
+    """When the gate cannot decide or cannot post, the pull request gets the read: the
+    safe direction."""
+    gate = dash.external_gate
+    posted, labelled = _run_gate(monkeypatch, ValueError("no files"))
+    assert posted == [] and ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled
+    posted, labelled = _run_gate(
+        monkeypatch, gate.Decision(needed=False), fail_post=True
+    )
+    assert ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled

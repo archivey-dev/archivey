@@ -348,9 +348,19 @@ real bug on the first read, 69% of the rest), but these do:
 - **concurrency:** a title about close, locks, threads, races, cancellation or
   finalizers, the reader-state and hand-off modules, or added lines that use
   `threading`, a lock, an event or `weakref.finalize`;
-- **a risky area,** for a small pull request: every bug the size, Opus and proof
-  signals missed was in a file under `DEEP_SECURITY`, extraction or remote sources;
-  the 6 small pull requests that touched none of them had no bug.
+- **a risky area:** a file under `DEEP_SECURITY`, extraction or remote sources. The
+  study grouped pull requests under a wider list (also streams and codecs, backends,
+  Rust kernels, the plugin and format surface, salvage, the CLI); the 6 small pull
+  requests outside that list had no bug. The gate uses the narrower list, so it skips
+  more: the two bugs it loses (#2016, bzip2 stream code; #2081, the makeself port and
+  stream crypto) are both outside it and inside the wider one. Widening the list to
+  the study's would keep them and skip fewer pull requests; that is the maintainer's
+  call (`external_gate.py` is in `MAINTAINER_FILES`).
+
+A `Review-Tier: deep` trailer raises the tier, but it is not a signal here: a small
+trailer pull request outside the risky areas can still skip the read. Of the 14 the
+back-test skips, 5 carry the trailer (#2031, #2033, #2034, #2035, #2043), none of them
+with a first-read bug.
 
 `scripts/review/external_gate.py` checks these on a deep pull request that would get
 its own read, at the point where the dashboard would queue the first read (after Opus

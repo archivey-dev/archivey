@@ -121,7 +121,7 @@ SWEEP_LABEL = "second-model: sweep"
 #: an open pull request keeps the exemption and a label query lists only owed reads.
 SWEPT_LABEL = "second-model: swept"
 #: Put on by this script when `external_gate.py` decides a deep pull request needs no
-#: second model's read (`gate_label_changes`). It counts as the second approval, like
+#: second model's read (`gate_due`). It counts as the second approval, like
 #: `WAIVER_LABEL`. Anyone who takes it off asks for the read, and it does not go back
 #: on.
 GATE_LABEL = "second-model: not needed"
@@ -649,6 +649,14 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
     A ready label a person ever took off on this pull request means someone chose:
     nothing goes on. So does a label taken off whose removal the events do not show
     yet (its last visible event still puts it on)."""
+    if not _first_read_due(pr):
+        return []
+    return [("add", ready_label(FIRST_READ_MODEL))]
+
+
+def _first_read_due(pr: dict) -> bool:
+    """The guards `first_read_label_additions` and `gate_due` share, so that the gate
+    decides exactly where a first read would be queued."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     ready = {ready_label(m) for m in COLD_REVIEWERS}
     if (
@@ -658,13 +666,13 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
         or _latest_cold_review(pr) is not None
         or _first_read_unready(pr, labels)
     ):
-        return []
+        return False
     on = _label_times(pr, "LabeledEvent")
     off_all = _label_times(pr, "UnlabeledEvent")
     off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
-    if any(off_person.get(r) or on.get(r, "") > off_all.get(r, "") for r in ready):
-        return []
-    return [("add", ready_label(FIRST_READ_MODEL))]
+    return not any(
+        off_person.get(r) or on.get(r, "") > off_all.get(r, "") for r in ready
+    )
 
 
 def _gate_decided_at_head(pr: dict) -> bool:
@@ -682,20 +690,15 @@ def gate_due(pr: dict) -> bool:
     """Whether `external_gate.py` decides this head now: the point where
     `first_read_label_additions` would queue a first read (deep, `ok:opus`, a settled
     proof pass with no open thread at its head, no exempting or second model's `ok:`
-    label, no ready label, no second model's review yet, no `review` label), once per
-    head. A `GATE_LABEL` a person took off means they asked for the read: the gate does
-    not decide again, and the first read is queued as before."""
-    labels = {lb["name"] for lb in _nodes(pr, "labels")}
-    ready = {ready_label(m) for m in COLD_REVIEWERS}
+    label, no ready label, no second model's review yet, no `review` label, no ready
+    label a person took off: `_first_read_due`), once per head. A `GATE_LABEL` a person
+    took off means they asked for the read: the gate does not decide again, and the
+    first read is queued as before."""
     off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
-    return not (
-        "risk: deep" not in labels
-        or "review" in labels
-        or labels & ready
-        or _latest_cold_review(pr) is not None
-        or _first_read_unready(pr, labels)
-        or GATE_LABEL in off_person
-        or _gate_decided_at_head(pr)
+    return (
+        _first_read_due(pr)
+        and GATE_LABEL not in off_person
+        and not _gate_decided_at_head(pr)
     )
 
 

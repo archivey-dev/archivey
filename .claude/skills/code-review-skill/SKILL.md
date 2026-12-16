@@ -122,22 +122,25 @@ its list, live in that script.
   `Review-Tier: deep` trailer in one of its commits. The trailer is for what paths
   cannot show: a change to the architecture, a non-straightforward change, or tricky
   code (concurrency, crypto, resumable state, limits). It can raise the tier and nothing
-  lowers it. A standard pull request that you think should be deep is a 🟢 that asks for
-  the trailer, like a wrong tier line. Workflows, the release script and the review
-  loop's files are not deep on their own: they are standard with the security pass. A
-  deep pull request needs a Codex, Cursor or Antigravity review that approves, after the
-  Opus pass, before it merges (maintainer, 2026-11-22; Antigravity added 2026-11-24),
-  shown by its `ok:<model>` label (§6 "The approval label"), unless the maintainer put
-  `second-model: waived` on it, or the implementer put `second-model: sweep` on it
-  because a feature-end sweep owes the read (`dev-docs/review-loop.md`, "Per pull
-  request or at the sweep"), or the dashboard's gate put `second-model: not needed` on
-  it ("The external-review gate"). Check that label against that section's rule: a
-  change to the public API or a shared layer keeps its own read, and a wrong label is a
-  🟡. A pull request split, trimmed or re-titled to dodge the gate is a 🟡 too, and so is
-  a severity you would lower only to keep it under the gate's count.
-  This tier is not a commissioned deep review: `deep-reviews.md` does not apply.
-  Everything in Standard, plus [`threat-model.md`](../../../dev-docs/threat-model.md)
-  and [`security-review-guide.md`](reference/security-review-guide.md), and the security
+  lowers it. It does not by itself keep the second model's read: the external-review
+  gate can still skip a small trailer pull request outside its risky areas
+  (`dev-docs/review-loop.md`, "The external-review gate"). A standard pull request that
+  you think should be deep is a 🟢 that asks for the trailer, like a wrong tier line.
+  Workflows, the release script and the review loop's files are not deep on their own:
+  they are standard with the security pass. A deep pull request needs a Codex, Cursor or
+  Antigravity review that approves, after the Opus pass, before it merges (maintainer,
+  2026-11-22; Antigravity added 2026-11-24), shown by its `ok:<model>` label (§6 "The
+  approval label"), unless the maintainer put `second-model: waived` on it, or the
+  implementer put `second-model: sweep` on it because a feature-end sweep owes the read
+  (`dev-docs/review-loop.md`, "Per pull request or at the sweep"), or the dashboard's
+  gate put `second-model: not needed` on it ("The external-review gate"). Check that
+  label against that section's rule: a change to the public API or a shared layer keeps
+  its own read, and a wrong label is a 🟡. A pull request split, trimmed or re-titled to
+  dodge the gate is a 🟡 too, and so is a severity you would lower only to keep it under
+  the gate's count. This tier is not a commissioned deep review: `deep-reviews.md` does
+  not apply. Everything in Standard, plus
+  [`threat-model.md`](../../../dev-docs/threat-model.md) and
+  [`security-review-guide.md`](reference/security-review-guide.md), and the security
   pass below. On a fix round, trace every fix outward (`fix-round.md`), not only the
   ones that moved a contract.
 
