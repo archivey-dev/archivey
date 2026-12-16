@@ -793,7 +793,10 @@ moved onto the destination: by `os.replace()`, or on Windows, where the new link
 entry is a directory link, by removing the entry and renaming the link. The check runs
 again once the link has landed. On Windows the check before landing cannot follow every
 walk (the platform resolves links itself); a link the second check refuses is removed,
-and a symlink it replaced is created again at the destination. DIRECTORY replacement
+and archivey tries to create again a symlink it replaced, at the destination's spelling
+(on a case-insensitive filesystem, the new member's). If that fails, the old symlink
+stays absent and a warning is logged; the refused member still reports `BLOCKED`, and an
+earlier member that wrote the old symlink reports `OVERWRITTEN`. DIRECTORY replacement
 SHALL remove the existing entry and create fresh, as a directory cannot be renamed over
 a non-directory, and a SYMLINK landing on an empty directory removes the directory
 first, as a FILE does. `RENAME` is the exception for a DIRECTORY member: when its
