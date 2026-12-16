@@ -16,13 +16,14 @@ session needs and points at the rest.
    [`CONTRIBUTING.md`](CONTRIBUTING.md) §Getting started says when each applies.
 3. **Coding and testing rules** are in `CONTRIBUTING.md`. **Design questions** go through
    [`dev-docs/design-rules.md`](dev-docs/design-rules.md) first — its index lists every
-   rule in one line each. Ask the maintainer only when no rule settles it.
+   rule in one line each. Most calls are yours to make and record (§Decide or ask); ask
+   the maintainer only for the few that section keeps for them.
 4. **Get the PR reviewed.** Open it, push, then add the `review` label as the last action;
    a separate Claude session reviews it ([`dev-docs/review-loop.md`](dev-docs/review-loop.md)).
    Work through the findings with `address-review-findings`, push, and add the label again
    when the review asked to see the fixes. Do not review your own diff or spawn a reviewer.
-   A straightforward PR may be merged once approved and green (§Working with the
-   maintainer).
+   An agent merges the PR once its reviews approve and CI is green, unless it is one of
+   the few the maintainer keeps (§Working with the maintainer).
 5. **Public-repo rules.** No internal-tracker URLs or keys anywhere in the repo, PR text or
    commits — write "tracked internally". End every comment and review you post with the
    agent attribution footer (§Review workflow). A `CHANGELOG.md` line goes under
@@ -215,6 +216,33 @@ The maintainer decides; agents settle everything a rule or the code can settle. 
 questions go through [`dev-docs/design-rules.md`](dev-docs/design-rules.md) first. This
 section is how to work and how to ask.
 
+**Decide or ask.** The maintainer took the agent's recommendation on about 85% of some
+120 decisions put to them, and 27 of 28 decision cards (an analysis of the rulings from
+2026-09 to 2026-12; maintainer, 2026-12-16: "I agree with almost all recommendations").
+So most calls are yours. Make them, and list each in the PR body's **Decisions (agent)**
+section with a one-line reason; the maintainer may reverse one in review.
+- **Yours:** a bug fix or behaviour the design rules and the maintainer's principles
+  settle, the stricter option for a shape only a crafted archive produces included;
+  a cross-format choice where the official tools agree or are silent (make every format
+  behave the same); internal design, refactors and where code lives (the better end
+  state wins, unless it costs speed); PR mechanics (splits, tier, tests, follow-ups,
+  closing a superseded PR); docs wording; the details inside a design already ruled.
+  When unsure whether to keep a promise a spec or handbook row makes, keep it.
+- **Lean the way the maintainer does:** remove a mechanism rather than keep two; one
+  behaviour across formats over matching each format's own tool; no up-front or
+  common-path cost (pick the lazy or bounded variant); the stricter option for crafted
+  shapes, in every policy; check real archives before claiming nobody writes a shape;
+  reuse an existing option before adding one.
+- **Still the maintainer's**, one decision packet each, the recommendation first and a
+  "remove it" option where one fits: a public name or API shape (one mechanism or two);
+  a user-visible default, limit values included; the official tool against consistency
+  when they split on real, well-made archives; a change that makes a common operation
+  noticeably slower or adds up-front cost; scope (new features or formats beyond the
+  ask, holds, what a release contains); dropping a reviewer or gate from the review
+  process; releases, secrets, permissions and workflow triggers.
+- **When to ask:** only when the maintainer has said they are free. Until then keep
+  working on the recommended option where it can be undone, and batch the questions.
+
 **Before asking.**
 - Check the finding against current `main` and measure rather than assert. Several
   questions have been withdrawn because the finding behind them was stale.
@@ -237,24 +265,21 @@ on the handbook page, and general ones in `dev-docs/design-rules.md`.
 - Split work by context: one concern per PR, and a separate PR per fix in a batch. A
   bundle of "simple" fixes grew a long tail of reviews once (PR 532).
 - A test harness PR waits for the fixes it needs.
-- An agent may merge a straightforward PR once its review approves and CI is green
-  (maintainer, 2026-09-25: "go ahead with merge straightforward ones … if there's a
-  tricky one, you can ask me to take a look before merging").
-  On standard and deep that approval includes the Opus pass, and on deep a Codex,
-  Cursor or Antigravity review's too (maintainer, 2026-11-22; Antigravity 2026-11-24).
-  The maintainer merges a PR that makes a decision of theirs (maintainer, 2026-10-31),
-  so their merges go to the PRs that need their judgement, not to every deep one. The tier
+- An agent merges every PR once its reviews approve and CI is green, deep ones,
+  review-rule and merge-rule edits included (maintainer, 2026-12-16: "let's change it so
+  you can merge everything unless it's something I actually care about"). On standard
+  and deep that approval includes the Opus pass, and on deep a second model's review too
+  (maintainer, 2026-11-22). The maintainer merges only what they care about: a change
+  users would notice (a public name removed or a top-level one added, `design-rules.md`
+  DR-12a; a config default; a defended property dropped or cut down, or a non-guarantee
+  accepted; a new runtime dependency), a release, and what a workflow may do (its
+  permissions, secrets, triggers or actions, a new workflow, a required check). The tier
   command's `merge:` line says which, run from the base branch's copy as
-  `address-review-findings` §7 shows: "merge: the maintainer merges this one" and the
-  decisions it found (a public name, parameter or fixed value removed, or a top-level
-  name added, `design-rules.md` DR-12a; a config default; a defended property dropped or
-  cut down, or a non-guarantee accepted; a new ADR, runtime dependency, workflow or
-  workflow action; a workflow's permissions, secrets, triggers or event text; the
-  release path; the merge gate, and an edit about merging in this paragraph or the
-  other files that state the rule). So do the decisions a script cannot see, which the
-  review lists in its maintainer decisions block: a behaviour trade-off, a design
-  reversal, a new subsystem, anything an open decision touches. Size alone is not one
-  of them: a large diff an agent may merge like any other.
+  `address-review-findings` §7 shows ("merge: the maintainer merges this one"). So does
+  a user-visible behaviour change a script cannot see, which the review lists in its
+  maintainer decisions block. New public names that a plan the maintainer already merged
+  settles (the plugin platform plan, for one) are an agent's merge. Size alone is not a
+  reason: a large diff merges like any other.
 - `main` refuses a merge while any review thread is open, so every thread needs its
   reply and its resolution first (`address-review-findings` §7). Standing rule from the
   maintainer (2026-11-03): an agent resolves each thread whose finding it fixed, right

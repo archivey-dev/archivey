@@ -21,6 +21,13 @@ the precise, technical record. -->
 
 <!-- The problem it solves, or the decision it follows. -->
 
+## Decisions (agent)
+
+<!-- The calls you made yourself instead of asking (AGENTS.md §Decide or ask), one line
+each with its reason: "Refuse X in every policy: crafted-only shape, stricter option
+(design rule)". The maintainer may reverse one in review. Delete the section when there
+were none. -->
+
 ## Risk
 
 <!-- What could break, and for whom, if this change is wrong.

@@ -49,8 +49,9 @@ AI makes mistakes, so every change is reviewed before it's merged.
 3. Anything the agents can't settle from the code or the design rules goes to the maintainer as a
    decision.
 4. Sometimes the maintainer reviews the change directly.
-5. The change is merged only when review and CI pass. The maintainer merges anything tricky, and an
-   agent may merge a straightforward change once its review approves it and CI is green.
+5. The change is merged only when review and CI pass. An agent merges a change once its reviews
+   approve it and CI is green. The maintainer merges public API and default changes, releases, and
+   changes to what the CI workflows may do.
 
 Even then, problems and cases nobody thought of creep in. So agents also review the whole codebase
 rather than one change, each time with one goal, such as finding bugs, finding dead, redundant or

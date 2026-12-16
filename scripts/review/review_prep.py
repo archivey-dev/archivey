@@ -433,8 +433,8 @@ _DEEP_VALUE_RE = re.compile(r"^deep\b[ \t]*(.*)$", re.IGNORECASE)
 # The release's and the review loop's own files: standard, with the security pass and
 # the pull request's author as the attacker (skill §1). The loop's rules are here
 # because a pull request is reviewed under its own copy of them
-# (dev-docs/review-loop.md, Known rough edges); the ones that decide a merge also go to
-# the maintainer (MAINTAINER_FILES).
+# (dev-docs/review-loop.md, Known rough edges); the release's go to the maintainer
+# (MAINTAINER_FILES).
 PROCESS_FILES = (
     ".github/workflows/",
     "scripts/release/release.py",
@@ -457,32 +457,23 @@ PROCESS_FILES = (
 # --- who merges: the decisions the maintainer keeps ------------------------------------
 
 # A pull request of any tier that makes one of these decisions goes to the maintainer to
-# merge; an agent merges the rest once the review approves and CI is green (maintainer,
-# 2026-10-31: "I'm tired of having to merge all deep PRs, I don't actually look at
-# them"). The reviewer adds what a script cannot see, such as a new subsystem or a
-# reversed ruling, in its maintainer decisions block. The merging agent runs the base
-# branch's copy of this script (address-review-findings §7), and this script is on the
-# gate list, so a pull request cannot take itself off the list.
+# merge; an agent merges the rest once the review approves and CI is green. The
+# maintainer keeps what users would notice (a public name removed or a top-level one
+# added, a config default, a defended property dropped, a runtime dependency), releases,
+# and what a workflow may do (its permissions, secrets, triggers and actions, a new
+# workflow, a required check). Everything else, the merge gate's own files, the prose
+# that states this rule and new architecture decisions included, is an agent's to merge
+# (maintainer, 2026-12-16: "let's change it so you can merge everything unless it's
+# something I actually care about"; before that the gate stayed with them, 2026-10-29).
+# The reviewer adds what a script cannot see, such as a user-visible behaviour change,
+# in its maintainer decisions block. The tier and the merge line always come from the
+# base branch's copy of this script (risk-label.yml, address-review-findings §7), so a
+# pull request cannot take itself off the list.
 MAINTAINER_FILES = {
     "scripts/release/release.py": "touches the release path",
     ".github/workflows/publish.yml": "touches the release path",
-    # The merge gate: whether a round runs and approves, when the loop stops, who merges.
-    "scripts/review/review_loop_gate.py": "touches the merge gate",
-    "scripts/review/review_loop_close.sh": "touches the merge gate",
-    "scripts/review/review_prep.py": "touches the merge gate",
-    ".github/workflows/review-loop.yml": "touches the merge gate",
-    ".github/workflows/risk-label.yml": "touches the merge gate",
+    ".github/workflows/speedups-publish.yml": "touches the release path",
 }
-# The prose that says who merges: a changed line there that talks about merging moves
-# the rule the script and the merging agent follow.
-MERGE_RULE_FILES = (
-    "AGENTS.md",
-    ".claude/skills/address-review-findings/SKILL.md",
-    "dev-docs/review-loop.md",
-    "dev-docs/design-rules.md",
-)
-_MERGE_WORD_RE = re.compile(r"\bmerg(?:e|es|ed|ing)\b", re.IGNORECASE)
-DECISIONS_DIR = "dev-docs/decisions/"
 # Most threat model edits describe a new defence. The maintainer's call is a defended
 # property dropped or cut down, or a non-guarantee accepted: each is a `###` section
 # under one of these two `##` headings.
@@ -717,10 +708,6 @@ def maintainer_decisions(
                 for n in sorted(new)
                 if old.get(n) != new[n]
             ]
-        if f.path in MERGE_RULE_FILES and any(
-            _MERGE_WORD_RE.search(t) for t in removed + added_lines
-        ):
-            found.append(f"edits the merge rule: {f.path}")
         if f.path.startswith(WORKFLOWS):
             if any(_WORKFLOW_POWER_RE.search(t) for t in removed + added_lines):
                 found.append(
@@ -736,11 +723,6 @@ def maintainer_decisions(
             found += [f"changes a required check: {c} ({f.path})" for c in gone]
     found += [
         f"adds a workflow: {p}" for p in sorted(set(added)) if p.startswith(WORKFLOWS)
-    ]
-    found += [
-        f"adds an architecture decision: {p}"
-        for p in sorted(set(added))
-        if p.startswith(DECISIONS_DIR)
     ]
     if pyprojects is not None:
         try:

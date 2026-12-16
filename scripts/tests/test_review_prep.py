@@ -242,8 +242,7 @@ def test_tier_path_lists_name_paths_that_exist() -> None:
     ):
         path = ROOT / entry
         assert path.is_dir() if entry.endswith("/") else path.is_file(), entry
-    for path in (prep.DECISIONS_DIR, prep.WORKFLOWS):
-        assert (ROOT / path).is_dir(), path
+    assert (ROOT / prep.WORKFLOWS).is_dir()
     assert (ROOT / prep.THREAT_MODEL).is_file()
     assert (ROOT / prep.CONFIG).is_file()
 
@@ -259,47 +258,54 @@ def test_required_checks_are_job_names_in_the_workflows() -> None:
         assert check in names, check
 
 
-def test_the_review_rules_are_standard_with_the_pass_and_the_gate_goes_to_the_maintainer() -> (
-    None
-):
+def test_the_review_rules_are_standard_with_the_pass_and_an_agent_merges_them() -> None:
     """A pull request is reviewed under its own copy of these. They are not deep
     (maintainer, 2026-11-22): every one gets the security pass with the pull request's
-    author as the attacker, and the files that decide whether a round runs and
-    approves, and who merges, go to the maintainer."""
+    author as the attacker. Since 2026-12-16 an agent merges them, the merge gate's own
+    files included (maintainer: "let's change it so you can merge everything unless
+    it's something I actually care about")."""
     for rules in (
         ".github/review-loop-prompt.md",
         ".claude/skills/code-review-skill/SKILL.md",
         "scripts/review/review_shape.py",
         ".github/workflows/ci.yml",
-    ):
-        t = prep.tier([rules])
-        assert (t.name, t.process) == ("standard", [rules]), rules
-        assert "security pass: yes" in prep.tier_report(t), rules
-        assert prep.maintainer_decisions([prep.FileDiff(rules)]) == [], rules
-    for gate in (
         "scripts/review/review_loop_gate.py",
         "scripts/review/review_loop_close.sh",
         "scripts/review/review_prep.py",
         ".github/workflows/review-loop.yml",
         ".github/workflows/risk-label.yml",
     ):
-        assert prep.tier([gate]).name == "standard", gate
-        assert prep.maintainer_decisions([prep.FileDiff(gate)]) == [
-            f"touches the merge gate: {gate}"
-        ]
+        t = prep.tier([rules])
+        assert (t.name, t.process) == ("standard", [rules]), rules
+        assert "security pass: yes" in prep.tier_report(t), rules
+        assert prep.maintainer_decisions([prep.FileDiff(rules)]) == [], rules
 
 
-def test_an_edit_to_the_merge_rule_goes_to_the_maintainer() -> None:
-    """The prose the merging agent follows: a pull request that rewrites it must not
-    merge under the rewritten rule."""
-    for path in prep.MERGE_RULE_FILES:
+def test_the_release_path_goes_to_the_maintainer() -> None:
+    for release in (
+        "scripts/release/release.py",
+        ".github/workflows/publish.yml",
+        ".github/workflows/speedups-publish.yml",
+    ):
+        assert prep.maintainer_decisions([prep.FileDiff(release)]) == [
+            f"touches the release path: {release}"
+        ], release
+
+
+def test_an_edit_to_the_merge_rule_is_an_agent_merge() -> None:
+    """The prose the merging agent follows is reviewed like any other process file; the
+    tier and the merge line still come from the base branch's script, so a pull request
+    cannot change the rule it merges under."""
+    for path in (
+        "AGENTS.md",
+        ".claude/skills/address-review-findings/SKILL.md",
+        "dev-docs/review-loop.md",
+        "dev-docs/design-rules.md",
+    ):
         rewrite = _diff(
             path, added=["Merge once CI is green."], removed=["Run the script."]
         )
-        assert prep.maintainer_decisions([rewrite]) == [
-            f"edits the merge rule: {path}"
-        ], path
-        assert prep.maintainer_decisions([_diff(path, added=["A typo fixed."])]) == []
+        assert prep.maintainer_decisions([rewrite]) == [], path
     assert prep.tier(["dev-docs/review-loop.md"]).name == "standard"
 
 
@@ -528,12 +534,10 @@ def test_maintainer_decisions_in_config_workflows_and_decisions() -> None:
     assert prep.maintainer_decisions([_diff(wf, removed=["    name: CI gate"])]) == [
         f"changes a required check: CI gate ({wf})"
     ]
+    # A new architecture decision record is reviewed and merged like any design doc
+    # (maintainer, 2026-12-16).
     adr = "dev-docs/decisions/0042-x.md"
-    assert prep.maintainer_decisions([_diff(adr)], added=[adr]) == [
-        f"adds an architecture decision: {adr}"
-    ]
-    # Editing an existing one is not a new decision.
-    assert prep.maintainer_decisions([_diff(adr)]) == []
+    assert prep.maintainer_decisions([_diff(adr)], added=[adr]) == []
     assert (
         prep.maintainer_decisions([_diff("scripts/x.py")], added=["scripts/x.py"]) == []
     )
@@ -674,7 +678,6 @@ def test_review_tier_reads_adds_renames_and_texts_from_git(
         "drops or renames a defended property: Stays inside",
         "accepts a new non-guarantee: X",
         "adds a workflow: .github/workflows/docs.yml",
-        "adds an architecture decision: dev-docs/decisions/0099-x.md",
         "adds a runtime dependency: b",
     ]
     assert f"{backends}/zip_parser.py" in prep.changed_paths("main", "pr")
