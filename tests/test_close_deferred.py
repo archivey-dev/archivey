@@ -390,18 +390,18 @@ def test_a_proof_query_after_close_touches_nothing_under_the_shutdown(
     stream = reader.open("b.bin")
     stream.read(1)
     refreshes: list[str] = []
-    real_refresh = stream._level_refresh  # type: ignore[attr-defined]
+    real_refresh = stream._level.refresh  # type: ignore[attr-defined]
 
     def refresh() -> None:
         if _HOOKS.close_entered.is_set():
             refreshes.append(threading.current_thread().name)
         real_refresh()
 
-    stream._level_refresh = refresh  # type: ignore[attr-defined]
+    stream._level.refresh = refresh  # type: ignore[attr-defined]
     _HOOKS.block_close = True
     closer, closed = _run(reader.close)
     assert _HOOKS.close_entered.wait(TIMEOUT)
-    member = stream._level_member  # type: ignore[attr-defined]
+    member = stream._level.member  # type: ignore[attr-defined]
     assert stream.verified == member.verified
     assert stream.verifiable == member.verifiable
     assert refreshes == []

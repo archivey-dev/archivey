@@ -47,7 +47,7 @@ class VerificationProofs:
     check every byte. All but ``key_in_doubt`` hold for the member's own bytes only.
 
     Every field is joined with OR in two places: :meth:`combine` and, for speed,
-    ``ArchiveStreamImpl._proofs_over``, which both build the result with
+    ``StreamLevel.proofs_over``, which both build the result with
     :func:`proofs_of`. A new field goes in all three; test_proofs_over fails
     otherwise.
     """
