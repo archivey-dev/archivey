@@ -331,7 +331,11 @@ def _remove_temp(tmp: Path, *, shares_with: Path | None = None) -> None:
     temp is made writable and removed again; when that fails too, its mode is put
     back. ``shares_with`` is another name of the same file, for a temp made as a hard
     link to it: the attribute belongs to the file, so it is put back through that
-    name. Raises the ``OSError`` of a removal that still fails."""
+    name. Raises the ``OSError`` of a removal that still fails.
+
+    ``ExtractionCoordinator._readonly_cleared`` handles the same Windows rule for an
+    entry at a destination name; a change to how either puts the attribute back
+    through another name of the file belongs in both."""
     path = long_path(tmp)
     try:
         os.unlink(path)
@@ -4620,6 +4624,7 @@ class ExtractionCoordinator:
         Windows refuses to replace or unlink a file, or remove a directory, with the
         read-only attribute (``WinError 5``), which a stored mode without write
         permission (``0o444``, ``0o555``) sets; POSIX checks only the parent directory.
+        (``_remove_temp`` handles the same rule for a temp file a write gave up on.)
         So a later member of the same name replaced the entry on POSIX and failed on
         Windows. The attribute is cleared only on a regular file or a directory this run
         wrote (or parked), or a directory it created as a parent that a later member made

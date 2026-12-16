@@ -10,6 +10,7 @@ disk and the same results.
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import os
 import stat
@@ -1616,3 +1617,33 @@ def test_a_bad_empty_member_the_filter_drops_does_not_stop_the_run(
     results, tree = _both(bytes(data), tmp_path, filter=_drop_a, on_problem="stop")
     assert [r[:2] for r in results] == [("a", ExtractionStatus.EXTRACTED)]
     assert sorted(tree) == ["a"]
+
+
+def test_a_staged_read_only_copy_whose_landing_fails_leaves_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A staged member that cannot be moved onto its name (another filesystem) is
+    copied to a temp beside it, which its read-only mode makes one Windows will not
+    unlink. When that copy's landing fails too, the temp is still removed."""
+    real_replace = os.replace
+    real_unlink = os.unlink
+
+    def replace(src: str, dst: str) -> None:
+        if os.path.basename(os.path.dirname(src)).startswith(".archivey-tmp-"):
+            raise OSError(errno.EXDEV, "Invalid cross-device link", src, None, dst)
+        if os.path.basename(dst) == "f":
+            raise PermissionError(errno.EACCES, "Access is denied", src, None, dst)
+        real_replace(src, dst)
+
+    def windows_unlink(path: str, *args: object, **kwargs: object) -> None:
+        st = os.lstat(path)
+        if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IWUSR:
+            raise PermissionError(errno.EACCES, "Access is denied", path)
+        real_unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "unlink", windows_unlink)
+    data = _zip([(_entry("f", mode=0o100444), b"data")])
+    results = _extract(data, tmp_path, piped=True, overwrite="replace")
+    assert [r[:2] for r in results] == [("f", ExtractionStatus.FAILED)]
+    assert list(tmp_path.iterdir()) == []
