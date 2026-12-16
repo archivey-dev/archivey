@@ -2468,7 +2468,10 @@ class ExtractionStatus(StrEnum):
     OVERWRITTEN = "overwritten"
     """Written, then replaced by a later member under ``OverwritePolicy.REPLACE``. The
     result changes to this when the later member arrives, so two members never both
-    report ``EXTRACTED`` at one path, as when two names differ only in case."""
+    report ``EXTRACTED`` at one path, as when two names differ only in case. Under
+    ``ExtractionPolicy.TRUSTED``, which takes each name as spelled, two names that the
+    disk holds as one file (``README`` and ``readme`` on a case-insensitive disk) both
+    stay ``EXTRACTED``."""
     BLOCKED = "blocked"
     """Refused by a safety check or by the policy."""
     FAILED = "failed"

@@ -1849,7 +1849,9 @@ collision-tracked as above, and recorded as `ExtractionResult.presented_name`; a
 segment that is entirely dots/spaces (e.g. `...`) has no portable spelling and SHALL be
 rejected under `STRICT` and `STANDARD` (Win32 would merge `a/.../b` into `a/b`).
 `STANDARD` and `TRUSTED` SHALL otherwise keep the trailing dot/space faithful (written if
-the OS allows).
+the OS allows). On Windows, where Win32 trims it when the file is written, the run SHALL
+record, check and report the trimmed name the disk holds (`notes.` lands and is reported
+as `notes`; Windows report #2121, finding 4).
 
 **Names other readers take differently (STRICT).** Under `STRICT`, a member name holding
 a `\`, a control character 0x01–0x1F, a byte that is not UTF-8 (a surrogateescape char

@@ -34,7 +34,12 @@ from archivey.exceptions import (
     LinkTargetNotFoundError,
     ResourceLimitError,
 )
-from archivey.internal import extraction, long_paths, placements as placements_module
+from archivey.internal import (
+    extraction,
+    filters as filters_module,
+    long_paths,
+    placements as placements_module,
+)
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.filters import apply_name_policy
 from archivey.internal.link_watch import LinkWatch
@@ -942,6 +947,60 @@ def test_other_link_errors_still_fail(
     )
     assert report.results[1].status is ExtractionStatus.FAILED
     assert not (tmp_path / "out" / "h").exists()
+
+
+@pytest.fixture
+def win32_trimming(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trim names as Win32 does on every OS; on Windows the disk trims them anyway."""
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", True)
+
+
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+@pytest.mark.parametrize("name", ["notes.", "notes ", "dir./notes. "])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_trailing_dot_or_space_is_reported_as_the_disk_holds_it(
+    tmp_path: Path, policy: ExtractionPolicy, name: str, dry_run: bool
+) -> None:
+    """Win32 drops a trailing dot or space when it writes a name, so the result
+    names ``notes``, the file the disk holds (Windows report, finding 4)."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", name, b"dot")])),
+        dest,
+        policy=policy,
+        dry_run=dry_run,
+    )
+    result = report.results[0]
+    assert result.status is ExtractionStatus.EXTRACTED
+    expected = "dir/notes" if "/" in name else "notes"
+    assert result.path == dest / expected
+    if not dry_run:
+        assert sorted(
+            p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()
+        ) == [expected]
+        assert (dest / expected).read_bytes() == b"dot"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the disk trims the name on Windows only")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+@pytest.mark.parametrize("name", ["notes.", "notes "])
+def test_a_trailing_dot_or_space_on_windows_matches_the_disk(
+    tmp_path: Path, policy: ExtractionPolicy, name: str
+) -> None:
+    """The same as above against the real disk, with no stand-in."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", name, b"dot")])), dest, policy=policy
+    )
+    result = report.results[0]
+    assert result.status is ExtractionStatus.EXTRACTED
+    assert result.path is not None
+    assert os.listdir(dest) == [result.path.name]
 
 
 # --- Paths past MAX_PATH ------------------------------------------------------------

@@ -397,6 +397,23 @@ def disk_spelling(text: str) -> str:
     return _lone_surrogates_as_bytes(text)
 
 
+# A module attribute, so a test can take the Windows path on POSIX.
+_TRIMS_NAMES = sys.platform == "win32"
+
+# A trailing run of dots and spaces on a segment, where the segment has other
+# characters: what Win32 drops when it creates or opens a name.
+_TRIMMED_TAIL = re.compile(r"(?<=[^./\\ ])[. ]+(?=[/\\]|$)")
+
+
+def trimmed_as_win32(name: str) -> str:
+    """``name`` as Win32 writes it: a trailing dot or space dropped from each segment
+    that has other characters (``notes. `` is written as ``notes``). A segment of
+    only dots and spaces keeps its spelling, as ``_physical_key`` does."""
+    if not name.endswith((".", " ")) and not re.search(r"[. ][/\\]", name):
+        return name
+    return _TRIMMED_TAIL.sub("", name)
+
+
 def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     """``member`` with its name and link target in :func:`disk_spelling`.
 
@@ -404,8 +421,17 @@ def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     the path checks and to the write, but not to the name policy: the policy escapes a
     lone surrogate itself, the same way on every OS, and the disk spelling differs
     between POSIX and Windows.
+
+    On Windows the name is also :func:`trimmed_as_win32`: Win32 drops a trailing dot
+    or space when it writes the file, so the path the run records, checks and reports
+    is the one the disk holds (``notes.`` lands as ``notes``, and its result says so).
+    ``STRICT`` has already rewritten such a name; under ``STANDARD`` and ``TRUSTED``
+    this is the only place it changes. A link target is left as stored: Win32 trims
+    it the same way when the link is followed.
     """
     name = disk_spelling(member.name)
+    if _TRIMS_NAMES:
+        name = trimmed_as_win32(name)
     target = member.link_target
     disk_target = disk_spelling(target) if target is not None else None
     if name == member.name and disk_target == target:
