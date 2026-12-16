@@ -39,6 +39,7 @@ from archivey.types import (
     NameRewrite,
     OverwritePolicy,
 )
+from tests.extract_util import windows_unlink
 from tests.sample_archives import CORPUS, build_archive, skip_unless_runnable
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_zip_pipe import _Hand, _planted_prefix_zip, _reparse_zip, _streamed
@@ -1626,7 +1627,6 @@ def test_a_staged_read_only_copy_whose_landing_fails_leaves_no_temp_file(
     copied to a temp beside it, which its read-only mode makes one Windows will not
     unlink. When that copy's landing fails too, the temp is still removed."""
     real_replace = os.replace
-    real_unlink = os.unlink
 
     def replace(src: str, dst: str) -> None:
         if os.path.basename(os.path.dirname(src)).startswith(".archivey-tmp-"):
@@ -1635,14 +1635,8 @@ def test_a_staged_read_only_copy_whose_landing_fails_leaves_no_temp_file(
             raise PermissionError(errno.EACCES, "Access is denied", src, None, dst)
         real_replace(src, dst)
 
-    def windows_unlink(path: str, *args: object, **kwargs: object) -> None:
-        st = os.lstat(path)
-        if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IWUSR:
-            raise PermissionError(errno.EACCES, "Access is denied", path)
-        real_unlink(path, *args, **kwargs)  # type: ignore[arg-type]
-
     monkeypatch.setattr(os, "replace", replace)
-    monkeypatch.setattr(os, "unlink", windows_unlink)
+    windows_unlink(monkeypatch)
     data = _zip([(_entry("f", mode=0o100444), b"data")])
     results = _extract(data, tmp_path, piped=True, overwrite="replace")
     assert [r[:2] for r in results] == [("f", ExtractionStatus.FAILED)]

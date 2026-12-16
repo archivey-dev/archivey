@@ -44,7 +44,11 @@ from archivey.types import (
     MemberType,
     OverwritePolicy,
 )
-from tests.extract_util import lock_directories_at_once, open_and_extract
+from tests.extract_util import (
+    lock_directories_at_once,
+    open_and_extract,
+    windows_unlink,
+)
 
 _PORTABLE = pytest.mark.parametrize(
     "policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD]
@@ -944,19 +948,6 @@ def test_other_link_errors_still_fail(
     assert not (tmp_path / "out" / "h").exists()
 
 
-def _windows_unlink(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make ``os.unlink`` refuse a read-only file, as Windows does."""
-    real = os.unlink
-
-    def unlink(path: object, *args: object, **kwargs: object) -> None:
-        st = os.lstat(path)  # type: ignore[arg-type]
-        if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IWUSR:
-            raise PermissionError(errno.EACCES, "Access is denied", path)
-        real(path, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(os, "unlink", unlink)
-
-
 def _fail_landing_on(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Make ``os.replace`` onto ``name`` fail, as when another process holds the
     destination open on Windows."""
@@ -988,7 +979,7 @@ def test_a_failed_landing_of_a_read_only_member_leaves_no_temp_file(
     """The member's mode makes its temp read-only before the landing. When the
     landing fails, the temp is removed all the same, and a file the temp shared
     keeps its mode (Windows report, finding 2)."""
-    _windows_unlink(monkeypatch)
+    windows_unlink(monkeypatch)
     _fail_landing_on(monkeypatch, name)
     dest = tmp_path / "out"
     report = open_and_extract(

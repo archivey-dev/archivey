@@ -4624,9 +4624,9 @@ class ExtractionCoordinator:
         Windows refuses to replace or unlink a file, or remove a directory, with the
         read-only attribute (``WinError 5``), which a stored mode without write
         permission (``0o444``, ``0o555``) sets; POSIX checks only the parent directory.
-        (``_remove_temp`` handles the same rule for a temp file a write gave up on.)
         So a later member of the same name replaced the entry on POSIX and failed on
-        Windows. The attribute is cleared only on a regular file or a directory this run
+        Windows (``_remove_temp`` handles the same rule for a temp file a write gave up
+        on). The attribute is cleared only on a regular file or a directory this run
         wrote (or parked), or a directory it created as a parent that a later member made
         read-only: a read-only entry the caller already had stays protected, as on
         Windows before. A run applies directory modes only when it ends
