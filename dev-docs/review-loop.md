@@ -446,7 +446,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | --- | --- |
 | `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds spent without approval, or a `merge: maintainer` pull request that is ready |
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
-| `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
+| `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
 | `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed; until they are, `next: fixes`) |
@@ -566,9 +566,9 @@ assistant, answers only people.
 
 ## What stays manual
 
-- **Merging.** Nothing here merges, approves, or pushes to `main`. An agent may merge a
-  straightforward PR by hand once its review approves and CI is green; tricky ones go to
-  the maintainer (`AGENTS.md` §Working with the maintainer). Every review thread must
+- **Merging.** Nothing here merges, approves, or pushes to `main`. An agent merges a PR
+  by hand once its reviews approve and CI is green, unless it is one of the few the
+  maintainer keeps (`AGENTS.md` §Working with the maintainer). Every review thread must
   be resolved first ([`address-review-findings`](../.claude/skills/address-review-findings/SKILL.md) §7).
 - **The review's own judgement.** `code-review-skill` runs with `Read`, `Grep`, `Glob`,
   `Bash` and `WebFetch`. It reports; it does not edit.
@@ -618,13 +618,15 @@ the three `risk:` labels.
   workflow file. Instead, those files get the security pass with the pull request's
   author as the attacker (`review_prep.py` `PROCESS_FILES`), and the gate's own
   (`review_loop_gate.py`, `review_loop_close.sh`, `review_prep.py`, `review-loop.yml`,
-  `risk-label.yml`) make the maintainer merge. The tier and the merge line come from the
-  base branch's script (the merging agent runs that copy, `address-review-findings` §7),
-  so the pull request cannot take itself off either list (davitf, 2026-10-29). Since
-  2026-11-22 these files are standard, not deep: an edit to the prompt or the skill
-  merges after the Opus pass and its security pass. Only the files that decide whether a
-  round runs and approves, and who merges, stay with the maintainer, and so does an edit
-  that talks about merging in the prose the merging agent follows (`MERGE_RULE_FILES`).
+  `risk-label.yml`) are reviewed under the pull request's own copy. The tier and the
+  merge line come from the base branch's script (the merging agent runs that copy,
+  `address-review-findings` §7), so the pull request cannot lower its own tier or
+  change who merges it. Since 2026-11-22 these files are standard, not deep, and since
+  2026-12-16 an agent merges them, the gate's own files and the prose that states the
+  merge rule included, after the Opus pass and its security pass (davitf: "let's
+  change it so you can merge everything unless it's something I actually care
+  about"). A change to a workflow's permissions, secrets or triggers still goes to the
+  maintainer.
 - **The workflow asks no second model.** One of Codex and Antigravity is asked by hand,
   after the Opus loop and the proof pass, with `batch_cold_review.py` ("Second-model
   reviews" above). Until 2026-11-25 the workflow posted an `@cursoragent` request at

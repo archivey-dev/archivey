@@ -22,34 +22,36 @@ any input is held, and against twice the size plus the block's length when the i
 ends, before the decode. The size is also checked against the most the block can
 decode to (255 bytes per input byte) before the decode allocates it. A detection probe
 decodes at most 1 MiB (``_size_check``).
+
+The block decodes in ``lz4.block``, which the handler names as its native object
+(``mozlz4_worker.Lz4Block``), so the caller's process isolation can put it in a decoder
+child. This module uses public archivey names only, as a codec outside archivey would:
+it leaves core with the compressors package (``openspec/changes/plugin-platform``).
+Until the manifest exists, core's codec table names :class:`MozLz4Handler` and loads
+it on the first decode (``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
 
+import typing
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from archivey.exceptions import (
-    ArchiveyError,
-    CorruptionError,
-    ResourceLimitError,
-    exception_detail,
+from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.formats import (
+    CodecCall,
+    CodecHandler,
+    Magic,
+    NativeError,
+    StoredMetadata,
 )
-from archivey.internal.config import StreamConfig, check_decoder_memory
-from archivey.internal.overrides import override
-from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.base import (
-    Codec,
-    CodecParams,
-    MetadataContext,
-    StreamCodec,
-)
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
-from archivey.internal.streams.codecs.lz4_codec import LZ4_REQUIREMENT
-from archivey.types import ArchiveFormat, ArchiveMember, MagicSignature, StreamFormat
 
+# ``typing.override`` (Python 3.12) where there is one. A codec written outside
+# archivey carries the same lines, so the module imports no internal name for it.
 if TYPE_CHECKING:
-    from archivey.formats import Decompressor
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 MOZLZ4_MAGIC = b"mozLz40\x00"
 _HEADER_SIZE = len(MOZLZ4_MAGIC) + 4
@@ -78,10 +80,10 @@ class MozLz4Decompressor:
     """
 
     def __init__(
-        self, check_size: Callable[[int, int], None], natives: Natives = IN_PROCESS
+        self, check_size: Callable[[int, int], None], native: Callable[[], Any]
     ) -> None:
         self._check_size = check_size
-        self._natives = natives
+        self._native = native
         self._input = bytearray()
         self._size: int | None = None
         self._output: memoryview | None = None
@@ -157,7 +159,13 @@ class MozLz4Decompressor:
         # One copy of the input at a time: the bytearray goes before the decode.
         block = bytes(self._input)
         self._input = bytearray()
-        decoded = self._natives.lz4_block_decompress(block, uncompressed_size=size)
+        # Made for the decode and closed after it, so a decoder child is held only
+        # while it decodes.
+        decoder = self._native()
+        try:
+            decoded = decoder.decompress(block, uncompressed_size=size)
+        finally:
+            decoder.close()
         if len(decoded) != size:
             raise CorruptionError(
                 f"mozlz4 block decodes to {len(decoded)} bytes, not the {size} its "
@@ -172,7 +180,7 @@ class MozLz4Decompressor:
 _PROBE_DECODED_MAX = 1 << 20
 
 
-def _size_check(config: StreamConfig) -> Callable[[int, int], None]:
+def _size_check(call: CodecCall) -> Callable[[int, int], None]:
     """What refuses the header's decoded size and the compressed block held for it.
 
     It is called with the declared size and the length of the block held: 0 when the
@@ -182,13 +190,12 @@ def _size_check(config: StreamConfig) -> Callable[[int, int], None]:
     copies it into the ``bytes`` it returns, and the block is held through the decode,
     so the peak holds all three (measured: 1.9 GB declared, 3.8 GiB resident; 200 MiB
     of random data, whose block is as long again, about 600 MiB resident).
-    A detection probe (``probe_read_bound``) decodes a block only when it reaches the
-    end of the file, which happens for a small file; it refuses a declared size over
+    A detection probe (``CodecCall.probe_bound``) decodes a block only when it reaches
+    the end of the file, which happens for a small file; it refuses a declared size over
     ``max(probe_read_bound, 1 MiB)`` as ``ResourceLimitError``, which a probe reads as
     "can't tell". The cap still applies under that.
     """
-    limits, usage = config.decoder_limits, config.usage
-    bound = config.probe_read_bound
+    bound = call.probe_bound
     ceiling = None if bound is None else max(bound, _PROBE_DECODED_MAX)
 
     def check(size: int, block: int) -> None:
@@ -203,49 +210,47 @@ def _size_check(config: StreamConfig) -> Callable[[int, int], None]:
         )
         if block:
             counted_from += f", and the {block}-byte compressed block held"
-        check_decoder_memory(
-            2 * size + block,
-            limits=limits,
-            what="a mozlz4 decode",
-            counted_from=counted_from,
-            usage=usage,
+        call.check_decoder_memory(
+            2 * size + block, what="a mozlz4 decode", counted_from=counted_from
         )
 
     return check
 
 
-class MozLz4Codec(StreamCodec):
+class MozLz4Handler(CodecHandler):
     """Firefox's mozlz4 files: one raw LZ4 block behind a magic and a decoded size."""
 
-    codec = Codec.MOZLZ4
-    stream_format = StreamFormat.MOZLZ4
-    magic = (MagicSignature(0, MOZLZ4_MAGIC, ArchiveFormat.MOZLZ4),)
-    extension_aliases = (".jsonlz4", ".baklz4")
-    requirement = LZ4_REQUIREMENT
+    # No ``stream_format``: mozlz4 keeps the built-in ``StreamFormat.MOZLZ4``, which
+    # a handler cannot declare and ``register_codec`` would refuse. Core's table gives
+    # it, with the extension aliases and the lz4 requirement (``core_handler``).
+    magic = (Magic(0, MOZLZ4_MAGIC),)
     # One block to the end of the input: nothing can follow it.
     concatenated = False
+    native = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
+    native_errors = ("LZ4BlockError",)
+    metadata_head = _HEADER_SIZE
 
     @override
-    def _backend_present(self) -> bool:
-        return deps.lz4_block is not None
+    def decompressor(self, call: CodecCall) -> MozLz4Decompressor:
+        return MozLz4Decompressor(_size_check(call), call.native)
 
     @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        del params
-        return MozLz4Decompressor(_size_check(config), config.natives)
-
-    @override
-    def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
+    def stored_metadata(self, head: bytes) -> StoredMetadata | None:
         """The decoded size from the header. The read raises unless the block decodes
         to exactly that size, so it is the member's size."""
-        head = ctx.peek_header(_HEADER_SIZE)
         if len(head) == _HEADER_SIZE and head.startswith(MOZLZ4_MAGIC):
-            member.size = int.from_bytes(head[len(MOZLZ4_MAGIC) :], "little")
-
-    @override
-    def translate(self, exc: Exception) -> ArchiveyError | None:
-        if deps.lz4_block is not None and isinstance(exc, deps.lz4_block.LZ4BlockError):
-            return CorruptionError(
-                f"Error reading mozlz4 file: {exception_detail(exc)}"
+            return StoredMetadata(
+                size=int.from_bytes(head[len(MOZLZ4_MAGIC) :], "little")
             )
         return None
+
+    @override
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        if isinstance(exc, NativeError) and exc.type_name == "LZ4BlockError":
+            return CorruptionError(
+                f"Error reading mozlz4 file: {exc.message or exc.type_name}"
+            )
+        return None
+
+
+__all__ = ["MozLz4Decompressor", "MozLz4Handler"]

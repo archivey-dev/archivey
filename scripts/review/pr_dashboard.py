@@ -46,7 +46,8 @@ findings (`recheck_label_additions`), so the recheck waits on nobody. The
 
 After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
 waits for next (`next_step`; `dev-docs/review-loop.md`, "The next-step label"), and
-shows it in the Next column.
+shows it in the Next column. When that step is an Opus round owed for fixes that have
+sat still, it puts `review` on and runs the review loop (`start_owed_rounds`).
 
 The Now column shows who is on each pull request: the `WORKING_PREFIX` markers
 sessions put on with `pr_activity.py`, and the queued or running `WORKING_RUNS`
@@ -146,7 +147,8 @@ PROOF_MARKER = "<!-- archivey-proof-pass sha="
 NEXT_PREFIX = "next: "
 #: Each next step, and the description its label carries in the repository.
 NEXT_STEPS = {
-    "opus": "An Opus round of the review loop: queued, or the implementer adds `review`",
+    "opus": "An Opus round of the review loop: queued, or the implementer adds `review` "
+    "(after fixes, the dashboard does once the head sits still)",
     "proof": "The proof pass: running, or the implementer adds `proof`",
     "cold-review": "A second model's first read: the dashboard queues Codex, unless a "
     "person took a ready label off",
@@ -967,6 +969,115 @@ def next_label_changes(pr: dict, row: Row) -> list[tuple[str, str]]:
     return changes
 
 
+#: How old the last commit must be before the dashboard starts an owed Opus round
+#: (`review_round_owed`): an implementer may push fixes in several commits.
+QUIET_MINUTES = 30
+#: The review loop's workflow file, which `start_owed_rounds` asks GitHub to run.
+REVIEW_WORKFLOW = "review-loop.yml"
+
+
+def review_round_owed(pr: dict, row: Row, now: str) -> bool:
+    """Whether the dashboard should start the Opus round the pull request waits for
+    (#2084 sat at `next: opus` for eleven hours after its fixes, since nobody added
+    `review`).
+
+    The round is owed when the next step is ``opus``, a round has run before (the first
+    is the implementer's call) and the head is not the commit it read, so fixes came
+    after it. It waits while the head may still move: the last commit is less than
+    `QUIET_MINUTES` old (by its commit date, not its push, so a session that tests for
+    longer before pushing keeps its `working: fixes` marker on), or anyone is on it (a
+    `working:` marker or a running round or proof pass that is not stale, as
+    `next_step` reads them). The loop's agent rounds (`LOOP_AGENT_ROUNDS`) must not be
+    spent, and a `review` label a person took off since the last round was their
+    choice: nothing starts. The loop's own removal (it takes the label off as a round
+    starts) does not count.
+
+    It starts at most one round per head: a `review` label the dashboard put on after
+    the last commit was its own start for this head, and whatever became of that round
+    (refused, did not start, did not finish) is for the implementer or a person."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    last = _last_round(pr)
+    if (
+        row.next != "opus"
+        or "review" in labels
+        or last is None
+        or _is_head(pr, last[1].get("sha", "").rstrip("->"))
+        or row.rounds >= LOOP_AGENT_ROUNDS
+        or any(not w.stale for w in row.working)
+    ):
+        return False
+    last_commit = max(
+        (c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
+        default="",
+    )
+    if not last_commit or _minutes(last_commit, now) < QUIET_MINUTES:
+        return False
+    own_start = max(
+        (
+            ev.get("createdAt") or ""
+            for ev in _nodes(pr, "timelineItems")
+            if ev.get("__typename") == "LabeledEvent"
+            and (ev.get("label") or {}).get("name") == "review"
+            and ((ev.get("actor") or {}).get("login") or "") in WORKFLOW_AUTHORS
+        ),
+        default="",
+    )
+    if own_start > last_commit:
+        return False
+    off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return off.get("review", "") <= last[0]
+
+
+def start_owed_rounds(
+    repo: str, prs: list[dict], rows: list[Row], now: str
+) -> tuple[list[int], list[str]]:
+    """Start each owed round (`review_round_owed`): ``(started, errors)``.
+
+    It puts `review` on, then asks GitHub to run `REVIEW_WORKFLOW` for the pull request.
+    The label alone would start nothing: GitHub starts no workflow for an event made
+    with a workflow's own token, except a ``workflow_dispatch``. The loop's gate reads
+    the label, so it is on before the run starts."""
+    started, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not review_round_owed(pr, row, now):
+            continue
+        number = pr["number"]
+        try:
+            _gh(
+                "api",
+                "--method",
+                "POST",
+                f"repos/{repo}/issues/{number}/labels",
+                "-f",
+                "labels[]=review",
+            )
+            _gh(
+                "api",
+                "--method",
+                "POST",
+                f"repos/{repo}/actions/workflows/{REVIEW_WORKFLOW}/dispatches",
+                "-f",
+                "ref=main",
+                "-f",
+                f"inputs[pr]={number}",
+            )
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"#{number}: could not start the owed Opus round: {exc}")
+            # A label with no run behind it would read as a queued round forever.
+            try:
+                _gh(
+                    "api",
+                    "--method",
+                    "DELETE",
+                    f"repos/{repo}/issues/{number}/labels/review",
+                )
+            except subprocess.CalledProcessError:
+                pass
+            continue
+        started.append(number)
+    return started, errors
+
+
 def approvals_status(row: Row) -> tuple[str, str]:
     """The `STATUS_CONTEXT` commit status: success once the `ok:` labels cover what the
     tier needs. Commits made since an approval do not fail it: the implementer takes a
@@ -1519,6 +1630,18 @@ def main(argv: list[str] | None = None) -> int:
             changes, failed = sync_labels(args.repo, pr["number"], changes)
             errors += failed
         labelled += [f"#{pr['number']}: {a} {lb}" for a, lb in changes]
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if args.dry_run:
+        owed = [
+            r.number
+            for p, r in zip(prs, rows, strict=True)
+            if review_round_owed(p, r, now)
+        ]
+        labelled += [f"#{n}: start the owed Opus round" for n in owed]
+    else:
+        started, failed = start_owed_rounds(args.repo, prs, rows, now)
+        errors += failed
+        labelled += [f"#{n}: start the owed Opus round" for n in started]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)

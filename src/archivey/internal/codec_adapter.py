@@ -9,13 +9,16 @@ same rules for padding, further streams and trailing data as those codecs have.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
+from archivey.diagnostics import DiagnosticCode, SeekIndexContext
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.internal import logs
 from archivey.internal.config import StreamConfig
+from archivey.internal.diagnostics_collector import resolve_collector
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     as_excluded,
@@ -31,19 +34,33 @@ from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.overrides import override
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
+from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.codecs.base import (
     CodecParams,
     MetadataContext,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.framed_decoder import (
+    BLOCKS_ONLY,
+    StreamIndex,
+    no_file_index,
+    weigh_plugin_block_state,
+)
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.internal.streams.codecs.registry import add_stream_codec, stream_codecs
 from archivey.internal.streams.codecs.xz_decoder import XzStreamDecompressor
-from archivey.internal.streams.decompressor_stream import release_decoder
+from archivey.internal.streams.decompressor_stream import (
+    BlockState,
+    SeekPoint,
+    SpacedCollector,
+    emit_index_thinned,
+    release_decoder,
+)
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     BackendKindStr,
+    BlockStart,
     ContainerFormat,
     MagicSignature,
     MissingComponent,
@@ -54,6 +71,7 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.formats import CodecCall, CodecHandler, Decompressor
+    from archivey.internal.diagnostics_collector import DiagnosticCollector
 
 
 class PluginCodec(StreamCodec):
@@ -138,6 +156,210 @@ class PluginCodec(StreamCodec):
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
         apply_stored_metadata(self.handler, ctx, member)
+
+    @override
+    def stream_index(
+        self, params: CodecParams, config: StreamConfig
+    ) -> StreamIndex | None:
+        del params
+        return handler_stream_index(self.handler, config, self.stream_name)
+
+
+def handler_stream_index(
+    handler: CodecHandler, config: StreamConfig, codec_name: str
+) -> StreamIndex | None:
+    """The :class:`StreamIndex` of a handler's codec: its further-stream starts
+    (``further_stream_restarts``) and its header index (``seek_index``), for a codec
+    with ``restart_points``, once the stream keeps seek points. Without either hook,
+    the blocks a decode reports (``BLOCKS_ONLY``)."""
+    from archivey.formats import CodecHandler
+
+    if not handler.restart_points or not config.records_restart_points:
+        return None
+    kind = type(handler)
+    restarts = kind.further_stream_restarts is not CodecHandler.further_stream_restarts
+    indexed = kind.seek_index is not CodecHandler.seek_index
+    if not restarts and not indexed:
+        return BLOCKS_ONLY
+    collector = config.collector
+
+    def build(
+        inner: BinaryIO, last_known: SeekPoint
+    ) -> tuple[list[SeekPoint], int | None]:
+        return handler_seek_points(handler, inner, last_known, collector, codec_name)
+
+    return StreamIndex(
+        resumes_at=handler.further_stream_restarts if restarts else _never,
+        build=build if indexed else no_file_index,
+    )
+
+
+def _never(head: bytes) -> bool:
+    del head
+    return False
+
+
+def handler_seek_points(
+    handler: CodecHandler,
+    inner: BinaryIO,
+    last_known: SeekPoint,
+    collector: DiagnosticCollector | None,
+    codec_name: str,
+) -> tuple[list[SeekPoint], int | None]:
+    """The seek points of ``handler.seek_index(inner)`` after ``last_known``, and the
+    size, checked as decode-time blocks are and thinned past the seek-table cap.
+
+    The blocks are taken one at a time as the handler yields them, so memory stays at
+    the cap whatever the block count. Of several blocks at one output offset (an
+    empty block), the last is kept: a decode reports the block that holds the bytes
+    there, and two index points at one output offset could not both match it.
+
+    ``inner`` is handed to the hook at offset 0, wherever the decode has reached; the
+    caller (``DecompressorStream._scan_index``) puts it back afterwards."""
+    inner.seek(0)
+    blocks = _call_index_hook(handler, inner, collector, codec_name, None)
+    if blocks is _INDEX_FAILED:
+        return [], None
+    if not isinstance(blocks, Iterator):
+        raise ArchiveyUsageError(
+            f"{codec_name}: seek_index() must be a generator of BlockStart, not "
+            + type(blocks).__name__
+        )
+    kept: SpacedCollector[SeekPoint] = SpacedCollector(
+        lambda p: p.decompressed_offset,
+        _block_charge,
+        decompressor_stream.MAX_BLOCK_STATE_BYTES,
+    )
+    last: tuple[int, int] | None = None
+    held: SeekPoint | None = None
+    while True:
+        step = _call_index_hook(handler, inner, collector, codec_name, blocks)
+        if step is _INDEX_FAILED:
+            return [], None
+        if isinstance(step, _IndexEnd):
+            size = step.size
+            break
+        block = step
+        problem = _index_block_problem(block, last)
+        charge = 0
+        if problem is None:
+            weight = weigh_plugin_block_state(block.state)
+            if isinstance(weight, str):
+                problem = weight
+            else:
+                charge = weight
+        if problem is not None:
+            raise ArchiveyUsageError(
+                f"{codec_name}: seek_index() gave a bad block: {problem}"
+            )
+        last = (block.input_offset, block.output_offset)
+        point = SeekPoint(
+            block.output_offset, block.input_offset, BlockState(block.state, charge)
+        )
+        if held is not None and held.decompressed_offset != point.decompressed_offset:
+            kept.add(held)
+        held = point
+    if size is not None and (
+        isinstance(size, bool) or not isinstance(size, int) or size < 0
+    ):
+        raise ArchiveyUsageError(
+            f"{codec_name}: seek_index() returned a bad size: {size!r}"
+        )
+    if size is not None and last is not None and last[1] > size:
+        raise ArchiveyUsageError(
+            f"{codec_name}: seek_index() gave a block past its size"
+        )
+    if held is not None:
+        kept.add(held)
+    if kept.thinned:
+        emit_index_thinned(
+            collector,
+            codec_name,
+            "plugin_seek_index",
+            units="blocks",
+            over_state_bytes=kept.charge_thinned,
+        )
+    points = [
+        point
+        for point in kept.items
+        if point.decompressed_offset > last_known.decompressed_offset
+    ]
+    return points, size
+
+
+def _block_charge(point: SeekPoint) -> int:
+    """What an index point's plugin block state is charged (each is a BlockState)."""
+    state = point.state
+    return state.charge if isinstance(state, BlockState) else 0
+
+
+class _IndexEnd:
+    """The end of a ``seek_index`` walk: the size its generator returned."""
+
+    __slots__ = ("size",)
+
+    def __init__(self, size: object) -> None:
+        self.size = size
+
+
+# What ``_call_index_hook`` gives for a hook that failed with an error it reported:
+# not ``None``, which a hook may wrongly return or yield and must be refused.
+_INDEX_FAILED = object()
+
+
+def _call_index_hook(
+    handler: CodecHandler,
+    inner: BinaryIO,
+    collector: DiagnosticCollector | None,
+    codec_name: str,
+    blocks: Iterator[Any] | None,
+) -> Any:
+    """``handler.seek_index(inner)`` when ``blocks`` is ``None``, else its next block
+    or an :class:`_IndexEnd`. ``_INDEX_FAILED`` when the hook raised an ``ArchiveyError`` or an
+    error its handler maps, reported as ``SEEK_INDEX_DEGRADED``: the index is dropped.
+    Any other error propagates, as a bug in the hook."""
+    try:
+        if blocks is None:
+            return handler.seek_index(inner)
+        try:
+            return next(blocks)
+        except StopIteration as stop:
+            return _IndexEnd(stop.value)
+    except Exception as exc:
+        error = (
+            exc if isinstance(exc, ArchiveyError) else handler.translate_exception(exc)
+        )
+        if error is None:
+            raise
+        resolve_collector(collector).emit(
+            code=DiagnosticCode.SEEK_INDEX_DEGRADED,
+            message=(
+                f"{codec_name} index could not be read, so seeks decode from an "
+                f"earlier point: {error}"
+            ),
+            context=SeekIndexContext(
+                codec=codec_name,
+                scan="plugin_seek_index",
+                error_type=type(error).__name__,
+            ),
+            logger=logs.streams,
+        )
+        return _INDEX_FAILED
+
+
+def _index_block_problem(block: object, last: tuple[int, int] | None) -> str | None:
+    """Why ``block`` cannot follow the block at ``last`` in a seek index, or ``None``."""
+    if not isinstance(block, BlockStart):
+        return f"a {type(block).__name__}, not a BlockStart"
+    offsets = (block.input_offset, block.output_offset)
+    if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in offsets):
+        return "offsets must be ints of 0 or more"
+    if last is not None and (offsets[0] <= last[0] or offsets[1] < last[1]):
+        return (
+            "blocks must come in order: each input_offset past the last block's, "
+            "and each output_offset at or past it"
+        )
+    return None
 
 
 def apply_stored_metadata(
@@ -230,8 +452,17 @@ def handler_decompressor(
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
     the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
     own table (``codecs/core_handler.py``)."""
+    native = handler.native
     speedups = CallSpeedups(
-        config.excluded_libraries, isolated=config.natives.isolated, usage=config.usage
+        config.excluded_libraries,
+        isolated=config.natives.isolated,
+        usage=config.usage,
+        isolation=config.process_isolation.name,
+        native=(
+            None
+            if native is None
+            else (native, handler.native_isolation, tuple(handler.native_errors))
+        ),
     )
     call = codec_call(params, config, speedups)
     try:

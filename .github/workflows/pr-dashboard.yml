@@ -6,8 +6,9 @@ name: PR dashboard
 # maintainer. `scripts/review/pr_dashboard.py` reads GitHub and writes the issue; its
 # docstring says where each column comes from. It reads pull requests and writes only
 # that one issue, second models' `ok:` labels, stale or early `cold-review: <model>`
-# labels, the one `next:` label per pull request that says what it waits for, and the
-# external-review gate's `second-model: not needed` label and decision comment
+# labels, the `review` label of an owed Opus round (with a run of the review loop), the
+# one `next:` label per pull request that says what it waits for, and the external-review
+# gate's `second-model: not needed` label and decision comment
 # (`scripts/review/external_gate.py`) (the reason for `pull-requests: write`), and the
 # `approvals` commit
 # status on each pull request's head: success once the `ok:<model>` labels cover what
@@ -55,8 +56,9 @@ permissions:
   checks: read
   statuses: write
   # Read, for the queued and running review-loop and proof-pass runs the Now column
-  # shows (`fetch_runs`).
-  actions: read
+  # shows (`fetch_runs`); write, to run the review loop for an owed Opus round
+  # (`start_owed_rounds`), since the `review` label it puts on starts nothing by itself.
+  actions: write
 
 jobs:
   dashboard:

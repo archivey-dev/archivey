@@ -300,10 +300,20 @@ def rebuild_error(
     payload: bytes,
     known: dict[tuple[str, str], type[Exception]],
     unknown: type[Exception] = DecoderChildReportedError,
+    native: frozenset[str] = frozenset(),
 ) -> Exception:
-    """The exception an ``ERR`` payload reports: the type ``known`` or the builtins
-    table names, built from the message, else ``unknown`` naming the type."""
+    """The exception an ``ERR`` payload reports: a ``NativeError`` when ``native``
+    names its type (a package codec's ``CodecHandler.native_errors``, a builtin
+    too), else the type ``known`` or the builtins table names, built from the
+    message, else ``unknown`` naming the type."""
     module, name, _errno, message = parse_error_payload(payload)
+    # The payload holds the qualified name (``Obj.Error``); a native error is named
+    # by its class's own name, as in process (``native_codec._guarded``).
+    own_name = name.rpartition(".")[2]
+    if own_name in native:
+        from archivey.formats import NativeError
+
+        return NativeError(own_name, message)
     cls = (
         known.get((module, name))
         or known.get(("*", name))
@@ -356,12 +366,14 @@ class DecoderChild:
         known: dict[tuple[str, str], type[Exception]] | None = None,
         reuse: bool = True,
         setting: str = "NATIVE_DECODERS",
+        native_errors: frozenset[str] = frozenset(),
     ) -> None:
         self._codec = codec
         self._setting = setting
         message: tuple[Any, ...] = (codec, args, kwargs or {})
         self._open_message = marshal.dumps(message)
         self._known = known or {}
+        self._native_errors = native_errors
         self._reuse = reuse
         self._state: dict[str, object] = {}
         self._input = b""
@@ -419,7 +431,7 @@ class DecoderChild:
         self._building = False
         tag, state, output = self._exchange(OPEN, 0, (self._open_message,))
         if tag != OK:
-            exc = rebuild_error(output, self._known)
+            exc = rebuild_error(output, self._known, native=self._native_errors)
             if isinstance(exc, KeyError):
                 # No loader for this codec name: a bug in this process.
                 raise start_error(str(exc))
@@ -433,7 +445,7 @@ class DecoderChild:
         self._building = True
         tag, state, output = self._receive_raw()
         if tag != OK:
-            raise rebuild_error(output, self._known)
+            raise rebuild_error(output, self._known, native=self._native_errors)
         self._building = False
         self._state = marshal.loads(state) if state else {}
 
@@ -457,6 +469,16 @@ class DecoderChild:
                 "forked from; open the member again in this process"
             )
         return process
+
+    def takes_requests(self) -> bool:
+        """Whether :meth:`call` can still send a request (what :meth:`_check_usable`
+        checks), so teardown asks nothing of a child that died, was interrupted or
+        was given back."""
+        try:
+            self._check_usable()
+        except Exception:  # noqa: BLE001 - whatever it raises, the answer is no
+            return False
+        return True
 
     def _exchange(
         self, tag: int, arg: int, parts: tuple[bytes, ...]
@@ -520,7 +542,7 @@ class DecoderChild:
             if self._log is not None:
                 return self._rerun_fresh(tag, arg, parts)
             self._lease.reusable = False
-            raise rebuild_error(output, self._known)
+            raise rebuild_error(output, self._known, native=self._native_errors)
         self._state = marshal.loads(state) if state else {}
         if self._log is not None:
             self._log.append((tag, arg, parts, zlib.crc32(output)))
@@ -609,6 +631,9 @@ class DecoderChild:
         request: tuple[Any, ...] = (method, args, kwargs or {}, data is not None)
         header = marshal.dumps(request)
         if data is None:
+            # The input, if any, went another way (a keyword): the suffixes the
+            # decoder keeps are fetched with ``GET``, not cut from an older input.
+            self._input = b""
             out = self._request(CALL, len(header), header)
         else:
             if type(data) is not bytes:
@@ -619,6 +644,19 @@ class DecoderChild:
             out = self._request(CALL, len(header), header, data)
         self._note_unused()
         return out
+
+    def call_once(self, method: str) -> None:
+        """Run ``method``, with no arguments, on the child's decoder at teardown: sent
+        once and never re-run in a fresh child, as teardown may have side effects. A
+        child whose reply is an error, or that went away, is not reused."""
+        header = marshal.dumps((method, (), {}, False))
+        try:
+            reply, _state, output = self._exchange(CALL, len(header), (header,))
+        except _Died as died:
+            raise self._death_from(died) from None
+        if reply != OK:
+            self._lease.reusable = False
+            raise rebuild_error(output, self._known, native=self._native_errors)
 
     def get(self, name: str) -> bytes:
         """The child decoder's ``name`` attribute, as bytes."""
@@ -656,6 +694,10 @@ class DecoderChild:
         fit that rule is fetched with ``GET`` when it is read.
         """
         size = self._state.get("unused_data")
+        if isinstance(size, bytes):
+            # Not a suffix of this call's input: the child sent the bytes.
+            self._unused, self._unused_stale = size, False
+            return
         if not isinstance(size, int) or size == len(self._unused):
             return
         grown = size - len(self._unused)
@@ -676,6 +718,8 @@ class DecoderChild:
 
     def unconsumed_tail(self) -> bytes:
         size = self._state.get("unconsumed_tail")
+        if isinstance(size, bytes):
+            return size  # not a suffix of this call's input: the child sent it
         if not isinstance(size, int):
             # Stands in for the decoder lacking this attribute.
             raise AttributeError("unconsumed_tail")  # noqa: TRY004

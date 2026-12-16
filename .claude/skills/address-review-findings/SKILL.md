@@ -364,6 +364,11 @@ A 📚 note that stays only in a PR comment is not read again.
 This is the part that most needs care, because the maintainer is deciding **without having
 read the diff, the review, or the surrounding docs**, and does not know the identifiers.
 
+**Most findings need no question.** A call that `AGENTS.md` §Decide or ask makes yours
+(a fix the design rules settle, a cross-format choice, internal design, docs wording),
+you make: fix it, and record it in the PR body's **Decisions (agent)** section with its
+reason. Ask only for the kinds that section keeps for the maintainer.
+
 **One question per turn.** Ask the maintainer with the host's question tool
 (`AskUserQuestion`, or the thread's decision card) if there is one, and in plain text
 otherwise. Resolve it, then raise the next one.
@@ -546,12 +551,11 @@ maintainer decides. A recheck label you take off after Opus approved stays off.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a
-straightforward PR (on
-standard and deep, after the Opus pass approves; on deep, after a Codex or Cursor review
-approves too); a tricky one goes to the maintainer. Decide with the tier script as the
-pull request's base branch has it (the same ref `risk-label.yml` uses), never the pull
-request's copy, and never from the labels alone (a label can be removed, and a fork's
-pull request gets none):
+PR whose reviews approved (on standard and deep, after the Opus pass approves; on deep,
+after a second model's review approves too), unless it is one of the few the maintainer
+merges. Decide with the tier script as the pull request's base branch has it (the same
+ref `risk-label.yml` uses), never the pull request's copy, and never from the labels
+alone (a label can be removed, and a fork's pull request gets none):
 
 ```bash
 base=main  # the pull request's base branch
@@ -561,9 +565,10 @@ python3 scripts/review/.review_prep_base.py --base "origin/$base" tier
 rm scripts/review/.review_prep_base.py
 ```
 
-It is tricky when that prints "merge: the maintainer merges this one", when the review's
-maintainer decisions block names a decision, or by `AGENTS.md` §Working with the
-maintainer. Any verdict leaves threads open, a conditional approval most of all: fix the
+The maintainer merges it when that prints "merge: the maintainer merges this one" or the
+review's maintainer decisions block names a decision `AGENTS.md` §Decide or ask keeps
+for the maintainer; an agent merges everything else, deep PRs and review-rule edits
+included. Any verdict leaves threads open, a conditional approval most of all: fix the
 conditioned findings, reply on every thread the review opened, and resolve each one you
 fixed, or the merge queue will not take the PR (the rule is in the list above). A thread
 you cannot resolve yet, such as an escalated question or a finding you disproved, did not
