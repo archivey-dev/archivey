@@ -103,6 +103,7 @@ from archivey.internal.filters import (
     is_rooted_link_target,
     policy_transform,
     resolve_or_raise_on_loop,
+    trimmed_on_windows,
 )
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.logs import extraction as logger
@@ -3994,9 +3995,10 @@ class ExtractionCoordinator:
         is a directory: a directory member, or a name other members are inside.
 
         Matched by name, lexically from the link's place under the destination, and
-        casefolded, as Windows matches names. A target that leaves the destination, or
-        is absolute, is not placed. A name the policy or a filter writes elsewhere is
-        missed and left to ``_settle_link_kinds``.
+        casefolded, as Windows matches names; on Windows a trailing dot or space is
+        dropped from each listed name, as from the target. A target that leaves the
+        destination, or is absolute, is not placed. A name the policy or a filter writes
+        elsewhere is missed and left to ``_settle_link_kinds``.
         """
         state = self._state
         if state.listed is None:
@@ -4007,7 +4009,10 @@ class ExtractionCoordinator:
             names: list[str] = []
             dirs: set[str] = set()
             for member in state.listed:
-                name = posixpath.normpath(member.name.replace("\\", "/").strip("/"))
+                # Trimmed on Windows as ``disk_spelled`` trims the target.
+                name = posixpath.normpath(
+                    trimmed_on_windows(member.name).replace("\\", "/").strip("/")
+                )
                 folded = name.casefold()
                 names.append(folded)
                 if member.type == MemberType.DIRECTORY:

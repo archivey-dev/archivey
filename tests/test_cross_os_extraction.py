@@ -1045,6 +1045,9 @@ def test_a_symlink_to_a_trailing_dot_name_on_windows_reaches_the_file(
     )
     assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
     assert (dest / "l").read_bytes() == b"dot"
+    # Why the target is trimmed: a link to the untrimmed name reaches nothing.
+    os.symlink("notes.", dest / "raw")
+    assert not (dest / "raw").exists()
 
 
 # --- Paths past MAX_PATH ------------------------------------------------------------
@@ -1385,6 +1388,24 @@ def test_symlink_to_a_directory_member_listed_later_is_a_directory_link(
     dest = tmp_path / "out"
     report = open_and_extract(io.BytesIO(_zip(_LINK_BEFORE_DIR)), dest)
     assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+    assert calls == [("d", "l", True)]
+
+
+@_POSIX_SYMLINKS
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(("target", "listed"), [("d.", "d"), ("d", "d."), ("d.", "d ")])
+def test_a_listed_directory_matches_a_link_target_trimmed_as_windows_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, listed: str
+) -> None:
+    """Win32 trims both the target and the listed name, so ``l -> d.`` finds the
+    directory ``d`` the listing shows, and the link is made a directory link."""
+    calls = _record_symlinks(monkeypatch)
+    specs: list[tuple[str, str, bytes | str | None]] = [
+        ("sym", "l", target),
+        ("dir", listed, None),
+        ("file", listed + "/f", b"x"),
+    ]
+    open_and_extract(io.BytesIO(_zip(specs)), tmp_path / "out")
     assert calls == [("d", "l", True)]
 
 

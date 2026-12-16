@@ -414,6 +414,12 @@ def trimmed_as_win32(name: str) -> str:
     return _TRIMMED_TAIL.sub("", name)
 
 
+def trimmed_on_windows(name: str) -> str:
+    """``name`` as :func:`disk_spelled` writes a name: :func:`trimmed_as_win32` on
+    Windows, as given elsewhere."""
+    return trimmed_as_win32(name) if _TRIMS_NAMES else name
+
+
 def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     """``member`` with its name and link target in :func:`disk_spelling`.
 
