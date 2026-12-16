@@ -171,6 +171,10 @@ the rule is in the wrong place.
 4. **Linear issues** use `.claude/skills/address-linear-issue/SKILL.md` (Cursor:
    `/address-linear-issue`): read the ticket, fix it, open the PR, add the `review` label.
    Same two skills, sequenced; the loop is the second opinion.
+5. **Never shape a pull request to dodge a review.** The dashboard's external-review
+   gate decides which deep pull requests skip the Codex/Antigravity read. Do not split,
+   trim, re-title or reword a change, a prompt or a finding to land under it; split by
+   area or concern only (`dev-docs/review-loop.md`, "The external-review gate").
 
 **Nothing from the internal tracker goes into PR text or repo files.** This repository is
 public; the tracker is not. Three rules, and the check that enforces one of them; all

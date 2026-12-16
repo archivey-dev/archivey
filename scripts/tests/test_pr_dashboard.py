@@ -1337,3 +1337,84 @@ def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -
     assert "failure (0/1 approvals; needs opus)" in done[0]
     assert "push a new head commit" in done[0]
     assert "::warning::" in capsys.readouterr().err
+
+
+# --- the external-review gate (`external_gate.py`) ------------------------------------
+
+
+def gate_comment(sha: str, decision: str) -> dict:
+    return {
+        "author": {"login": "github-actions"},
+        "body": f"<!-- archivey-external-gate sha={sha} decision={decision} -->\nx",
+        "createdAt": "2026-11-25T07:00:00Z",
+    }
+
+
+def test_the_gate_decides_where_a_first_read_would_be_queued() -> None:
+    """The gate runs once per head, at the point a first read would be queued, and a
+    `second-model: not needed` label a person took off means they asked for the read."""
+    ready = {
+        "labels": ("risk: deep", "ok:opus"),
+        "comments": [OPUS_OK, proof_marker(SHAS[4])],
+    }
+    assert dash.gate_due(node(**ready))
+    # Not yet: no proof pass, a round queued, not deep, already read by Codex.
+    assert not dash.gate_due(node(labels=ready["labels"], comments=[OPUS_OK]))
+    assert not dash.gate_due(
+        node(**{**ready, "labels": ("risk: deep", "ok:opus", "review")})
+    )
+    assert not dash.gate_due(node(**{**ready, "labels": ("risk: standard", "ok:opus")}))
+    read = node(
+        **ready,
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
+        ],
+    )
+    assert not dash.gate_due(read)
+    # Once per head: a decision at the head stands; one at an older head does not.
+    decided = {
+        **ready,
+        "comments": [*ready["comments"], gate_comment(SHAS[4], "needed")],
+    }
+    assert not dash.gate_due(node(**decided))
+    older = {**ready, "comments": [*ready["comments"], gate_comment(SHAS[3], "needed")]}
+    assert dash.gate_due(node(**older))
+    # A person took the gate's label off: the read is owed, the gate stays out.
+    asked = node(**ready, unlabeled=[(dash.GATE_LABEL, "2026-11-26T00:00:00Z")])
+    assert not dash.gate_due(asked)
+    assert dash.label_changes(asked) == [("add", CODEX_READY)]
+    # Its own removal (after Opus's approval went away) is not such a choice.
+    own = node(
+        **ready,
+        unlabeled=[(dash.GATE_LABEL, "2026-11-26T00:00:00Z", "github-actions")],
+    )
+    assert dash.gate_due(own)
+
+
+def test_the_gate_s_label_counts_as_the_second_approval() -> None:
+    """With `second-model: not needed`, a deep pull request needs Opus alone, no first
+    read is queued, and an early ready label comes off."""
+    gated = node(
+        labels=("risk: deep", "ok:opus", dash.GATE_LABEL),
+        comments=[OPUS_OK, proof_marker(SHAS[4]), gate_comment(SHAS[4], "not-needed")],
+    )
+    row = dash.summarize(gated)
+    assert row.needed == ["opus"]
+    assert row.approved
+    assert dash.label_changes(gated) == []
+    assert row.next == "merge"
+    early = node(
+        labels=("risk: deep", "ok:opus", dash.GATE_LABEL, CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[4])],
+        labeled=[(CODEX_READY, "2026-11-25T07:00:00Z")],
+    )
+    assert dash.label_changes(early) == [("remove", CODEX_READY)]
+
+
+def test_the_gate_s_label_comes_off_with_opus_s_approval() -> None:
+    """The implementer takes `ok:opus` off after a significant change; the gate then
+    decides again on the head Opus approves next."""
+    withdrawn = node(labels=("risk: deep", dash.GATE_LABEL))
+    assert ("remove", dash.GATE_LABEL) in dash.label_changes(withdrawn)
+    kept = node(labels=("risk: deep", "ok:opus", dash.GATE_LABEL))
+    assert ("remove", dash.GATE_LABEL) not in dash.label_changes(kept)

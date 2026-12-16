@@ -94,8 +94,10 @@ not. A label someone put on or took off after the review stays as they left it
 `pr-dashboard.yml` keeps an `approvals` commit status on each head: success once the
 labels cover the tier (`approvals-merge-queue.yml` passes the same name on the merge
 queue's commit), `ok:opus` for light and standard, plus one second model for deep unless
-the maintainer put `second-model: waived` on it or the implementer put
-`second-model: sweep` on it ("Per pull request or at the sweep" below). The implementer
+the maintainer put `second-model: waived` on it, the implementer put
+`second-model: sweep` on it ("Per pull request or at the sweep" below), or the
+dashboard's gate put `second-model: not needed` on it ("The external-review gate"
+below). The implementer
 takes a label off after a significant change, so the approval has to be given again
 (`address-review-findings` §7). Unlike the outcome labels, these are state that the
 status reads; the gate still reads only the markers.
@@ -264,7 +266,9 @@ multi-model PR in the week to 2026-11-25 (evidence, with the PR list behind each
    Opus approved, including #1889's metadata-cap read that took a Codex round to find,
    at about $2.20 a pull request ([`review-eval/results.md`](review-eval/results.md)).
    It saves the second models' scarce credit for what it misses.
-3. **Then one second model, cold.** One of Codex, Antigravity or Cursor (Codex when it
+3. **Then the gate, and one second model, cold.** The dashboard's external-review gate
+   decides whether this pull request needs the read ("The external-review gate"
+   below). When it does, one of Codex, Antigravity or Cursor (Codex when it
    has quota; the maintainer's rule of 2026-11-28) reads the whole pull request cold, at
    the commit Opus approved. The first cold read is where it pays off: on 6 of 8
    implementation PRs Codex found a real bug that Opus had approved past. Codex declines
@@ -327,6 +331,56 @@ passes the `approvals` status the same way, so a pull request still open keeps i
 exemption, and `--auto` skips it. The thread that owns the
 feature starts its sweep when the feature's last pull request merges; the thread that
 fixed a sweep's findings asks for the batch recheck when its last fix merges.
+
+### The external-review gate
+
+The maintainer kept Codex and Antigravity on 2026-12-16, because their first cold read
+still finds real bugs, but asked for a step that judges, per pull request, whether that
+read is worth its credit. A study of every pull request from #1650 to #2139 with an
+external review (123 code pull requests, 634 findings; evidence and method in
+[`review-eval/external-gate-2026-12-16.md`](review-eval/external-gate-2026-12-16.md))
+found that the deep tier does not predict a payoff (57% of deep pull requests had a
+real bug on the first read, 69% of the rest), but these do:
+
+- **size:** 300 or more changed non-test lines under `src/` or `packages/`, counted
+  across the series (below): 82% had a bug, against 33% under it;
+- **Opus's own rounds:** 3 or more distinct 🔴/🟡 findings: 92%, against 35%;
+- **the proof pass:** any pass that asked for changes: 73%, against 30% for a clean one;
+- **concurrency:** a title about close, locks, threads, races, cancellation or
+  finalizers, the reader-state and hand-off modules, or added lines that use
+  `threading`, a lock, an event or `weakref.finalize`;
+- **a risky area,** for a small pull request: every bug the size, Opus and proof
+  signals missed was in a file under `DEEP_SECURITY`, extraction or remote sources;
+  the 6 small pull requests that touched none of them had no bug.
+
+`scripts/review/external_gate.py` checks these on a deep pull request that would get
+its own read, at the point where the dashboard would queue the first read (after Opus
+approves and the proof pass is done). Any one signal means the read is needed, and the
+dashboard queues it as before. With none, the dashboard puts `second-model: not
+needed` on it, which passes the `approvals` status with `ok:opus`, except on one pull
+request in five (by number), which gets the read anyway as an audit of the gate. Either
+way the dashboard posts a comment that names the signals and the head it judged, once
+per head. Back-tested on the 123 pull requests, the gate skips 14 and keeps 200 of the
+202 real bugs; the two it loses were 🟡. The thread that owns the gate re-checks it
+against the audited pull requests once a month.
+
+`second-model: not needed` is the dashboard's to put on. A person who wants the read
+takes it off, and the dashboard does not put it back on that pull request. It comes
+off with `ok:opus` when a significant change takes that off, and the gate judges the
+new head.
+
+**Nobody shapes a pull request to dodge the gate** (maintainer, 2026-12-16). Do not
+split a change, trim it, move code into tests, or re-title it so that it lands under a
+signal; do not soften a proof-pass or review prompt, merge findings into fewer ids, or
+lower a severity so that Opus's count stays under three. Split a pull request because
+its parts are separate changes, or to keep a risky area apart from a simple one; that
+is fine, and the risky part keeps its read. The gate is built so that dodging does not
+pay: it adds the size of the whole series (the open stack above and below, pull
+requests merged from the same branch in the 14 days before, and pull requests the body
+links that opened within 3 days); its Opus and proof signals come from the reviewers'
+own comments, counted over every round, so a later clean round does not clear an
+earlier finding; and the audit reads one skipped pull request in five. A reviewer that
+sees a pull request shaped to dodge the gate raises it as a 🟡.
 
 ### The ready label
 

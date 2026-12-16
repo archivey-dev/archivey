@@ -472,6 +472,9 @@ MAINTAINER_FILES = {
     "scripts/review/review_prep.py": "touches the merge gate",
     ".github/workflows/review-loop.yml": "touches the merge gate",
     ".github/workflows/risk-label.yml": "touches the merge gate",
+    # Which deep pull requests skip the second model's read: kept with the maintainer so
+    # that an agent cannot move its own thresholds (maintainer, 2026-12-16).
+    "scripts/review/external_gate.py": "decides which pull requests skip the external review",
 }
 # The prose that says who merges: a changed line there that talks about merging moves
 # the rule the script and the merging agent follow.
