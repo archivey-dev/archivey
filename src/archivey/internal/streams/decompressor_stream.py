@@ -54,6 +54,7 @@ from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticContext,
     SeekIndexContext,
+    SeekTableThinnedContext,
 )
 from archivey.exceptions import (
     CorruptionError,
@@ -821,8 +822,6 @@ def _held_bytes(state: object) -> int:
     return getattr(state, "held_bytes", 0)
 
 
-# ``SeekIndexContext.error_type`` when a table was thinned; no exception is involved.
-SEEK_TABLE_THINNED = "SeekTableThinned"
 # ``SeekIndexContext.error_type`` (scan ``decode_check``) when the decode put a unit at
 # another output offset than the index did, and the stream dropped the index.
 SEEK_INDEX_CONTRADICTED = "SeekIndexContradicted"
@@ -854,14 +853,12 @@ def emit_index_thinned(
         else f"has more than {MAX_SEEK_POINTS} {units}"
     )
     resolve_collector(collector).emit(
-        code=DiagnosticCode.SEEK_INDEX_DEGRADED,
+        code=DiagnosticCode.SEEK_TABLE_THINNED,
         message=(
             f"{codec_name} index {over}; kept a spaced subset, so seeks may decode "
             "further"
         ),
-        context=SeekIndexContext(
-            codec=codec_name, scan=scan, error_type=SEEK_TABLE_THINNED
-        ),
+        context=SeekTableThinnedContext(codec=codec_name, scan=scan),
         logger=logger,
     )
 
@@ -1532,21 +1529,19 @@ class DecompressorStream(ReadOnlyIOStream):
     def _report_thinned(self, message: str) -> None:
         """Report that the table dropped points the file offered: emitted once per
         stream, while the policy applies to every thinning."""
-        context = SeekIndexContext(
-            codec=self._codec_name, scan="seek_table", error_type=SEEK_TABLE_THINNED
-        )
+        context = SeekTableThinnedContext(codec=self._codec_name, scan="seek_table")
         collector = resolve_collector(self._diagnostics_collector)
         if self._table_thinned:
             # Recorded once per stream; the policy still applies to every thinning.
             collector.escalate_only(
-                code=DiagnosticCode.SEEK_INDEX_DEGRADED,
+                code=DiagnosticCode.SEEK_TABLE_THINNED,
                 message=message,
                 context=context,
             )
             return
         self._table_thinned = True
         collector.emit(
-            code=DiagnosticCode.SEEK_INDEX_DEGRADED,
+            code=DiagnosticCode.SEEK_TABLE_THINNED,
             message=message,
             context=context,
             logger=logger,

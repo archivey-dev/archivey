@@ -967,6 +967,13 @@ example stream in `blast.c`; `tests/zip_legacy_build.py` has test-only encoders 
 rest. Both decode at about 1 MB/s on text (Implode about 3), which is enough for the
 small files these old writers made.
 
+With archivey-speedups installed, all four methods decode in its `zip_legacy` kernel, a
+Rust port of these decoders with the same output, errors and `unused_data` (its parity
+tests in `packages/archivey-speedups/tests/test_parity.py`). Reading a text archive, it
+runs Shrink at about 17 MB/s, Reduce 38, Implode 53 and DCL Implode 57. The Rust
+Shrink walks the parents of a code into a reused buffer instead of keeping the
+linked-string cache.
+
 The 7z handbook (§ coders, *Input after the stream*) has how each codec finds
 its end, and what it cannot see; `inflate64` drops input after a Deflate64 stream's end
 and has no `unused_data`, so `Deflate64Decoder` holds back the last byte it is given,
@@ -1310,8 +1317,8 @@ info, extended attributes, resource fork; no data length).
     1032 times the compressed size, then the CRC-32 must match, and only then does
     `member.size` take the length (`MemberVerifier`'s `end_check` / `fill_size`;
     `ArchiveMember` is mutable for late-bound fields, as digests are). Until then
-    `member_state_final` reads `False` (the end of a `streaming=True` pass, or closing
-    the reader, settles it).
+    `member_state_final` reads `False`, also after a `streaming=True` pass ends or the
+    reader closes without such a read: they stop the read, they do not count the size.
     `extra["size_mod_2_32"]` stays after the fill-in, so the member still says the
     archive stored only the low bits. A pipe pass that decoded the member to its end
     with the directory's CRC-32 keeps the size it counted. For a bit-3 member nobody

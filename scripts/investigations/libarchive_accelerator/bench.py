@@ -43,7 +43,7 @@ from zipcrypto import _encrypt  # noqa: E402
 
 import archivey  # noqa: E402
 from archivey.internal.kernels.python.zipcrypto import Decryptor as ZipCryptoKeys  # noqa: E402
-from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder  # noqa: E402
+from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder, LzhReads  # noqa: E402
 from archivey.internal.streams.codecs.lzx_decoder import FRAME_SIZE, LzxDecoder  # noqa: E402
 
 CHUNK = 1 << 16
@@ -96,7 +96,7 @@ def lzx_python(payloads: list[bytes], bits: int, n: int) -> bytes:
 
 def lzh_python(method: str, comp: bytes, n: int) -> bytes:
     feed = chunked(comp)
-    dec = LzhDecoder(method, n, lambda: next(feed, None))
+    dec = LzhReads(LzhDecoder(method, n), lambda: next(feed, None))
     out = []
     while chunk := dec.read(CHUNK):
         out.append(chunk)

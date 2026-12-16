@@ -68,7 +68,8 @@ context SHALL be `json.dumps`-safe without a custom encoder.
 | `MEMBER_NAME_DUPLICATE_UNEXPECTED` | `UnexpectedNameDuplicateContext`: `kind="name_duplicate_unexpected"`, `archive_name`, `member_name`, `member_id`, `format` (the format whose layout has no way to repeat a name, `"cab"`). Emitted at listing by a format with no append, update or file versions, when a member has the name, normalized, of an earlier one; the same member also reports `MEMBER_NAME_DUPLICATE`. CAB emits it; another format with no way to repeat a name may adopt it |
 | `MEMBER_READERS_DISAGREE` | `ReaderDisagreementContext`: `kind="reader_disagreement"`, `archive_name`, `member_name`, `member_id`, `shape` (`"file_named_as_directory"`, `"link_name_on_file"` (the header's field or a PAX `linkpath` on a regular file), `"star_prefix"` or `"gnu_prefix_bytes"` for a TAR header; `"hardlink_to_symlink"` in every format with hard links; `"nul_in_name"` in every format; `"directory_attribute_without_slash"` for a ZIP entry; `"file_only_in_joliet"`, `"file_only_in_iso9660"` or `"file_only_in_udf"` for a file an ISO image's Joliet, plain ISO 9660 or UDF tree holds and its listed tree does not, with `member_name` its path in that tree and `member_id` `None`) |
 | `ENCRYPTED_MEMBER_UNVERIFIED` | `EncryptedVerificationContext`: `kind="encrypted_verification"`, `archive_name`, `member_name`, `member_id`, `check`, `reason` |
-| `SEEK_INDEX_DEGRADED` | `SeekIndexContext`: `kind="seek_index"`, `archive_name`, `member_name`, `member_id`, `codec`, `scan`, `error_type` |
+| `SEEK_INDEX_DEGRADED` | `SeekIndexContext`: `kind="seek_index"`, `archive_name`, `member_name`, `member_id`, `codec`, `scan`, `error_type` (the failing exception's class name, or `"SeekIndexContradicted"` for an index a decode proved wrong) |
+| `SEEK_TABLE_THINNED` | `SeekTableThinnedContext`: `kind="seek_table_thinned"`, `archive_name`, `member_name`, `member_id`, `codec`, `scan` |
 | `STREAM_REWIND_REDECOMPRESSES` | `StreamRewindContext`: `kind="stream_rewind"`, `archive_name`, `member_name`, `member_id`, `codec`, `from_offset`, `to_offset`, `accelerator` |
 | `SOLID_OPEN_REDECOMPRESSES` | `SolidReopenContext`: `kind="solid_reopen"`, `archive_name`, `member_name`, `member_id`, `bytes_again` |
 
@@ -534,7 +535,7 @@ the archive's own bytes or metadata as anomalous:
 
 | In `ARCHIVE_INTEGRITY_CODES` | Excluded |
 | --- | --- |
-| `MEMBER_NAME_NORMALIZED`, `MEMBER_NAME_ENCODING_MISMATCH` (name bytes not valid in their declared encoding, such as a ZIP UTF-8 flag the bytes refute), `MEMBER_NAME_BIDI_CONTROL`, `MEMBER_NAME_ZERO_WIDTH_CHARACTER`, `EXTENSION_FORMAT_UNCONFIRMED`, `SCAN_ENTRY_VANISHED`, `ARCHIVE_EOF_MARKER_MISSING`, `ARCHIVE_TRAILING_DATA`, `ARCHIVE_UNLISTED_DATA`, `ARCHIVE_UNREAD_SESSION` (another reading of the file lists another filesystem), `MEMBER_TIMESTAMP_INVALID`, `MEMBER_HEADER_RECORD_SKIPPED`, `SYMLINK_TARGET_UNAVAILABLE`, `DIGEST_UNVERIFIABLE`, `MEMBER_DATA_IGNORED`, `MEMBER_HEADER_AMBIGUOUS`, `MEMBER_HEADER_DAMAGED`, `SEEK_INDEX_DEGRADED`, `MEMBER_LOCAL_HEADER_DIFFERS`, `MEMBER_NAME_DUPLICATE_UNEXPECTED` (no writer of the format makes the shape) | `EMPTY_ARCHIVE` (an empty archive is legitimate), `EXPLICIT_FORMAT_LISTED_EMPTY`, `ENCODING_ARGUMENT_UNUSED`, `PASSWORD_ARGUMENT_UNUSED`, `STREAM_REWIND_REDECOMPRESSES`, `SOLID_OPEN_REDECOMPRESSES`, `PROBE_FORMAT_UNCONFIRMED`, `ENCRYPTED_MEMBER_UNVERIFIED`, `MEMBER_SELECTOR_UNMATCHED`, `MEMBER_SPECIAL_FILE_HAS_DATA`, `MEMBER_NAME_FALLBACK_ENCODING` (a legacy code page is undeclared, not damaged), `MEMBER_NAME_INVISIBLE_CHARACTER`, `FORMAT_EXTENSION_CONFLICT` (the name is wrong, not the bytes), `MEMBER_LOCAL_CRC_USED` (Adobe AIR writes it; the data is checked against the local CRC-32), `ARCHIVE_OFFSET_WRAPPED` and `MEMBER_SIZE_WRAPPED` (macOS writes the shape by default), `MEMBER_TYPE_UNKNOWN` (GNU tar extracts the member as a file), `MEMBER_NAME_DUPLICATE` and `MEMBER_READERS_DISAGREE` (real archives have the shapes, read as the format's tool reads them), `SOURCE_CHANGE_UNDETECTABLE` (it describes the transport an `fsspec` source arrives through, not the archive's bytes, and holds for every read from such a store), `MEMBER_PATH_REFUSED` (an extraction policy's choice for the `archivey://` tree, not a finding about the bytes) |
+| `MEMBER_NAME_NORMALIZED`, `MEMBER_NAME_ENCODING_MISMATCH` (name bytes not valid in their declared encoding, such as a ZIP UTF-8 flag the bytes refute), `MEMBER_NAME_BIDI_CONTROL`, `MEMBER_NAME_ZERO_WIDTH_CHARACTER`, `EXTENSION_FORMAT_UNCONFIRMED`, `SCAN_ENTRY_VANISHED`, `ARCHIVE_EOF_MARKER_MISSING`, `ARCHIVE_TRAILING_DATA`, `ARCHIVE_UNLISTED_DATA`, `ARCHIVE_UNREAD_SESSION` (another reading of the file lists another filesystem), `MEMBER_TIMESTAMP_INVALID`, `MEMBER_HEADER_RECORD_SKIPPED`, `SYMLINK_TARGET_UNAVAILABLE`, `DIGEST_UNVERIFIABLE`, `MEMBER_DATA_IGNORED`, `MEMBER_HEADER_AMBIGUOUS`, `MEMBER_HEADER_DAMAGED`, `SEEK_INDEX_DEGRADED`, `MEMBER_LOCAL_HEADER_DIFFERS`, `MEMBER_NAME_DUPLICATE_UNEXPECTED` (no writer of the format makes the shape) | `EMPTY_ARCHIVE` (an empty archive is legitimate), `EXPLICIT_FORMAT_LISTED_EMPTY`, `ENCODING_ARGUMENT_UNUSED`, `PASSWORD_ARGUMENT_UNUSED`, `STREAM_REWIND_REDECOMPRESSES`, `SOLID_OPEN_REDECOMPRESSES`, `PROBE_FORMAT_UNCONFIRMED`, `ENCRYPTED_MEMBER_UNVERIFIED`, `MEMBER_SELECTOR_UNMATCHED`, `MEMBER_SPECIAL_FILE_HAS_DATA`, `MEMBER_NAME_FALLBACK_ENCODING` (a legacy code page is undeclared, not damaged), `MEMBER_NAME_INVISIBLE_CHARACTER`, `FORMAT_EXTENSION_CONFLICT` (the name is wrong, not the bytes), `MEMBER_LOCAL_CRC_USED` (Adobe AIR writes it; the data is checked against the local CRC-32), `ARCHIVE_OFFSET_WRAPPED` and `MEMBER_SIZE_WRAPPED` (macOS writes the shape by default), `MEMBER_TYPE_UNKNOWN` (GNU tar extracts the member as a file), `MEMBER_NAME_DUPLICATE` and `MEMBER_READERS_DISAGREE` (real archives have the shapes, read as the format's tool reads them), `SOURCE_CHANGE_UNDETECTABLE` (it describes the transport an `fsspec` source arrives through, not the archive's bytes, and holds for every read from such a store), `MEMBER_PATH_REFUSED` (an extraction policy's choice for the `archivey://` tree, not a finding about the bytes), `SEEK_TABLE_THINNED` (the index is intact; only a seek costs more) |
 
 Each exclusion is deliberate, and the reason SHALL be recorded so the boundary is not
 rediscovered: `EMPTY_ARCHIVE` because an empty archive is legitimate and this spec
@@ -545,25 +546,29 @@ unencrypted archive; `EXPLICIT_FORMAT_LISTED_EMPTY` because `format=` is an over
 and an override that halts the caller is not an override;
 `STREAM_REWIND_REDECOMPRESSES` and `SOLID_OPEN_REDECOMPRESSES` because they report the
 caller's access pattern rather than the archive, and are most useful as deliberately
-targeted tripwires; `ENCRYPTED_MEMBER_UNVERIFIED` because the trigger is the caller
-abandoning the stream before EOF (extract never fires it), and putting it in `STRICT`
-would turn a ZipCrypto peek into `DiagnosticRaisedError` (revisit when `stream.verified`
-lands and this code is retired); and `PROBE_FORMAT_UNCONFIRMED` because a probe-only
-identification is an advisory about what the file *is* (its bytes did pass that format's
-content check), not a finding about the archive's own bytes, and the code only ever
-accompanies a read that has already failed with a typed error, so `STRICT` would have
-nothing further to stop (the emit keeps that typed error through `escalate_as` when a
-policy does resolve the code to RAISE, so the exclusion is not what protects it);
-`MEMBER_SPECIAL_FILE_HAS_DATA` because a documented writer option produces the shape it
-reports (Info-ZIP's `zip -FI` stores a named pipe's content under the FIFO mode) and
-every official extractor writes the bytes out, so the member is well-formed and `STRICT`
-refusing it would hide data rather than damage; `MEMBER_NAME_FALLBACK_ENCODING`
-because a name in a legacy code page is how DOS and Windows tools and older Unix locales
-wrote archives, undeclared rather than damaged, so `STRICT` would refuse every such ZIP
-and TAR; `MEMBER_NAME_INVISIBLE_CHARACTER` because a zero-width joiner is part of
-ordinary emoji sequences and a non-joiner of Persian and Indic spelling, so `STRICT`
-would refuse archives of legitimately named files; `ARCHIVE_OFFSET_WRAPPED` because
-macOS Archive Utility writes a ZIP past 4 GiB
+targeted tripwires; `SEEK_TABLE_THINNED` because a seek index past archivey's entry cap
+or its total for plugin block states is intact and only makes a seek decode further, so
+`STRICT` would refuse a long `.xz` or `.zst` of many blocks over a cost (its sibling
+`SEEK_INDEX_DEGRADED`, an index that could not be read or that a decode proved wrong, is
+**in** the set; maintainer, 2026-12-14); `ENCRYPTED_MEMBER_UNVERIFIED` because the
+trigger is the caller abandoning the stream before EOF (extract never fires it), and
+putting it in `STRICT` would turn a ZipCrypto peek into `DiagnosticRaisedError` (revisit
+when `stream.verified` lands and this code is retired); and `PROBE_FORMAT_UNCONFIRMED`
+because a probe-only identification is an advisory about what the file *is* (its bytes
+did pass that format's content check), not a finding about the archive's own bytes, and
+the code only ever accompanies a read that has already failed with a typed error, so
+`STRICT` would have nothing further to stop (the emit keeps that typed error through
+`escalate_as` when a policy does resolve the code to RAISE, so the exclusion is not what
+protects it); `MEMBER_SPECIAL_FILE_HAS_DATA` because a documented writer option produces
+the shape it reports (Info-ZIP's `zip -FI` stores a named pipe's content under the FIFO
+mode) and every official extractor writes the bytes out, so the member is well-formed
+and `STRICT` refusing it would hide data rather than damage;
+`MEMBER_NAME_FALLBACK_ENCODING` because a name in a legacy code page is how DOS and
+Windows tools and older Unix locales wrote archives, undeclared rather than damaged, so
+`STRICT` would refuse every such ZIP and TAR; `MEMBER_NAME_INVISIBLE_CHARACTER` because
+a zero-width joiner is part of ordinary emoji sequences and a non-joiner of Persian and
+Indic spelling, so `STRICT` would refuse archives of legitimately named files;
+`ARCHIVE_OFFSET_WRAPPED` because macOS Archive Utility writes a ZIP past 4 GiB
 with its offsets cut to 32 bits by default and reads it back, and each correction is
 kept only when a local header with the member's name is there, with the CRC-32 still
 checked, so `STRICT` would refuse an ordinary Mac archive; `MEMBER_SIZE_WRAPPED` for the
@@ -632,6 +637,45 @@ remains a breaking change.
 - **THEN** the listing SHALL raise, because the code is in `ARCHIVE_INTEGRITY_CODES`
 - **AND** this is why a backend MAY become lenient about such a record without removing
   the strict outcome: leniency moves the default, the policy keeps the choice
+
+### Requirement: Every diagnostic code belongs to one group
+
+```python
+class DiagnosticGroup(StrEnum):  # archivey.diagnostics
+    DAMAGE; NAMES; TOLERATED_SHAPE; CALLER; DETECTION; SALVAGE
+
+DiagnosticCode.group -> DiagnosticGroup
+```
+
+Every `DiagnosticCode` SHALL belong to exactly one `DiagnosticGroup`, read as
+`code.group`, which says what the code tells the caller (maintainer, 2026-12-14: one
+group per code, so the group is a field of the code):
+
+| Group | Meaning |
+| --- | --- |
+| `DAMAGE` | The listing may be incomplete, or a member's data or fields may be wrong or unchecked |
+| `NAMES` | A member's name was changed, decoded by a guess, or displays as another name |
+| `TOLERATED_SHAPE` | An unusual shape a known writer produces, read as the format's own tool reads it |
+| `CALLER` | About the calling code or its source, not the archive's bytes |
+| `DETECTION` | About how the format was found |
+| `SALVAGE` | Recorded only when the caller turned salvage on |
+
+`archivey.diagnostics._CODE_GROUPS` is the source of truth for each code's group.
+Every `DAMAGE` code SHALL be in `ARCHIVE_INTEGRITY_CODES`, and the only other codes
+there SHALL be the three `NAMES` codes `MEMBER_NAME_NORMALIZED`,
+`MEMBER_NAME_BIDI_CONTROL` and `MEMBER_NAME_ZERO_WIDTH_CHARACTER`, so that a caller
+asking whether an archive is damaged or possibly incomplete checks `DAMAGE` and is not
+told so by a name that only displays oddly. A new code SHALL get a group in the release
+that adds it; a code MAY move to another group only in a minor release.
+
+#### Scenario: groups and STRICT
+
+| Case | Expected |
+| --- | --- |
+| A code with no row in `_CODE_GROUPS` | `code.group` raises; the test suite fails |
+| TAR cut between two members, `verify_all()`, any code in `reader.diagnostics.counts` has `group is DAMAGE` | True, listed first or not; the `reader.diagnostics` check is also True after a `stream_members()` pass to the end |
+| Whole TAR with a bidi-control name, same check | False; `MEMBER_NAME_BIDI_CONTROL` is collected and `STRICT` refuses it |
+| `ARCHIVE_INTEGRITY_CODES - {codes in DAMAGE}` | The three `NAMES` codes above |
 
 ### Requirement: Diagnostic messages are inert for terminal display
 
@@ -824,14 +868,14 @@ outside `_INFO_LOG_CODES`.
 
 When a member walk lists a member from a header that failed its own check and resumes
 past it on a position the format's checks confirm (`format-rar`,
-`format-tar`), every read, open,
-stream or extraction of that member SHALL emit `MEMBER_HEADER_DAMAGED` before any of its
-bytes are returned. Listing the member SHALL NOT emit it, so that a policy that raises
-on the code refuses that member's read and no other: the listing, the other members and
-the `CorruptionError` that ends the pass are unchanged. Its default delivery SHALL be a
-warning. The message SHALL say which fields nothing checked (the name, type, mode, times
-and flags) and what still checks the member: its own digest where the format has one
-(RAR), or only the header its size pointed at where it has none (TAR, `format-tar`). The code is
+`format-tar`, and LHA's handbook page), every read, open, stream or extraction of that
+member SHALL emit `MEMBER_HEADER_DAMAGED` before any of its bytes are returned. Listing
+the member SHALL NOT emit it, so that a policy that raises on the code refuses that
+member's read and no other: the listing, the other members and the `CorruptionError`
+that ends the pass are unchanged. Its default delivery SHALL be a warning. The message
+SHALL say which fields nothing checked (the name, type, mode, times and flags) and what
+still checks the member: its own digest where the format has one (RAR, LHA), or only the
+header its size pointed at where it has none (TAR, `format-tar`). The code is
 format-neutral, for every walk that lists a member from a damaged header the same way.
 
 #### Scenario: member header damaged

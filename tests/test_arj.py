@@ -573,12 +573,8 @@ def _bits(*fields: str) -> bytes:
 def _fast(stream: bytes, size: int) -> bytes:
     from archivey.internal.streams.codecs.arj_fast_decoder import ArjFastDecoder
 
-    parts = [stream]
-    decoder = ArjFastDecoder(size, lambda: parts.pop() if parts else None)
-    out = b""
-    while chunk := decoder.read(1 << 16):
-        out += chunk
-    return out
+    decoder = ArjFastDecoder(size)
+    return decoder.decompress(stream) + decoder.flush()
 
 
 # A literal: length code "0", then 8 bits. A match of 3 bytes: length code "100"
