@@ -1168,9 +1168,10 @@ def auto_merge_owed(pr: dict, row: Row) -> bool:
     """Whether the dashboard should enable auto-merge: the pull request waits only for
     the merge (`next_step` gives ``merge``, so it is approved, green, not held and not
     the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off, and no
-    auto-merge or queue event happened since the head's last commit. That last rule
-    makes it once per head: a person who turned auto-merge off, or a queue run that
-    failed, is not overridden every cycle."""
+    auto-merge or queue event happened since the head's last commit, or since
+    `HOLD_LABEL` last came off if that is later. That last rule makes it once per
+    head: a person who turned auto-merge off, or a queue run that failed, is not
+    overridden every cycle."""
     if row.next != "merge" or row.base != QUEUE_BRANCH or pr.get("autoMergeRequest"):
         return False
     # The window opens at the last commit, or later when `HOLD_LABEL` came off: a hold
