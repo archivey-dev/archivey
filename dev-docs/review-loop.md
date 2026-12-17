@@ -236,8 +236,10 @@ evidence for it.
   model's review, since each brings findings whose fixes need Opus rounds of their own
   (#2102 spent its five across all three; davitf, 2026-12-17). Past `MAX_ROUNDS` in a
   phase an agent's label is refused, with a comment saying so, and a person's label
-  still runs a round. Past `MAX_FORCED_ROUNDS` (fifteen, counting every phase) nothing
-  runs, so the bound holds even if the person check were ever misread. The cap is the
+  still runs a round. Agents also stop at fifteen rounds in all, whatever the phase,
+  so the last `PERSON_SPARE_ROUNDS` (three) are a person's, as the 2026-09-21 ruling
+  kept them. Past `MAX_FORCED_ROUNDS` (eighteen, counting every phase) nothing runs, so
+  the bound holds even if the person check were ever misread. The cap is the
   backstop against two agents going back and forth, not the mechanism: on the rounds
   recorded in full (#380: nine findings, then three, then two; #389: five, three, two)
   the verdict stopped both at round 3.

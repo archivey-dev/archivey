@@ -183,6 +183,10 @@ NEVER_MERGE = ("never merge", "do not merge")
 #: starts after a finished proof pass and after each second model's review
 #: (`_phase_rounds`).
 LOOP_AGENT_ROUNDS = 5
+#: The loop's rounds on a pull request past which an agent's label runs none, whatever
+#: the phase: the ceiling less the rounds kept for a person (`review_loop_gate.py`'s
+#: ``MAX_FORCED_ROUNDS - PERSON_SPARE_ROUNDS``).
+LOOP_AGENT_TOTAL = 15
 #: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
 REVIEW_WINDOW = 100
 #: The page size `label_events` reads the REST events in (the API's most).
@@ -307,7 +311,7 @@ class Row:
         """The loop's agent rounds for this phase are spent: only a person's `review`
         label starts another (`review_loop_gate.py`, `MAX_ROUNDS`)."""
         n = self.rounds if self.phase_rounds is None else self.phase_rounds
-        return n >= LOOP_AGENT_ROUNDS
+        return n >= LOOP_AGENT_ROUNDS or self.rounds >= LOOP_AGENT_TOTAL
 
     @property
     def missing(self) -> list[str]:

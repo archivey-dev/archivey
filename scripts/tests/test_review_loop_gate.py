@@ -1126,6 +1126,28 @@ def test_the_agent_cap_counts_rounds_since_the_phase_began() -> None:
     assert "every round counted" in unread.reason
 
 
+def test_agents_leave_the_spare_rounds_to_a_person() -> None:
+    """The 2026-09-21 ruling kept three rounds past the agents' for a person. With a
+    cap per phase, agents could otherwise spend the whole ceiling."""
+    used = gate.MAX_FORCED_ROUNDS - gate.PERSON_SPARE_ROUNDS
+    markers = rounds(*["findings"] * used)
+    refused = decide(markers=markers, phase_rounds=0)
+    assert not refused.run and "needs a person" in refused.comment
+    person = decide(markers=markers, phase_rounds=0, **PERSON)
+    assert person.run
+    # The agent round just before the spare ones is the agents' last.
+    last = decide(markers=rounds(*["findings"] * (used - 1)), phase_rounds=0)
+    assert last.run and last.final
+
+
+def test_the_dashboard_counts_the_same_agent_rounds() -> None:
+    sys.path.insert(0, str(Path(gate.__file__).resolve().parent))
+    import pr_dashboard as dash
+
+    assert dash.LOOP_AGENT_ROUNDS == gate.MAX_ROUNDS
+    assert dash.LOOP_AGENT_TOTAL == gate.MAX_FORCED_ROUNDS - gate.PERSON_SPARE_ROUNDS
+
+
 def test_the_ceiling_still_counts_every_round() -> None:
     answer = decide(
         markers=rounds(*["findings"] * gate.MAX_FORCED_ROUNDS), phase_rounds=0

@@ -97,8 +97,15 @@ MAX_ROUNDS = 5
 #: on one field GitHub records (`is_person`). This ceiling counts every round on the
 #: pull request, whatever the phase, and keeps the bound if that field is ever misread
 #: or the phases never end: three phases' worth (the Opus loop, the proof pass's fixes,
-#: one second model's), up from eight when the cap counted the whole pull request.
-MAX_FORCED_ROUNDS = 3 * MAX_ROUNDS
+#: one second model's) plus `PERSON_SPARE_ROUNDS`, up from eight when the cap counted
+#: the whole pull request.
+MAX_FORCED_ROUNDS = 3 * MAX_ROUNDS + 3
+
+#: The rounds under the ceiling that only a person's label runs: an agent is refused
+#: once the pull request's rounds reach ``MAX_FORCED_ROUNDS - PERSON_SPARE_ROUNDS``,
+#: whatever the phase. The 2026-09-21 ruling set eight as five agent rounds plus
+#: "three spare rounds" for a person; per-phase caps alone could spend them all.
+PERSON_SPARE_ROUNDS = 3
 
 #: How much older than the webhook's ``updated_at`` this run's labeled event may be.
 #: The two are written by the same action and usually agree to the second. The
@@ -430,6 +437,14 @@ def decide(event: dict) -> Decision:
         )
 
     if not person:
+        if nxt > MAX_FORCED_ROUNDS - PERSON_SPARE_ROUNDS:
+            return refuse(
+                "the agents' share of the ceiling is spent, and an agent asked",
+                f"**Not reviewed: {done} rounds have run, and the last "
+                f"{PERSON_SPARE_ROUNDS} under the ceiling of {MAX_FORCED_ROUNDS} are "
+                "kept for a person.** This pull request needs a person now. A person "
+                f"adding the {label} label still buys another round.",
+            )
         if phase_nxt > MAX_ROUNDS:
             if isinstance(in_phase, int):
                 reason = "round cap spent, and an agent asked"
@@ -476,7 +491,7 @@ def decide(event: dict) -> Decision:
         True,
         nxt,
         "requested by a person" if person else "requested by an agent",
-        final=phase_nxt >= MAX_ROUNDS,
+        final=phase_nxt >= MAX_ROUNDS or nxt >= MAX_FORCED_ROUNDS - PERSON_SPARE_ROUNDS,
         person=person,
         opus_pass=event.get("tier") in OPUS_PASS_TIERS and not history.opus_pass_done,
         opus_model=event.get("tier") in OPUS_PASS_TIERS,

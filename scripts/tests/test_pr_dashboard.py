@@ -1680,6 +1680,11 @@ def test_agent_rounds_count_since_the_last_proof_pass_or_second_model() -> None:
         dash.summarize(node(comments=[*early, later], reviews=[cursor])).phase_rounds
         == 0
     )
+    # Past the agents' share of the ceiling, every phase is spent.
+    many = dash.summarize(node(comments=[*early, later], reviews=[codex]))
+    assert not many.agent_rounds_spent
+    many.rounds = dash.LOOP_AGENT_TOTAL
+    assert many.agent_rounds_spent
     # Without either, every round counts and the maintainer's label is the way on.
     spent = node(labels=("risk: deep",), comments=[*early, later])
     assert dash.summarize(spent, now=QUIET).next == "maintainer"
