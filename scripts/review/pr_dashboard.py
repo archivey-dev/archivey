@@ -1257,14 +1257,13 @@ def head_arrived(pr: dict) -> str:
 def auto_merge_owed(pr: dict, row: Row, own_login: str = "") -> bool:
     """Whether the dashboard should enable auto-merge: the pull request waits only for
     the merge (`next_step` gives ``merge``, so it is approved, green, not held and not
-    the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off and it is not in the
-    queue, and no
-    auto-merge or queue event happened since the head reached GitHub (`head_arrived`),
-    or since `HOLD_LABEL` last came off if that is later. That last rule makes it once
-    per head: a person who turned auto-merge off, or a queue run that failed, is not
-    overridden every cycle. Events by `own_login` (the merge-queue App) do not count:
-    the dashboard's own enable, dequeue or disable is nobody saying no, and
-    ``autoMergeRequest`` already says whether auto-merge is on now."""
+    the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off and it is not in
+    the queue, and no auto-merge or queue event happened since the head reached GitHub
+    (`head_arrived`), or since `HOLD_LABEL` last came off if that is later. That last
+    rule makes it once per head: a person who turned auto-merge off, or a queue run
+    that failed, is not overridden every cycle. Events by `own_login` (the merge-queue
+    App) do not count: the dashboard's own enable, dequeue or disable is nobody saying
+    no, and ``autoMergeRequest`` already says whether auto-merge is on now."""
     if row.next != "merge" or row.base != QUEUE_BRANCH:
         return False
     if pr.get("autoMergeRequest") or pr.get("isInMergeQueue"):
@@ -1988,7 +1987,7 @@ def main(argv: list[str] | None = None) -> int:
         labelled += [f"#{n}: start the owed proof pass" for n in started]
     if args.dry_run:
         labelled += [
-            f"#{r.number}: held, take out of the merge queue"
+            f"#{r.number}: held, keep from merging (dequeue, auto-merge off)"
             for p, r in zip(prs, rows, strict=True)
             if release_owed(p, r)
         ]
@@ -2001,7 +2000,10 @@ def main(argv: list[str] | None = None) -> int:
         token = os.environ.get("QUEUE_TOKEN", "")
         released, failed = release_held(prs, rows, token)
         errors += failed
-        labelled += [f"#{n}: held, taken out of the merge queue" for n in released]
+        labelled += [
+            f"#{n}: held, kept from merging (dequeued or auto-merge off)"
+            for n in released
+        ]
         own = os.environ.get("QUEUE_APP_LOGIN", "")
         queued, failed = enable_owed_auto_merge(prs, rows, token, own)
         errors += failed
