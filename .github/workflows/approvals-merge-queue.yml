@@ -3,11 +3,12 @@ name: Approvals in the merge queue
 # A required status must also report on the merge queue's own commit. The `approvals`
 # commit status (kept by `pr-dashboard.yml` from the `ok:<model>` labels) was checked on
 # the pull request's head before it could enter the queue, so the reviews are not read
-# again here. The `hold` label is: it can go on after the pull request entered the queue
-# (the dashboard queues within minutes of approval), and a held pull request must not
-# merge whenever the label went on (davitf, 2026-12-17: "careful not to merge PRs we're
-# intentionally holding back"). The queue's branch names the pull request
-# (`gh-readonly-queue/<base>/pr-<N>-<sha>`); a ref that does not fails, not passes. It
+# again here. The `hold` label is (davitf, 2026-12-17: "careful not to merge PRs we're
+# intentionally holding back"), but only when the queue builds the group: a `hold` put
+# on while the group's CI runs is the dashboard's to act on (`release_held` takes the
+# pull request out of the queue). The queue's branch names the pull request
+# (`gh-readonly-queue/<base>/pr-<N>-<sha>`); a ref that does not, or a label read that
+# fails, fails the job, not passes it. It
 # lives alone in this file so that no other event can create a check run named
 # `approvals`: a job skipped by its `if:` still leaves one, and it could stand in for the
 # required status on a pull request's head.
@@ -39,7 +40,9 @@ jobs:
               exit 1
               ;;
           esac
-          if gh api "repos/$REPO/issues/$pr/labels" --jq '.[].name' | grep -qx hold; then
+          # An assignment, not a pipe into `if`: a failed read fails the step (`bash -e`).
+          labels=$(gh api --paginate "repos/$REPO/issues/$pr/labels" --jq '.[].name')
+          if grep -qx hold <<<"$labels"; then
             echo "::error::#$pr carries the hold label: take it off to merge"
             exit 1
           fi

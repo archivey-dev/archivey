@@ -1830,21 +1830,28 @@ def test_the_auto_merge_events_are_read_with_the_label_events(monkeypatch) -> No
     assert kinds == ["LabeledEvent", "AutoMergeEvent", "AutoMergeEvent"]
 
 
-def _queue_check(tmp_path: Path, head_ref: str, labels: list[str]) -> int:
-    """Run the merge-queue `approvals` job's script with a stub `gh` that answers the
-    pull request's labels."""
+def _queue_check(
+    tmp_path: Path, head_ref: str, labels: list[str], fail: bool = False
+) -> int:
+    """Run the merge-queue `approvals` job's script, under ``bash -e`` as the runner
+    does, with a stub `gh` that answers the pull request's labels (or fails)."""
     text = (ROOT / ".github/workflows/approvals-merge-queue.yml").read_text("utf-8")
     script = text.split("        run: |\n", 1)[1]
     script = "\n".join(line.removeprefix("          ") for line in script.splitlines())
     stub = tmp_path / "gh"
-    stub.write_text("#!/bin/sh\n" + "".join(f"echo {n}\n" for n in labels))
+    body = (
+        "echo 'HTTP 502' >&2\nexit 1\n"
+        if fail
+        else "".join(f"echo {n}\n" for n in labels)
+    )
+    stub.write_text("#!/bin/sh\n" + body)
     stub.chmod(0o755)
     env = {
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "HEAD_REF": head_ref,
         "REPO": "o/r",
     }
-    return subprocess.run(["bash", "-c", script], env=env, check=False).returncode
+    return subprocess.run(["bash", "-e", "-c", script], env=env, check=False).returncode
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the job's bash script")
@@ -1854,8 +1861,9 @@ def test_the_merge_queue_refuses_a_held_pull_request(tmp_path: Path) -> None:
     ref = "refs/heads/gh-readonly-queue/main/pr-2142-" + "a" * 40
     assert _queue_check(tmp_path, ref, ["risk: deep", "ok:opus"]) == 0
     assert _queue_check(tmp_path, ref, ["ok:opus", dash.HOLD_LABEL]) != 0
-    # A ref it cannot read is a failure, not a pass.
+    # A ref it cannot read is a failure, not a pass; so is a label read that fails.
     assert _queue_check(tmp_path, "refs/heads/elsewhere", []) != 0
+    assert _queue_check(tmp_path, ref, [dash.HOLD_LABEL], fail=True) != 0
 
 
 def test_taking_hold_off_lets_the_dashboard_queue_the_head_again() -> None:
@@ -1877,3 +1885,36 @@ def test_taking_hold_off_lets_the_dashboard_queue_the_head_again() -> None:
             }
         )
     assert dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_putting_hold_on_takes_a_queued_pull_request_out(monkeypatch) -> None:
+    """K4 on #2142: the queue's `approvals` job reads `hold` once, when the group is
+    built, so a hold put on during the queue's CI must take the pull request out."""
+    calls = []
+
+    def gh(*args, stdin=None, token=None):
+        calls.append((" ".join(args), token))
+        return "{}"
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    held = node(
+        labels=("risk: standard", "ok:opus", dash.HOLD_LABEL), comments=[OPUS_OK]
+    )
+    held["id"] = "PR_held"
+    held["isInMergeQueue"] = True
+    held["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    free = node(101, labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    free["id"] = "PR_free"
+    free["isInMergeQueue"] = True
+    free["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    prs = [held, free]
+    rows = dash.summarize_all(prs)
+    assert dash.release_held(prs, rows, "") == ([], [])
+    assert calls == []
+    released, errors = dash.release_held(prs, rows, "app-token")
+    assert (released, errors) == ([100], [])
+    texts = [c for c, _ in calls]
+    assert all(t == "app-token" for _, t in calls)
+    assert any("dequeuePullRequest" in c and "id=PR_held" in c for c in texts)
+    assert any("disablePullRequestAutoMerge" in c for c in texts)
+    assert not any("PR_free" in c for c in texts)

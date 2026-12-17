@@ -169,9 +169,10 @@ NEXT_STEPS = {
 #: The label that holds an approved pull request back from the merge, e.g. for the next
 #: minor release (davitf, 2026-12-17). Reviews still run; `next_step` gives ``hold``
 #: instead of ``merge``, `approvals_status` fails so the pull request cannot enter the
-#: queue, `auto_merge_owed` never queues it, and the queue's own `approvals` job
-#: (`approvals-merge-queue.yml`) fails a held pull request already in the queue: a
-#: held pull request does not merge, whenever the label went on.
+#: queue, `auto_merge_owed` never queues it, `release_held` takes a queued one out on
+#: the label's event (with the queue token), and the queue's own `approvals` job
+#: (`approvals-merge-queue.yml`) fails a held one when it builds the group. Without
+#: the queue token, a hold put on during the queue's CI needs a manual dequeue.
 HOLD_LABEL = "hold"
 #: The prefix of the in-progress marker a session puts on with `pr_activity.py`.
 WORKING_PREFIX = "working: "
@@ -1222,6 +1223,57 @@ def enable_owed_auto_merge(
     return queued, errors
 
 
+DEQUEUE = """
+mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }
+"""
+DISABLE_AUTO_MERGE = """
+mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
+}
+"""
+
+
+def release_held(
+    prs: list[dict], rows: list[Row], token: str
+) -> tuple[list[int], list[str]]:
+    """Take each `HOLD_LABEL` pull request out of the merge queue and turn its
+    auto-merge off, with `token`: ``(released, errors)``. The queue's own `approvals`
+    job reads `hold` only when it builds the group, so a hold put on while the group's
+    CI runs (half an hour or more) is caught here, on the label's own event. Nothing
+    without a token: then a hold on a queued pull request needs a manual dequeue.
+    Taking `hold` off later re-queues the head (`auto_merge_owed`)."""
+    if not token:
+        return [], []
+    released, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not row.held:
+            continue
+        steps = [
+            (DEQUEUE, pr.get("isInMergeQueue")),
+            (DISABLE_AUTO_MERGE, pr.get("autoMergeRequest")),
+        ]
+        try:
+            done = False
+            for query, due in steps:
+                if due:
+                    _gh(
+                        "api",
+                        "graphql",
+                        "-f",
+                        f"query={query}",
+                        "-f",
+                        f"id={pr.get('id', '')}",
+                        token=token,
+                    )
+                    done = True
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"#{pr['number']}: could not take the held PR out: {exc}")
+            continue
+        if done:
+            released.append(pr["number"])
+    return released, errors
+
+
 def approvals_status(row: Row) -> tuple[str, str]:
     """The `STATUS_CONTEXT` commit status: success once the `ok:` labels cover what the
     tier needs. Commits made since an approval do not fail it: the implementer takes a
@@ -1448,7 +1500,7 @@ query($owner: String!, $name: String!, $after: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         id number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
-        autoMergeRequest { enabledAt }
+        autoMergeRequest { enabledAt } isInMergeQueue
         labels(first: 50) { nodes { name } }
         reviewRequests(first: 20) {
           nodes { requestedReviewer { ... on User { login } } }
@@ -1815,9 +1867,11 @@ def main(argv: list[str] | None = None) -> int:
             if auto_merge_owed(p, r)
         ]
     else:
-        queued, failed = enable_owed_auto_merge(
-            prs, rows, os.environ.get("QUEUE_TOKEN", "")
-        )
+        token = os.environ.get("QUEUE_TOKEN", "")
+        released, failed = release_held(prs, rows, token)
+        errors += failed
+        labelled += [f"#{n}: held, taken out of the merge queue" for n in released]
+        queued, failed = enable_owed_auto_merge(prs, rows, token)
         errors += failed
         labelled += [f"#{n}: enable auto-merge" for n in queued]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))

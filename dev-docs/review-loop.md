@@ -458,7 +458,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed; until they are, `next: fixes`) |
 | `next: ci` | CI, pending or red, on an approved head |
 | `next: merge` | the merge queue: the dashboard enables squash auto-merge with the merge-queue App's token (once per head; not on a stacked pull request, and not again after a person turned it off or a queue run failed), or an agent does |
-| `next: hold` | the maintainer taking `hold` off: approved and green, held back on purpose (for the next minor, say). Nothing queues it, the `approvals` status fails while it is on, and the merge queue's own `approvals` job fails a held pull request already in the queue, so it does not merge whenever the label went on. Once the label comes off, the dashboard queues the head again |
+| `next: hold` | the maintainer taking `hold` off: approved and green, held back on purpose (for the next minor, say). Nothing queues it and the `approvals` status fails while it is on. Put on a queued pull request, the dashboard's run on that label event takes it out of the queue (`release_held`, with the merge-queue App's token; without it, dequeue by hand), and the queue's own `approvals` job fails a held pull request whenever it builds a group. Once the label comes off, the dashboard queues the head again |
 
 The checks run in that order, first match wins: the maintainer, a conflict, a queued
 or running round or pass, a `working:` marker that is not stale (its role's step), the
