@@ -1114,7 +1114,7 @@ def test_the_agent_cap_counts_rounds_since_the_phase_began() -> None:
     # The phase's own five are spent: an agent is refused.
     refused = decide(markers=spent, phase_rounds=gate.MAX_ROUNDS)
     assert not refused.run and "needs a person" in refused.comment
-    assert "since the last proof pass" in refused.comment
+    assert "in this review phase" in refused.comment
     # The last round of a phase says so.
     last = decide(markers=spent, phase_rounds=gate.MAX_ROUNDS - 1)
     assert last.run and last.final
@@ -1122,7 +1122,7 @@ def test_the_agent_cap_counts_rounds_since_the_phase_began() -> None:
     # refusal does not name a phase start that may never have happened.
     unread = decide(markers=spent)
     assert not unread.run and "needs a person" in unread.comment
-    assert "since the last proof pass" not in unread.comment
+    assert "in this review phase" not in unread.comment
     assert "every round counted" in unread.reason
 
 

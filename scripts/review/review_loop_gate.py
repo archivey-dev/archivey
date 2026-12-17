@@ -449,8 +449,9 @@ def decide(event: dict) -> Decision:
             if isinstance(in_phase, int):
                 reason = "round cap spent, and an agent asked"
                 spent = (
-                    f"all {MAX_ROUNDS} rounds an agent can ask for since the last "
-                    "proof pass or second-model review are spent"
+                    f"all {MAX_ROUNDS} rounds an agent can ask for in this review "
+                    "phase are spent; a proof pass or a second model's review starts "
+                    "a new one"
                 )
             else:
                 reason = (
