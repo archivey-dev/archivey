@@ -49,7 +49,11 @@ waits for next (`next_step`; `dev-docs/review-loop.md`, "The next-step label"), 
 shows it in the Next column. When that step is an Opus round owed for fixes that have
 sat still, it puts `review` on and runs the review loop (`start_owed_rounds`); when it
 is a deep pull request's proof pass and the head has sat still, it puts `proof` on and
-runs the proof pass (`start_owed_proofs`).
+runs the proof pass (`start_owed_proofs`). When the step is the merge, it enables
+squash auto-merge with the merge-queue App's token (``QUEUE_TOKEN``;
+`enable_owed_auto_merge`); a `HOLD_LABEL` pull request gets ``hold`` instead and is
+never queued; one already queued is taken out of the queue and its auto-merge turned
+off, with the same token (`release_held`).
 
 The Now column shows who is on each pull request: the `WORKING_PREFIX` markers
 sessions put on with `pr_activity.py`, and the queued or running `WORKING_RUNS`
@@ -57,11 +61,12 @@ workflow runs, with their age; one past its role's `WORKING_STALE_HOURS` is flag
 and listed under "Stale markers".
 
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
-labels cover what the tier needs (`approvals_status`), which branch protection can
-require. It posts only when the status would change.
+labels cover what the tier needs and `HOLD_LABEL` is off (`approvals_status`), which
+branch protection can require. It posts only when the status would change.
 
 Stdlib only; GitHub is reached through ``gh``: one GraphQL query for the pull
-requests, and REST for each one's label events (`label_events`). ``--dry-run`` prints
+requests, REST for each one's label, auto-merge and merge-queue events
+(`label_events`), and the ``enablePullRequestAutoMerge`` mutation. ``--dry-run`` prints
 the body and changes nothing. The parsing is in pure functions, tested by
 `scripts/tests/test_pr_dashboard.py`.
 """
@@ -160,8 +165,20 @@ NEXT_STEPS = {
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
     "ci": "CI: pending or red",
     "maintainer": "The maintainer: a decision, a review, spent rounds or the merge",
-    "merge": "Approved and green: an agent enables auto-merge, or the queue merges it",
+    "merge": "Approved and green: the dashboard queues it (`enable_owed_auto_merge`), "
+    "or an agent enables auto-merge",
+    "hold": "Approved and green, but held (`hold` label, e.g. for the next minor): "
+    "merges once the maintainer takes the label off",
 }
+#: The label that holds an approved pull request back from the merge, e.g. for the next
+#: minor release (davitf, 2026-12-17). Reviews still run; `next_step` gives ``hold``
+#: instead of ``merge``, `approvals_status` fails (which keeps it out of the queue once
+#: `approvals` is a required check on `main`), `auto_merge_owed` never queues it,
+#: `release_held` takes a queued one out on the label's event (with the queue token),
+#: and the queue's own `approvals` job (`approvals-merge-queue.yml`) fails a held one
+#: when it builds the group. Without the queue token, a hold put on during the queue's
+#: CI needs a manual dequeue.
+HOLD_LABEL = "hold"
 #: The prefix of the in-progress marker a session puts on with `pr_activity.py`.
 WORKING_PREFIX = "working: "
 #: Each marker's role, and how many hours it may stay on before the dashboard calls it
@@ -294,6 +311,8 @@ class Row:
     #: The `STATUS_CONTEXT` status on the head now, as ``(state, description)``.
     status: tuple[str, str] | None
     maintainer_merges: bool
+    #: `HOLD_LABEL` is on.
+    held: bool = False
     waits: list[str] = field(default_factory=list)
     stacked_on: str = ""
     #: A deep pull request whose second model reads it at the feature sweep.
@@ -890,6 +909,7 @@ def summarize(
         head_sha=pr.get("headRefOid", ""),
         status=current,
         maintainer_merges="merge: maintainer" in labels,
+        held=HOLD_LABEL in labels,
         sweep=tier == "deep" and SWEEP_LABEL in labels and WAIVER_LABEL not in labels,
         cold_ready=[m for m in COLD_REVIEWERS if ready_label(m) in labels],
     )
@@ -908,6 +928,7 @@ def summarize(
         row.waits.append("rounds")
     if (
         row.maintainer_merges
+        and not row.held
         and row.approved
         and row.ci == "success"
         and not row.conflict
@@ -943,9 +964,10 @@ def next_step(pr: dict, row: Row) -> str | None:
     `dev-docs/review-loop.md`: the Opus loop until it approves; for a deep pull request
     with no sweep or waiver label, the proof pass, its fixes approved, then a second
     model's cold read, its fixes approved and its recheck; then open threads, CI and
-    the merge. What waits on the maintainer, and a conflict, come first; then a queued
-    or running round or proof pass (`review` or `proof` label, a `WORKING_RUNS` run),
-    and a `working:` marker that is not stale, which gives its role's step. ``None``
+    the merge, or ``hold`` for a `HOLD_LABEL` pull request. What waits on the
+    maintainer, and a conflict, come first; then a queued or running round or proof
+    pass (`review` or `proof` label, a `WORKING_RUNS` run), and a `working:` marker
+    that is not stale, which gives its role's step. ``None``
     for a draft or a pull request that never merges."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     title = row.title.lower()
@@ -993,6 +1015,8 @@ def next_step(pr: dict, row: Row) -> str | None:
         return "fixes"
     if row.ci in ("failure", "pending"):
         return "ci"
+    if row.held:
+        return "hold"
     return "maintainer" if row.maintainer_merges else "merge"
 
 
@@ -1206,6 +1230,159 @@ def start_owed_proofs(
     return started, errors
 
 
+#: The branch GitHub's merge queue serves; a pull request into another is stacked.
+QUEUE_BRANCH = "main"
+
+ENABLE_AUTO_MERGE = """
+mutation($pullRequestId: ID!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: {
+    pullRequestId: $pullRequestId, mergeMethod: SQUASH, expectedHeadOid: $head
+  }) { clientMutationId }
+}
+"""
+
+
+def head_arrived(pr: dict) -> str:
+    """When the head reached GitHub: its first check suite's ``createdAt``, or ``""``
+    when it has none. Not the commit's ``committedDate``: that is the committer's
+    clock, which can be ahead, or behind by however long the commit waited to be
+    pushed."""
+    head = _nodes(pr, "headCommit")
+    suites = (
+        (head[0]["commit"].get("checkSuites") or {}).get("nodes") or [] if head else []
+    )
+    return min((t for s in suites if (t := s.get("createdAt"))), default="")
+
+
+def auto_merge_owed(pr: dict, row: Row, own_login: str = "") -> bool:
+    """Whether the dashboard should enable auto-merge: the pull request waits only for
+    the merge (`next_step` gives ``merge``, so it is approved, green, not held and not
+    the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off and it is not in
+    the queue, and no auto-merge or queue event happened since the head reached GitHub
+    (`head_arrived`), or since `HOLD_LABEL` last came off if that is later. That last
+    rule makes it once per head: a person who turned auto-merge off, or a queue run
+    that failed, is not overridden every cycle. Events by `own_login` (the merge-queue
+    App) do not count: the dashboard's own enable, dequeue or disable is nobody saying
+    no, and ``autoMergeRequest`` already says whether auto-merge is on now."""
+    if row.next != "merge" or row.base != QUEUE_BRANCH:
+        return False
+    if pr.get("autoMergeRequest") or pr.get("isInMergeQueue"):
+        return False
+    arrived = head_arrived(pr)
+    if not arrived:
+        return False
+    # The window opens when the head arrived, or later when `HOLD_LABEL` came off: a
+    # hold put on after queueing takes the pull request out, and that removal must not
+    # count once the hold is lifted.
+    since = max(arrived, _label_times(pr, "UnlabeledEvent").get(HOLD_LABEL, ""))
+    return not any(
+        ev.get("__typename") == "AutoMergeEvent"
+        and (ev.get("createdAt") or "") >= since
+        and not (own_login and (ev.get("actor") or {}).get("login") == own_login)
+        for ev in _nodes(pr, "timelineItems")
+    )
+
+
+def enable_owed_auto_merge(
+    prs: list[dict], rows: list[Row], token: str, own_login: str = ""
+) -> tuple[list[int], list[str]]:
+    """Enable squash auto-merge on each pull request `auto_merge_owed` names, with
+    `token`: ``(queued, errors)``. Nothing without a token. It must not be
+    ``GITHUB_TOKEN``: a pull request queued with it gets no ``merge_group`` run, so the
+    queue waits for checks that never start; the workflow passes a GitHub App's token.
+    ``expectedHeadOid`` pins the head this run read, so a push in between is not
+    queued unreviewed."""
+    if not token:
+        return [], []
+    queued, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not auto_merge_owed(pr, row, own_login):
+            continue
+        try:
+            _gh(
+                "api",
+                "graphql",
+                "-f",
+                f"query={ENABLE_AUTO_MERGE}",
+                "-f",
+                f"pullRequestId={pr.get('id', '')}",
+                "-f",
+                f"head={pr.get('headRefOid', '')}",
+                token=token,
+            )
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"#{pr['number']}: could not enable auto-merge: {exc}")
+        else:
+            queued.append(pr["number"])
+    return queued, errors
+
+
+DEQUEUE = """
+mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }
+"""
+DISABLE_AUTO_MERGE = """
+mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
+}
+"""
+
+
+def release_owed(pr: dict, row: Row) -> bool:
+    """Whether `release_held` has work on this pull request: it carries `HOLD_LABEL`
+    and is in the merge queue or has auto-merge on."""
+    return row.held and bool(pr.get("isInMergeQueue") or pr.get("autoMergeRequest"))
+
+
+def release_held(
+    prs: list[dict], rows: list[Row], token: str
+) -> tuple[list[int], list[str]]:
+    """Take each `HOLD_LABEL` pull request out of the merge queue and turn its
+    auto-merge off, with `token`: ``(released, errors)``. The queue's own `approvals`
+    job reads `hold` only when it builds the group, so a hold put on while the group's
+    CI runs (half an hour or more) is caught here, on the label's own event. Nothing
+    without a token: then a hold on a queued pull request needs a manual dequeue.
+    Taking `hold` off later re-queues the head (`auto_merge_owed`). The two steps are
+    independent and each is tried and reported on its own: a pull request that left the
+    queue by itself makes the dequeue fail, and auto-merge must still go off. One step
+    that worked counts the pull request as released."""
+    if not token:
+        return [], []
+    released, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not release_owed(pr, row):
+            continue
+        steps = [
+            (DEQUEUE, pr.get("isInMergeQueue"), "could not take it out of the queue"),
+            (
+                DISABLE_AUTO_MERGE,
+                pr.get("autoMergeRequest"),
+                "could not turn auto-merge off",
+            ),
+        ]
+        done = []
+        for query, due, failure in steps:
+            if not due:
+                continue
+            try:
+                _gh(
+                    "api",
+                    "graphql",
+                    "-f",
+                    f"query={query}",
+                    "-f",
+                    f"id={pr.get('id', '')}",
+                    token=token,
+                )
+            except subprocess.CalledProcessError as exc:
+                prefix = "dequeued, but" if DEQUEUE in done else "held, but"
+                errors.append(f"#{pr['number']}: {prefix} {failure}: {exc}")
+                continue
+            done.append(query)
+        if done:
+            released.append(pr["number"])
+    return released, errors
+
+
 def approvals_status(row: Row) -> tuple[str, str]:
     """The `STATUS_CONTEXT` commit status: success once the `ok:` labels cover what the
     tier needs. Commits made since an approval do not fail it: the implementer takes a
@@ -1214,6 +1391,8 @@ def approvals_status(row: Row) -> tuple[str, str]:
     text = f"{_got_of_needed(row)} approvals"
     if got:
         text += ": " + ", ".join(got)
+    if row.held:
+        return "failure", f"{text}; held: take `{HOLD_LABEL}` off to merge"
     if row.approved:
         if row.sweep:
             text += "; second model at the feature sweep"
@@ -1436,7 +1615,8 @@ query($owner: String!, $name: String!, $after: String) {
     pullRequests(states: OPEN, first: 20, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
+        id number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
+        autoMergeRequest { enabledAt } isInMergeQueue
         labels(first: 50) { nodes { name } }
         reviewRequests(first: 20) {
           nodes { requestedReviewer { ... on User { login } } }
@@ -1448,6 +1628,7 @@ query($owner: String!, $name: String!, $after: String) {
         headCommit: commits(last: 1) {
           nodes {
             commit {
+              checkSuites(first: 20) { nodes { createdAt } }
               status { context(name: "approvals") { state description } }
               statusCheckRollup {
                 contexts(first: 100) {
@@ -1468,10 +1649,17 @@ query($owner: String!, $name: String!, $after: String) {
 """
 
 
-def _gh(*args: str, stdin: str | None = None) -> str:
-    """Run `gh`; on failure its stderr is printed and kept on the exception."""
+def _gh(*args: str, stdin: str | None = None, token: str | None = None) -> str:
+    """Run `gh`; on failure its stderr is printed and kept on the exception. `token`
+    replaces ``GH_TOKEN`` for this call."""
+    env = {**os.environ, "GH_TOKEN": token} if token else None
     run = subprocess.run(
-        ["gh", *args], input=stdin, capture_output=True, text=True, check=False
+        ["gh", *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
     )
     if run.returncode:
         sys.stderr.write(run.stderr)
@@ -1508,10 +1696,21 @@ def fetch(repo: str) -> list[dict]:
     return prs
 
 
+#: The REST issue events that say auto-merge or the merge queue acted on the pull
+#: request; `label_events` keeps them as ``AutoMergeEvent`` (`auto_merge_owed`).
+AUTO_MERGE_EVENTS = (
+    "auto_merge_enabled",
+    "auto_merge_disabled",
+    "added_to_merge_queue",
+    "removed_from_merge_queue",
+)
+
+
 def label_events(repo: str, number: int) -> list[dict]:
     """Every label event on the pull request, oldest first, from REST, in the shape the
     rules read (``timelineItems``): ``__typename``, ``createdAt``, ``label.name`` and
-    ``actor.login``.
+    ``actor.login``. Auto-merge and merge-queue events come along as
+    ``AutoMergeEvent`` (`AUTO_MERGE_EVENTS`).
 
     Not from `QUERY`: on 2026-12-16 its ``timelineItems``, read for 20 pull requests a
     page, held none of #2122's 63 label events and 24 of #2098's 41, with
@@ -1520,6 +1719,7 @@ def label_events(repo: str, number: int) -> list[dict]:
     `batch_cold_review.py`, which reads REST, refused it. Every page is read (a
     ``--paginate`` can stop after the first)."""
     kinds = {"labeled": "LabeledEvent", "unlabeled": "UnlabeledEvent"}
+    kinds |= dict.fromkeys(AUTO_MERGE_EVENTS, "AutoMergeEvent")
     nodes: list[dict] = []
     page = 1
     while True:
@@ -1785,6 +1985,29 @@ def main(argv: list[str] | None = None) -> int:
         started, failed = start_owed_proofs(args.repo, prs, rows, now)
         errors += failed
         labelled += [f"#{n}: start the owed proof pass" for n in started]
+    if args.dry_run:
+        labelled += [
+            f"#{r.number}: held, keep from merging (dequeue, auto-merge off)"
+            for p, r in zip(prs, rows, strict=True)
+            if release_owed(p, r)
+        ]
+        labelled += [
+            f"#{r.number}: enable auto-merge"
+            for p, r in zip(prs, rows, strict=True)
+            if auto_merge_owed(p, r, os.environ.get("QUEUE_APP_LOGIN", ""))
+        ]
+    else:
+        token = os.environ.get("QUEUE_TOKEN", "")
+        released, failed = release_held(prs, rows, token)
+        errors += failed
+        labelled += [
+            f"#{n}: held, kept from merging (dequeued or auto-merge off)"
+            for n in released
+        ]
+        own = os.environ.get("QUEUE_APP_LOGIN", "")
+        queued, failed = enable_owed_auto_merge(prs, rows, token, own)
+        errors += failed
+        labelled += [f"#{n}: enable auto-merge" for n in queued]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)

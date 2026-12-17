@@ -427,6 +427,29 @@ def disk_spelling(text: str) -> str:
     return _lone_surrogates_as_bytes(text)
 
 
+# A module attribute, so a test can take the Windows path on POSIX.
+_TRIMS_NAMES = sys.platform == "win32"
+
+# A trailing run of dots and spaces on a segment, where the segment has other
+# characters: what Win32 drops when it creates or opens a name.
+_TRIMMED_TAIL = re.compile(r"(?<=[^./\\ ])[. ]+(?=[/\\]|$)")
+
+
+def trimmed_as_win32(name: str) -> str:
+    """``name`` as Win32 writes it: a trailing dot or space dropped from each segment
+    that has other characters (``notes. `` is written as ``notes``). A segment of
+    only dots and spaces keeps its spelling, as ``_physical_key`` does."""
+    if not name.endswith((".", " ")) and not re.search(r"[. ][/\\]", name):
+        return name
+    return _TRIMMED_TAIL.sub("", name)
+
+
+def trimmed_on_windows(name: str) -> str:
+    """``name`` as :func:`disk_spelled` writes a name: :func:`trimmed_as_win32` on
+    Windows, as given elsewhere."""
+    return trimmed_as_win32(name) if _TRIMS_NAMES else name
+
+
 def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     """``member`` with its name and link target in :func:`disk_spelling`.
 
@@ -434,10 +457,23 @@ def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     the path checks and to the write, but not to the name policy: the policy escapes a
     lone surrogate itself, the same way on every OS, and the disk spelling differs
     between POSIX and Windows.
+
+    On Windows the name is also :func:`trimmed_as_win32`: Win32 drops a trailing dot
+    or space when it writes the file, so the path the run records, checks and reports
+    is the one the disk holds (``notes.`` lands as ``notes``, and its result says so).
+    ``STRICT`` has already rewritten such a name; under ``STANDARD`` and ``TRUSTED``
+    this is the only place it changes. A symlink's target is trimmed the same way:
+    the kernel follows a link on the NT path, which keeps the dot, so ``l -> notes.``
+    would name a file the disk does not hold. A hard link's target is a member name,
+    found by the member, not by path, and is left alone.
     """
     name = disk_spelling(member.name)
     target = member.link_target
     disk_target = disk_spelling(target) if target is not None else None
+    if _TRIMS_NAMES:
+        name = trimmed_as_win32(name)
+        if disk_target is not None and member.type == MemberType.SYMLINK:
+            disk_target = trimmed_as_win32(disk_target)
     if name == member.name and disk_target == target:
         return member
     return member.replace(name=name, link_target=disk_target)
@@ -964,7 +1000,8 @@ def apply_name_policy(member: ArchiveMember, policy: ExtractionPolicy) -> Archiv
     into its parent. ``STRICT`` also **rejects** a name holding a ``\\``, a control
     character 0x01-0x1F, bytes that are not UTF-8 or a lone surrogate: each reads as a
     different name on another OS or in another reader. Both levels **rewrite** the
-    merely-non-portable rest: ``STRICT`` strips trailing dots/spaces (O3), and both escape
+    merely-non-portable rest: ``STRICT`` strips trailing dots/spaces (O3) from the
+    name and from a symlink's target, and both escape
     the characters Windows refuses, ``<>"|?*`` (O7). ``STANDARD`` also writes a ``\\`` as
     ``/`` and escapes 0x01-0x1F, bytes that are not UTF-8 and a lone surrogate outside
     U+DC80-U+DCFF, as its UTF-8 bytes (``hi\\ud800`` → ``hi%ED%A0%80``), so the result is
@@ -1025,6 +1062,18 @@ def apply_name_policy(member: ArchiveMember, policy: ExtractionPolicy) -> Archiv
     if name != member.name:
         changes["name"] = name
     target = member.link_target
+    if (
+        policy is ExtractionPolicy.STRICT
+        and member.type is MemberType.SYMLINK
+        and target
+    ):
+        # STRICT strips the name of the member a link reaches, so it strips the link's
+        # target too, as Win32 trims both: ``l -> notes.`` reaches ``notes`` on every
+        # OS, not only where the disk trims (``disk_spelled``). A segment of only dots
+        # and spaces keeps its spelling, as in ``trimmed_as_win32``.
+        trimmed = trimmed_as_win32(target)
+        if trimmed != target:
+            changes["link_target"] = target = trimmed
     if (
         member.type in (MemberType.SYMLINK, MemberType.HARDLINK)
         and target is not None

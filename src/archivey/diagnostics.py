@@ -188,11 +188,16 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     ``fallback_encoding`` could change the name; the context names the codec used."""
     MEMBER_NAME_ENCODING_MISMATCH = "member_name_encoding_mismatch"
     """A member's name bytes are not valid in the encoding the archive declares for
-    them, so that encoding cannot be honoured and the name went to the fallback, also
-    reported as ``MEMBER_NAME_FALLBACK_ENCODING``. The archive contradicts itself, so
+    them, so that encoding cannot be honoured. The archive contradicts itself, so
     ``DiagnosticPolicy.STRICT`` refuses it. ZIP reports it for a name whose UTF-8 flag
-    (bit 11) is set over bytes that are not UTF-8; a UTF-8 name without the flag,
-    which macOS writes, declares nothing and is not reported."""
+    (bit 11) is set over bytes that are not UTF-8; the name went to the fallback, also
+    reported as ``MEMBER_NAME_FALLBACK_ENCODING``. A UTF-8 name without the flag,
+    which macOS writes, declares nothing and is not reported. RAR5 reports it for a
+    name in bytes no RAR writer makes; the name keeps its surrogate escapes. Two forms
+    that are not strict UTF-8 but that RAR's own encoder writes are not reported: a
+    lone surrogate in three bytes, as WinRAR stores one from an NTFS name, and a value
+    above U+10FFFF in four bytes, which RAR for Linux keeps when its UTF-8 locale
+    decodes a name's bytes that way."""
     MEMBER_NAME_BIDI_CONTROL = "member_name_bidi_control"
     """A member's name or link target contains bidi controls, which change the order
     the text displays in and can make an ``.exe`` look like a ``.png``."""
@@ -1967,7 +1972,9 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
 - ``MEMBER_NAME_FALLBACK_ENCODING`` — a name in a legacy code page is how DOS and
   Windows tools, and older Unix locales, wrote archives: the bytes are not damaged,
   only undeclared. ``STRICT`` would refuse every such ZIP and TAR. A ZIP name whose
-  UTF-8 flag its bytes contradict is refused through ``MEMBER_NAME_ENCODING_MISMATCH``.
+  UTF-8 flag its bytes contradict, or a RAR5 name in bytes no RAR writer makes (see
+  that code for the two forms RAR writes outside strict UTF-8), is refused through
+  ``MEMBER_NAME_ENCODING_MISMATCH``.
 - ``MEMBER_NAME_INVISIBLE_CHARACTER`` — zero-width joiners are part of ordinary emoji
   sequences, non-joiners of Persian and Indic spelling, and tag characters of
   subdivision flags. ``STRICT`` would refuse an archive of legitimately named files.

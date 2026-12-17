@@ -22,7 +22,9 @@ staging file is left under the destination: only a hard kill may leave one
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -98,3 +100,16 @@ def lock_directories_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
         "_defer_directory_metadata",
         ExtractionCoordinator._apply_metadata,
     )
+
+
+def windows_unlink(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``os.unlink`` refuse a read-only regular file, as Windows does."""
+    real = os.unlink
+
+    def unlink(path: object, *args: object, **kwargs: object) -> None:
+        st = os.lstat(path)  # type: ignore[arg-type]
+        if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IWUSR:
+            raise PermissionError(errno.EACCES, "Access is denied", path)
+        real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "unlink", unlink)

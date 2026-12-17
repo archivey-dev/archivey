@@ -104,10 +104,17 @@ from archivey.internal.filters import (
     policy_transform,
     resolve_as_replaced,
     resolve_or_raise_on_loop,
+    trimmed_on_windows,
 )
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.logs import extraction as logger
-from archivey.internal.long_paths import long_path, make_dirs, plain, plain_os_error
+from archivey.internal.long_paths import (
+    long_path,
+    make_dirs,
+    plain,
+    plain_os_error,
+    utf16_length,
+)
 from archivey.internal.member_pass import MemberPassImpl
 from archivey.internal.overrides import override
 from archivey.internal.placements import Claim as _Claim, Placements
@@ -308,7 +315,7 @@ def _typed_os_error(
     call that failed. They become a typed per-member failure. Every other ``OSError``
     stays as it is.
 
-    A path of ``MAX_PATH`` (260) characters or more that a call took without the
+    A path of ``MAX_PATH`` (260) UTF-16 code units or more that a call took without the
     extended prefix fails with ``winerror`` 3 (``ERROR_PATH_NOT_FOUND``) unless the
     machine enables long paths. The coordinator gives such a path the prefix
     (``long_paths``), so this is the rest: a call it does not route, or a component
@@ -351,7 +358,11 @@ def _past_max_path(exc: OSError) -> bool:
     """Whether a file name in ``exc`` is too long for Win32 without the extended
     prefix."""
     for name in (exc.filename, exc.filename2):
-        if isinstance(name, str) and len(name) >= _MAX_PATH - 1 and plain(name) == name:
+        if (
+            isinstance(name, str)
+            and utf16_length(name) >= _MAX_PATH - 1
+            and plain(name) == name
+        ):
             return True
     return False
 
@@ -378,6 +389,40 @@ def _file_identity(st: os.stat_result) -> tuple[int, int, int, int]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def _remove_temp(tmp: Path, *, shares_with: Path | None = None) -> None:
+    """Remove the temp file ``tmp`` that a write gave up on.
+
+    Windows refuses to unlink a read-only file, and a member's stored mode makes its
+    temp one once the metadata is applied, so a landing that then fails (the
+    destination held open by another process) would leave the temp behind. Such a
+    temp is made writable and removed again; when that fails too, its mode is put
+    back. ``shares_with`` is another name of the same file, for a temp made as a hard
+    link to it: the attribute belongs to the file, so it is put back through that
+    name. Raises the ``OSError`` of a removal that still fails.
+
+    ``ExtractionCoordinator._readonly_cleared`` handles the same Windows rule for an
+    entry at a destination name; a change to how either puts the attribute back
+    through another name of the file belongs in both."""
+    path = long_path(tmp)
+    try:
+        os.unlink(path)
+        return
+    except PermissionError:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & stat.S_IWRITE:
+            raise
+    os.chmod(path, st.st_mode | stat.S_IWRITE)
+    try:
+        os.unlink(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.chmod(path, st.st_mode)
+        raise
+    if shares_with is not None:
+        with contextlib.suppress(OSError):
+            os.chmod(long_path(shares_with), st.st_mode)
+
+
 def _open_new_file(path: Path, mode: int) -> int:
     """Create ``path``, which must not exist, for writing; return the open fd.
 
@@ -391,6 +436,20 @@ def _open_new_file(path: Path, mode: int) -> int:
     for extra in ("O_NOFOLLOW", "O_BINARY", "O_NOINHERIT"):
         flags |= getattr(os, extra, 0)
     return os.open(os.fspath(long_path(path)), flags, mode)
+
+
+def _recorded_as_spelled(path: Path, recorded: dict[Path, str]) -> bool:
+    """Whether ``recorded`` holds ``path`` under the same spelling.
+
+    A Windows path compares and hashes case-insensitively, so ``A`` is found where
+    ``a`` was recorded. NTFS takes the spelling a replace gives, even onto another
+    name of the same file, so a hard link ``A`` onto its source's name ``a`` must
+    still land: else the disk keeps ``a`` while the result names ``A``, and a run
+    that reaches the name another way (random access writes ``A`` fresh) leaves
+    ``A``. A POSIX path compares by spelling already. One lookup: ``recorded`` keeps
+    each path's spelling as its value, so a source with many names costs no more.
+    """
+    return recorded.get(path) == os.fspath(path)
 
 
 def _is_entry_at(path: Path, landed: Path) -> bool:
@@ -690,8 +749,10 @@ def _report_stored_spelling(
     it was before that spelling, so one skip does not print two names for one member.
     Each of the name and the link target moves back when the two members spell it
     differently. Two callers: after ``disk_spelled``, which writes a lone surrogate as
-    its UTF-8 bytes (under ``STRICT`` and ``STANDARD`` the name policy has already
-    escaped the name, so there only the link target changes back); and after the name
+    its UTF-8 bytes on POSIX (under ``STRICT`` and ``STANDARD`` the name policy has
+    already escaped the name, so there only the link target changes back) and drops a
+    trailing dot or space from the name and a symlink's target on Windows (under
+    ``STANDARD`` and ``TRUSTED``, so both can change back); and after the name
     policy's rewrite, where the name, the target or both can change back.
     """
     if exc.member_name == on_disk.name:
@@ -916,8 +977,10 @@ class _RunState:
     counted: dict[int, int] = field(default_factory=dict)
     # Source member id -> the on-disk paths holding that source's content, oldest
     # first. A dict used as an ordered set: a hardlink checks and drops a path in
-    # constant time, so an archive of many links to one file stays linear.
-    source_paths: dict[int, dict[Path, None]] = field(default_factory=dict)
+    # constant time, so an archive of many links to one file stays linear. Each value
+    # is the key's spelling: a Windows path compares case-insensitively, so the key
+    # found can be a case variant (``_recorded_as_spelled``).
+    source_paths: dict[int, dict[Path, str]] = field(default_factory=dict)
     # The reverse of ``source_paths``: path -> the one source whose content it holds,
     # so forgetting a path is one lookup however many sources the run has.
     source_of: dict[Path, int] = field(default_factory=dict)
@@ -4164,9 +4227,10 @@ class ExtractionCoordinator:
         is a directory: a directory member, or a name other members are inside.
 
         Matched by name, lexically from the link's place under the destination, and
-        casefolded, as Windows matches names. A target that leaves the destination, or
-        is absolute, is not placed. A name the policy or a filter writes elsewhere is
-        missed and left to ``_settle_link_kinds``.
+        casefolded, as Windows matches names; on Windows a trailing dot or space is
+        dropped from each listed name, as from the target. A target that leaves the
+        destination, or is absolute, is not placed. A name the policy or a filter writes
+        elsewhere is missed and left to ``_settle_link_kinds``.
         """
         state = self._state
         if state.listed is None:
@@ -4177,7 +4241,10 @@ class ExtractionCoordinator:
             names: list[str] = []
             dirs: set[str] = set()
             for member in state.listed:
-                name = posixpath.normpath(member.name.replace("\\", "/").strip("/"))
+                # Trimmed on Windows as ``disk_spelled`` trims the target.
+                name = posixpath.normpath(
+                    trimmed_on_windows(member.name).replace("\\", "/").strip("/")
+                )
                 folded = name.casefold()
                 names.append(folded)
                 if member.type == MemberType.DIRECTORY:
@@ -4763,7 +4830,8 @@ class ExtractionCoordinator:
         read-only attribute (``WinError 5``), which a stored mode without write
         permission (``0o444``, ``0o555``) sets; POSIX checks only the parent directory.
         So a later member of the same name replaced the entry on POSIX and failed on
-        Windows. The attribute is cleared only on a regular file or a directory this run
+        Windows (``_remove_temp`` handles the same rule for a temp file a write gave up
+        on). The attribute is cleared only on a regular file or a directory this run
         wrote (or parked), or a directory it created as a parent that a later member made
         read-only: a read-only entry the caller already had stays protected, as on
         Windows before. A run applies directory modes only when it ends
@@ -5616,7 +5684,7 @@ class ExtractionCoordinator:
             # os.replace consumes the temp on success; on any earlier failure remove it so
             # no .archivey-tmp-* file is left behind (the existing destination is untouched).
             try:
-                os.unlink(long_path(tmp))
+                _remove_temp(tmp)
             except FileNotFoundError:
                 pass
             except OSError as unlink_exc:
@@ -5691,7 +5759,7 @@ class ExtractionCoordinator:
             landed = self._swap_into_place(tmp, dest_path, member)
         except BaseException:
             with contextlib.suppress(OSError):
-                os.unlink(long_path(tmp))
+                _remove_temp(tmp)
             raise
         with contextlib.suppress(OSError):
             os.unlink(long_path(staged))
@@ -5767,11 +5835,12 @@ class ExtractionCoordinator:
         a destination symlink is replaced rather than written through. Returns the name
         the link landed on, which under RENAME can be another free name
         (``_land_on_free_name``); that is the name recorded."""
-        if new_path in self._state.source_paths.get(
-            source_id, {}
+        if _recorded_as_spelled(
+            new_path, self._state.source_paths.get(source_id, {})
         ) and self._source_path_current(new_path):
-            # The link lands on a path that already holds its source's content (a
-            # case-folded name under REPLACE, or a link listed twice). The callers'
+            # The link lands, under the same spelling (``_recorded_as_spelled``), on
+            # a path that already holds its source's content (a link onto its
+            # source's own name, such as ``hard s -> s`` when streaming). The callers'
             # ``_make_room`` ran with ``atomic=True``, which leaves an existing file
             # for the swap, so the file is still in place and there is nothing to
             # link. It counts only while it is still the recorded file: one a member
@@ -5793,6 +5862,8 @@ class ExtractionCoordinator:
         # write. Checked one path at a time as the loop reaches it, so the common case,
         # where the newest path links, checks one path however many links name it.
         tmp = self._temp_sibling(new_path.parent)
+        # The source path ``tmp`` is a hard link to, once one took it.
+        linked_from: Path | None = None
         try:
             copied = False
             linked = False
@@ -5817,6 +5888,7 @@ class ExtractionCoordinator:
                         break
                     continue
                 linked = True
+                linked_from = candidate
                 break
             for path in stale:
                 self._forget_stale_source_path(path)
@@ -5849,7 +5921,7 @@ class ExtractionCoordinator:
             landed = self._swap_into_place(tmp, new_path, member)
         except BaseException:
             with contextlib.suppress(OSError):
-                os.unlink(long_path(tmp))
+                _remove_temp(tmp, shares_with=linked_from)
             raise
         self._record_source_path(source_id, landed)
         return landed
@@ -5865,7 +5937,7 @@ class ExtractionCoordinator:
             self._forget_source_path(path)
         paths = state.source_paths.setdefault(source_id, {})
         paths.pop(path, None)
-        paths[path] = None
+        paths[path] = os.fspath(path)
         state.source_of[path] = source_id
         state.forgotten_source.pop(path, None)
         try:

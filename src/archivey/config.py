@@ -1282,8 +1282,10 @@ class ArchiveyConfig:
     come from one. A byte the codec does not define survives as a lone surrogate, and
     ``member.raw_name`` keeps the stored bytes. Each name decoded by a fallback is
     reported as ``MEMBER_NAME_FALLBACK_ENCODING``, naming the codec it used, since a
-    different setting could change it. 7z, directory and single-file sources decode
-    names another way and do not read it.
+    different setting could change it. A RAR5 name that is not UTF-8 gets no such
+    report: it keeps its bytes as surrogate escapes, and one in a form no RAR writer
+    makes is reported as ``MEMBER_NAME_ENCODING_MISMATCH`` instead. 7z, directory and
+    single-file sources decode names another way and do not read it.
     """
 
     if TYPE_CHECKING:

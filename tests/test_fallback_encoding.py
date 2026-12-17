@@ -19,6 +19,7 @@ import pytest
 import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError
 from archivey.exceptions import DiagnosticRaisedError
+from tests.conftest import requires_unrar_cli
 
 
 def _zip_with_name(raw: bytes) -> bytes:
@@ -681,3 +682,164 @@ def test_two_iso_placeholders_of_one_directory_keep_their_own_codecs() -> None:
     prefix = "/".join(f"l{depth}" for depth in range(1, 8))
     assert names[f"{prefix}/x\udce9/"] == ("surrogateescape", ["surrogateescape"])
     assert names[f"{prefix}/yy/"] == (None, [])
+
+
+def _rar5_with_name(raw: bytes) -> bytes:
+    """A one-member RAR5 archive whose stored member is named ``raw``."""
+    from tests.test_rar_parser import _rar5_block, _rar5_stored, _vint
+
+    return (
+        b"Rar!\x1a\x07\x01\x00"
+        + _rar5_block(1, _vint(0))  # MAIN
+        + _rar5_stored(2, raw, 4)
+        + b"data"
+        + _rar5_block(5, _vint(0))  # ENDARC
+    )
+
+
+def _rar5_member(raw: bytes, *, pipe: bool, **kwargs: object) -> archivey.ArchiveMember:
+    from tests.streams_util import NonSeekableBytesIO
+
+    data = _rar5_with_name(raw)
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with archivey.open_archive(source, pipe=pipe, **kwargs) as reader:  # type: ignore[arg-type]
+        report = reader.members_report()
+        if report.error is not None:
+            raise report.error
+        (member,) = report.members
+    return member
+
+
+@pytest.mark.parametrize(
+    "pipe",
+    [
+        pytest.param(False, id="file"),
+        # A RAR from a pipe is read through RARLAB unrar 7.00 or later.
+        pytest.param(True, id="pipe", marks=requires_unrar_cli()),
+    ],
+)
+def test_a_rar5_name_that_is_not_utf8_breaks_its_declared_encoding(pipe: bool) -> None:
+    """RAR5 declares every name UTF-8, and no RARLAB writer stores these bytes (RAR
+    for Unix maps bytes its locale refuses to U+E080..U+E0FF), so such a name is reported as a
+    mismatch. The name keeps its surrogate escapes: no writer means no code page to
+    guess, so ``fallback_encoding`` does not apply."""
+    config = ArchiveyConfig(fallback_encoding="cp1252")
+    member = _rar5_member(_RAW, pipe=pipe, config=config)
+    assert member.name == "caf\udce9.txt"
+    assert member.name_encoding == "surrogateescape"
+    (mismatch,) = [d for d in member.diagnostics if d.code is _MISMATCH]
+    assert mismatch.context.declared_encoding == "utf-8"
+    assert mismatch.context.fallback_encoding == "surrogateescape"
+    assert "RAR5" in mismatch.message
+    assert _FALLBACK not in {d.code for d in member.diagnostics}
+
+
+@pytest.mark.parametrize(
+    ("raw", "name_encoding"),
+    [
+        pytest.param("café.txt".encode(), None, id="utf-8"),
+        # WinRAR's WideToUtf writes an NTFS name's lone surrogate as three bytes.
+        # The name still holds escapes, so name_encoding says so.
+        pytest.param(
+            b"a\xed\xa0\x80.txt", "surrogateescape", id="encoded-lone-surrogate"
+        ),
+        # RAR for Linux keeps a name's bytes when the locale (glibc, UTF-8) decodes
+        # them to a value above U+10FFFF, and WideToUtf writes any value below
+        # 0x200000 in four bytes: F4 90 80 80 is 0x110000, F7 BF BF BF is 0x1FFFFF.
+        pytest.param(
+            b"caf\xf4\x90\x80\x80.txt", "surrogateescape", id="above-U+10FFFF"
+        ),
+        pytest.param(b"\xf7\xbf\xbf\xbf", "surrogateescape", id="top-of-4-bytes"),
+    ],
+)
+def test_a_rar5_name_a_writer_makes_is_not_a_mismatch(
+    raw: bytes, name_encoding: str | None
+) -> None:
+    strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
+    member = _rar5_member(raw, pipe=False, config=strict)
+    assert _MISMATCH not in {d.code for d in member.diagnostics}
+    assert member.name_encoding == name_encoding
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # CESU-8: WinRAR's WideToUtf joins a valid pair into one 4-byte sequence, so
+        # no RAR writer stores a pair as two 3-byte ones.
+        pytest.param(b"a\xed\xa0\x80\xed\xb0\x80.txt", id="surrogate-pair-in-six"),
+        # WideToUtf writes no value of 0x200000 or more, and no overlong form.
+        pytest.param(b"a\xf8\x88\x80\x80\x80", id="five-bytes"),
+        pytest.param(b"a\xf0\x8f\xbf\xbf", id="overlong-four"),
+        pytest.param(b"a\xc0\xaf", id="overlong-two"),
+    ],
+)
+def test_a_rar5_name_no_writer_makes_is_a_mismatch(raw: bytes) -> None:
+    member = _rar5_member(raw, pipe=False)
+    assert _MISMATCH in {d.code for d in member.diagnostics}
+    assert member.name_encoding == "surrogateescape"
+
+
+def test_strict_refuses_a_rar5_name_that_is_not_utf8() -> None:
+    strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
+    with pytest.raises(DiagnosticRaisedError) as excinfo:
+        _rar5_member(_RAW, pipe=False, config=strict)
+    assert excinfo.value.diagnostic.code is _MISMATCH
+
+
+@requires_unrar_cli()
+@pytest.mark.parametrize(
+    ("raw", "codes"),
+    [
+        pytest.param(_RAW, [_MISMATCH], id="not-utf-8"),
+        pytest.param(b"a\xed\xa0\x80.txt", [], id="encoded-lone-surrogate"),
+    ],
+)
+def test_a_rar5_name_inside_a_plugin_archive_is_reported_once(
+    raw: bytes, codes: list[archivey.DiagnosticCode]
+) -> None:
+    """A plugin that lists a RAR through ``open_nested`` adds no fallback report of
+    its own: the RAR reader already settled what to report about the name."""
+    from collections.abc import Iterator
+
+    from archivey import ArchiveFormat, StreamFormat
+    from archivey.formats import (
+        ForwardStream,
+        Magic,
+        MemberSpan,
+        ReaderContext,
+        SequentialFormatHandler,
+        SequentialReader,
+        register_format,
+    )
+    from archivey.internal.format_adapter import registration_scope
+    from archivey.types import PluginContainer
+
+    class Box(PluginContainer):
+        RARBOX = "rarbox"
+
+    class BoxReader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            stream.read_exact(6)
+            yield from self._context.open_nested(stream, ArchiveFormat.RAR)
+
+    class BoxHandler(SequentialFormatHandler):
+        format = ArchiveFormat(Box.RARBOX, StreamFormat.UNCOMPRESSED)
+        magic = (Magic(0, b"RARBOX"),)
+
+        def open_sequential(self, context: ReaderContext) -> BoxReader:
+            return BoxReader(context)
+
+    data = b"RARBOX" + _rar5_with_name(raw)
+    with registration_scope():
+        register_format(BoxHandler)
+        with archivey.open_archive(io.BytesIO(data)) as reader:
+            report = reader.members_report()
+            if report.error is not None:
+                raise report.error
+            (member,) = report.members
+    assert member.name_encoding == "surrogateescape"
+    names = (_MISMATCH, _FALLBACK)
+    assert [d.code for d in member.diagnostics if d.code in names] == codes
