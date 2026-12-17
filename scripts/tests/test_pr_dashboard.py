@@ -1918,3 +1918,43 @@ def test_putting_hold_on_takes_a_queued_pull_request_out(monkeypatch) -> None:
     assert any("dequeuePullRequest" in c and "id=PR_held" in c for c in texts)
     assert any("disablePullRequestAutoMerge" in c for c in texts)
     assert not any("PR_free" in c for c in texts)
+
+
+def test_a_failed_auto_merge_turn_off_still_counts_the_dequeue(monkeypatch) -> None:
+    """K9 on #2142: each step of taking a held pull request out is reported on its own,
+    so a dequeue that worked is not reported as a failure of the whole release."""
+
+    def gh(*args, stdin=None, token=None):
+        if any("disablePullRequestAutoMerge" in a for a in args):
+            raise subprocess.CalledProcessError(1, "gh")
+        return "{}"
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    held = node(
+        labels=("risk: standard", "ok:opus", dash.HOLD_LABEL), comments=[OPUS_OK]
+    )
+    held["id"] = "PR_held"
+    held["isInMergeQueue"] = True
+    held["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    prs = [held]
+    released, errors = dash.release_held(prs, dash.summarize_all(prs), "app-token")
+    assert released == [100]
+    assert len(errors) == 1
+    assert errors[0].startswith("#100: dequeued, but could not turn auto-merge off")
+
+
+def test_release_owed_names_what_a_dry_run_would_take_out() -> None:
+    """K8 on #2142: `release_owed` is the one test `release_held` and the dry run share."""
+    held = node(
+        labels=("risk: standard", "ok:opus", dash.HOLD_LABEL), comments=[OPUS_OK]
+    )
+    held["isInMergeQueue"] = True
+    idle = node(101, labels=("risk: standard", dash.HOLD_LABEL), comments=[OPUS_OK])
+    free = node(102, labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    free["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    owed = [
+        p["number"]
+        for p in (held, idle, free)
+        if dash.release_owed(p, dash.summarize(p))
+    ]
+    assert owed == [100]

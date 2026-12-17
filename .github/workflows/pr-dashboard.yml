@@ -11,11 +11,11 @@ name: PR dashboard
 # gate's `second-model: not needed` label and decision comment
 # (`scripts/review/external_gate.py`) (the reason for `pull-requests: write`), auto-merge
 # on pull requests at `next: merge` that agents may merge and nobody holds (with the
-# merge-queue App's token, never `GITHUB_TOKEN`; `enable_owed_auto_merge`), and the
-# `approvals` commit
-# status on each pull request's head: success once the `ok:<model>` labels cover what
-# the tier needs and no `hold` label is on (the script's `approvals_status`). Branch protection can require that
-# status. Pin the issue once by hand after the first run creates it.
+# merge-queue App's token, never `GITHUB_TOKEN`; `enable_owed_auto_merge`), taking a
+# `hold` pull request out of the merge queue and turning its auto-merge off (same token;
+# `release_held`), and the `approvals` commit status on each pull request's head:
+# success once the `ok:<model>` labels cover what the tier needs and no `hold` label is
+# on (the script's `approvals_status`). Branch protection can require that status. Pin the issue once by hand after the first run creates it.
 #
 # It runs on the events that change a row, and every 30 minutes as a backstop for those
 # that raise no event here (a CI run finishing, `main` moving under a pull request, a

@@ -50,7 +50,8 @@ shows it in the Next column. When that step is an Opus round owed for fixes that
 sat still, it puts `review` on and runs the review loop (`start_owed_rounds`). When
 the step is the merge, it enables squash auto-merge with the merge-queue App's token
 (``QUEUE_TOKEN``; `enable_owed_auto_merge`); a `HOLD_LABEL` pull request gets ``hold``
-instead and is never queued.
+instead and is never queued; one already queued is taken out of the queue and its
+auto-merge turned off, with the same token (`release_held`).
 
 The Now column shows who is on each pull request: the `WORKING_PREFIX` markers
 sessions put on with `pr_activity.py`, and the queued or running `WORKING_RUNS`
@@ -1234,6 +1235,12 @@ mutation($id: ID!) {
 """
 
 
+def release_owed(pr: dict, row: Row) -> bool:
+    """Whether `release_held` has work on this pull request: it carries `HOLD_LABEL`
+    and is in the merge queue or has auto-merge on."""
+    return row.held and bool(pr.get("isInMergeQueue") or pr.get("autoMergeRequest"))
+
+
 def release_held(
     prs: list[dict], rows: list[Row], token: str
 ) -> tuple[list[int], list[str]]:
@@ -1242,34 +1249,42 @@ def release_held(
     job reads `hold` only when it builds the group, so a hold put on while the group's
     CI runs (half an hour or more) is caught here, on the label's own event. Nothing
     without a token: then a hold on a queued pull request needs a manual dequeue.
-    Taking `hold` off later re-queues the head (`auto_merge_owed`)."""
+    Taking `hold` off later re-queues the head (`auto_merge_owed`). Each step is
+    reported on its own: a dequeue that worked counts as released even when turning
+    auto-merge off then fails (GitHub may already have turned it off)."""
     if not token:
         return [], []
     released, errors = [], []
     for pr, row in zip(prs, rows, strict=True):
-        if not row.held:
+        if not release_owed(pr, row):
             continue
         steps = [
-            (DEQUEUE, pr.get("isInMergeQueue")),
-            (DISABLE_AUTO_MERGE, pr.get("autoMergeRequest")),
+            (DEQUEUE, pr.get("isInMergeQueue"), "could not take it out of the queue"),
+            (
+                DISABLE_AUTO_MERGE,
+                pr.get("autoMergeRequest"),
+                "could not turn auto-merge off",
+            ),
         ]
-        try:
-            done = False
-            for query, due in steps:
-                if due:
-                    _gh(
-                        "api",
-                        "graphql",
-                        "-f",
-                        f"query={query}",
-                        "-f",
-                        f"id={pr.get('id', '')}",
-                        token=token,
-                    )
-                    done = True
-        except subprocess.CalledProcessError as exc:
-            errors.append(f"#{pr['number']}: could not take the held PR out: {exc}")
-            continue
+        done = []
+        for query, due, failure in steps:
+            if not due:
+                continue
+            try:
+                _gh(
+                    "api",
+                    "graphql",
+                    "-f",
+                    f"query={query}",
+                    "-f",
+                    f"id={pr.get('id', '')}",
+                    token=token,
+                )
+            except subprocess.CalledProcessError as exc:
+                prefix = "dequeued, but" if done else "held, but"
+                errors.append(f"#{pr['number']}: {prefix} {failure}: {exc}")
+                break
+            done.append(query)
         if done:
             released.append(pr["number"])
     return released, errors
@@ -1862,6 +1877,11 @@ def main(argv: list[str] | None = None) -> int:
         errors += failed
         labelled += [f"#{n}: start the owed Opus round" for n in started]
     if args.dry_run:
+        labelled += [
+            f"#{r.number}: held, take out of the merge queue"
+            for p, r in zip(prs, rows, strict=True)
+            if release_owed(p, r)
+        ]
         labelled += [
             f"#{r.number}: enable auto-merge"
             for p, r in zip(prs, rows, strict=True)
