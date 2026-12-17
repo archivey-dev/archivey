@@ -499,7 +499,8 @@ what a label still on the PR minutes later means:
 [`review-loop.md`](../../../dev-docs/review-loop.md) §How it works, "Adding the label".
 
 Do not add it when a maintainer decision is still unanswered, or when the closing
-comment said the rounds an agent can ask for are spent; the workflow refuses the second
+comment said the rounds an agent can ask for in this review phase are spent (a proof
+pass or a second model's review starts a new phase); the workflow refuses the second
 anyway, including a label made through the maintainer's account.
 
 When the closing comment said no further round is needed, that is the default, not a

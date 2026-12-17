@@ -178,9 +178,15 @@ WORKING_RUNS = {"Review loop": "opus", "Proof pass": "proof"}
 #: The words in a title that mark a pull request that never merges (sweep hubs, design
 #: drafts), as `batch_cold_review.select_reason` reads them.
 NEVER_MERGE = ("never merge", "do not merge")
-#: The review loop's rounds an agent can ask for; past them only a person's `review`
-#: label runs one (`review_loop_gate.py`'s `MAX_ROUNDS`).
+#: The review loop's rounds an agent can ask for in one review phase; past them only a
+#: person's `review` label runs one (`review_loop_gate.py`'s `MAX_ROUNDS`). A phase
+#: starts after a finished proof pass and after each second model's review
+#: (`_phase_rounds`).
 LOOP_AGENT_ROUNDS = 5
+#: The loop's rounds on a pull request past which an agent's label runs none, whatever
+#: the phase: the ceiling less the rounds kept for a person (`review_loop_gate.py`'s
+#: ``MAX_FORCED_ROUNDS - PERSON_SPARE_ROUNDS``).
+LOOP_AGENT_TOTAL = 15
 #: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
 REVIEW_WINDOW = 100
 #: The page size `label_events` reads the REST events in (the API's most).
@@ -296,6 +302,17 @@ class Row:
     next: str | None = None
     #: Who is on it now (`Working`).
     working: list[Working] = field(default_factory=list)
+    #: The loop's rounds in the current review phase (`_phase_rounds`), which the
+    #: agent rounds (`LOOP_AGENT_ROUNDS`) count; ``None``: every round counts.
+    phase_rounds: int | None = None
+
+    @property
+    def agent_rounds_spent(self) -> bool:
+        """The loop's agent rounds are spent, for this phase (`LOOP_AGENT_ROUNDS`) or in
+        all (`LOOP_AGENT_TOTAL`): only a person's `review` label starts another
+        (`review_loop_gate.py`, `MAX_ROUNDS` and `PERSON_SPARE_ROUNDS`)."""
+        n = self.rounds if self.phase_rounds is None else self.phase_rounds
+        return n >= LOOP_AGENT_ROUNDS or self.rounds >= LOOP_AGENT_TOTAL
 
     @property
     def missing(self) -> list[str]:
@@ -477,6 +494,30 @@ def _opus_approved_at(pr: dict) -> str:
     head that only adds a conditional approval's fixes needs no new round."""
     last = _last_round(pr)
     return last[0] if last and _approves(last[1]) else ""
+
+
+def _phase_rounds(pr: dict) -> int:
+    """The loop's rounds posted after the latest finished proof pass and the latest
+    second model's review: the rounds of the current review phase, which the agent
+    rounds count (#2102; `review_loop_gate.phase_rounds` is the gate's copy)."""
+    proof = _proof_pass(pr)
+    # Every second model starts a phase, Cursor included; `_latest_cold_review` keeps
+    # to the `COLD_REVIEWERS` that the cold-review labels drive.
+    second = [
+        r.get("submittedAt") or ""
+        for r in _nodes(pr, "reviews")
+        if _login(r) in TRUSTED_REVIEWERS
+        and (parsed := parse_review(r.get("body") or ""))
+        and parsed[0] in SECOND_MODELS
+    ]
+    since = max([proof[0] if proof else "", *second])
+    return sum(
+        1
+        for c in _nodes(pr, "comments")
+        if _login(c) in WORKFLOW_AUTHORS
+        and (c.get("body") or "").startswith(ROUND_MARKER + " ")
+        and (c.get("createdAt") or "") > since
+    )
 
 
 def _proof_pass(pr: dict) -> tuple[str, str] | None:
@@ -830,6 +871,7 @@ def summarize(
         draft=bool(pr.get("isDraft")),
         tier=tier,
         rounds=rounds,
+        phase_rounds=_phase_rounds(pr),
         review_in_flight="review" in labels,
         open_threads=sum(
             1 for t in _nodes(pr, "reviewThreads") if not t.get("isResolved")
@@ -882,13 +924,13 @@ def _fixes_or_opus(pr: dict, read_sha: str) -> str:
 
 
 def _owed_round(pr: dict, row: Row, read_sha: str) -> str:
-    """`_fixes_or_opus`, except that an Opus round past the loop's agent rounds
-    (`LOOP_AGENT_ROUNDS`) is ``maintainer``: the gate refuses an agent's round there, so
-    only the maintainer's `review` label starts it. That holds for the fixes of a second
-    model's findings too, whose recheck waits on that round (#2102), and for a proof
-    pass's fixes (`next_step` checks those itself)."""
+    """`_fixes_or_opus`, except that an Opus round past the loop's agent rounds of this
+    review phase (`Row.agent_rounds_spent`) is ``maintainer``: the gate refuses an
+    agent's round there, so only the maintainer's `review` label starts it. That holds
+    for the fixes of a second model's findings too, whose recheck waits on that round
+    (#2102), and for a proof pass's fixes (`next_step` checks those itself)."""
     step = _fixes_or_opus(pr, read_sha)
-    if step == "opus" and row.rounds >= LOOP_AGENT_ROUNDS:
+    if step == "opus" and row.agent_rounds_spent:
         return "maintainer"
     return step
 
@@ -932,7 +974,7 @@ def next_step(pr: dict, row: Row) -> str | None:
         if not proof_settled(pr):
             # The proof pass's fixes: an owed round, like `_owed_round`'s, but the
             # proof pass may have read the head with its fixes still to come.
-            return "maintainer" if row.rounds >= LOOP_AGENT_ROUNDS else "opus"
+            return "maintainer" if row.agent_rounds_spent else "opus"
         if row.open_threads and _is_head(pr, proof[1]):
             return "fixes"
         for model in row.cold_ready:
@@ -1013,7 +1055,7 @@ def review_round_owed(pr: dict, row: Row, now: str) -> bool:
         or "review" in labels
         or last is None
         or _is_head(pr, last[1].get("sha", "").rstrip("->"))
-        or row.rounds >= LOOP_AGENT_ROUNDS
+        or row.agent_rounds_spent
         or any(not w.stale for w in row.working)
     ):
         return False
