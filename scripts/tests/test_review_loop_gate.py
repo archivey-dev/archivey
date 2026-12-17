@@ -1138,6 +1138,14 @@ def test_agents_leave_the_spare_rounds_to_a_person() -> None:
     # The agent round just before the spare ones is the agents' last.
     last = decide(markers=rounds(*["findings"] * (used - 1)), phase_rounds=0)
     assert last.run and last.final
+    # Its closing comment does not promise a new phase.
+    for name in ("findings", "approved", "decision"):
+        answer = finish(
+            verdict_file(verdict=name, question="Q?"), round=used, final=True
+        )
+        assert "on this pull request" in answer.comment
+        assert "starts a new" not in answer.comment
+        assert "proof pass" not in answer.comment
 
 
 def test_the_dashboard_counts_the_same_agent_rounds() -> None:

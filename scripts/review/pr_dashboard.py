@@ -308,8 +308,9 @@ class Row:
 
     @property
     def agent_rounds_spent(self) -> bool:
-        """The loop's agent rounds for this phase are spent: only a person's `review`
-        label starts another (`review_loop_gate.py`, `MAX_ROUNDS`)."""
+        """The loop's agent rounds are spent, for this phase (`LOOP_AGENT_ROUNDS`) or in
+        all (`LOOP_AGENT_TOTAL`): only a person's `review` label starts another
+        (`review_loop_gate.py`, `MAX_ROUNDS` and `PERSON_SPARE_ROUNDS`)."""
         n = self.rounds if self.phase_rounds is None else self.phase_rounds
         return n >= LOOP_AGENT_ROUNDS or self.rounds >= LOOP_AGENT_TOTAL
 
