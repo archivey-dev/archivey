@@ -1260,8 +1260,9 @@ decoders. A decoder that checks every byte against a checksum the format require
 optional per frame, as LZ4's content checksum is, sets `frame_check` instead: a
 `FrameCheck(head, judge)`, where `judge` gets each frame's first `head` bytes and answers
 `True` (the frame carries a check its decoder verifies), `False` (it carries none) or
-`None` (the frame holds no content). A frame shorter than `head` is not judged, and
-counts as unchecked when it has content. A read reaches `Verification.CHECKSUM` only when
+`None` (the frame holds no content). A frame shorter than `head` is not judged,
+except one whose output fills a whole read before its end, which is judged on bytes past
+its end; a short frame with content counts as unchecked either way. A read reaches `Verification.CHECKSUM` only when
 every frame it read was checked. A failed checksum over a whole stream, rather than one
 block, is a `StreamChecksumError` from `translate_exception`: archivey keeps it when it
 would otherwise ignore damage after the end of an archive's data, because the bytes it
