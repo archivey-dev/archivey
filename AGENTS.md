@@ -291,7 +291,9 @@ on the handbook page, and general ones in `dev-docs/design-rules.md`.
   reply and its resolution first (`address-review-findings` §7). Standing rule from the
   maintainer (2026-11-03): an agent resolves each thread whose finding it fixed, right
   after its "Fixed in" reply, and turns on squash auto-merge for a PR the tier lets an
-  agent merge once its review approves and CI is green. Use the GitHub connector tools
+  agent merge once its review approves and CI is green (the PR dashboard also does this
+  at `next: merge`), never on a PR labelled `hold`, which waits for a later release
+  until the maintainer takes the label off. Use the GitHub connector tools
   (`resolve_review_thread`, `enable_pr_auto_merge`), not raw `gh api` calls. The agent
   resolves what it fixed, the 💡/📚/🎉 annotations, a split-off once its PR or issue is
   linked, and anything the maintainer settled on the thread. Everything else, a finding
