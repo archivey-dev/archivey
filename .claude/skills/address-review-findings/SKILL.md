@@ -216,9 +216,10 @@ before C9's fix kept it. A spy on every claim, run over 900 generated archives a
 (step 6), finds that bug on the head with the C9 fix in seconds.
 
 **On a deep PR, a proof pass comes before the second models.** Once the loop approves,
-add the `proof` label once, work through its `P<n>` threads like any finding, and run
-the loop until Opus approves those fixes (`dev-docs/review-loop.md` §Second-model
-reviews, step 2).
+the PR dashboard adds the `proof` label and runs the pass when the head has sat still
+for 30 minutes (add it yourself to start sooner). Work through its `P<n>` threads like
+any finding, and run the loop until Opus approves those fixes (`dev-docs/review-loop.md`
+§Second-model reviews, step 2).
 
 **After a second model's review, Opus checks your fixes first.** Fix everything from the
 Codex or Antigravity round, then run the `review` label loop until Opus approves the
@@ -499,7 +500,8 @@ what a label still on the PR minutes later means:
 [`review-loop.md`](../../../dev-docs/review-loop.md) §How it works, "Adding the label".
 
 Do not add it when a maintainer decision is still unanswered, or when the closing
-comment said the rounds an agent can ask for are spent; the workflow refuses the second
+comment said the rounds an agent can ask for in this review phase are spent (a proof
+pass or a second model's review starts a new phase); the workflow refuses the second
 anyway, including a label made through the maintainer's account.
 
 When the closing comment said no further round is needed, that is the default, not a

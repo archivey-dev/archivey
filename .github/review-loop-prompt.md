@@ -5,7 +5,8 @@ Review pull request #{PR} in {REPOSITORY}.
 This is review round {ROUND}. Your verdict decides
 whether the closing comment asks for another round; the implementer adds
 one otherwise only if its fixes grow beyond what you described. An agent can
-ask for at most {MAX_ROUNDS} rounds — which is the
+ask for at most {MAX_ROUNDS} rounds in each review phase (a proof pass or a
+second model's review starts a new one) — which is the
 skill's own round budget (its §4), so review as it tells you to and let the
 verdict say whether another round is needed rather than padding one to
 reach it.

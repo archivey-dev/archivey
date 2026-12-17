@@ -25,8 +25,9 @@ ln -s b.txt a_link && ln -s b.txt c_link && ln -s d.txt e_link && cd ..
 `c.txt` (`cccc`), written by 7-Zip 23.01 on Linux with the password `SECRET` (AES-256 for
 the 7z, ZipCrypto for the ZIP). The link's target is encrypted member data. Used by
 `tests/test_one_member_listing.py` to check what `read_link_targets=False` reads and when
-it asks for a password. They are committed because not every platform's `7z` stores a
-symlink as a link.
+it asks for a password, and the 7z one by `tests/test_password.py` for a password
+provider asked while the listing reads the link. They are committed because not every
+platform's `7z` stores a symlink as a link.
 
 ```sh
 mkdir tree && cd tree
