@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
-import importlib
 import io
 import random
 import zlib
@@ -21,7 +20,6 @@ from collections.abc import Callable
 from archivey import ArchiveyConfig, FormatPolicy, open_stream
 from archivey.internal.streams.codecs.snappy_framed import (
     MAX_CHUNK_DATA,
-    NATIVE_DECODERS,
     STREAM_IDENTIFIER,
     LocalChunks,
     SnappyFormatError,
@@ -31,6 +29,7 @@ from archivey.internal.streams.codecs.snappy_framed import (
     decode_raw_python,
     masked_crc,
 )
+from archivey.internal.streams.codecs.snappy_worker import SnappyNative
 from archivey.types import OptionalLibrary
 
 # Each backend's raw decoder alone, without the Python re-check archivey adds to a
@@ -41,9 +40,22 @@ _LIBRARIES = {
 }
 _MODULES = {"compress-utils": "compress_utils", "cramjam": "cramjam"}
 BACKEND_NAMES = ["compress-utils", "cramjam", "python"]
+
+
+def _native_decoder(module: str) -> Callable[[bytes, int], bytes]:
+    native = SnappyNative((module,))
+
+    def decode(block: bytes, size: int) -> bytes:
+        reply = native.chunk(block, size)
+        if reply is None:
+            raise SnappyFormatError(f"{module} refused the raw block")
+        return reply[0]
+
+    return decode
+
+
 DECODERS: dict[str, Callable[[bytes, int], bytes]] = {
-    name: NATIVE_DECODERS[_LIBRARIES[name]](importlib.import_module(_MODULES[name]))
-    for name in _LIBRARIES
+    name: _native_decoder(_MODULES[name]) for name in _LIBRARIES
 }
 DECODERS["python"] = decode_raw_python
 _SNAPPY_LIBRARIES = frozenset(
@@ -274,7 +286,7 @@ def decode_with(
     backend: str, data: bytes, step: int = 1 << 20, max_length: int = 1 << 16
 ) -> bytes:
     """The framed decompressor alone, driven like archivey's stream reader drives it."""
-    d = SnappyFramedDecompressor(LocalChunks(DECODERS[backend], crc32c_python))
+    d = SnappyFramedDecompressor(LocalChunks(DECODERS[backend]))
     out = bytearray()
     pos = 0
     while not d.eof:

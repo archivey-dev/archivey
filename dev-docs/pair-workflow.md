@@ -30,8 +30,8 @@ Product tie-breaker remains [`VISION.md`](../VISION.md). Coding gates remain
 Steps 4–6 run through one label: the implementer adds `review` to the pull request, a
 Claude session that did not write the diff reviews it, and the implementer addresses the
 findings and adds the label again when the review asked to see the fixes. An agent gets
-five rounds at most, and a decision packet stops the rounds until it is answered.
-[`review-loop.md`](review-loop.md) has the wiring.
+five rounds at most per review phase, and a decision packet stops the rounds until it is
+answered. [`review-loop.md`](review-loop.md) has the wiring.
 
 | Phase | Human sees | Agents may also use |
 | --- | --- | --- |

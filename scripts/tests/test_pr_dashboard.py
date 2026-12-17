@@ -1057,11 +1057,15 @@ def test_next_on_a_deep_pr_goes_proof_then_a_second_model() -> None:
     # The proof pass read SHAS[3] and its fixes were pushed: Opus reads them.
     unsettled = [OPUS_OK, proof_marker(SHAS[3])]
     assert next_of(labels=deep, comments=unsettled) == "opus"
-    # The loop's agent rounds are spent: only the maintainer's `review` starts it.
+    # Five rounds before the proof pass belong to the last phase: Opus reads the fixes.
+    # Once the agents' share of the ceiling is spent, only the maintainer's `review`
+    # starts it.
     used = [
-        opus_round(n, SHAS[2], "approved", f"2026-11-25T0{n}:00:00Z")
-        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+        opus_round(n, SHAS[2], "approved", f"2026-11-24T{n:02d}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_TOTAL + 1)
     ]
+    five = used[: dash.LOOP_AGENT_ROUNDS]
+    assert next_of(labels=deep, comments=[*five, proof_marker(SHAS[3])]) == "opus"
     assert next_of(labels=deep, comments=[*used, proof_marker(SHAS[3])]) == (
         "maintainer"
     )
@@ -1103,10 +1107,14 @@ def test_next_after_a_second_model_s_findings() -> None:
     # Fixes pushed after Codex read SHAS[3], but the loop's agent rounds are spent:
     # only the maintainer's `review` label runs the Opus round the recheck waits on
     # (#2102 sat at `next: opus` with nothing able to start it).
+    # (Per review phase: five rounds before Codex's review do not spend it; the
+    # agents' share of the ceiling does.)
     used = [
-        opus_round(n, SHAS[2], "approved", f"2026-11-25T0{n}:00:00Z")
-        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+        opus_round(n, SHAS[2], "approved", f"2026-11-24T{n:02d}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_TOTAL + 1)
     ]
+    five = used[: dash.LOOP_AGENT_ROUNDS]
+    assert next_of(labels=deep, comments=[*five, proof], reviews=[codex3]) == "opus"
     assert (
         next_of(labels=deep, comments=[*used, proof], reviews=[codex3]) == "maintainer"
     )
@@ -1665,3 +1673,190 @@ def test_a_stale_working_marker_does_not_hold_the_owed_round() -> None:
         labeled=[("working: fixes", "2026-11-24T00:30:00Z")],
     )
     assert _owed_now(stale)
+
+
+# --- the owed proof pass -----------------------------------------------------------------
+
+
+def _proof_owed(**kw) -> dict:
+    """A deep pull request whose Opus loop approved the head (`OPUS_OK`), with no
+    proof pass yet."""
+    fields = {"labels": ("risk: deep", "ok:opus"), "comments": [OPUS_OK]}
+    fields.update(kw)
+    return node(**fields)
+
+
+def _proof_owed_now(pr: dict, now: str = QUIET) -> bool:
+    return dash.proof_pass_owed(pr, dash.summarize(pr, now=now), now)
+
+
+def test_the_dashboard_starts_an_owed_proof_pass() -> None:
+    """2026-12-14: 19 deep pull requests sat at `next: proof` because no implementer
+    added `proof`; the maintainer asked (2026-12-16) that the process run by itself."""
+    pr = _proof_owed()
+    assert dash.summarize(pr, now=QUIET).next == "proof"
+    assert _proof_owed_now(pr)
+
+
+def test_no_owed_proof_pass_when_none_is_owed() -> None:
+    # Already queued.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: deep", "ok:opus", "proof")))
+    # A pass already ran: a pull request gets one.
+    assert not _proof_owed_now(_proof_owed(comments=[OPUS_OK, proof_marker(SHAS[4])]))
+    # Not deep: no proof pass.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: standard", "ok:opus")))
+    # Opus has not approved yet.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: deep",), comments=[]))
+
+
+def test_no_owed_proof_pass_while_the_head_may_still_move() -> None:
+    assert not _proof_owed_now(_proof_owed(), now="2026-11-24T00:10:00Z")
+    working = _proof_owed(
+        labels=("risk: deep", "ok:opus", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-25T11:00:00Z")],
+    )
+    assert not _proof_owed_now(working)
+
+
+def test_the_dashboard_starts_at_most_one_proof_pass_per_head() -> None:
+    """Its own `proof` label after the last commit marks the head as tried: a pass that
+    did not finish is for the implementer or a person, not a retry every cycle."""
+    tried = _proof_owed(
+        labeled=[("proof", "2026-11-25T01:00:00Z", "github-actions[bot]")],
+        unlabeled=[("proof", "2026-11-25T01:01:00Z", "github-actions[bot]")],
+    )
+    assert not _proof_owed_now(tried)
+
+
+def test_a_person_s_removal_of_proof_stops_the_owed_pass() -> None:
+    taken = _proof_owed(
+        labeled=[("proof", "2026-11-25T01:00:00Z")],
+        unlabeled=[("proof", "2026-11-25T01:01:00Z")],
+    )
+    assert not _proof_owed_now(taken)
+
+
+def test_starting_an_owed_proof_pass_labels_and_dispatches(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(dash, "_gh", lambda *a, stdin=None: calls.append(a) or "{}")
+    pr = _proof_owed()
+    started, errors = dash.start_owed_proofs(
+        "o/r", [pr], dash.summarize_all([pr], now=QUIET), QUIET
+    )
+    assert started == [100] and errors == []
+    assert calls == [
+        (
+            "api",
+            "--method",
+            "POST",
+            "repos/o/r/issues/100/labels",
+            "-f",
+            "labels[]=proof",
+        ),
+        (
+            "api",
+            "--method",
+            "POST",
+            f"repos/o/r/actions/workflows/{dash.PROOF_WORKFLOW}/dispatches",
+            "-f",
+            "ref=main",
+            "-f",
+            "inputs[pr]=100",
+        ),
+    ]
+
+
+def test_the_proof_pass_runs_when_dispatched() -> None:
+    """The label the dashboard puts on starts nothing, so the workflow takes a
+    `workflow_dispatch` with the pull request's number, reads the head and base from the
+    API, refuses a fork's pull request, and lets the dashboard's bot start the session."""
+    text = (ROOT / ".github/workflows/proof-pass.yml").read_text(encoding="utf-8")
+    assert "  workflow_dispatch:\n    inputs:\n      pr:" in text
+    assert "PR: ${{ github.event.pull_request.number || inputs.pr }}" in text
+    assert "github.event_name == 'workflow_dispatch' ||" in text
+    assert ".head.repo.full_name" in text and "exit 1" in text
+    assert "github-actions[bot]" in text.split("allowed_bots:")[1].splitlines()[0]
+    # K1 on #2131: another label's run in the same group would cancel a queued pass.
+    assert (
+        "group: proof-pass-${{ github.event.pull_request.number || inputs.pr }}"
+        "-${{ github.event.label.name || 'proof' }}" in text
+    )
+    for line in text.splitlines():
+        if "github.event.pull_request." in line and "inputs.pr" not in line:
+            assert line.strip().startswith(
+                ("EVENT_", "github.event.pull_request.head.repo")
+            ), line
+
+
+def test_a_dispatched_run_is_matched_by_its_run_name() -> None:
+    """A1 on #2131: a `workflow_dispatch` run on `main` has no pull request and head
+    branch `main`, so once its label comes off the dashboard lost it. Both dispatched
+    workflows name the pull request in `run-name`, which GitHub returns as
+    `display_title`."""
+    pr = node(100)
+    run = {
+        "name": "Proof pass",
+        "display_title": "Proof pass #100",
+        "status": "in_progress",
+        "head_branch": "main",
+        "pull_requests": [],
+        "run_started_at": "2026-11-25T00:00:00Z",
+    }
+    assert dash.runs_by_pr([run], [pr]) == {100: [("proof", "2026-11-25T00:00:00Z")]}
+    # A label run's title is the pull request's title: no number is read from it.
+    titled = {**run, "display_title": "Fix #7 crash", "head_branch": "feature"}
+    assert dash.runs_by_pr([titled], [pr]) == {100: [("proof", "2026-11-25T00:00:00Z")]}
+    for wf, prefix in (
+        ("proof-pass.yml", "Proof pass"),
+        ("review-loop.yml", "Review loop"),
+    ):
+        text = (ROOT / ".github/workflows" / wf).read_text(encoding="utf-8")
+        assert (
+            f'run-name: "{prefix} #${{{{ github.event.pull_request.number || inputs.pr }}}}"'
+            in text
+        ), wf
+
+
+# --- the loop's agent rounds count per review phase ------------------------------------
+
+
+def test_agent_rounds_count_since_the_last_proof_pass_or_second_model() -> None:
+    """2026-12-17, #2102: five Opus rounds across the loop, the proof pass's fixes and a
+    second model's findings spent the agent rounds, so the dashboard sent the next round
+    to the maintainer. Like the gate (`review_loop_gate.phase_rounds`), it now counts
+    the rounds since the latest proof pass or second-model review."""
+    early = [
+        opus_round(n, SHAS[1], "findings", f"2026-11-22T0{n}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    proof = proof_marker(SHAS[2], at="2026-11-22T10:00:00Z")
+    # After the proof pass, one round asked for changes at SHAS[3]; SHAS[4] has the
+    # fixes and has sat still.
+    later = opus_round(6, SHAS[3], "findings", "2026-11-23T12:00:00Z")
+    pr = node(labels=("risk: deep",), comments=[*early, proof, later])
+    row = dash.summarize(pr, now=QUIET)
+    assert (row.rounds, row.phase_rounds) == (6, 1)
+    assert row.next == "opus"
+    assert dash.review_round_owed(pr, row, QUIET)
+    # A second model's review starts a phase too.
+    codex = review("codex", "changes", SHAS[3], at="2026-11-23T13:00:00Z")
+    assert (
+        dash.summarize(node(comments=[*early, later], reviews=[codex])).phase_rounds
+        == 0
+    )
+    # Cursor's cold read too: it is one of `SECOND_MODELS`.
+    cursor = review(
+        "Cursor", "changes", SHAS[3], at="2026-11-23T13:00:00Z", author="cursor[bot]"
+    )
+    assert (
+        dash.summarize(node(comments=[*early, later], reviews=[cursor])).phase_rounds
+        == 0
+    )
+    # Past the agents' share of the ceiling, every phase is spent.
+    many = dash.summarize(node(comments=[*early, later], reviews=[codex]))
+    assert not many.agent_rounds_spent
+    many.rounds = dash.LOOP_AGENT_TOTAL
+    assert many.agent_rounds_spent
+    # Without either, every round counts and the maintainer's label is the way on.
+    spent = node(labels=("risk: deep",), comments=[*early, later])
+    assert dash.summarize(spent, now=QUIET).next == "maintainer"
