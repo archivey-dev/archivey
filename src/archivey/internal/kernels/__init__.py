@@ -564,14 +564,22 @@ class CallSpeedups:
     ``decompressor(call)``: the caller's excluded libraries and isolation (the
     setting, which ``native`` weighs against the handler's floor, and whether it is
     ``NATIVE_DECODERS``, which isolates every native decoder), the handler's native
-    object (``native``, or ``None``), the usage record
-    core's decoders note what they declare to, and the lease of what it hands out.
-    archivey passes it to the call it builds as the init-only argument
+    object (``native``, or ``None``), the usage record core's decoders note what they
+    declare to, and the lease of what it hands out. archivey passes it to the call it
+    builds as the init-only argument
     ``CodecCall._speedups``, which ``__post_init__`` keeps on the instance, so a
     ``dataclasses.replace`` copy keeps the caller's policy and lease;
     :meth:`__reduce__` keeps the record picklable."""
 
-    __slots__ = ("excluded", "isolated", "isolation", "lease", "native", "usage")
+    __slots__ = (
+        "excluded",
+        "isolated",
+        "isolation",
+        "label",
+        "lease",
+        "native",
+        "usage",
+    )
 
     def __init__(
         self,
@@ -580,8 +588,11 @@ class CallSpeedups:
         usage: ResourceUsageRecorder | None = None,
         isolation: str = "KNOWN_CRASHES",
         native: NativeTarget | None = None,
+        label: str = "",
     ) -> None:
         self.excluded = excluded
+        # The stream's name, what ``backends_used`` says a speed-up was used for.
+        self.label = label
         self.usage = usage
         # ``ProcessIsolation``'s member name, a plain string so this module imports
         # no config.
@@ -598,6 +609,7 @@ class CallSpeedups:
             usage=self.usage,
             isolation=self.isolation,
             native=self.native,
+            label=self.label,
         )
 
     @override

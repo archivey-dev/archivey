@@ -2202,9 +2202,31 @@ class CodecCall:
             name, state.excluded, isolated=state.isolated, lease=state.lease
         )
 
-    def native(self, *args: Any, **kwargs: Any) -> Any:
+    def native(self, *args: Any, optional: bool = False, **kwargs: Any) -> Any:
         """The handler's :attr:`CodecHandler.native` object, built with ``args`` and
-        ``kwargs``: the object itself, or, where the caller's
+        ``kwargs``.
+
+        With ``optional=True``, for a native object that only speeds up a Python
+        decoder the handler has: ``None`` when none of the handler's
+        :attr:`CodecHandler.speedups` is installed and allowed by the caller's library
+        policy, or when the object must run in a decoder child and none can start, so
+        the handler decodes in Python. Otherwise the object is built with
+        ``libraries=``, the tuple of those it may use, in the handler's order, and
+        imports only those. archivey finds them without importing them, so the
+        object imports each inside ``try``/``except ImportError`` and skips one that
+        fails. If the object has a ``libraries_used()`` method, it
+        returns those it uses: archivey lists them in ``ArchiveReader.backends_used``,
+        and returns ``None`` when it uses none (one that imports but cannot decode).
+        Without that method, every library passed is listed. If it has a
+        ``libraries_failed()`` method, it returns a dict of each library passed that
+        was found but failed to import, to why (a string): archivey logs a warning for
+        each once per process and place (in a decoder child, or in the caller's
+        process), always in the caller's process (a decoder child's own log is not
+        kept), and passes it to no later object that runs in the place where it failed.
+        A library that failed in a decoder child is still passed to objects in the
+        caller's process, and the other way round.
+
+        Without ``optional``, it is the object itself, or, where the caller's
         ``ArchiveyConfig.process_isolation`` and :attr:`CodecHandler.native_isolation`
         put it in a decoder child, a stand-in with the same methods and the ``eof``,
         ``needs_input``, ``unused_data`` and ``unconsumed_tail`` attributes. The
@@ -2233,7 +2255,7 @@ class CodecCall:
         through ``eof`` or a method. Raises ``ResourceUnavailableError`` when the
         object must run in a child and none can start, and ``ArchiveyUsageError``
         when the handler declares no :attr:`CodecHandler.native`."""
-        return _native_codec().build_native(self, args, kwargs)
+        return _native_codec().build_native(self, args, kwargs, optional=optional)
 
     def check_decoder_memory(
         self, declared: int, *, what: str, counted_from: str | None = None
@@ -2397,6 +2419,15 @@ class CodecHandler(ABC):
     ``UnicodeDecodeError`` over bytes (a library message that is not UTF-8) arrives as
     ``RuntimeError`` with the message decoded, in both places, so list
     ``"RuntimeError"`` for it."""
+
+    speedups: ClassVar[tuple[str, ...]] = ()
+    """Modules that only speed the codec up, by import name, preferred first
+    (``("compress_utils", "cramjam")``): without them the handler decodes in Python.
+    A missing one keeps the format readable and is listed in
+    ``FormatAvailability.faster_with``. Each goes through the library policy as
+    :attr:`requires` does. A :attr:`native` object built with
+    ``call.native(optional=True)`` gets those it may use. Do not list a module of
+    :attr:`requires` here."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before

@@ -29,8 +29,8 @@
   core's codec table naming the handler and loading it on the first decode
   (`codecs/core_handler.py`, the codec side of 0.3a's registration); raw LZO1X uses it
   with no restart points (a SquashFS LZO image and a direct block decode that ends at
-  end of input; the size check before any allocation; a short last block). pbzx is
-  done: `PbzxHandler`, its module on the list of 0.1, each xz chunk from
+  end of input; the size check before any allocation; a short last block). pbzx is done:
+  `PbzxHandler`, its module on the list of 0.1, each xz chunk from
   `CodecCall.core_decompressor(StreamFormat.XZ)` (capped, isolated, noted, errors
   translated), and core's codec table naming the handler. mozlz4 is done:
   `MozLz4Handler` with `stored_metadata` for the size, its block decoded by
@@ -41,15 +41,18 @@
   (`CodecHandler.further_stream_restarts` for lz4's further frames,
   `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk). lz4 is done:
   `Lz4Handler` with `further_stream_magic` (frame, legacy and skippable magics),
-  `frame_check` (`FrameCheck`), `further_stream_restarts` for further frames, its
-  frame and legacy blocks from `call.native()` through `lz4_worker.lz4_native`, and the
-  content checksum as the public `StreamChecksumError` (davi 12-14); core's table
-  gives the requirement and the shell-script payload check
-  bzip3 is done: `Bzip3Handler` with `seek_index` for its header walk, its decoder
-  from `call.native()` (`bz3.backends:BZ3Decompressor`, `native_isolation =
-  "known_crashes"`, the binding's `ValueError` as `NativeError`), its memory check on
-  `CodecCall.check_decoder_memory`; it still sets the decoder's `checks_output`, which
-  no public name documents yet
+  `frame_check` (`FrameCheck`), `further_stream_restarts` for further frames, its frame
+  and legacy blocks from `call.native()` through `lz4_worker.lz4_native`, and the content
+  checksum as the public `StreamChecksumError` (davi 12-14); core's table gives the
+  requirement and the shell-script payload check. bzip3 is done: `Bzip3Handler` with
+  `seek_index` for its header walk, its decoder from `call.native()`
+  (`bz3.backends:BZ3Decompressor`, `native_isolation = "known_crashes"`, the binding's
+  `ValueError` as `NativeError`), its memory check on `CodecCall.check_decoder_memory`;
+  it still sets the decoder's `checks_output`, which no public name documents yet.
+  `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi 12-14):
+  `None` when no speed-up module can run, else the object built with `libraries=`; a
+  missing one is listed in `faster_with`; core's table entries keep their own
+  `missing_speedups` reports.
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the

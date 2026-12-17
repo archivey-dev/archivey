@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SeekIndexContext
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
@@ -101,13 +101,21 @@ class PluginCodec(StreamCodec):
     def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
         # The plugin, then the packages its ``requires`` names, as a format plugin's
         # are listed. A codec archivey ships through the plugin interface is
-        # archivey's own code, so only its packages are listed.
+        # archivey's own code, so only its packages are listed. The speed-ups a
+        # decode uses are noted when ``call.native(optional=True)`` builds them.
         name = handler_name(self.handler)
         uses: list[tuple[BackendKindStr, str]] = []
         if name != "archivey":
             uses.append(("codec", name))
         uses.extend(("library", module) for module in self.handler.requires)
         return tuple(uses)
+
+    @override
+    def missing_speedups(
+        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+    ) -> tuple[MissingComponent, ...]:
+        del config
+        return handler_missing_speedups(self.handler, excluded)
 
     def detection_error_level(self) -> int:
         """The level to log the decoder's exception at when detection takes it as no
@@ -155,7 +163,7 @@ class PluginCodec(StreamCodec):
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        return handler_decompressor(self.handler, params, config)
+        return handler_decompressor(self.handler, params, config, self.stream_name)
 
     @override
     def decompressor_factory(
@@ -185,6 +193,26 @@ class PluginCodec(StreamCodec):
     @override
     def stream_start(self, params: CodecParams) -> StreamStart:
         return handler_stream_start(self, self.handler, params)
+
+
+def handler_missing_speedups(
+    handler: CodecHandler, excluded: frozenset[OptionalLibrary]
+) -> tuple[MissingComponent, ...]:
+    """Each module of the handler's ``speedups`` that is not installed, or that
+    ``excluded`` turns off (reported with the policy as its reason)."""
+    from archivey.internal.native_codec import module_installed
+
+    hint = handler.install_hint
+    missing: list[MissingComponent] = []
+    for name in handler.speedups:
+        component = MissingComponent(
+            name, hint or f"install {name}", (str(handler.stream_format),)
+        )
+        if is_excluded_module(name, excluded):
+            missing.append(as_excluded(component))
+        elif not module_installed(name):
+            missing.append(component)
+    return tuple(missing)
 
 
 def handler_frame_check(owner: StreamCodec, handler: CodecHandler) -> FrameCheck | None:
@@ -545,6 +573,7 @@ def _native_target(handler_class: type[CodecHandler]) -> NativeTarget | None:
             path,
             handler_class.native_isolation,
             frozenset(handler_class.native_errors),
+            tuple(handler_class.speedups),
         )
     )
     _NATIVE_TARGETS[handler_class] = target
@@ -553,7 +582,8 @@ def _native_target(handler_class: type[CodecHandler]) -> NativeTarget | None:
 
 class HandlerCalls:
     """The decompressors ``handler`` makes for one decode of ``params`` under
-    ``config``: the caller's policy and the :class:`CodecCall` they share are made
+    ``config`` (``label``: the stream's name, for ``backends_used``): the caller's
+    policy and the :class:`CodecCall` they share are made
     once, so a file of many small frames does not make them again for each. Each
     decompressor gets a lease of its own, given back when the stream releases it.
     """
@@ -561,7 +591,11 @@ class HandlerCalls:
     __slots__ = ("_call", "_config", "_handler", "_params", "_policy")
 
     def __init__(
-        self, handler: CodecHandler, params: CodecParams, config: StreamConfig
+        self,
+        handler: CodecHandler,
+        params: CodecParams,
+        config: StreamConfig,
+        label: str,
     ) -> None:
         self._handler = handler
         self._params = params
@@ -571,6 +605,7 @@ class HandlerCalls:
             usage=config.usage,
             isolation=config.process_isolation.name,
             native=_native_target(type(handler)),
+            label=label,
         )
         self._call = codec_call(params, config, self._policy)
 
@@ -606,12 +641,13 @@ def _with_speedups(call: CodecCall, speedups: CallSpeedups) -> CodecCall:
 
 
 def handler_decompressor(
-    handler: CodecHandler, params: CodecParams, config: StreamConfig
+    handler: CodecHandler, params: CodecParams, config: StreamConfig, label: str
 ) -> Decompressor:
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
     the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
-    own table (``codecs/core_handler.py``)."""
-    return HandlerCalls(handler, params, config).decompressor()
+    own table (``codecs/core_handler.py``). ``label`` is the stream's name, what
+    ``backends_used`` says a speed-up was used for."""
+    return HandlerCalls(handler, params, config, label).decompressor()
 
 
 def handler_decompressor_factory(
@@ -623,7 +659,7 @@ def handler_decompressor_factory(
     """:meth:`StreamCodec.decompressor_factory` for a codec that decodes with
     ``handler``: one :class:`HandlerCalls` for the decode, each decompressor
     checked by :meth:`StreamCodec.checked_decompressor`."""
-    calls = HandlerCalls(handler, params, config)
+    calls = HandlerCalls(handler, params, config, codec.stream_name)
     return lambda restart: codec.checked_decompressor(
         calls.decompressor(restart), config
     )
@@ -777,6 +813,19 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
                 f"{name}: magic {magic!r} needs a non-negative offset and at least "
                 "one byte"
             )
+    speedups = handler.speedups
+    if not (
+        isinstance(speedups, tuple) and all(isinstance(m, str) and m for m in speedups)
+    ):
+        raise ArchiveyUsageError(
+            f"{name}.speedups must be a tuple of module names, as requires is"
+        )
+    both = set(speedups) & set(handler.requires)
+    if both:
+        raise ArchiveyUsageError(
+            f"{name}: {', '.join(sorted(both))} is in both requires and speedups; a "
+            "module is needed or only speeds the codec up, not both"
+        )
     for flag in ("restart_points", "holds_back_errors"):
         if not isinstance(getattr(handler, flag), bool):
             raise ArchiveyUsageError(f"{name}.{flag} must be True or False")

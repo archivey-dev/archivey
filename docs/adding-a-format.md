@@ -1287,6 +1287,75 @@ raise only on a later call. Set `holds_back_errors` on the handler when it does:
 source that can seek, archivey otherwise decodes that part again to find those bytes
 before it raises (unless `recover_partial_data` is `OFF` for a stream).
 
+### A native decoder library
+
+A codec whose decoder is a native library names its decoder object in `native`, as
+`"module:Name"`, and builds it with `call.native(...)`. archivey builds it in this
+process, or in a decoder child process when the caller's `process_isolation` asks for
+one; `native_isolation = "known_crashes"` asks for a child under the default setting
+too, for a library with a history of memory-safety bugs. The exception types listed in
+`native_errors` reach `translate_exception` as one `NativeError(type_name, message)`,
+wherever the object ran. For a library that is not one decoder object, name a small
+class in a module of your package that imports only that library.
+
+A library that only speeds up a decoder you also have in Python goes in `speedups`, not
+`requires`: without it the format stays readable and `format_availability` lists it in
+`faster_with`. `call.native(optional=True)` then returns `None` when none of the
+`speedups` is installed and allowed by the caller's library policy, or when the object
+must run in a decoder child and none can start, so the handler uses its Python decoder.
+Otherwise it builds the object with `libraries=`, the ones it may use, in the order the
+handler lists them. archivey finds them without importing them, so one may still fail to
+import (a broken build): the class imports each inside `try: ... except Exception` and
+skips the ones that fail, or that lack what it needs. Give it a `libraries_used()`
+method that returns the ones it imported and uses: archivey lists those in
+`backends_used`, and `call.native(optional=True)` returns `None` when it uses none (a
+library can import and still be unusable, such as a build without the algorithm).
+Without the method, every library passed is listed. A `libraries_failed()` method may
+also return a dict of each one that failed to import, to why: archivey warns about each
+once, in your caller's process (a decoder child's own log is not kept), and stops
+passing it for the rest of the process to objects that run where it failed. A library
+that failed in a decoder child is still passed to objects in the caller's process, and
+the other way round, so each place warns once:
+
+```python
+class FastHandler(CodecHandler):
+    native = "mypackage.fast_worker:FastBlocks"
+    speedups = ("fastlib", "otherlib")  # either one decodes blocks faster
+
+    def decompressor(self, call):
+        fast = call.native(optional=True)  # FastBlocks(libraries=...) or None
+        return MyDecoder(fast.decode_block if fast else decode_block_python)
+
+
+# mypackage/fast_worker.py
+import importlib
+
+
+class FastBlocks:
+    def __init__(self, libraries):
+        self.decode_block = None
+        self.used = []
+        self.failed = {}
+        for name in libraries:
+            try:
+                module = importlib.import_module(name)
+            except Exception as exc:  # found but broken: skip it, say why
+                self.failed[name] = repr(exc)
+                continue
+            decode_block = getattr(module, "decode_block", None)
+            if not callable(decode_block):
+                continue  # a build without the block decoder
+            self.decode_block = decode_block
+            self.used.append(name)
+            break
+
+    def libraries_used(self):
+        return self.used
+
+    def libraries_failed(self):
+        return self.failed
+```
+
 ### Reporting what the header stores
 
 Some single-file formats store facts about the file they compressed: its name, its

@@ -90,7 +90,7 @@ class CoreHandlerCodec(StreamCodec):
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
         from archivey.internal.codec_adapter import handler_decompressor
 
-        return handler_decompressor(self.handler, params, config)
+        return handler_decompressor(self.handler, params, config, self.stream_name)
 
     @override
     def decompressor_factory(
@@ -146,6 +146,10 @@ def core_handler_codec(
     backend_present: Callable[[], bool] | None = None,
     checks_frames: bool = False,
     checks_content: bool = False,
+    missing_speedups: Callable[
+        [frozenset[OptionalLibrary]], tuple[MissingComponent, ...]
+    ]
+    | None = None,
     script_payload_check: Callable[..., Any] | None = None,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
@@ -153,7 +157,8 @@ def core_handler_codec(
     optional package gives its ``requirement`` and ``backend_present``, whether the
     package can be used here. ``checks_frames`` and ``checks_content`` repeat the
     handler's ``frame_check`` (set or not) and ``checks_content``, for listing without
-    loading it; ``script_payload_check`` is the
+    loading it; ``missing_speedups`` gives the speed-ups ``faster_with`` lists, with
+    core's own install hints; ``script_payload_check`` is the
     codec's test for a payload inside a shell script (LZ4)."""
     fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
     attrs: dict[str, object] = {
@@ -169,6 +174,10 @@ def core_handler_codec(
         "checks_frames": checks_frames,
         "checks_content": checks_content,
     }
+    if missing_speedups is not None:
+        attrs["missing_speedups"] = lambda self, excluded, config: missing_speedups(
+            excluded
+        )
     if script_payload_check is not None:
         attrs["script_payload_check"] = staticmethod(script_payload_check)
     if backend_present is not None:

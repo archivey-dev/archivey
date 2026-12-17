@@ -1334,7 +1334,7 @@ field archivey.formats.CodecCall.restart: BlockStart | None = None
 field archivey.formats.CodecCall.size: int | None = None
 method archivey.formats.CodecCall.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 method archivey.formats.CodecCall.core_decompressor(self, stream_format: StreamFormat) -> Decompressor
-method archivey.formats.CodecCall.native(self, *args: Any, **kwargs: Any) -> Any
+method archivey.formats.CodecCall.native(self, *args: Any, optional: bool = False, **kwargs: Any) -> Any
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
 attribute archivey.formats.CodecHandler.checks_content = False
@@ -1355,6 +1355,7 @@ attribute archivey.formats.CodecHandler.probe = None
 attribute archivey.formats.CodecHandler.requires = ()
 attribute archivey.formats.CodecHandler.restart_points = False
 method archivey.formats.CodecHandler.seek_index(self, source: BinaryIO) -> Generator[BlockStart, None, int | None]
+attribute archivey.formats.CodecHandler.speedups = ()
 method archivey.formats.CodecHandler.stored_metadata(self, head: bytes) -> StoredMetadata | None
 method archivey.formats.CodecHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.Decompressor(Protocol)
