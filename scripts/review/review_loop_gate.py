@@ -353,7 +353,8 @@ def phase_rounds(comments: list[dict], reviews: list[dict]) -> int:
     )
 
 
-#: Seconds one `gh` page read of the phase may take before it counts as unread.
+#: Seconds each `gh` read of the phase (all its pages; there are two, comments and
+#: reviews) may take before the phase counts as unread.
 PHASE_READ_TIMEOUT = 120
 
 

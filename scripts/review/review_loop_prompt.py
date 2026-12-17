@@ -3,7 +3,8 @@
 
 `.github/workflows/review-loop.yml` runs this before each reviewer it starts and
 appends what it prints to ``$GITHUB_OUTPUT``: ``prompt`` (the filled-in
-`.github/review-loop-prompt.md`), and ``round`` and ``final`` for the round it is.
+`.github/review-loop-prompt.md`), and ``round``, the round it is for (whether that
+round is the agents' last is the gate's ``final`` output).
 Stdlib only.
 
 Reads ``PR``, ``GITHUB_REPOSITORY``, ``ROUND`` (the gate's round), ``MAX_ROUNDS``,
