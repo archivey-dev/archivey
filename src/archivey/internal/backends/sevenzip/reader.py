@@ -1052,6 +1052,7 @@ class SevenZipReader(BaseArchiveReader):
         del encoding  # 7z stores names as UTF-16LE.
         self._source = source
         self._passwords = passwords or _PasswordCandidates()
+        self._watch_provider_of(passwords)
         kdf_budget = KeyDerivationBudget(self._config.decoder_limits)
         self._usage.watch_key_derivation(kdf_budget)
         self._key_cache = SevenZipKeyCache(budget=kdf_budget)

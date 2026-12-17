@@ -1758,6 +1758,13 @@ class BaseArchiveReader(ArchiveReader):
             if cleanup is not None:
                 cleanup()
 
+    def _watch_provider_of(self, passwords: _PasswordCandidates | None) -> None:
+        """:meth:`_watch_provider_reentry` for a built-in reader given ``passwords``,
+        when they include a provider: listing finalization may ask it for a link
+        target's password while it holds the walk lock."""
+        if passwords is not None and passwords.has_provider():
+            self._watch_provider_reentry(passwords.in_provider_call_on)
+
     def _watch_provider_reentry(self, check: Callable[[int | None], bool]) -> None:
         """Refuse a wait from inside a password provider its holder runs: on the
         reader state's waits and on the walk lock (``ProviderAwareRLock``)."""
