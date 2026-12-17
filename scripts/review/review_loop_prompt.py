@@ -38,8 +38,9 @@ with theirs.
 """
 
 
-def render(env: dict[str, str]) -> tuple[str, int, bool]:
-    """The prompt, the round it is for, and whether that round is the agents' last."""
+def render(env: dict[str, str]) -> tuple[str, int]:
+    """The prompt and the round it is for. Whether the round is the agents' last is the
+    gate's to say (`review_loop_gate.decide`, per review phase), not this one's."""
     max_rounds = int(env["MAX_ROUNDS"])
     rnd = int(env["ROUND"])
     text = TEMPLATE.read_text(encoding="utf-8")
@@ -55,17 +56,14 @@ def render(env: dict[str, str]) -> tuple[str, int, bool]:
     }
     for name, value in values.items():
         text = text.replace("{" + name + "}", value)
-    return text, rnd, rnd >= max_rounds
+    return text, rnd
 
 
 def main() -> int:
-    text, rnd, final = render(dict(os.environ))
+    text, rnd = render(dict(os.environ))
     # A delimiter the prompt cannot contain, as GitHub's multiline output syntax needs.
     delimiter = f"EOF_{secrets.token_hex(16)}"
-    out = (
-        f"prompt<<{delimiter}\n{text}\n{delimiter}\n"
-        f"round={rnd}\nfinal={str(final).lower()}\n"
-    )
+    out = f"prompt<<{delimiter}\n{text}\n{delimiter}\nround={rnd}\n"
     # UTF-8 and `\n` whatever the platform: the prompt has emoji, and GITHUB_OUTPUT
     # wants the delimiter alone on its line.
     sys.stdout.buffer.write(out.encode("utf-8"))
