@@ -925,6 +925,23 @@ def _budget_draws(inner: BinaryIO) -> io.IOBase:
     return BudgetDrawStream(inner, cast("NestDraws", _RoomyBudget()))
 
 
+def _decoded_window(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.format_adapter import _Decoded, _DecodedWindow
+
+    return _DecodedWindow(_Decoded(inner, False, 0, None, "member"))
+
+
+def _span_window(inner: BinaryIO) -> io.IOBase:
+    from types import SimpleNamespace
+
+    from archivey.formats import ForwardStream
+    from archivey.internal.format_adapter import _Span, _SpanWindow
+
+    forward = ForwardStream(inner.read, lambda _at, _n: None)
+    span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
+    return _SpanWindow(forward, span, "archive")
+
+
 # Builds the readall rows add to the matrix's: each reaches a read-to-the-end loop
 # that the matrix's own build of the class does not.
 _RETRY_ONLY: dict[str, Factory] = {
@@ -933,6 +950,8 @@ _RETRY_ONLY: dict[str, Factory] = {
     "ArchiveSource-drain": _draining_source,
     "ArchiveSource-seekable-drain": _draining_seekable_source,
     "BudgetDrawStream": _budget_draws,
+    "_DecodedWindow": _decoded_window,
+    "_SpanWindow": _span_window,
 }
 
 
@@ -1041,6 +1060,32 @@ def test_a_sized_respawn_readall_whose_end_probe_raised_loses_no_bytes() -> None
     failure keeps the bytes before it for the retry."""
     stream = RespawnStream(
         lambda: io.BytesIO(DATA), _FailsOnceAtEnd(DATA), size=len(DATA), what="member"
+    )
+    with pytest.raises(OSError, match="transient"):
+        stream.readall()
+    assert stream.tell() == 0
+    assert stream.readall() == DATA
+
+
+class _ShortFailsOnceAtEnd(_FailsOnceAtEnd):
+    """:class:`_FailsOnceAtEnd` whose reads return at most 100 bytes."""
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n is not None and n > 100:
+            n = 100
+        return super().read(n)
+
+
+def test_a_sized_respawn_readall_over_short_reads_whose_end_probe_raised_loses_no_bytes() -> (
+    None
+):
+    """Codex C1: a producer that returns short chunks reads the member in several
+    reads before the end probe; the probe's failure keeps every one of them."""
+    stream = RespawnStream(
+        lambda: io.BytesIO(DATA),
+        _ShortFailsOnceAtEnd(DATA),
+        size=len(DATA),
+        what="member",
     )
     with pytest.raises(OSError, match="transient"):
         stream.readall()
@@ -1248,6 +1293,188 @@ def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
     assert seen[-1] == len(data)
 
 
+def test_a_forward_rar_source_read_to_the_end_that_raised_loses_no_bytes() -> None:
+    """A read to the end longer than a step: when a later step raises, the steps
+    before it stay held and the position stays put, so the retry returns them."""
+    data = bytes(range(256)) * (12 << 10)  # 3 MiB: three steps
+    inner = _FailsOnceFrom(data, at=len(data) - 1000)
+    source = ForwardSource(cast("BinaryIO", inner))
+    with pytest.raises(OSError, match="transient"):
+        source.read()
+    assert inner.failed
+    assert source.tell() == 0
+    assert source.read() == data
+
+
+def test_a_forward_rar_source_read_to_the_end_copies_the_rest_once() -> None:
+    """The read to the end returns the held rest in one copy: its peak is the held
+    bytes and the result, not a slice of them as well."""
+    import tracemalloc
+
+    data = bytes(8 << 20)
+    source = ForwardSource(cast("BinaryIO", io.BytesIO(data)))
+    source.read(10)
+    tracemalloc.start()
+    try:
+        rest = source.read()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(rest) == len(data) - 10
+    assert peak < 2.5 * len(rest)
+
+
+class _ChunkyFailsOnceFrom(_FailsOnceFrom):
+    """:class:`_FailsOnceFrom` returning at most 100 bytes a read."""
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n is None or n < 0 or n > 100:
+            n = 100
+        return super().read(n)
+
+
+@pytest.mark.parametrize("window", ["span", "decoded"])
+def test_a_window_serves_no_kept_bytes_once_its_walk_moved_on(window: str) -> None:
+    """A failed read to the end keeps its bytes for the retry, but only while the
+    walk is at the member: once it moves on, a read raises, kept bytes or not."""
+    from types import SimpleNamespace
+
+    from archivey.exceptions import ArchiveyUsageError
+    from archivey.formats import ForwardStream
+    from archivey.internal.format_adapter import (
+        _Decoded,
+        _DecodedWindow,
+        _Span,
+        _SpanWindow,
+    )
+
+    inner = _ChunkyFailsOnceFrom(DATA + b"next", at=300)
+    stream: io.IOBase
+    if window == "span":
+        forward = ForwardStream(inner.read, lambda _at, _n: None)
+        span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
+        stream = _SpanWindow(forward, span, "archive")
+    else:
+        decoded = _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+        stream = _DecodedWindow(decoded)
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert inner.failed
+    if window == "span":
+        forward.read(len(DATA) - 300 + 4)
+    else:
+        decoded.finish()
+    with pytest.raises(ArchiveyUsageError, match="moved on"):
+        stream.read(10)
+
+
+class _ChunkyFailsFrom(io.BytesIO):
+    """Returns at most 100 bytes a read; every read from ``at`` on raises
+    ``OSError("bad block")``, after a first one that raises ``OSError("transient")``."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self.tell() >= self._at:
+            if not self.failed:
+                self.failed = True
+                raise OSError("transient")
+            raise OSError("bad block")
+        if n is None or n < 0 or n > 100:
+            n = 100
+        return super().read(min(n, self._at - self.tell()))
+
+
+@pytest.mark.parametrize("window", ["span", "decoded"])
+def test_a_sized_read_after_a_failed_read_to_the_end_returns_the_kept_bytes(
+    window: str,
+) -> None:
+    """After a read to the end raised, a sized read longer than the kept bytes
+    returns them, as a sized read before an error does, and the next read raises:
+    a copy loop gets every byte before the damage either way."""
+    from types import SimpleNamespace
+
+    from archivey.formats import ForwardStream
+    from archivey.internal.format_adapter import (
+        _Decoded,
+        _DecodedWindow,
+        _Span,
+        _SpanWindow,
+    )
+
+    inner = _ChunkyFailsFrom(DATA, at=300)
+    stream: io.IOBase
+    if window == "span":
+        forward = ForwardStream(inner.read, lambda _at, _n: None)
+        span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
+        stream = _SpanWindow(forward, span, "archive")
+    else:
+        stream = _DecodedWindow(
+            _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+        )
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.read(512) == DATA[:300]
+    assert stream.tell() == 300
+    with pytest.raises(OSError, match="bad block"):
+        stream.read(512)
+
+
+class _ChunkyFailsTwiceFrom(io.BytesIO):
+    """Returns at most 100 bytes a read; the first two reads from ``at`` on raise
+    ``OSError("transient")``, and later ones read on."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failures = 0
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self.tell() >= self._at and self.failures < 2:
+            self.failures += 1
+            raise OSError("transient")
+        if n is None or n < 0 or n > 100:
+            n = 100
+        return super().read(n)
+
+
+@pytest.mark.parametrize("window", ["span", "decoded"])
+def test_the_read_after_kept_bytes_were_returned_raises_the_held_error(
+    window: str,
+) -> None:
+    """A sized read that returned kept bytes in place of an error holds the error
+    for the next read, sized too; that read does not read on past it."""
+    from types import SimpleNamespace
+
+    from archivey.formats import ForwardStream
+    from archivey.internal.format_adapter import (
+        _Decoded,
+        _DecodedWindow,
+        _Span,
+        _SpanWindow,
+    )
+
+    inner = _ChunkyFailsTwiceFrom(DATA, at=300)
+    stream: io.IOBase
+    if window == "span":
+        forward = ForwardStream(inner.read, lambda _at, _n: None)
+        span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
+        stream = _SpanWindow(forward, span, "archive")
+    else:
+        stream = _DecodedWindow(
+            _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+        )
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.read(512) == DATA[:300]
+    with pytest.raises(OSError, match="transient"):
+        stream.read(10)
+    assert stream.read() == DATA[300:]
+
+
 @pytest.mark.parametrize(
     ("offset", "whence", "target"),
     [
@@ -1274,6 +1501,43 @@ def test_a_seek_after_an_interrupted_read_seeks_once(
     assert source.seek(offset, whence) == target
     assert inner.seeks == seeks + 1
     assert source.read(10) == data[target : target + 10]
+
+
+def test_a_held_error_keeps_no_returned_bytes_alive() -> None:
+    """The error a sized read holds in place of raising pins nothing it returned:
+    once the caller drops the bytes they are freed, with no cyclic GC, while the
+    error waits and after it was raised."""
+    import gc
+    import tracemalloc
+
+    from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
+
+    def fails(_n: int) -> bytes:
+        raise OSError("below")
+
+    size = 8 << 20
+    kept = KeptBytes()
+    # Before the collector is touched: where tracemalloc is missing (PyPy), the
+    # conftest stand-in skips the test here, with the collector still enabled.
+    tracemalloc.is_tracing()
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        tracemalloc.start()
+        try:
+            kept.data = bytes(size)
+            got = read_keeping(kept, 2 * size, fails, 4096)
+            assert len(got) == size
+            del got
+            assert tracemalloc.get_traced_memory()[0] < size // 2
+            with pytest.raises(OSError, match="below"):
+                read_keeping(kept, 10, fails, 4096)
+            assert tracemalloc.get_traced_memory()[0] < size // 2
+        finally:
+            tracemalloc.stop()
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 def test_a_relative_seek_keeps_the_caller_stream_s_own_rules() -> None:
