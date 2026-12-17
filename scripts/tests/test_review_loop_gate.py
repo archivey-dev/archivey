@@ -1222,3 +1222,24 @@ def test_a_hung_phase_read_counts_every_round(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(gate.subprocess, "run", hang)
     assert gate.fetch_phase_rounds(REPO, "7") is None
     assert seen["timeout"]
+
+
+def test_a_unicode_line_separator_in_a_body_does_not_break_the_phase_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`gh --jq '.[]'` writes U+2028, U+2029 and U+0085 raw inside JSON strings, one
+    object per ``\\n``-ended line; `str.splitlines` also splits on them, which made
+    any such comment drop the phase read (every round counted)."""
+    round_ = f"{gate.ROUND_MARKER} n=1 sha={SHA} verdict=findings -->"
+    comments = [
+        _comment("quoted \u2028 text \u2029 and \x85 more", "2026-12-01T00:30:00Z"),
+        _comment(round_, "2026-12-01T01:00:00Z"),
+    ]
+
+    def gh(args, **kwargs):
+        rows = comments if "/comments" in args[2] else []
+        out = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(gate.subprocess, "run", gh)
+    assert gate.fetch_phase_rounds(REPO, "7") == 1

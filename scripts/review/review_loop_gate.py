@@ -4,8 +4,9 @@
 A round starts when someone adds the ``review`` label to a pull request, and the round
 takes the label off again as it starts, so the label can be added for the next one.
 `.github/workflows/review-loop.yml` is the wiring; this is the part worth testing.
-Stdlib only, no GitHub access: the workflow collects the facts and this makes the
-decisions.
+Stdlib only. The workflow collects the facts and this makes the decisions; the one
+GitHub read here is `fetch_phase_rounds` (``gh api``), which `main` makes in decide
+mode unless the input already carries ``phase_rounds``.
 
 Two modes, each reading one JSON object on stdin and writing one on stdout.
 
@@ -372,7 +373,9 @@ def fetch_phase_rounds(repo: str, pr: str) -> int | None:
             # not hold the step until the job's timeout.
             timeout=PHASE_READ_TIMEOUT,
         ).stdout
-        return [json.loads(line) for line in out.splitlines() if line.strip()]
+        # One object per "\n": `splitlines` would also cut at U+2028, U+2029 and
+        # U+0085, which `gh --jq` leaves raw inside strings.
+        return [json.loads(line) for line in out.split("\n") if line.strip()]
 
     try:
         return phase_rounds(
