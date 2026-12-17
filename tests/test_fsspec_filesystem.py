@@ -289,7 +289,11 @@ LINKS_AND_COLLISIONS = [
     ("sym", "told", "d/y"),  # "through dl": the stored d/y lost its name to dl/y
     ("sym", "viachain", "dl/w"),  # "two links": no member is named dl/w
     ("sym", "toa", "a.txt"),  # dangling under STRICT and STANDARD: a.txt lost
-    ("sym", "tof", "f."),  # dangling under STRICT, which writes f. as f
+    (
+        "sym",
+        "tof",
+        "f.",
+    ),  # reaches f under STRICT, which writes both f. and the target as f
     ("sym", "toetc", "etc/y"),  # "SECRET" where /etc/y is re-rooted
 ]
 
@@ -1625,16 +1629,19 @@ def test_close_under_open_streams_makes_their_reads_raise(memfs: Any) -> None:
             f.read(1)
 
 
+@pytest.mark.parametrize(
+    ("policy", "trims"), [("standard", True), ("strict", True), ("strict", False)]
+)
 def test_the_tree_drops_a_trailing_dot_as_windows_extraction_does(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, trims: bool
 ) -> None:
     """On Windows the tree holds ``notes``, as extraction writes it there, and a
     symlink to ``notes.``, and a hard link to that symlink, reach it. Win32 trimming is
-    switched on here, so this
-    runs on every OS."""
+    switched on here, so this runs on every OS. STRICT strips the name and the
+    target on every OS, so there it holds with trimming off too."""
     import archivey.internal.filters as filters_module
 
-    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", True)
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", trims)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tf:
         info = tarfile.TarInfo("notes.")
@@ -1651,7 +1658,7 @@ def test_the_tree_drops_a_trailing_dot_as_windows_extraction_does(
         tf.addfile(hard)
     path = tmp_path / "a.tar"
     path.write_bytes(buf.getvalue())
-    with ArchiveyFileSystem(str(path), policy="standard") as fs:
+    with ArchiveyFileSystem(str(path), policy=policy) as fs:
         assert sorted(fs.ls("", detail=False)) == ["h", "l", "notes"]
         assert fs.cat_file("notes") == b"a"
         assert fs.cat_file("l") == b"a"
