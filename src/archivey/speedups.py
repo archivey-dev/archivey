@@ -34,21 +34,34 @@ from typing import Literal, Protocol, overload
 __all__ = [
     "BlockDecompress",
     "Crc16",
+    "LzhDecompressor",
+    "LzhFactory",
     "LzwDecompressor",
     "LzwFactory",
     "LzxDecompressor",
     "LzxFactory",
     "SpeedupName",
+    "ZipLegacyDecompressor",
+    "ZipLegacyFactory",
 ]
 
-SpeedupName = Literal["crc16_arc", "lzfse", "lzo1x", "lzvn", "lzw", "lzx"]
+SpeedupName = Literal[
+    "adc", "crc16_arc", "lzfse", "lzh", "lzo1x", "lzvn", "lzw", "lzx", "zip_legacy"
+]
 """The speedups a plugin can ask for, and what each one returns:
 
+- ``"adc"``: :class:`BlockDecompress`, Apple Data Compression (old DMG images).
 - ``"crc16_arc"``: :class:`Crc16`, CRC-16/ARC (LHA).
 - ``"lzfse"``, ``"lzvn"``: :class:`BlockDecompress`, Apple's LZFSE and raw LZVN (DMG).
+- ``"lzh"``: :class:`LzhFactory`, every compressed LHA and ARJ method archivey reads
+  (LHA's ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``, ``-lz5-``;
+  ARJ's methods 1 to 4); stored members (``-lh0-``, ``-lz4-``, ``-pm0-``, ARJ method 0)
+  need no decoder.
 - ``"lzo1x"``: :class:`BlockDecompress`, one LZO1X block (lzop, SquashFS).
 - ``"lzw"``: :class:`LzwFactory`, Unix ``compress`` (``.Z``).
 - ``"lzx"``: :class:`LzxFactory`, Microsoft LZX (CAB).
+- ``"zip_legacy"``: :class:`ZipLegacyFactory`, ZIP's DOS-era methods: Shrink,
+  Reduce, Implode and DCL Implode.
 """
 
 
@@ -85,6 +98,52 @@ class BlockDecompress(Protocol):
     ) -> bytes: ...
 
 
+class LzhDecompressor(Protocol):
+    """One LHA or ARJ member, with the interface of ``lzma.LZMADecompressor`` plus
+    ``flush()``, which marks the end of the input and returns the rest of the output.
+
+    Before ``flush()``, a call decodes only as far as the input given surely goes: a
+    command starts only with as much input at hand as its method's longest command reads
+    (9 bytes for the static-Huffman methods, 42 for ``-lh1-``), and a static-Huffman
+    block header with 2 KiB. After it, the stream reads as zero bytes past its end, and
+    a decode that used them raises ``TruncatedError``. Decoding stops at the member's
+    size, and input after it is ignored. ``max_length`` bounds what each call returns,
+    ``flush()`` included, and how far it decodes. A decode error raises from the call
+    that finds it and from every later call.
+    """
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes: ...
+
+    def flush(self, max_length: int = -1) -> bytes: ...
+
+    def close(self) -> None:
+        """Give back the decoder child this object runs in, if any; in this process it
+        does nothing. Close it when the member it decodes is done: archivey closes what
+        is still open when the reader or the stream closes. Closing twice is
+        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
+        raise ``ArchiveyUsageError``; its properties keep their values from before."""
+        ...
+
+    @property
+    def eof(self) -> bool:
+        """All the member's bytes are decoded and returned."""
+        ...
+
+    @property
+    def needs_input(self) -> bool: ...
+
+
+class LzhFactory(Protocol):
+    """``Decompressor(method, size)``: ``method`` is the LHA method name
+    (``"-lh1-"``, ``"-lh4-"`` to ``"-lh7-"``, ``"-lhx-"``, ``"-lk7-"``, ``"-lzs-"``,
+    ``"-lz5-"``), ``"arj"`` for ARJ's methods 1 to 3 or ``"arj4"`` for its method 4,
+    and ``size`` the member's decoded size. Another name raises ``ValueError``."""
+
+    def __call__(self, method: str, size: int, /) -> LzhDecompressor: ...
+
+
 class LzwDecompressor(Protocol):
     """One Unix ``compress`` stream, with the interface of ``lzma.LZMADecompressor``
     plus ``flush()``, which marks the end of the input and returns the rest of the
@@ -107,7 +166,8 @@ class LzwDecompressor(Protocol):
         """Give back the decoder child this object runs in, if any; in this process it
         does nothing. Close it when the member it decodes is done: archivey closes what
         is still open when the reader or the stream closes. Closing twice is
-        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
+        raise ``ArchiveyUsageError``; its properties keep their values from before."""
         ...
 
     @property
@@ -183,7 +243,8 @@ class LzxDecompressor(Protocol):
         """Give back the decoder child this object runs in, if any; in this process it
         does nothing. Close it when the member it decodes is done: archivey closes what
         is still open when the reader or the stream closes. Closing twice is
-        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
+        raise ``ArchiveyUsageError``; its properties keep their values from before."""
         ...
 
     @property
@@ -205,3 +266,53 @@ class LzxFactory(Protocol):
     def __call__(
         self, window_bits: int, *, output_size: int | None = None
     ) -> LzxDecompressor: ...
+
+
+class ZipLegacyDecompressor(Protocol):
+    """One member of a DOS-era ZIP method, with the
+    :class:`archivey.formats.Decompressor` interface and its ``end_input()``: Shrink,
+    Reduce and Implode have no end marker.
+
+    A call decodes as far as the input given goes, and keeps the symbol it could not
+    finish for the next call; ``max_length`` stops it after the first symbol that
+    fills it. A corrupt symbol after some output raises once that output is handed
+    out, and again from every later call. ``end_input()`` raises ``TruncatedError``
+    when the stream cannot end where the input did. Bytes after the end are
+    ``unused_data``.
+    """
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes: ...
+
+    def end_input(self) -> None: ...
+
+    def close(self) -> None:
+        """Give back the decoder child this object runs in, if any; in this process it
+        does nothing. Close it when the member it decodes is done: archivey closes what
+        is still open when the reader or the stream closes. Closing twice is
+        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        ...
+
+    @property
+    def eof(self) -> bool: ...
+
+    @property
+    def unused_data(self) -> bytes: ...
+
+    @property
+    def needs_input(self) -> bool: ...
+
+
+class ZipLegacyFactory(Protocol):
+    """``Decompressor(method, size, flags=0)``: ``method`` is the ZIP method number (1
+    Shrink, 2 to 5 Reduce, 6 Implode, 10 DCL Implode), ``size`` the member's decoded
+    size (``None`` when unknown; Reduce and Implode need it), and ``flags`` its
+    general-purpose flags, of which Implode reads bits 1 (an 8 KiB window) and 2 (a
+    literal tree). Another method, a size below 0, flags below 0 or past 16 bits, or a
+    missing size raises ``ValueError``; an argument that is not an int raises
+    ``TypeError``."""
+
+    def __call__(
+        self, method: int, size: int | None, flags: int = 0, /
+    ) -> ZipLegacyDecompressor: ...

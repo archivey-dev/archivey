@@ -8,6 +8,7 @@ judgement (tier, rounds, approvals, what waits on the maintainer) is pinned here
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -75,7 +76,7 @@ def node(
     mergeable: str = "MERGEABLE",
     merge_state: str = "CLEAN",
     commits: list[str] | None = None,
-    labeled: list[tuple[str, str]] | None = None,
+    labeled: list[tuple[str, ...]] | None = None,
     unlabeled: list[tuple[str, ...]] | None = None,
     draft: bool = False,
     checks: list[dict] | None = None,
@@ -123,8 +124,13 @@ def node(
         },
         "timelineItems": {
             "nodes": [
-                {"__typename": "LabeledEvent", "createdAt": at, "label": {"name": n}}
-                for n, at in labeled or []
+                {
+                    "__typename": "LabeledEvent",
+                    "createdAt": e[1],
+                    "label": {"name": e[0]},
+                    "actor": {"login": e[2] if len(e) > 2 else "davitf"},
+                }
+                for e in labeled or []
             ]
             + [
                 {
@@ -337,23 +343,11 @@ def test_a_label_taken_off_after_the_approval_stays_off() -> None:
     assert dash.label_changes(removed) == [("add", "ok:codex")]
 
 
-def test_a_full_label_window_without_the_removal_adds_nothing() -> None:
-    """The query sees the last 100 label events; a removal older than that is unknown,
-    and an old approval must not undo it."""
+def test_many_label_events_do_not_hide_the_approval() -> None:
+    """Every label event is read, so however many there are, an approval with no
+    removal after it puts its label on."""
     reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-11-29T09:00:00Z")]
-    busy = [("review", f"2026-11-29T1{i % 10}:00:00Z") for i in range(100)]
-    full = node(reviews=reviews, labeled=busy)
-    assert dash.label_changes(full) == []
-    assert dash.label_changes(node(reviews=reviews, labeled=busy[:99])) == [
-        ("add", "ok:codex")
-    ]
-
-
-def test_a_full_window_older_than_the_review_still_decides() -> None:
-    """When the window's oldest event predates the review, nothing after the review is
-    out of sight."""
-    reviews = [review("Codex", "✅ Approve", SHAS[1], "2026-12-01T23:00:00Z")]
-    busy = [("review", f"2026-11-2{i % 10}T10:00:00Z") for i in range(100)]
+    busy = [("review", f"2026-11-29T1{i % 10}:00:00Z") for i in range(150)]
     assert dash.label_changes(node(reviews=reviews, labeled=busy)) == [
         ("add", "ok:codex")
     ]
@@ -532,9 +526,67 @@ def test_label_sync_failures_do_not_stop_the_run(monkeypatch) -> None:
     assert "remove ok:codex" in errors[0] and "add ok:antigravity" in errors[1]
 
 
-def test_the_label_window_matches_the_query() -> None:
-    assert f"UNLABELED_EVENT], last: {dash.LABEL_WINDOW})" in dash.QUERY
+def test_the_review_window_matches_the_query() -> None:
     assert f"reviews(last: {dash.REVIEW_WINDOW})" in dash.QUERY
+
+
+def test_label_events_come_from_rest_every_page(monkeypatch) -> None:
+    """2026-12-16: on #2122 the GraphQL query (20 pull requests a page) returned none of
+    its 63 label events, and on #2098 24 of 41, `filteredCount` agreeing; the same query
+    5 a page returned them all. With the stale label's event missing, the dashboard took
+    `cold-review: codex` for one just put on and kept it, and the Codex script refused
+    it. So the events come from REST, every page, for each pull request."""
+    assert "timelineItems" not in dash.QUERY
+    pr = {"number": 7, "title": "x"}
+    graphql = {
+        "data": {
+            "repository": {
+                "pullRequests": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [pr],
+                }
+            }
+        }
+    }
+    churn = [
+        {
+            "event": "labeled",
+            "created_at": "2026-12-16T00:00:00Z",
+            "label": {"name": f"next: {i}"},
+            "actor": {"login": "github-actions[bot]"},
+        }
+        for i in range(dash.EVENTS_PAGE)
+    ]
+    last = [
+        {"event": "commented", "created_at": "2026-12-16T00:30:00Z"},
+        {
+            "event": "unlabeled",
+            "created_at": "2026-12-16T01:00:00Z",
+            "label": {"name": "cold-review: codex"},
+            "actor": {"login": "davitf"},
+        },
+    ]
+    pages = {1: churn, 2: last}
+    calls = []
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        calls.append(args)
+        if args[1] == "graphql":
+            return json.dumps(graphql)
+        assert args[1].startswith("repos/o/r/issues/7/events?")
+        return json.dumps(pages[int(args[1].rsplit("page=", 1)[1])])
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    (got,) = dash.fetch("o/r")
+    events = got["timelineItems"]["nodes"]
+    assert len(events) == dash.EVENTS_PAGE + 1
+    assert events[-1] == {
+        "__typename": "UnlabeledEvent",
+        "createdAt": "2026-12-16T01:00:00Z",
+        "label": {"name": "cold-review: codex"},
+        "actor": {"login": "davitf"},
+    }
+    assert len(calls) == 3
 
 
 CODEX_READY = "cold-review: codex"
@@ -573,15 +625,63 @@ def test_a_ready_label_whose_event_is_not_visible_yet_stays() -> None:
     """2026-12-14: `cold-review: codex` put on 2089, 2091, 2094, 2095 and 2097 came off
     within a minute, three times, with no reason a rebuild from REST data could find.
     A label the labels list shows but whose `LabeledEvent` the timeline does not (yet)
-    show is new, not stale: with the label window not full, it stays."""
+    show is new, not stale, so it stays.
+
+    That was the GraphQL query leaving events out (see
+    `test_label_events_come_from_rest_every_page`); the events now come whole from
+    REST, which can still lag a second behind the labels list."""
     ready = {
         "labels": ("risk: deep", "ok:opus", CODEX_READY),
         "comments": [OPUS_OK, proof_marker(SHAS[4])],
     }
     assert dash.label_changes(node(**ready)) == []
-    # A full window may hide an old event: the stale-label rule still applies.
-    churn = [(f"next: {i}", "2026-11-19T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
-    assert dash.label_changes(node(**ready, labeled=churn)) == [("remove", CODEX_READY)]
+    # However many events, a missing one is a new one: no window hides an old one.
+    churn = [(f"next: {i}", "2026-11-19T00:00:00Z") for i in range(150)]
+    assert dash.label_changes(node(**ready, labeled=churn)) == []
+
+
+def test_the_dashboard_queues_a_ready_first_read_for_codex() -> None:
+    """2026-12-14: nine pull requests sat at `next: cold-review` and neither model's
+    queue showed them, since nobody put a first-read label on."""
+    ready = {
+        "labels": ("risk: deep", "ok:opus"),
+        "comments": [OPUS_OK, proof_marker(SHAS[4])],
+    }
+    assert dash.label_changes(node(**ready)) == [("add", CODEX_READY)]
+    # Not ready: no proof pass, or a round queued, or not deep.
+    assert dash.label_changes(node(labels=ready["labels"], comments=[OPUS_OK])) == []
+    queued = {**ready, "labels": ("risk: deep", "ok:opus", "review")}
+    assert dash.label_changes(node(**queued)) == []
+    standard = {**ready, "labels": ("risk: standard", "ok:opus")}
+    assert dash.label_changes(node(**standard)) == []
+    # The implementer chose Antigravity: left alone.
+    ag = {**ready, "labels": ("risk: deep", "ok:opus", AG_READY)}
+    assert dash.label_changes(node(**ag)) == []
+    # A person took a ready label off: their choice stands.
+    taken = node(**ready, unlabeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
+    assert dash.label_changes(taken) == []
+    # Taken off, the removal not visible yet (K3 on #2115; fails if the
+    # `on > off_all` guard is dropped).
+    lag = node(**ready, labeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
+    assert dash.label_changes(lag) == []
+    # Every event is read, so many of them hide no removal.
+    churn = [(f"next: {i}", "2026-11-26T00:00:00Z") for i in range(150)]
+    assert dash.label_changes(node(**ready, labeled=churn)) == [("add", CODEX_READY)]
+    # The dashboard's own removal does not count as a choice.
+    own = node(
+        **ready,
+        labeled=[(CODEX_READY, "2026-11-25T01:00:00Z")],
+        unlabeled=[(CODEX_READY, "2026-11-25T02:00:00Z", "github-actions")],
+    )
+    assert dash.label_changes(own) == [("add", CODEX_READY)]
+    # Already read by a second model: the recheck rule decides, not this one.
+    read = node(
+        **ready,
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
+        ],
+    )
+    assert ("add", CODEX_READY) not in dash.label_changes(read)
 
 
 def test_a_removal_not_visible_yet_is_not_undone() -> None:
@@ -603,15 +703,15 @@ def test_a_removal_not_visible_yet_is_not_undone() -> None:
         ],
     )
     assert dash.label_changes(fresh) == []
-    # Past a full window, a missing event may be an old one: the stale `ok:` label
-    # still comes off after a later review that does not approve.
-    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
+    # The stale `ok:` label comes off after a later review that does not approve,
+    # however many events come before it.
+    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(150)]
     stale = node(
         labels=("ok:codex",),
         reviews=[
             review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-29T00:00:00Z")
         ],
-        labeled=churn,
+        labeled=[*churn, ("ok:codex", "2026-11-28T12:00:00Z")],
     )
     assert dash.label_changes(stale) == [("remove", "ok:codex")]
 
@@ -802,11 +902,11 @@ def test_the_dashboard_s_own_removal_does_not_block_the_recheck_label() -> None:
     assert dash.label_changes(own) == [("add", CODEX_READY)]
 
 
-def test_a_removal_out_of_the_label_window_adds_nothing() -> None:
-    """K2 on #2108: past `LABEL_WINDOW` events, a person's removal after the approval
-    may be out of sight, so the dashboard does not put the label back."""
-    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(dash.LABEL_WINDOW)]
-    assert dash.label_changes(_owed(labeled=churn)) == []
+def test_many_label_events_do_not_stop_the_recheck_label() -> None:
+    """Every label event is read (`test_label_events_come_from_rest_every_page`), so
+    many of them hide no person's removal: the owed label goes on."""
+    churn = [(f"next: {i}", "2026-11-28T00:00:00Z") for i in range(150)]
+    assert dash.label_changes(_owed(labeled=churn)) == [("add", CODEX_READY)]
 
 
 def test_the_recheck_label_goes_to_the_model_that_read_last() -> None:
@@ -957,6 +1057,15 @@ def test_next_on_a_deep_pr_goes_proof_then_a_second_model() -> None:
     # The proof pass read SHAS[3] and its fixes were pushed: Opus reads them.
     unsettled = [OPUS_OK, proof_marker(SHAS[3])]
     assert next_of(labels=deep, comments=unsettled) == "opus"
+    # The loop's agent rounds are spent: only the maintainer's `review` starts it.
+    used = [
+        opus_round(n, SHAS[2], "approved", f"2026-11-25T0{n}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    assert next_of(labels=deep, comments=[*used, proof_marker(SHAS[3])]) == (
+        "maintainer"
+    )
+    assert next_of(labels=deep, comments=[*used[:-1], proof_marker(SHAS[3])]) == "opus"
     # The proof pass read the head and nothing has been pushed: with its threads open
     # the implementer is fixing them; with none, the first cold read is next.
     clean = [OPUS_OK, proof_marker(SHAS[4])]
@@ -990,6 +1099,19 @@ def test_next_after_a_second_model_s_findings() -> None:
     ]
     assert next_of(labels=deep, comments=[OPUS_OK, proof], reviews=spent) == (
         "maintainer"
+    )
+    # Fixes pushed after Codex read SHAS[3], but the loop's agent rounds are spent:
+    # only the maintainer's `review` label runs the Opus round the recheck waits on
+    # (#2102 sat at `next: opus` with nothing able to start it).
+    used = [
+        opus_round(n, SHAS[2], "approved", f"2026-11-25T0{n}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    assert (
+        next_of(labels=deep, comments=[*used, proof], reviews=[codex3]) == "maintainer"
+    )
+    assert (
+        next_of(labels=deep, comments=[*used[:-1], proof], reviews=[codex3]) == "opus"
     )
 
 
@@ -1196,13 +1318,13 @@ def test_a_refused_status_does_not_stop_the_others(monkeypatch) -> None:
 
 
 def test_a_marker_without_its_label_event_shows_an_unknown_age() -> None:
-    """Past the query's `LABEL_WINDOW` the label's event is out of sight: stale, and
-    its age unknown, not "0m"."""
+    """A marker whose event has not shown up yet was just put on: not stale, its age
+    unknown, not "0m"."""
     row = dash.summarize(node(labels=("risk: standard", "working: fixes")), now=NOW)
     assert [(w.role, w.minutes, w.stale) for w in row.working] == [
-        ("fixes", None, True)
+        ("fixes", None, False)
     ]
-    assert "fixes ? ⚠" in dash._line(row)
+    assert "fixes ?" in dash._line(row) and "⚠" not in dash._line(row)
 
 
 def test_the_current_status_is_read_past_the_rollup_s_first_contexts() -> None:
@@ -1242,3 +1364,304 @@ def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -
     assert "failure (0/1 approvals; needs opus)" in done[0]
     assert "push a new head commit" in done[0]
     assert "::warning::" in capsys.readouterr().err
+
+
+# --- the external-review gate (`external_gate.py`) ------------------------------------
+
+
+def gate_comment(sha: str, decision: str) -> dict:
+    return {
+        "author": {"login": "github-actions"},
+        "body": f"<!-- archivey-external-gate sha={sha} decision={decision} -->\nx",
+        "createdAt": "2026-11-25T07:00:00Z",
+    }
+
+
+def test_the_gate_decides_where_a_first_read_would_be_queued() -> None:
+    """The gate runs once per head, at the point a first read would be queued, and a
+    `second-model: not needed` label a person took off means they asked for the read."""
+    ready = {
+        "labels": ("risk: deep", "ok:opus"),
+        "comments": [OPUS_OK, proof_marker(SHAS[4])],
+    }
+    assert dash.gate_due(node(**ready))
+    # Not yet: no proof pass, a round queued, not deep, already read by Codex.
+    assert not dash.gate_due(node(labels=ready["labels"], comments=[OPUS_OK]))
+    assert not dash.gate_due(
+        node(**{**ready, "labels": ("risk: deep", "ok:opus", "review")})
+    )
+    assert not dash.gate_due(node(**{**ready, "labels": ("risk: standard", "ok:opus")}))
+    read = node(
+        **ready,
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
+        ],
+    )
+    assert not dash.gate_due(read)
+    # Once per head: a decision at the head stands; one at an older head does not.
+    decided = {
+        **ready,
+        "comments": [*ready["comments"], gate_comment(SHAS[4], "needed")],
+    }
+    assert not dash.gate_due(node(**decided))
+    older = {**ready, "comments": [*ready["comments"], gate_comment(SHAS[3], "needed")]}
+    assert dash.gate_due(node(**older))
+    # A person took the gate's label off: the read is owed, the gate stays out.
+    asked = node(**ready, unlabeled=[(dash.GATE_LABEL, "2026-11-26T00:00:00Z")])
+    assert not dash.gate_due(asked)
+    assert dash.label_changes(asked) == [("add", CODEX_READY)]
+    # Its own removal (after Opus's approval went away) is not such a choice.
+    own = node(
+        **ready,
+        unlabeled=[(dash.GATE_LABEL, "2026-11-26T00:00:00Z", "github-actions")],
+    )
+    assert dash.gate_due(own)
+    # A person took the first read's ready label off (to hold the read): the gate does
+    # not decide either, so the held pull request does not become mergeable.
+    held = node(**ready, unlabeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
+    assert dash.first_read_label_additions(held) == []
+    assert not dash.gate_due(held)
+
+
+def test_the_gate_s_label_counts_as_the_second_approval() -> None:
+    """With `second-model: not needed`, a deep pull request needs Opus alone, no first
+    read is queued, and an early ready label comes off."""
+    gated = node(
+        labels=("risk: deep", "ok:opus", dash.GATE_LABEL),
+        comments=[OPUS_OK, proof_marker(SHAS[4]), gate_comment(SHAS[4], "not-needed")],
+    )
+    row = dash.summarize(gated)
+    assert row.needed == ["opus"]
+    assert row.approved
+    assert dash.label_changes(gated) == []
+    assert row.next == "merge"
+    early = node(
+        labels=("risk: deep", "ok:opus", dash.GATE_LABEL, CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[4])],
+        labeled=[(CODEX_READY, "2026-11-25T07:00:00Z")],
+    )
+    assert dash.label_changes(early) == [("remove", CODEX_READY)]
+
+
+def test_the_gate_s_label_comes_off_with_opus_s_approval() -> None:
+    """The implementer takes `ok:opus` off after a significant change; the gate then
+    decides again on the head Opus approves next."""
+    withdrawn = node(labels=("risk: deep", dash.GATE_LABEL))
+    assert ("remove", dash.GATE_LABEL) in dash.label_changes(withdrawn)
+    kept = node(labels=("risk: deep", "ok:opus", dash.GATE_LABEL))
+    assert ("remove", dash.GATE_LABEL) not in dash.label_changes(kept)
+
+
+def _run_gate(monkeypatch, decision, *, fail_post: bool = False) -> tuple[list, list]:
+    """Run `main` on one pull request at the gate, with `evaluate` returning
+    `decision` (or raising it, when it is an exception), and record the comments posted
+    and the label changes asked for."""
+    import subprocess
+
+    pr = node(
+        labels=("risk: deep", "ok:opus"), comments=[OPUS_OK, proof_marker(SHAS[4])]
+    )
+    posted: list[str] = []
+    labelled: list[tuple[str, str]] = []
+
+    def evaluate(repo: str, number: int):
+        if isinstance(decision, Exception):
+            raise decision
+        return decision
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        if fail_post:
+            raise subprocess.CalledProcessError(1, ["gh", *args])
+        posted.append(args[-1])
+        return ""
+
+    def sync(repo: str, number: int, changes):
+        labelled.extend(changes)
+        return changes, []
+
+    monkeypatch.setattr(dash, "fetch", lambda repo: [pr])
+    monkeypatch.setattr(dash, "fetch_runs", lambda repo: ([], None))
+    monkeypatch.setattr(dash.external_gate, "evaluate", evaluate)
+    monkeypatch.setattr(dash, "_gh", gh)
+    monkeypatch.setattr(dash, "sync_labels", sync)
+    monkeypatch.setattr(dash, "write", lambda repo, body: "updated https://x")
+    monkeypatch.setattr(dash, "post_statuses", lambda *a: ([], []))
+    dash.main(["--repo", "o/r"])
+    return posted, labelled
+
+
+def test_main_posts_the_gate_s_decision_then_labels_or_queues_the_read(
+    monkeypatch,
+) -> None:
+    gate = dash.external_gate
+    # Not needed: one comment, the gate's label, and no Codex read in the same run.
+    posted, labelled = _run_gate(monkeypatch, gate.Decision(needed=False))
+    assert len(posted) == 1 and "decision=not-needed" in posted[0]
+    assert ("add", dash.GATE_LABEL) in labelled
+    assert ("add", CODEX_READY) not in labelled
+    # Needed: one comment, no gate label, and the read is queued in the same run.
+    posted, labelled = _run_gate(
+        monkeypatch, gate.Decision(needed=True, reasons=["size"])
+    )
+    assert len(posted) == 1 and "decision=needed" in posted[0]
+    assert ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled
+
+
+def test_a_failed_gate_falls_back_to_the_read(monkeypatch) -> None:
+    """When the gate cannot decide or cannot post, the pull request gets the read: the
+    safe direction."""
+    gate = dash.external_gate
+    posted, labelled = _run_gate(monkeypatch, ValueError("no files"))
+    assert posted == [] and ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled
+    posted, labelled = _run_gate(
+        monkeypatch, gate.Decision(needed=False), fail_post=True
+    )
+    assert ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled
+
+
+#: A day after the node's last commit (dated 2026-11-24).
+QUIET = "2026-11-25T12:00:00Z"
+
+
+def _round_owed(**kw) -> dict:
+    """Round 1 asked for changes at `SHAS[3]`; the fixes are `SHAS[4]`."""
+    fields = {
+        "labels": ("risk: standard",),
+        "comments": [
+            {**marker(1, SHAS[3], "changes"), "createdAt": "2026-11-23T12:00:00Z"}
+        ],
+    }
+    fields.update(kw)
+    return node(**fields)
+
+
+def _owed_now(pr: dict, now: str = QUIET) -> bool:
+    return dash.review_round_owed(pr, dash.summarize(pr, now=now), now)
+
+
+def test_the_dashboard_starts_an_owed_opus_round() -> None:
+    """2026-12-16: on #2084 a fix round's commits set `next: opus` at 02:57Z, and no
+    round ran until the maintainer added `review` by hand at 14:01Z."""
+    pr = _round_owed()
+    assert dash.summarize(pr, now=QUIET).next == "opus"
+    assert _owed_now(pr)
+
+
+def test_no_owed_round_while_the_head_may_still_move() -> None:
+    # Pushed minutes ago: the implementer may push more.
+    assert not _owed_now(_round_owed(), now="2026-11-24T00:10:00Z")
+    # Someone is on it.
+    working = _round_owed(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-25T11:00:00Z")],
+    )
+    assert not _owed_now(working)
+
+
+def test_no_owed_round_when_none_is_owed() -> None:
+    # Already queued.
+    assert not _owed_now(_round_owed(labels=("risk: standard", "review")))
+    # No round yet: the first one is the implementer's call.
+    assert not _owed_now(_round_owed(comments=[]))
+    # Nothing pushed since the round read the head.
+    assert not _owed_now(_round_owed(commits=SHAS[:4]))
+    # Approved, and `ok:opus` on.
+    approved = _round_owed(
+        labels=("risk: standard", "ok:opus"),
+        comments=[{**marker(1, SHAS[4], "clean"), "createdAt": "2026-11-24T12:00:00Z"}],
+    )
+    assert not _owed_now(approved)
+
+
+def test_no_owed_round_past_the_agent_rounds() -> None:
+    rounds = [
+        {**marker(n, SHAS[3], "changes"), "createdAt": f"2026-11-23T1{n}:00:00Z"}
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    assert not _owed_now(_round_owed(comments=rounds))
+
+
+def test_a_person_s_removal_of_review_stops_the_owed_round() -> None:
+    taken = _round_owed(
+        labeled=[("review", "2026-11-24T13:00:00Z")],
+        unlabeled=[("review", "2026-11-24T13:01:00Z")],
+    )
+    assert not _owed_now(taken)
+    # The loop takes its own label off as a round starts: that is no choice.
+    own = _round_owed(
+        labeled=[("review", "2026-11-23T11:00:00Z")],
+        unlabeled=[("review", "2026-11-23T11:01:00Z", "github-actions[bot]")],
+    )
+    assert _owed_now(own)
+
+
+def test_starting_an_owed_round_labels_and_dispatches(monkeypatch) -> None:
+    """A label put on with the workflow's own token starts no workflow, so the dashboard
+    also asks for a run of the review loop (`workflow_dispatch` is GitHub's exception)."""
+    calls = []
+    monkeypatch.setattr(dash, "_gh", lambda *a, stdin=None: calls.append(a) or "{}")
+    pr = _round_owed()
+    started, errors = dash.start_owed_rounds(
+        "o/r", [pr], dash.summarize_all([pr], now=QUIET), QUIET
+    )
+    assert started == [100] and errors == []
+    assert calls == [
+        (
+            "api",
+            "--method",
+            "POST",
+            "repos/o/r/issues/100/labels",
+            "-f",
+            "labels[]=review",
+        ),
+        (
+            "api",
+            "--method",
+            "POST",
+            f"repos/o/r/actions/workflows/{dash.REVIEW_WORKFLOW}/dispatches",
+            "-f",
+            "ref=main",
+            "-f",
+            "inputs[pr]=100",
+        ),
+    ]
+
+
+def test_the_dashboard_starts_at_most_one_round_per_head() -> None:
+    """K1 on #2129: a round the dashboard started that did not finish, or never
+    started, leaves `next: opus` and no `review` label; starting again would only meet
+    the gate's refusal, every cycle. Its own `review` label after the last commit marks
+    the head as already tried."""
+    tried = _round_owed(
+        comments=[
+            {**marker(1, SHAS[3], "changes"), "createdAt": "2026-11-23T12:00:00Z"},
+            {
+                "author": {"login": "github-actions"},
+                "body": f"<!-- archivey-review-attempt n=2 sha={SHAS[4]} -->",
+                "createdAt": "2026-11-24T01:00:00Z",
+            },
+        ],
+        labeled=[("review", "2026-11-24T00:40:00Z", "github-actions[bot]")],
+        unlabeled=[("review", "2026-11-24T00:41:00Z", "github-actions[bot]")],
+    )
+    assert dash.summarize(tried, now=QUIET).next == "opus"
+    assert not _owed_now(tried)
+    # Its label for an older head does not count.
+    older = _round_owed(
+        labeled=[("review", "2026-11-23T11:00:00Z", "github-actions[bot]")],
+        unlabeled=[("review", "2026-11-23T11:01:00Z", "github-actions[bot]")],
+    )
+    assert _owed_now(older)
+
+
+def test_a_stale_working_marker_does_not_hold_the_owed_round() -> None:
+    """K2 on #2129: a session that died leaves its marker on; `next_step` already reads
+    a stale one as nobody working."""
+    stale = _round_owed(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-24T00:30:00Z")],
+    )
+    assert _owed_now(stale)

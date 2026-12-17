@@ -29,6 +29,7 @@ from archivey import (
     CorruptionError,
     DiagnosticCode,
     EncryptionError,
+    FormatDetectionError,
     MemberType,
     ResourceLimitError,
     TruncatedError,
@@ -43,6 +44,7 @@ from archivey.internal.backends.dmg_reader import volume_names
 from archivey.types import Verification
 from tests import dmg_build as d
 from tests.conftest import requires
+from tests.streams_util import ShortReadBytesIO
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "external" / "dmg_hdiutil"
 
@@ -699,6 +701,37 @@ def test_a_pipe_is_refused_with_the_reason() -> None:
 
     with pytest.raises(StreamNotSeekableError, match="run tables are at the end"):
         open_archive(Pipe(_image([d.Node("a", data=b"a")])), format=ArchiveFormat.DMG)
+
+
+# Detection finds a DMG by its last 512 bytes. A seekable stream archivey does not
+# recognize has no size it can learn cheaply, and seeking to its end could decode a
+# whole compressed payload, so detection does not look there. davitf ruled (2026-12-15)
+# to keep that and document it; these pin what happens, so a change to it fails here.
+
+
+def _unknown_size(image: bytes) -> ShortReadBytesIO:
+    return ShortReadBytesIO(image, max_chunk=1 << 16)
+
+
+def test_a_large_zlib_image_on_a_stream_of_unknown_size_is_not_detected() -> None:
+    # Larger than detection's prefix, which would otherwise hold its end.
+    data = random.Random(7).randbytes(200_000)
+    image = _image([d.Node("a", data=data)], codec=d.ZLIB)
+    assert detect_format(io.BytesIO(image)).format is ArchiveFormat.DMG
+    with pytest.raises(FormatDetectionError):
+        detect_format(_unknown_size(image))
+    with open_archive(_unknown_size(image), format=ArchiveFormat.DMG) as reader:
+        assert [m.name for m in reader] == ["a"]
+
+
+def test_a_bzip2_image_on_a_stream_of_unknown_size_is_named_bzip2() -> None:
+    # Small enough to sit in the prefix, and still misnamed: the bzip2 hit asks for the
+    # trailer to preempt it, and the tail read declines while the size is unknown.
+    image = _image([d.Node("a", data=b"x" * 300_000)], codec=d.BZIP2)
+    assert detect_format(io.BytesIO(image)).format is ArchiveFormat.DMG
+    assert detect_format(_unknown_size(image)).format is ArchiveFormat.BZ2
+    with open_archive(_unknown_size(image), format=ArchiveFormat.DMG) as reader:
+        assert [m.name for m in reader] == ["a"]
 
 
 def test_random_access_reads_inside_a_large_file() -> None:

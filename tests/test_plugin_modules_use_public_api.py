@@ -35,10 +35,14 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.lha_reader",
     "archivey.internal.streams.codecs.lzh_decoder",
     "archivey.internal.streams.codecs.lharc_decoder",
+    "archivey.internal.streams.codecs.arj_fast_decoder",
     "archivey.internal.backends.cab_reader",
     "archivey.internal.streams.codecs.lzx_decoder",
     "archivey.internal.streams.codecs.huffman_table",
     "archivey.internal.streams.codecs.pbzx_codec",
+    "archivey.internal.backends.makeself_reader",
+    "archivey.internal.streams.codecs.mozlz4_codec",
+    "archivey.internal.streams.codecs.mozlz4_worker",
 )
 
 # Modules that leave core in one package, as the plan's packages group them. A module
@@ -62,6 +66,8 @@ SAME_PACKAGE = (
         "archivey.internal.backends.lha_reader",
         "archivey.internal.streams.codecs.lzh_decoder",
         "archivey.internal.streams.codecs.lharc_decoder",
+        # ARJ's method 4: built by lzh_decoder's ``decompressor`` with LHA's methods.
+        "archivey.internal.streams.codecs.arj_fast_decoder",
     ),
     (
         "archivey.internal.backends.cab_reader",

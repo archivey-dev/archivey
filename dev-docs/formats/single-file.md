@@ -270,7 +270,7 @@ of the file, without decoding (`build_index_backwards`), when a caller seeks to 
 asks the size. A seek bisects to the nearest point before the target, rebuilds the decoder
 there and decodes forward, discarding output in 64 KiB steps. The table is capped at
 2¹⁸ points (`MAX_SEEK_POINTS`): past that it is thinned to an evenly spaced half, which
-costs seeks some extra decoding and emits `SEEK_INDEX_DEGRADED`. zlib snapshot points,
+costs seeks some extra decoding and emits `SEEK_TABLE_THINNED`. zlib snapshot points,
 about 40 KiB each, have a cap of their own, 32 MiB a stream (`MAX_SNAPSHOT_BYTES`), past
 which only they are thinned, silently. A codec with no points
 starts every backward seek from byte zero. Library-backed codecs seek the same way inside

@@ -181,13 +181,15 @@ def test_truncated_read_leaves_size_unknown(tmp_path: Path) -> None:
         assert not member.member_state_final
 
 
-def test_reader_close_settles_the_member(tmp_path: Path) -> None:
+def test_reader_close_leaves_the_member_provisional(tmp_path: Path) -> None:
+    """Closing the reader stops any read that would count the size; it counts
+    nothing. (Was: final once the reader closed.)"""
     path = _write(tmp_path, "bz2", bz2.compress)
     with open_archive(path) as reader:
         member = reader.members()[0]
         assert not member.member_state_final
     assert member.size is None
-    assert member.member_state_final
+    assert not member.member_state_final
 
 
 def test_recorded_size_is_final_from_the_listing(tmp_path: Path) -> None:
@@ -203,11 +205,14 @@ def test_a_copy_is_not_filled(tmp_path: Path) -> None:
     with open_archive(path) as reader:
         member = reader.members()[0]
         copy = member.replace(name="renamed")
-        assert copy.member_state_final
+        # A copy keeps what its member waits on (was: final).
+        assert not copy.member_state_final
         with reader.open(copy) as stream:
             stream.read()
         assert copy.size is None
+        assert not copy.member_state_final
         assert member.size == len(PAYLOAD)
+        assert member.member_state_final
 
 
 def test_streaming_pass_from_a_pipe_fills_size() -> None:
@@ -221,13 +226,16 @@ def test_streaming_pass_from_a_pipe_fills_size() -> None:
         assert member.member_state_final
 
 
-def test_a_finished_streaming_pass_settles_an_unread_member(tmp_path: Path) -> None:
-    """A ``streaming=True`` pass cannot read the member again once it ends."""
+def test_a_finished_streaming_pass_leaves_an_unread_member_provisional(
+    tmp_path: Path,
+) -> None:
+    """A ``streaming=True`` pass cannot read the member again once it ends, so its
+    size stays unknown, and the member provisional. (Was: final.)"""
     path = _write(tmp_path, "gz", gzip.compress)
     with open_archive(path, streaming=True) as reader:
         members = [member for member, _ in reader.stream_members()]
         assert [m.size for m in members] == [None]
-        assert members[0].member_state_final
+        assert not members[0].member_state_final
 
 
 def test_extract_all_fills_size(tmp_path: Path) -> None:
