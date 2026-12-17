@@ -3,9 +3,10 @@
 The refusal is one typed error (``StreamNotSeekableError``) for every format, but the
 *next step* it names depends on the backend rather than on the mode that was asked for.
 TAR, ZIP, RAR and the single-file compressors read forward-only, so ``pipe=True``
-really is the fix; ISO and 7z cannot be read as a pipe, so for those the only fix is a
-seekable source. Suggesting ``pipe=True`` there would send callers into a second refusal
-that explained the retry could never have worked, which is what these tests pin shut.
+really is the fix; ISO, 7z and CAB cannot be read as a pipe, so for those the only fix
+is a seekable source. Suggesting ``pipe=True`` there would send callers into a second
+refusal that explained the retry could never have worked, which is what these tests pin
+shut.
 
 Every case names ``format=`` explicitly, so the refusal is reached before a byte is
 read and no fixture archive is needed.
@@ -36,6 +37,8 @@ from tests.streams_util import NonSeekableBytesIO
 _NEEDS_SEEK = (
     ArchiveFormat.ISO,
     ArchiveFormat.SEVEN_Z,
+    # Its file table points at folders anywhere in the file.
+    ArchiveFormat.CAB,
 )
 
 # Read front to back, so a pipe is fine once the caller asks for pipe mode. The

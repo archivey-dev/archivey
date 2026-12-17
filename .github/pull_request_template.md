@@ -21,6 +21,13 @@ the precise, technical record. -->
 
 <!-- The problem it solves, or the decision it follows. -->
 
+## Decisions (agent)
+
+<!-- The calls you made yourself instead of asking (AGENTS.md §Decide or ask), one line
+each with its reason: "Refuse X in every policy: crafted-only shape, stricter option
+(design rule)". The maintainer may reverse one in review. Delete the section when there
+were none. -->
+
 ## Risk
 
 <!-- What could break, and for whom, if this change is wrong.
@@ -44,9 +51,11 @@ prints "security pass: yes". When unsure, yes: the review runs a security pass
 Merge: the "merge:" line the tier command prints. It names the decisions in the diff
 that are the maintainer's call (a public name, parameter or fixed value removed, or a
 top-level name added; a config default; a defended property dropped or cut down, or a
-non-guarantee accepted; a new ADR, runtime dependency, workflow or workflow action; a
-workflow's permissions, secrets, triggers or event text; the release path or the merge
-gate). Add any it cannot see: a new subsystem, a reversed ruling. -->
+non-guarantee accepted; a new runtime dependency, workflow or workflow action; a
+workflow's permissions, secrets, triggers or event text; a required check or a job
+dropped from a `needs:` list; the release path). Add any it cannot see that AGENTS.md
+§Decide or ask keeps for the maintainer: a user-visible behaviour change, a reversed
+ruling of theirs. -->
 
 ## Tests
 

@@ -22,7 +22,10 @@ One row per pull request:
   `ok:opus`), else the model's latest approving review's, else the label's time by
   commit date. Light and standard need `ok:opus`;
   deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on
-  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it).
+  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it),
+  or the external-review gate put `GATE_LABEL` on (`external_gate.py`; it runs first,
+  once per head, where a first read would be queued, and posts its decision as a
+  comment; `gate_due`).
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
@@ -43,7 +46,8 @@ findings (`recheck_label_additions`), so the recheck waits on nobody. The
 
 After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
 waits for next (`next_step`; `dev-docs/review-loop.md`, "The next-step label"), and
-shows it in the Next column.
+shows it in the Next column. When that step is an Opus round owed for fixes that have
+sat still, it puts `review` on and runs the review loop (`start_owed_rounds`).
 
 The Now column shows who is on each pull request: the `WORKING_PREFIX` markers
 sessions put on with `pr_activity.py`, and the queued or running `WORKING_RUNS`
@@ -54,8 +58,9 @@ It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs (`approvals_status`), which branch protection can
 require. It posts only when the status would change.
 
-Stdlib only; GitHub is reached through ``gh``. ``--dry-run`` prints the body and
-changes nothing. The parsing is in pure functions, tested by
+Stdlib only; GitHub is reached through ``gh``: one GraphQL query for the pull
+requests, and REST for each one's label events (`label_events`). ``--dry-run`` prints
+the body and changes nothing. The parsing is in pure functions, tested by
 `scripts/tests/test_pr_dashboard.py`.
 """
 
@@ -69,7 +74,11 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import external_gate
 
 MARKER = "<!-- archivey-pr-dashboard -->"
 TITLE = "PR dashboard"
@@ -112,8 +121,16 @@ SWEEP_LABEL = "second-model: sweep"
 #: Replaces `SWEEP_LABEL` once the sweep has read the pull request (on its hub), so
 #: an open pull request keeps the exemption and a label query lists only owed reads.
 SWEPT_LABEL = "second-model: swept"
-#: The label the implementer puts on a pull request when its head is ready for that
-#: model's cold round (`dev-docs/review-loop.md`, "Second-model reviews");
+#: Put on by this script when `external_gate.py` decides a deep pull request needs no
+#: second model's read (`gate_due`). It counts as the second approval, like
+#: `WAIVER_LABEL`. Anyone who takes it off asks for the read, and it does not go back
+#: on.
+GATE_LABEL = "second-model: not needed"
+#: The labels that excuse a deep pull request from a second model's per-PR read.
+EXEMPT_LABELS = frozenset({WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL, GATE_LABEL})
+#: The label the PR dashboard puts on (the implementer, for Antigravity's first read)
+#: when a pull request's head is ready for that model's cold round
+#: (`dev-docs/review-loop.md`, "Second-model reviews");
 #: `batch_cold_review.py` picks only pull requests that carry it.
 READY_LABEL = "cold-review: {model}"
 #: The models that read from `READY_LABEL`.
@@ -130,10 +147,11 @@ PROOF_MARKER = "<!-- archivey-proof-pass sha="
 NEXT_PREFIX = "next: "
 #: Each next step, and the description its label carries in the repository.
 NEXT_STEPS = {
-    "opus": "An Opus round of the review loop: queued, or the implementer adds `review`",
+    "opus": "An Opus round of the review loop: queued, or the implementer adds `review` "
+    "(after fixes, the dashboard does once the head sits still)",
     "proof": "The proof pass: running, or the implementer adds `proof`",
-    "cold-review": "A second model's first read: the implementer puts a "
-    "`cold-review:` label on",
+    "cold-review": "A second model's first read: the dashboard queues Codex, unless a "
+    "person took a ready label off",
     "codex": "Codex's cold read or recheck (`cold-review: codex`)",
     "antigravity": "Antigravity's cold read or recheck (`cold-review: antigravity`)",
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
@@ -165,8 +183,8 @@ NEVER_MERGE = ("never merge", "do not merge")
 LOOP_AGENT_ROUNDS = 5
 #: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
 REVIEW_WINDOW = 100
-#: How many label events `QUERY` reads per pull request (the newest ones; its `last:`).
-LABEL_WINDOW = 100
+#: The page size `label_events` reads the REST events in (the API's most).
+EVENTS_PAGE = 100
 #: Sorts after every ISO timestamp: when a label went on that is newer than anything.
 NOW_SENTINEL = "~"
 
@@ -203,7 +221,7 @@ class Working:
     """Someone on the pull request now: a `working:` marker or a running workflow."""
 
     role: str
-    #: ``None`` when the label's event is past the query's `LABEL_WINDOW`.
+    #: ``None`` when the label's event has not shown up yet: just put on.
     minutes: int | None
     stale: bool
 
@@ -239,7 +257,7 @@ def _working(pr: dict, running: list[tuple[str, str]], now: str) -> list[Working
     out = []
     for role, since in [*found, *running]:
         minutes = _minutes(since, now) if since else None
-        stale = minutes is None or minutes >= 60 * WORKING_STALE_HOURS[role]
+        stale = minutes is not None and minutes >= 60 * WORKING_STALE_HOURS[role]
         out.append(Working(role, minutes, stale))
     return out
 
@@ -395,16 +413,9 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
     shows how many commits did. A label put on or taken off after the review is
     someone's later decision, and the review does not undo it: the implementer takes a
     label off after a significant change (`address-review-findings` §7), and only the
-    model's next approving review puts it back.
-
-    The query reads only the newest `LABEL_WINDOW` label events. When they fill it and
-    the oldest one is newer than the review, a change made after the review may be out
-    of sight, so that review changes nothing."""
+    model's next approving review puts it back."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     on, off = _label_times(pr, "LabeledEvent"), _label_times(pr, "UnlabeledEvent")
-    events = _nodes(pr, "timelineItems")
-    oldest = min((ev.get("createdAt") or "" for ev in events), default="")
-    window_full = len(events) >= LABEL_WINDOW
     latest: dict[str, tuple[str, str]] = {}
     for r in _nodes(pr, "reviews"):
         if _login(r) not in TRUSTED_REVIEWERS:
@@ -420,9 +431,7 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
     for model in sorted(latest):
         at, verdict = latest[model]
         label = f"ok:{model}"
-        if window_full and oldest > at:
-            continue
-        # The labels list is current; the timeline may lag behind it. A label off
+        # The labels list is current; the events may lag behind it. A label off
         # whose last visible event still puts it on was just taken off, and a label on
         # with no visible event was just put on: neither is undone.
         if verdict == "approve":
@@ -432,11 +441,15 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
                 and on.get(label, "") <= off.get(label, "")
             ):
                 changes.append(("add", label))
-        elif label in labels and at > (
-            on.get(label) or ("" if window_full else NOW_SENTINEL)
-        ):
+        elif label in labels and at > on.get(label, NOW_SENTINEL):
             changes.append(("remove", label))
-    return changes + ready_label_removals(pr) + recheck_label_additions(pr)
+    return (
+        changes
+        + gate_label_removals(pr)
+        + ready_label_removals(pr)
+        + recheck_label_additions(pr)
+        + first_read_label_additions(pr)
+    )
 
 
 def _cold_rounds(pr: dict) -> dict[str, list[tuple[str, str]]]:
@@ -504,7 +517,7 @@ def _first_read_unready(pr: dict, labels: set[str]) -> bool:
     proof = _proof_pass(pr)
     return (
         "ok:opus" not in labels
-        or bool(labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL})
+        or bool(labels & EXEMPT_LABELS)
         or any(f"ok:{m}" in labels for m in SECOND_MODELS)
         or not proof_settled(pr)
         or (
@@ -541,16 +554,14 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
     )
     rounds = _cold_rounds(pr)
     tier = next((n for n in labels if n.startswith("risk: ")), "")
-    window_full = len(_nodes(pr, "timelineItems")) >= LABEL_WINDOW
     changes = []
     for model in COLD_REVIEWERS:
         label = ready_label(model)
         if label not in labels:
             continue
-        # No event for a label that is on: with the window not full, the timeline has
-        # not caught up with a label put on seconds ago (2026-12-14: 2089, 2091, 2094,
-        # 2095 and 2097 lost theirs within a minute, three times), so it is the newest.
-        at = on.get(label) or ("" if window_full else NOW_SENTINEL)
+        # No event for a label that is on: the events have not caught up with a label
+        # put on seconds ago, so it is the newest.
+        at = on.get(label, NOW_SENTINEL)
         own = rounds.get(model, [])
         approved = _opus_approved_at(pr)
         if (
@@ -589,16 +600,14 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
 
     A label a person took off after that approval stays off: that was their decision.
     The dashboard's own removals (a commit made after its label) do not count, so the
-    label goes back on for the new head. When the label events fill `LABEL_WINDOW` and
-    the oldest is newer than the approval, a person's removal may be out of sight, and
-    nothing goes on. The first read is not added here, since which model reads first is
-    the implementer's choice."""
+    label goes back on for the new head. The first read's label comes from
+    `first_read_label_additions`."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     if (
         "risk: deep" not in labels
         or "ok:opus" not in labels
         or "review" in labels
-        or labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
+        or labels & EXEMPT_LABELS
         or any(f"ok:{m}" in labels for m in SECOND_MODELS)
     ):
         return []
@@ -609,7 +618,6 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     label = ready_label(model)
     own = _cold_rounds(pr).get(model, [])
     approved = _opus_approved_at(pr)
-    events = _nodes(pr, "timelineItems")
     off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
     if (
         label in labels
@@ -618,17 +626,92 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
         or len(own) >= COLD_REVIEW_ROUNDS
         or not approved > at
         or _conditional_fixes_pending(pr)
-        or (
-            len(events) >= LABEL_WINDOW
-            and min(ev.get("createdAt") or "" for ev in events) > approved
-        )
         or off.get(label, "") > approved
-        # Taken off, but the timeline does not show the removal yet.
+        # Taken off, but the events do not show the removal yet.
         or _label_times(pr, "LabeledEvent").get(label, "")
         > _label_times(pr, "UnlabeledEvent").get(label, "")
     ):
         return []
     return [("add", label)]
+
+
+#: The model the dashboard queues a first read for. The implementer who wants
+#: Antigravity instead (a pull request whose risk is mostly hostile input, which Codex
+#: leaves out) puts `cold-review: antigravity` on first, or swaps the label.
+FIRST_READ_MODEL = "codex"
+
+
+def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
+    """The first read's `READY_LABEL` to put on, so the queue fills by itself: on a head
+    `ready_label_removals` would keep it on (deep, `ok:opus`, a settled proof pass with
+    no open thread at its head, no sweep, waiver or second model's `ok:`), no `review`
+    label, no second model's review yet, and no ready label on. It puts on
+    `FIRST_READ_MODEL`'s.
+
+    A ready label a person ever took off on this pull request means someone chose:
+    nothing goes on. So does a label taken off whose removal the events do not show
+    yet (its last visible event still puts it on)."""
+    if not _first_read_due(pr):
+        return []
+    return [("add", ready_label(FIRST_READ_MODEL))]
+
+
+def _first_read_due(pr: dict) -> bool:
+    """The guards `first_read_label_additions` and `gate_due` share, so that the gate
+    decides exactly where a first read would be queued."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    ready = {ready_label(m) for m in COLD_REVIEWERS}
+    if (
+        "risk: deep" not in labels
+        or "review" in labels
+        or labels & ready
+        or _latest_cold_review(pr) is not None
+        or _first_read_unready(pr, labels)
+    ):
+        return False
+    on = _label_times(pr, "LabeledEvent")
+    off_all = _label_times(pr, "UnlabeledEvent")
+    off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return not any(
+        off_person.get(r) or on.get(r, "") > off_all.get(r, "") for r in ready
+    )
+
+
+def _gate_decided_at_head(pr: dict) -> bool:
+    """Whether `external_gate.py` already posted its decision for this head."""
+    for c in _nodes(pr, "comments"):
+        if _login(c) not in WORKFLOW_AUTHORS:
+            continue
+        marker = external_gate.read_marker(c.get("body") or "")
+        if marker and _is_head(pr, marker[0]):
+            return True
+    return False
+
+
+def gate_due(pr: dict) -> bool:
+    """Whether `external_gate.py` decides this head now: the point where
+    `first_read_label_additions` would queue a first read (deep, `ok:opus`, a settled
+    proof pass with no open thread at its head, no exempting or second model's `ok:`
+    label, no ready label, no second model's review yet, no `review` label, no ready
+    label a person took off: `_first_read_due`), once per head. A `GATE_LABEL` a person
+    took off means they asked for the read: the gate does not decide again, and the
+    first read is queued as before."""
+    off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return (
+        _first_read_due(pr)
+        and GATE_LABEL not in off_person
+        and not _gate_decided_at_head(pr)
+    )
+
+
+def gate_label_removals(pr: dict) -> list[tuple[str, str]]:
+    """`GATE_LABEL` comes off once `ok:opus` is off: the implementer took Opus's
+    approval away after a significant change, so the gate decides again on the head
+    Opus approves next."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    if GATE_LABEL in labels and "ok:opus" not in labels:
+        return [("remove", GATE_LABEL)]
+    return []
 
 
 def apply_label_changes(pr: dict, changes: list[tuple[str, str]]) -> None:
@@ -719,7 +802,7 @@ def summarize(
     )
     head = _nodes(pr, "headCommit")
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
-    deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
+    deep = tier == "deep" and not labels & EXEMPT_LABELS
     needed = ["opus", "second model"] if deep else ["opus"]
     # The commit's own status for `STATUS_CONTEXT`: the rollup lists only its first
     # 100 contexts, and a head with more check runs hid it, so every run posted again
@@ -798,6 +881,18 @@ def _fixes_or_opus(pr: dict, read_sha: str) -> str:
     return "fixes" if _is_head(pr, read_sha) else "opus"
 
 
+def _owed_round(pr: dict, row: Row, read_sha: str) -> str:
+    """`_fixes_or_opus`, except that an Opus round past the loop's agent rounds
+    (`LOOP_AGENT_ROUNDS`) is ``maintainer``: the gate refuses an agent's round there, so
+    only the maintainer's `review` label starts it. That holds for the fixes of a second
+    model's findings too, whose recheck waits on that round (#2102), and for a proof
+    pass's fixes (`next_step` checks those itself)."""
+    step = _fixes_or_opus(pr, read_sha)
+    if step == "opus" and row.rounds >= LOOP_AGENT_ROUNDS:
+        return "maintainer"
+    return step
+
+
 def next_step(pr: dict, row: Row) -> str | None:
     """What the pull request waits for next, a key of `NEXT_STEPS`, from the order in
     `dev-docs/review-loop.md`: the Opus loop until it approves; for a deep pull request
@@ -829,16 +924,15 @@ def next_step(pr: dict, row: Row) -> str | None:
         last = _last_round(pr)
         if last is None or _approves(last[1]):
             return "opus"
-        step = _fixes_or_opus(pr, last[1].get("sha", "").rstrip("->"))
-        if step == "opus" and row.rounds >= LOOP_AGENT_ROUNDS:
-            return "maintainer"
-        return step
+        return _owed_round(pr, row, last[1].get("sha", "").rstrip("->"))
     if "second model" in row.missing:
         proof = _proof_pass(pr)
         if proof is None:
             return "proof"
         if not proof_settled(pr):
-            return "opus"
+            # The proof pass's fixes: an owed round, like `_owed_round`'s, but the
+            # proof pass may have read the head with its fixes still to come.
+            return "maintainer" if row.rounds >= LOOP_AGENT_ROUNDS else "opus"
         if row.open_threads and _is_head(pr, proof[1]):
             return "fixes"
         for model in row.cold_ready:
@@ -849,7 +943,7 @@ def next_step(pr: dict, row: Row) -> str | None:
         model, at, sha = latest
         if _opus_approved_at(pr) > at:
             return "fixes" if _conditional_fixes_pending(pr) else model
-        return _fixes_or_opus(pr, sha)
+        return _owed_round(pr, row, sha)
     if row.open_threads:
         return "fixes"
     if row.ci in ("failure", "pending"):
@@ -884,6 +978,115 @@ def next_label_changes(pr: dict, row: Row) -> list[tuple[str, str]]:
     if want and want not in labels:
         changes.append(("add", want))
     return changes
+
+
+#: How old the last commit must be before the dashboard starts an owed Opus round
+#: (`review_round_owed`): an implementer may push fixes in several commits.
+QUIET_MINUTES = 30
+#: The review loop's workflow file, which `start_owed_rounds` asks GitHub to run.
+REVIEW_WORKFLOW = "review-loop.yml"
+
+
+def review_round_owed(pr: dict, row: Row, now: str) -> bool:
+    """Whether the dashboard should start the Opus round the pull request waits for
+    (#2084 sat at `next: opus` for eleven hours after its fixes, since nobody added
+    `review`).
+
+    The round is owed when the next step is ``opus``, a round has run before (the first
+    is the implementer's call) and the head is not the commit it read, so fixes came
+    after it. It waits while the head may still move: the last commit is less than
+    `QUIET_MINUTES` old (by its commit date, not its push, so a session that tests for
+    longer before pushing keeps its `working: fixes` marker on), or anyone is on it (a
+    `working:` marker or a running round or proof pass that is not stale, as
+    `next_step` reads them). The loop's agent rounds (`LOOP_AGENT_ROUNDS`) must not be
+    spent, and a `review` label a person took off since the last round was their
+    choice: nothing starts. The loop's own removal (it takes the label off as a round
+    starts) does not count.
+
+    It starts at most one round per head: a `review` label the dashboard put on after
+    the last commit was its own start for this head, and whatever became of that round
+    (refused, did not start, did not finish) is for the implementer or a person."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    last = _last_round(pr)
+    if (
+        row.next != "opus"
+        or "review" in labels
+        or last is None
+        or _is_head(pr, last[1].get("sha", "").rstrip("->"))
+        or row.rounds >= LOOP_AGENT_ROUNDS
+        or any(not w.stale for w in row.working)
+    ):
+        return False
+    last_commit = max(
+        (c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
+        default="",
+    )
+    if not last_commit or _minutes(last_commit, now) < QUIET_MINUTES:
+        return False
+    own_start = max(
+        (
+            ev.get("createdAt") or ""
+            for ev in _nodes(pr, "timelineItems")
+            if ev.get("__typename") == "LabeledEvent"
+            and (ev.get("label") or {}).get("name") == "review"
+            and ((ev.get("actor") or {}).get("login") or "") in WORKFLOW_AUTHORS
+        ),
+        default="",
+    )
+    if own_start > last_commit:
+        return False
+    off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return off.get("review", "") <= last[0]
+
+
+def start_owed_rounds(
+    repo: str, prs: list[dict], rows: list[Row], now: str
+) -> tuple[list[int], list[str]]:
+    """Start each owed round (`review_round_owed`): ``(started, errors)``.
+
+    It puts `review` on, then asks GitHub to run `REVIEW_WORKFLOW` for the pull request.
+    The label alone would start nothing: GitHub starts no workflow for an event made
+    with a workflow's own token, except a ``workflow_dispatch``. The loop's gate reads
+    the label, so it is on before the run starts."""
+    started, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not review_round_owed(pr, row, now):
+            continue
+        number = pr["number"]
+        try:
+            _gh(
+                "api",
+                "--method",
+                "POST",
+                f"repos/{repo}/issues/{number}/labels",
+                "-f",
+                "labels[]=review",
+            )
+            _gh(
+                "api",
+                "--method",
+                "POST",
+                f"repos/{repo}/actions/workflows/{REVIEW_WORKFLOW}/dispatches",
+                "-f",
+                "ref=main",
+                "-f",
+                f"inputs[pr]={number}",
+            )
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"#{number}: could not start the owed Opus round: {exc}")
+            # A label with no run behind it would read as a queued round forever.
+            try:
+                _gh(
+                    "api",
+                    "--method",
+                    "DELETE",
+                    f"repos/{repo}/issues/{number}/labels/review",
+                )
+            except subprocess.CalledProcessError:
+                pass
+            continue
+        started.append(number)
+    return started, errors
 
 
 def approvals_status(row: Row) -> tuple[str, str]:
@@ -1080,7 +1283,8 @@ def render(rows: list[Row], updated: str) -> str:
         + "). "
         "Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}` or `{SWEPT_LABEL}`. "
+        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}`, `{SWEPT_LABEL}` "
+        f"or `{GATE_LABEL}` (`external_gate.py` found no need for the read). "
         "Maintainer: decision, review (requested from the maintainer), rounds (a second "
         f"model's {COLD_REVIEW_ROUNDS} automatic rounds spent without its approval), "
         "merge (`merge: maintainer`, approved, green), merges (the maintainer's to merge, "
@@ -1133,13 +1337,6 @@ query($owner: String!, $name: String!, $after: String) {
             }
           }
         }
-        timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
-          nodes {
-            __typename
-            ... on LabeledEvent { createdAt label { name } }
-            ... on UnlabeledEvent { createdAt label { name } actor { login } }
-          }
-        }
       }
     }
   }
@@ -1180,8 +1377,47 @@ def fetch(repo: str) -> list[dict]:
         page = json.loads(_gh(*args))["data"]["repository"]["pullRequests"]
         prs += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
-            return prs
+            break
         after = page["pageInfo"]["endCursor"]
+    for pr in prs:
+        pr["timelineItems"] = {"nodes": label_events(repo, pr["number"])}
+    return prs
+
+
+def label_events(repo: str, number: int) -> list[dict]:
+    """Every label event on the pull request, oldest first, from REST, in the shape the
+    rules read (``timelineItems``): ``__typename``, ``createdAt``, ``label.name`` and
+    ``actor.login``.
+
+    Not from `QUERY`: on 2026-12-16 its ``timelineItems``, read for 20 pull requests a
+    page, held none of #2122's 63 label events and 24 of #2098's 41, with
+    ``filteredCount`` agreeing, so nothing showed they were missing. A missing event
+    reads as a label just put on, so a stale `READY_LABEL` stayed on and
+    `batch_cold_review.py`, which reads REST, refused it. Every page is read (a
+    ``--paginate`` can stop after the first)."""
+    kinds = {"labeled": "LabeledEvent", "unlabeled": "UnlabeledEvent"}
+    nodes: list[dict] = []
+    page = 1
+    while True:
+        events = json.loads(
+            _gh(
+                "api",
+                f"repos/{repo}/issues/{number}/events?per_page={EVENTS_PAGE}&page={page}",
+            )
+        )
+        nodes += [
+            {
+                "__typename": kinds[ev["event"]],
+                "createdAt": ev.get("created_at") or "",
+                "label": {"name": (ev.get("label") or {}).get("name", "")},
+                "actor": {"login": (ev.get("actor") or {}).get("login", "")},
+            }
+            for ev in events
+            if ev.get("event") in kinds
+        ]
+        if len(events) < EVENTS_PAGE:
+            return nodes
+        page += 1
 
 
 def find_issue(repo: str) -> dict | None:
@@ -1352,6 +1588,39 @@ def main(argv: list[str] | None = None) -> int:
     prs = fetch(args.repo)
     labelled, errors = [], []
     for pr in prs:
+        if not gate_due(pr):
+            continue
+        number = pr["number"]
+        try:
+            decision = external_gate.evaluate(args.repo, number)
+        except (subprocess.CalledProcessError, ValueError, KeyError) as exc:
+            errors.append(f"#{number}: the external-review gate failed: {exc}")
+            continue
+        body = external_gate.comment(decision, pr.get("headRefOid") or "")
+        changes = [] if decision.needed else [("add", GATE_LABEL)]
+        if args.dry_run:
+            print(f"would comment on #{number}:\n{body}")
+        else:
+            try:
+                _gh(
+                    "api",
+                    "--method",
+                    "POST",
+                    f"repos/{args.repo}/issues/{number}/comments",
+                    "-f",
+                    f"body={body}",
+                )
+            except subprocess.CalledProcessError as exc:
+                errors.append(f"#{number}: could not post the gate's comment: {exc}")
+                continue
+            changes, failed = sync_labels(args.repo, number, changes)
+            errors += failed
+        pr.setdefault("comments", {}).setdefault("nodes", []).append(
+            {"author": {"login": "github-actions"}, "body": body}
+        )
+        apply_label_changes(pr, changes)
+        labelled += [f"#{number}: {a} {lb}" for a, lb in changes]
+    for pr in prs:
         changes = label_changes(pr)
         if not changes:
             continue
@@ -1372,6 +1641,18 @@ def main(argv: list[str] | None = None) -> int:
             changes, failed = sync_labels(args.repo, pr["number"], changes)
             errors += failed
         labelled += [f"#{pr['number']}: {a} {lb}" for a, lb in changes]
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if args.dry_run:
+        owed = [
+            r.number
+            for p, r in zip(prs, rows, strict=True)
+            if review_round_owed(p, r, now)
+        ]
+        labelled += [f"#{n}: start the owed Opus round" for n in owed]
+    else:
+        started, failed = start_owed_rounds(args.repo, prs, rows, now)
+        errors += failed
+        labelled += [f"#{n}: start the owed Opus round" for n in started]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)

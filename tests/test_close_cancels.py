@@ -365,13 +365,13 @@ def test_a_cancelled_extract_all_names_extract_all(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("last_out", [False, True])
-def test_an_interrupt_while_settling_the_listing_still_releases_the_archive(
+def test_an_interrupt_while_closing_the_walk_still_releases_the_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, last_out: bool
 ) -> None:
     """Teardown is claimed once and never retried, so an interrupt in its first step
-    (settling the listing) must still run the walk, backend and source releases."""
-    from archivey.internal import base_reader as base_reader_module
-
+    (closing the walk) must still run the backend and source releases. (Its first
+    step was settling the listing, which teardown no longer does: closing the reader
+    leaves ``member_state_final`` as it is.)"""
     reader = open_archive(_plain_zip(tmp_path), concurrent_operations=last_out)
     assert isinstance(reader, BaseArchiveReader)
     reader.members()
@@ -388,15 +388,9 @@ def test_an_interrupt_while_settling_the_listing_still_releases_the_archive(
     def close_walk() -> None:
         released.append(0)
         real_close_walk()
-
-    monkeypatch.setattr(reader, "_close_walk", close_walk)
-    real_settle = base_reader_module._settle_listing
-
-    def interrupted_settle(*args: object, **kwargs: object) -> None:
-        monkeypatch.setattr(base_reader_module, "_settle_listing", real_settle)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(base_reader_module, "_settle_listing", interrupted_settle)
+    monkeypatch.setattr(reader, "_close_walk", close_walk)
     if not last_out:
         with pytest.raises(KeyboardInterrupt):
             reader.close()
