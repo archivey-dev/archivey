@@ -2224,8 +2224,11 @@ class CodecCall:
         Without that method, every library passed is listed. If it has a
         ``libraries_failed()`` method, it returns a dict of each library passed that
         was found but failed to import, to why (a string): archivey logs a warning for
-        each once per process, in the caller's process (a decoder child's own log is
-        not kept), and passes it to no object again in that process.
+        each once per process and place (in a decoder child, or in the caller's
+        process), always in the caller's process (a decoder child's own log is not
+        kept), and passes it to no later object that runs in the place where it failed.
+        A library that failed in a decoder child is still passed to objects in the
+        caller's process, and the other way round.
 
         Without ``optional``, it is the object itself, or, where the caller's
         ``ArchiveyConfig.process_isolation`` and :attr:`CodecHandler.native_isolation`
