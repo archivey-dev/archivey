@@ -443,7 +443,7 @@ def test_the_last_round_does_not_ask_an_agent_for_another() -> None:
     """A comment that asks for a round the cap will refuse wakes a runner to say no."""
     answer = finish(verdict_file(verdict="findings"), round=5, final=True)
     assert "again for round" not in answer.comment
-    assert "unless a person adds" in answer.comment
+    assert "until a person adds" in answer.comment
 
 
 @pytest.mark.parametrize("name", ["findings", "approved", "decision"])
@@ -465,7 +465,8 @@ def test_past_the_cap_only_a_person_starts_another(name: str) -> None:
     answer = finish(
         verdict_file(verdict=name, question="Q?"), round=gate.MAX_ROUNDS, final=True
     )
-    assert "only a person adding the `review` label" in answer.comment
+    assert "in this review phase are spent" in answer.comment
+    assert "A person adding the `review` label, a proof pass" in answer.comment
     assert "label again" not in answer.comment
 
 

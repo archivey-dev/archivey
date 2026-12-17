@@ -607,8 +607,9 @@ def finish(event: dict) -> Finish:
             )
         if final:
             return (
-                f"All {MAX_ROUNDS} rounds an agent can ask for are spent, so only a "
-                f"person adding the {label} label starts another."
+                f"All {MAX_ROUNDS} rounds an agent can ask for in this review phase "
+                f"are spent. A person adding the {label} label, a proof pass or a "
+                "second model's review starts another."
             )
         return sentence
 
@@ -655,16 +656,17 @@ def finish(event: dict) -> Finish:
     elif final:
         body = (
             f"**Round {rnd} posted findings, and that was the last round an agent can "
-            f"ask for.**{summary}\n\n"
+            f"ask for in this review phase.**{summary}\n\n"
             "Work through them with `address-review-findings`. Nothing reviews the "
-            f"result unless a person adds the {label} label."
+            f"result until a person adds the {label} label, or a proof pass or a "
+            "second model's review starts a new phase."
         )
     else:
         body = (
             f"**Round {rnd} posted findings and wants to see the fixes.**{summary}\n\n"
             "Work through them with `address-review-findings`, push, and then add the "
             f"{label} label again for round {rnd + 1}. Up to {MAX_ROUNDS} rounds run "
-            "this way."
+            "this way in each review phase."
         )
 
     # `null` (present but empty) is a check the close could not run.
