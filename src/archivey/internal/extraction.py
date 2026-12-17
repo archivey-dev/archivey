@@ -437,6 +437,20 @@ def _open_new_file(path: Path, mode: int) -> int:
     return os.open(os.fspath(long_path(path)), flags, mode)
 
 
+def _recorded_as_spelled(path: Path, recorded: dict[Path, str]) -> bool:
+    """Whether ``recorded`` holds ``path`` under the same spelling.
+
+    A Windows path compares and hashes case-insensitively, so ``A`` is found where
+    ``a`` was recorded. NTFS takes the spelling a replace gives, even onto another
+    name of the same file, so a hard link ``A`` onto its source's name ``a`` must
+    still land: else the disk keeps ``a`` while the result names ``A``, and a run
+    that reaches the name another way (random access writes ``A`` fresh) leaves
+    ``A``. A POSIX path compares by spelling already. One lookup: ``recorded`` keeps
+    each path's spelling as its value, so a source with many names costs no more.
+    """
+    return recorded.get(path) == os.fspath(path)
+
+
 def _is_entry_at(path: Path, landed: Path) -> bool:
     """Whether the parked ``path`` names ``landed``'s own entry under another spelling
     (``A`` reaching ``a``'s entry on a case-insensitive filesystem).
@@ -960,8 +974,10 @@ class _RunState:
     counted: dict[int, int] = field(default_factory=dict)
     # Source member id -> the on-disk paths holding that source's content, oldest
     # first. A dict used as an ordered set: a hardlink checks and drops a path in
-    # constant time, so an archive of many links to one file stays linear.
-    source_paths: dict[int, dict[Path, None]] = field(default_factory=dict)
+    # constant time, so an archive of many links to one file stays linear. Each value
+    # is the key's spelling: a Windows path compares case-insensitively, so the key
+    # found can be a case variant (``_recorded_as_spelled``).
+    source_paths: dict[int, dict[Path, str]] = field(default_factory=dict)
     # The reverse of ``source_paths``: path -> the one source whose content it holds,
     # so forgetting a path is one lookup however many sources the run has.
     source_of: dict[Path, int] = field(default_factory=dict)
@@ -5812,11 +5828,12 @@ class ExtractionCoordinator:
         a destination symlink is replaced rather than written through. Returns the name
         the link landed on, which under RENAME can be another free name
         (``_land_on_free_name``); that is the name recorded."""
-        if new_path in self._state.source_paths.get(
-            source_id, {}
+        if _recorded_as_spelled(
+            new_path, self._state.source_paths.get(source_id, {})
         ) and self._source_path_current(new_path):
-            # The link lands on a path that already holds its source's content (a
-            # case-folded name under REPLACE, or a link listed twice). The callers'
+            # The link lands, under the same spelling (``_recorded_as_spelled``), on
+            # a path that already holds its source's content (a link onto its
+            # source's own name, such as ``hard s -> s`` when streaming). The callers'
             # ``_make_room`` ran with ``atomic=True``, which leaves an existing file
             # for the swap, so the file is still in place and there is nothing to
             # link. It counts only while it is still the recorded file: one a member
@@ -5913,7 +5930,7 @@ class ExtractionCoordinator:
             self._forget_source_path(path)
         paths = state.source_paths.setdefault(source_id, {})
         paths.pop(path, None)
-        paths[path] = None
+        paths[path] = os.fspath(path)
         state.source_of[path] = source_id
         state.forgotten_source.pop(path, None)
         try:

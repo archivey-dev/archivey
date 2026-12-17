@@ -20,7 +20,7 @@ import tarfile
 import tempfile
 import zipfile
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import cast
 
@@ -2209,6 +2209,38 @@ def test_a_refused_landing_on_a_parked_copy_is_not_a_clash(
     assert landings == 1
 
 
+# --- A hard link onto its source's name under another spelling ----------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS takes the spelling a replace gives")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``hard A -> a`` lands on ``a``'s own entry. A Windows path finds ``a`` as
+    ``A``, so the link was taken as already there: the disk kept ``a`` while the
+    result named ``A``, and a run that wrote ``A`` fresh left ``A`` (Windows report,
+    finding 7)."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "a", b"x"), ("hard", "A", "a")])),
+        dest,
+        streaming=streaming,
+        overwrite=OverwritePolicy.REPLACE,
+        policy=policy,
+    )
+    link = report.results[1]
+    assert link.status is ExtractionStatus.EXTRACTED
+    assert link.path is not None
+    # TRUSTED takes each name as spelled; the others land a case variant on the
+    # spelling claimed first (the collision key folds case).
+    name = "A" if policy is ExtractionPolicy.TRUSTED else "a"
+    assert link.path.name == name
+    assert os.listdir(dest) == [name]
+    assert (dest / name).read_bytes() == b"x"
+
+
 def test_a_directory_link_replacing_a_file_lands_by_rename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2377,3 +2409,25 @@ def test_a_symlink_that_cannot_be_put_back_is_reported_gone(
     assert [r.getMessage() for r in caplog.records if "put back" in r.getMessage()] == [
         f"{expected} is not held"
     ]
+
+
+def test_a_recorded_path_is_matched_by_spelling_in_one_lookup() -> None:
+    """A Windows path finds ``a`` as ``A``; the recorded spelling tells them apart, in
+    one lookup however many names the source has (else n case-variant links cost n²)."""
+    eq_calls = 0
+
+    class Counted(PureWindowsPath):
+        def __eq__(self, other: object) -> bool:
+            nonlocal eq_calls
+            eq_calls += 1
+            return super().__eq__(other)
+
+        __hash__ = PureWindowsPath.__hash__
+
+    recorded = {Counted(f"l{i}"): f"l{i}" for i in range(10_000)}
+    recorded[Counted("a")] = "a"
+    eq_calls = 0
+    assert extraction._recorded_as_spelled(Counted("a"), recorded)  # type: ignore[arg-type]
+    assert not extraction._recorded_as_spelled(Counted("A"), recorded)  # type: ignore[arg-type]
+    assert not extraction._recorded_as_spelled(Counted("b"), recorded)  # type: ignore[arg-type]
+    assert eq_calls <= 6
